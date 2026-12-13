@@ -1,16 +1,17 @@
-# Jagged Alliance 2 v1.13 for native Linux
+# Jagged Alliance 2 v1.13 Hades Edition
 
 This project ports the [JA2 v1.13 engine](https://github.com/1dot13/source) to
-native Linux. The first target is Linux x86-64. RISC-V64 support is planned.
+native Linux. Current development focuses on porting engine components to Rust
+on Linux x86-64. RISC-V development is paused.
 
 ## Can I play it now?
 
 **Development builds can run the game on Linux x86-64, but this repository does
 not yet offer a ready-to-run public game download.**
 
-The reviewed source package for the next public release is
-`v0.1.0-alpha.2`. It is for developers and experienced testers. A prebuilt
-player package is on hold while we resolve its redistribution terms.
+The [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2)
+contains the native C++ snapshot for developers and experienced testers.
+A prebuilt player package is on hold while we resolve its redistribution terms.
 
 | Item | Current state |
 | --- | --- |
@@ -18,7 +19,7 @@ player package is on hold while we resolve its redistribution terms.
 | Ready-to-run public package | Not available yet |
 | Single-player | Main development target |
 | Multiplayer | Disabled in the current source package |
-| RISC-V64 | Planned; not validated on hardware |
+| RISC-V64 | Development paused |
 | Original JA2 game data | Not included |
 
 ## What do players need?
@@ -33,13 +34,13 @@ not contain or redistribute them.
 ## Where do I start?
 
 If you want a simple installation, wait for a player-package release and watch
-the [Releases](https://github.com/silasthegoldenwizard/ja2-1.13-native-linux-riscv64/releases)
+the [Releases](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases)
 page.
 
 If you can build C++ software:
 
-1. Open the Releases page and select `v0.1.0-alpha.2`. If it is not listed yet,
-   publication is still in progress.
+1. Download the attached `p710-player-source-and-relink-v0.1.0-alpha.2.tar.zst`
+   from the [v0.1.0-alpha.2 release](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2).
 2. Verify the archive with the attached `SHA256SUMS` file.
 3. Extract the archive.
 4. Follow its `BUILD-AND-RELINK.md` instructions.
