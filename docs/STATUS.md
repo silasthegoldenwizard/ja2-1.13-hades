@@ -1,13 +1,18 @@
 # Source update status
 
-Updated November 21, 2026.
+Updated December 13, 2026.
 
-The current source checkpoint includes the [November 21 transactional save-loader changes](CHANGELOG.md#november-21-transactional-save-loader-checkpoint)
+The published [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2)
+contains the native C++ checkpoint with the [November 21 transactional save-loader changes](CHANGELOG.md#november-21-transactional-save-loader-checkpoint)
 and the earlier [save-load and crash-report changes](CHANGELOG.md#november-21-save-load-and-crash-report-checkpoint).
-The downloadable source preview is [v0.1.0-alpha.1](https://github.com/silasthegoldenwizard/ja2-1.13-native-linux-riscv64/releases/tag/v0.1.0-alpha.1).
 
 The native Linux build writes local crash reports under the selected profile.
 Each report includes the exact ELF build ID. The reporter sends no reports or telemetry.
+
+## Development focus
+
+Current development focuses on porting engine components to Rust on Linux
+x86-64. RISC-V development is paused.
 
 ## Source changes
 
@@ -41,8 +46,8 @@ was disabled in that focused sanitizer rerun because LeakSanitizer cannot run
 under the host tracing layer. These checks use synthetic save records and do
 not establish full save compatibility or campaign acceptance.
 
-The Owner's latest development summary records 334 of 334 Debug tests and 336
-of 336 strict sanitizer tests. The strict lane used AddressSanitizer,
+The development summary for this checkpoint records 334 of 334 Debug tests and
+336 of 336 strict sanitizer tests. The strict lane used AddressSanitizer,
 UndefinedBehaviorSanitizer, and LeakSanitizer and recorded no sanitizer
 diagnostic markers.
 
@@ -57,7 +62,7 @@ The 334 and 336 results are local development-suite counts. The hosted checks
 cover a smaller source and component test set. The export has separate
 focused checks for the save loaders and the VFS-enabled crash reporter.
 See [CI scope](CI.md) and [Native Linux crash reports](CRASH-REPORTING.md).
-A public player package, RISC-V hardware, and full campaign acceptance remain open.
+A public player package and full campaign acceptance remain open.
 
 The November 19 published source checkpoint recorded 268 native passes and 270
 strict sanitizer passes. Those suites ran serially on a real X11 display. Live
@@ -70,7 +75,7 @@ The [hosted checks](CI.md) cover reconstruction, selected native components, sou
 The fixture binds real production fragments and uses controlled attachment outcomes and UI effects.
 Full exported-game build and gameplay results are separate validation steps.
 Full campaign testing, Windows, and native RISC-V validation remain open for
-the latest development checkpoint.
+this C++ checkpoint.
 Full sound, device, and live multiplayer coverage remain open.
 
 The [runtime-boundary record](RUNTIME-BOUNDARIES-20261117.md), [crash-hardening record](CRASH-HARDENING-20261117.md), and [inventory batch](INVENTORY-20261116.md) retain their historical evidence.
