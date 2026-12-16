@@ -1,0 +1,524 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 3d94da4..ef6bf11 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -510,6 +510,27 @@ BOOLEAN drawIcon(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+     const BOOLEAN result=Blt8BPPDataTo16BPPBufferTransparentClip(reinterpret_cast<UINT16*>(buffer),pitch,object,x,y,static_cast<UINT16>(b->usIconIndex),&clip);
+     UnLockVideoSurface(ButtonDestBuffer); return result;
+ }
++#ifdef P710_RUST_INPUT
++static_assert(BUTTON_GENERIC==32 && BUTTON_CHECKBOX==4096 && BUTTON_CLICKED_ON==2);
++static_assert(DISABLED_STYLE_DEFAULT==1 && DISABLED_STYLE_HATCHED==2 && DISABLED_STYLE_SHADED==3);
++struct ButtonPainter {
++    sgp::NativeSurfaceView view;
++    HVOBJECT border, background;
++    UINT16 fill;
++};
++BOOLEAN paintPixels(const sgp::NativeSurfaceView& view,Ja2InputClip rect,UINT32 style,UINT16 fill) {
++    const bool shade=style==DISABLED_STYLE_SHADED;
++    return ja2_input_gui_pixels(view.data,view.bytes,view.pitch,view.width,view.height,rect,
++        style,fill,shade?ShadeTable:nullptr,shade?sizeof(ShadeTable)/sizeof(ShadeTable[0]):0)!=0;
++}
++UINT8 paintPiece(void* context,Ja2ButtonPiece piece) noexcept {
++    const auto& paint=*static_cast<const ButtonPainter*>(context);
++    if (!piece.part) return paintPixels(paint.view,piece.rect,0,paint.fill);
++    SGPRect local{piece.rect.left,piece.rect.top,piece.rect.right,piece.rect.bottom};
++    return Blt8BPPDataTo16BPPBufferTransparentClip(reinterpret_cast<UINT16*>(paint.view.data),
++        paint.view.pitch,piece.part==1?paint.background:paint.border,piece.x,piece.y,piece.index,&local)!=FALSE;
++}
++#endif
+ BOOLEAN drawGeneric(GUI_BUTTON* b, SGPRect clip) {
+     const auto& skin=genericSkins[b->ImageNum];
+ #ifdef P710_RUST_INPUT
+@@ -525,10 +546,24 @@ BOOLEAN drawGeneric(GUI_BUTTON* b, SGPRect clip) {
+     else if (b->uiFlags&BUTTON_CLICKED_ON) object=hover && skin.images[4] ? skin.images[4] : skin.images[3];
+     else if (hover && skin.images[2]) object=skin.images[2];
+ #endif
++#ifndef P710_RUST_INPUT
+     const INT32 bw=b->Area.RegionBottomRightX-b->XLoc, bh=b->Area.RegionBottomRightY-b->YLoc;
++#endif
+     UINT32 pitch=0; BYTE* buffer=LockVideoSurface(ButtonDestBuffer,&pitch);
+     if (!buffer) return FALSE;
+     struct Unlock {~Unlock(){UnLockVideoSurface(ButtonDestBuffer);}} unlock;
++#ifdef P710_RUST_INPUT
++    ButtonPainter paint{{},object,skin.images[5],skin.fill};
++    if (!sgp::LockedNativeSurfaceView(buffer,&paint.view)) return FALSE;
++    Ja2ButtonTile tile{};
++    if (paint.background) {
++        const auto& frame=paint.background->pETRLEObject[skin.backgroundIndex];
++        tile={INT32(frame.usWidth)+frame.sOffsetX,INT32(frame.usHeight)+frame.sOffsetY,
++              skin.offsetX,skin.offsetY,skin.backgroundIndex,1};
++    }
++    return ja2_input_gui_tiles(guiArea(*b),{clip.iLeft,clip.iTop,clip.iRight,clip.iBottom},
++        b->uiFlags,tile,&paint,paintPiece)!=0;
++#else
+     const INT32 left=std::max(clip.iLeft,INT32(b->XLoc)), top=std::max(clip.iTop,INT32(b->YLoc));
+     const INT32 right=std::min(clip.iRight,INT32(b->Area.RegionBottomRightX)), bottom=std::min(clip.iBottom,INT32(b->Area.RegionBottomRightY));
+     for (INT32 y=top;y<bottom;++y) for(INT32 x=left;x<right;++x)
+@@ -563,7 +598,24 @@ BOOLEAN drawGeneric(GUI_BUTTON* b, SGPRect clip) {
+     for(INT32 q=1;q<high-1;++q)
+         if(!blit(object,3,b->XLoc,b->YLoc+q*2,clip) || !blit(object,4,xr,b->YLoc+q*2,clip)) return FALSE;
+     return TRUE;
++#endif
++}
++#ifdef P710_RUST_INPUT
++BOOLEAN drawDisabledOverlay(GUI_BUTTON* b,bool gray,UINT16 width,UINT16 height) {
++    SGPRect outer{};
++    GetClippingRect(&outer);
++    const auto overlay=ja2_input_gui_overlay(guiArea(*b),{outer.iLeft,outer.iTop,outer.iRight,outer.iBottom},
++        width,height,b->uiFlags,b->bDisabledStyle,b->string!=nullptr,gray);
++    if (!overlay.style) return TRUE;
++    UINT32 pitch=0;
++    BYTE* buffer=LockVideoSurface(ButtonDestBuffer,&pitch);
++    if (!buffer) return FALSE;
++    sgp::NativeSurfaceView view{};
++    const BOOLEAN ok=sgp::LockedNativeSurfaceView(buffer,&view) && paintPixels(view,overlay.rect,overlay.style,0);
++    UnLockVideoSurface(ButtonDestBuffer);
++    return ok;
+ }
++#else
+ BOOLEAN drawDisabledOverlay(GUI_BUTTON* b, INT8 style, UINT16 width, UINT16 height) {
+     if (style!=DISABLED_STYLE_HATCHED && style!=DISABLED_STYLE_SHADED) return TRUE;
+     SGPRect outer{}; GetClippingRect(&outer);
+@@ -590,6 +642,7 @@ BOOLEAN drawDisabledOverlay(GUI_BUTTON* b, INT8 style, UINT16 width, UINT16 heig
+     UnLockVideoSurface(ButtonDestBuffer);
+     return TRUE;
+ }
++#endif
+ 
+ std::unique_ptr<CHAR16[]> copyText(const CHAR16* text) {
+     if (!text || !*text) return {};
+@@ -967,11 +1020,15 @@ BOOLEAN DrawButton(INT32 id) {
+         BOOLEAN result=drawGeneric(b,clip);
+         if(result) result=drawIcon(b,width,height);
+         if(result) result=drawText(b,width,height);
++#ifdef P710_RUST_INPUT
++        if (result) result=drawDisabledOverlay(b,genericSkins[b->ImageNum].images[0]!=nullptr,width,height);
++#else
+         if(result && !(b->uiFlags&BUTTON_ENABLED) && !genericSkins[b->ImageNum].images[0]) {
+             INT8 style=b->bDisabledStyle;
+             if(style==DISABLED_STYLE_DEFAULT) style=b->string?DISABLED_STYLE_SHADED:DISABLED_STYLE_HATCHED;
+             result=drawDisabledOverlay(b,style,width,height);
+         }
++#endif
+ #ifdef P710_RUST_INPUT
+         if (result) updatePaint(*b,PaintOp::drawn);
+ #else
+@@ -1028,12 +1085,16 @@ BOOLEAN DrawButton(INT32 id) {
+     UnLockVideoSurface(unlock.id); unlock.id=0;
+     if (result) result=drawIcon(b,width,height);
+     if (result) result=drawText(b,width,height);
++#ifdef P710_RUST_INPUT
++    if (result) result=drawDisabledOverlay(b,image.Grayed!=-1,width,height);
++#else
+     if (result && !(b->uiFlags & BUTTON_ENABLED) && image.Grayed==-1) {
+         INT8 style=b->bDisabledStyle;
+         if (style==DISABLED_STYLE_DEFAULT)
+             style=(b->uiFlags & BUTTON_CHECKBOX) || !b->string ? DISABLED_STYLE_HATCHED : DISABLED_STYLE_SHADED;
+         result=drawDisabledOverlay(b,style,width,height);
+     }
++#endif
+ #ifdef P710_RUST_INPUT
+     if (result) updatePaint(*b,PaintOp::drawn);
+ #else
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 00d6237..24ef48e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1022,17 +1022,20 @@ if(P710_IMAGES)
+     set(layout_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/generic-buttons")
+     add_test(NAME input.layout_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout)
+     add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
+-    set_tests_properties(input.layout_matrix input.repaint_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    add_test(NAME input.decor_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor)
++    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin paint)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+       add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
+-      set_tests_properties(input.layout_dispatch input.repaint_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      add_test(NAME input.decor_abi COMMAND p710_native_generic_button_tests --decor-abi)
++      add_test(NAME input.decor_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor-dispatch)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index 348c54b..f9a6848 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -1,6 +1,8 @@
+ 
+ #include "native_buttons.h"
+ #include "native_font.h"
++#include "shading.h"
++#include <algorithm>
+ #include "clip_state.h"
+ #include "FileManBackend.h"
+ #include <vfs/Core/vfs.h>
+@@ -285,6 +287,325 @@ void recordLayout(INT32 id) {
+     if (layoutRecord) std::cout.write(reinterpret_cast<const char*>(p.data()),32*24*2);
+ }
+ 
++#ifdef P710_RUST_INPUT
++bool decorRect(const Ja2InputClip& a, const Ja2InputClip& b) {
++    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
++}
++
++std::vector<Ja2ButtonPiece> decorReference(Ja2InputArea a, Ja2InputClip c,
++                                          std::uint32_t flags, Ja2ButtonTile t) {
++    std::vector<Ja2ButtonPiece> out;
++    const int x = a.x, y = a.y, w = a.right - x, h = a.bottom - y;
++    Ja2InputClip r{std::max(c.left, x), std::max(c.top, y),
++                   std::min(c.right, int(a.right)), std::min(c.bottom, int(a.bottom))};
++    if (r.left < r.right && r.top < r.bottom) out.push_back({r, 0, 0, 0, 0});
++    if (t.enabled) {
++        const int shift = (flags & 2) ? 1 : 0, tw = t.step_x, th = t.step_y;
++        r.left = std::max(r.left, x + shift);
++        r.top = std::max(r.top, y + shift);
++        int ox = t.dx % tw, oy = t.dy % th;
++        if (ox >= 0) ox -= tw;
++        if (oy >= 0) oy -= th;
++        int sx = x + shift + ox, sy = y + shift + oy;
++        if (sx + tw < r.left) sx += ((r.left - sx - tw) / tw) * tw;
++        if (sy + th < r.top) sy += ((r.top - sy - th) / th) * th;
++        if (r.right > r.left && r.bottom > r.top)
++            for (int j = sy; j < r.bottom; j += th)
++                for (int i = sx; i < r.right; i += tw) out.push_back({r, i, j, t.frame, 1});
++    }
++    const int xr = x + w - 3, yb = y + h - 2, high = h / 2;
++    auto border = [&](std::uint16_t i, int bx, int by) { out.push_back({c, bx, by, i, 2}); };
++    for (int q = 0; q < w / 3; ++q) {
++        border(q ? 1 : 0, x + q * 3, y);
++        border(q ? 6 : 5, x + q * 3, yb);
++    }
++    border(2, xr, y);
++    border(7, xr, yb);
++    auto sides = [&](int by) { border(3, x, by); border(4, xr, by); };
++    if (h % 2) sides(y + (high - 1) * 2 - 1);
++    for (int q = 1; q < high - 1; ++q) sides(y + q * 2);
++    return out;
++}
++
++struct DecorTrace {
++    const std::vector<Ja2ButtonPiece>& expected;
++    std::size_t stop, seen = 0;
++    bool match = true;
++};
++
++extern "C" std::uint8_t decorVisit(void* context, Ja2ButtonPiece p) {
++    auto& s = *static_cast<DecorTrace*>(context);
++    const auto i = s.seen++;
++    if (i >= s.expected.size()) s.match = false;
++    else {
++        const auto& e = s.expected[i];
++        s.match = s.match && decorRect(p.rect, e.rect) && p.x == e.x && p.y == e.y &&
++                  p.index == e.index && p.part == e.part;
++    }
++    return i < s.stop ? 1 : 0;
++}
++
++void decorTiles() {
++    const struct DecorCase { Ja2InputArea a; Ja2InputClip c; Ja2ButtonTile t; } cases[]{
++        {{-6, -3, 22, 24, 13, 12}, {4, 5, 11, 11}, {4, 3, -9, 5, 65535, 2}},
++        {{2, 3, -9, -8, 10, 10}, {0, 0, 16, 16}, {3, 4, 0, -8, 19, 1}},
++        {{2, 3, 0, 0, 10, 8}, {4, 0, 4, 16}, {2, 3, 7, -7, 9, 1}},
++        {{2, 3, 0, 0, 3, 4}, {0, 0, 8, 8}, {98302, 98302, -32768, 32767, 2, 1}},
++        {{5, 7, 0, 0, 5, 7}, {0, 0, 8, 8}, {0, 0, 0, 0, 0, 0}},
++        {{6, 7, 0, 0, 1, 4}, {0, 0, 8, 8}, {2, 2, -1, 1, 9, 1}},
++        {{32760, 32760, 0, 0, 32767, 32767}, {65534, 65535, 65535, 65535},
++         {-1, 98303, 0, 0, 0, 0}}
++    };
++    for (const auto& c : cases)
++        for (std::uint32_t flags : {0u, 1u, 2u, 35u, 4098u}) {
++            const auto expected = decorReference(c.a, c.c, flags, c.t);
++            for (std::size_t stop = 0; stop <= expected.size(); ++stop) {
++                DecorTrace s{expected, stop};
++                const bool complete = stop == expected.size();
++                check(ja2_input_gui_tiles(c.a, c.c, flags, c.t, &s, decorVisit) ==
++                      (complete ? 1u : 0u), "decor tile return");
++                check(s.match && s.seen == (complete ? stop : stop + 1), "decor tile sequence");
++            }
++        }
++    const Ja2InputArea extreme{-32768,-32768,0,0,32767,32767};
++    const Ja2InputClip edge{32766,32766,65535,65535};
++    const Ja2ButtonTile steps{1,2,-4,5,9,1};
++    const auto full=decorReference(extreme,edge,0,steps);
++    check(full.size()>2 && full[1].part==1 && full[1].x==32765 && full[1].y==32763,
++          "C++ signed tile skip with odd remainder");
++    DecorTrace first{full,1};
++    check(!ja2_input_gui_tiles(extreme,edge,0,steps,&first,decorVisit) && first.match && first.seen==2,
++          "signed tile skip and early visitor stop");
++    const std::vector<Ja2ButtonPiece> none;
++    DecorTrace s{none, 0};
++    const auto& c = cases[0];
++    for (const auto& bad : std::array<Ja2InputClip, 5>{{
++             {-1, 0, 4, 5}, {0, -1, 4, 5}, {5, 0, 4, 5}, {0, 6, 4, 5}, {0, 0, 65536, 5}}})
++        check(ja2_input_gui_tiles(c.a, bad, 0, c.t, &s, decorVisit) == 0, "decor invalid clip");
++    for (int step : {0, -1, 98303})
++        for (bool x : {false, true}) {
++            auto t = c.t;
++            (x ? t.step_x : t.step_y) = step;
++            check(ja2_input_gui_tiles(c.a, c.c, 0, t, &s, decorVisit) == 0, "decor invalid step");
++        }
++    check(s.seen == 0, "decor invalid tile emitted a piece");
++    check(ja2_input_gui_tiles(c.a, c.c, 0, c.t, nullptr, nullptr) == 0, "decor null visitor");
++}
++
++void decorOverlay() {
++    const Ja2InputArea a{99, 98, -4, 2, 15, 14};
++    const struct DecorOverlayCase { Ja2InputClip outer, rect; std::uint16_t w, h; } cases[]{
++        {{-8, -7, 22, 21}, {0, 2, 11, 9}, 11, 9}, {{4, 5, 8, 7}, {4, 5, 8, 7}, 20, 20},
++        {{8, 5, 4, 7}, {}, 20, 20}, {{15, 0, 19, 20}, {}, 20, 20}, {{-8, -7, 22, 21}, {}, 0, 9}
++    };
++    for (const auto& c : cases)
++        for (std::uint32_t f : {0u, 2u, 32u, 4096u, 4128u, 4097u, 4131u, 1u})
++            for (int style : {-128, -1, 0, 1, 2, 3, 4, 127})
++                for (std::uint8_t text : std::array<std::uint8_t, 2>{0, 255})
++                    for (std::uint8_t gray : std::array<std::uint8_t, 2>{0, 2}) {
++                        const auto got = ja2_input_gui_overlay(a, c.outer, c.w, c.h, f,
++                                                               static_cast<std::int8_t>(style), text, gray);
++                        std::uint32_t want = 0;
++                        if (!(f & 1) && !gray && style >= 1 && style <= 3 && c.rect.right)
++                            want = style == 1 ? (text && ((f & 32) || !(f & 4096)) ? 3u : 2u)
++                                              : static_cast<std::uint32_t>(style);
++                        check(got.style == want && decorRect(got.rect, want ? c.rect : Ja2InputClip{}),
++                              "decor overlay matrix");
++                    }
++}
++
++void decorPixels() {
++    alignas(std::uint16_t) std::array<std::uint8_t, 65> seed{};
++    seed.fill(0xA7);
++    std::vector<std::uint16_t> shade(65536);
++    for (std::size_t i = 0; i < shade.size(); ++i) shade[i] = static_cast<std::uint16_t>(i ^ 0x93AFu);
++    for (int y = 0; y < 5; ++y)
++        for (int x = 0; x < 5; ++x) {
++            const auto color = static_cast<std::uint16_t>(y == 1 && x == 1 ? 0 :
++                               y == 1 && x == 2 ? 65535 : y * 333 + x * 71);
++            std::memcpy(seed.data() + 3 + y * 11 + x * 2, &color, 2);
++        }
++    const Ja2InputClip r{1, 1, 5, 4};
++    for (std::uint32_t style : {0u, 2u, 3u}) {
++        alignas(std::uint16_t) auto got = seed;
++        auto want = seed;
++        for (int y = r.top; y < r.bottom; ++y)
++            for (int x = r.left; x < r.right; ++x) {
++                auto* p = want.data() + 3 + y * 11 + x * 2;
++                if (style == 2 && x != r.left && ((x - r.left + y - r.top) & 1)) continue;
++                std::uint16_t color = 0;
++                if (style == 0) color = 0xFEDC;
++                if (style == 3) { std::memcpy(&color, p, 2); color = shade[color]; }
++                std::memcpy(p, &color, 2);
++            }
++        check(ja2_input_gui_pixels(got.data() + 3, 55, 11, 5, 5, r, style, 0xFEDC,
++                                  style == 3 ? shade.data() : nullptr, style == 3 ? shade.size() : 0) == 1
++              && got == want, "decor odd pitch, pixels and canaries");
++    }
++    auto got = seed;
++    auto reject = [&](std::size_t bytes, std::uint32_t pitch, Ja2InputClip rect,
++                      std::uint32_t style, std::size_t entries) {
++        check(ja2_input_gui_pixels(got.data() + 3, bytes, pitch, 5, 5, rect, style, 9,
++                                  shade.data(), entries) == 0 && got == seed, "decor pixel rejection");
++    };
++    reject(55, 11, r, 3, 65535);
++    reject(54, 11, r, 0, 0);
++    reject(55, 9, r, 0, 0);
++    reject(55, 11, {1, 1, 6, 4}, 2, 0);
++    reject(55, 11, {3, 1, 3, 4}, 0, 0);
++    reject(55, 11, r, 1, 0);
++    std::vector<std::uint16_t> backing(65544, 0x219B);
++    const auto before = backing;
++    auto* data = reinterpret_cast<std::uint8_t*>(backing.data());
++    for (std::size_t offset : {std::size_t{0}, std::size_t{8}})
++        check(ja2_input_gui_pixels(data, 18, 5, 2, 2, {0, 0, 2, 2}, 3, 0,
++                                  backing.data() + offset, 65536) == 0 && backing == before,
++              "decor shade overlap including unused target tail");
++}
++
++void decorAbi() {
++    static_assert(sizeof(Ja2ButtonOverlay)==20 && offsetof(Ja2ButtonOverlay,style)==16);
++    static_assert(sizeof(Ja2ButtonTile)==16 && offsetof(Ja2ButtonTile,frame)==12);
++    static_assert(sizeof(Ja2ButtonPiece)==28 && offsetof(Ja2ButtonPiece,part)==26);
++    decorTiles();
++    decorOverlay();
++    decorPixels();
++}
++#endif
++
++#ifdef P710_RUST_INPUT
++enum class DecorChange { normal, skip, fill, stop, second, reject };
++DecorChange decorChange=DecorChange::normal;
++unsigned decorStyles=0,decorFills=0,decorHatches=0,decorShades=0,decorBatches=0,decorVisits=0;
++extern "C" Ja2ButtonOverlay __real_ja2_input_gui_overlay(Ja2InputArea,Ja2InputClip,UINT16,UINT16,UINT32,INT8,UINT8,UINT8);
++extern "C" Ja2ButtonOverlay __wrap_ja2_input_gui_overlay(Ja2InputArea a,Ja2InputClip c,UINT16 w,UINT16 h,
++        UINT32 flags,INT8 style,UINT8 text,UINT8 gray) {
++    auto result=__real_ja2_input_gui_overlay(a,c,w,h,flags,style,text,gray);
++    ++decorStyles;
++    if (decorChange==DecorChange::skip) result={};
++    return result;
++}
++extern "C" UINT32 __real_ja2_input_gui_pixels(UINT8*,std::size_t,UINT32,UINT32,UINT32,
++        Ja2InputClip,UINT32,UINT16,const UINT16*,std::size_t);
++extern "C" UINT32 __wrap_ja2_input_gui_pixels(UINT8* data,std::size_t bytes,UINT32 pitch,UINT32 width,UINT32 height,
++        Ja2InputClip rect,UINT32 style,UINT16 fill,const UINT16* shade,std::size_t count) {
++    if (!style) {
++        ++decorFills;
++        if (decorChange==DecorChange::fill) fill=0xcdef;
++    } else if (style==2) ++decorHatches;
++    else if (style==3) ++decorShades;
++    if (decorChange==DecorChange::reject && style) bytes=1;
++    return __real_ja2_input_gui_pixels(data,bytes,pitch,width,height,rect,style,fill,shade,count);
++}
++struct DecorProxy { void* context; Ja2ButtonVisitor visit; };
++UINT8 decorStop(void* p,Ja2ButtonPiece piece) {
++    const auto& proxy=*static_cast<DecorProxy*>(p);
++    return ++decorVisits==(decorChange==DecorChange::second ? 3u : 2u) ? 0 : proxy.visit(proxy.context,piece);
++}
++extern "C" UINT32 __real_ja2_input_gui_tiles(Ja2InputArea,Ja2InputClip,UINT32,Ja2ButtonTile,void*,Ja2ButtonVisitor);
++extern "C" UINT32 __wrap_ja2_input_gui_tiles(Ja2InputArea a,Ja2InputClip c,UINT32 flags,Ja2ButtonTile tile,
++        void* context,Ja2ButtonVisitor visit) {
++    ++decorBatches;
++    if (decorChange==DecorChange::stop || decorChange==DecorChange::second) {
++        DecorProxy proxy{context,visit};
++        return __real_ja2_input_gui_tiles(a,c,flags,tile,&proxy,decorStop);
++    }
++    return __real_ja2_input_gui_tiles(a,c,flags,tile,context,visit);
++}
++void decorDispatch() {
++    const auto image=skin();
++    const auto id=CreateTextButton(nullptr,0,0,-1,image,2,2,12,8,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(b && DisableButton(id),"disable real generic button");
++    clear();
++    decorChange=DecorChange::skip;
++    check(DrawButton(id) && decorStyles==1 && !decorHatches && decorFills==1,"overlay decision suppresses hatch");
++    const auto plain=pixels();
++    check(plain[2*32+2]!=0,"border visible before hatch");
++    decorChange=DecorChange::normal;
++    check(DrawButton(id) && decorHatches==1 && pixels()[2*32+2]==0,"hatch writes first column");
++    SpecifyDisabledButtonStyle(id,DISABLED_STYLE_SHADED);
++    MarkAButtonDirty(id);
++    decorChange=DecorChange::reject;
++    check(!DrawButton(id) && decorShades==1 && (b->uiFlags&BUTTON_DIRTY) && pixels()==plain,
++          "rejected overlay preserves drawn base and unlocks");
++    EnableButton(id);
++    decorChange=DecorChange::fill;
++    check(DrawButton(id) && pixels()[5*32+7]==0xcdef,"altered fill reaches destination");
++    clear();
++    MarkAButtonDirty(id);
++    decorChange=DecorChange::stop;
++    check(!DrawButton(id) && decorVisits==2 && (b->uiFlags&BUTTON_DIRTY),"abort when first border fails");
++    const auto stopped=pixels();
++    check(stopped[2*32+2]==plain[5*32+7] && stopped[0]==0x2104 && decorStyles==4 &&
++          decorFills==5 && decorBatches==5,"failure leaves only clipped fill and releases lock");
++    decorVisits=0;
++    decorChange=DecorChange::second;
++    clear();
++    check(!DrawButton(id) && decorVisits==3 && (b->uiFlags&BUTTON_DIRTY),"abort when second border fails");
++    const auto partial=pixels();
++    check(partial[2*32+2]==plain[2*32+2] && partial[8*32+2]==stopped[8*32+2] &&
++          partial!=plain && partial!=stopped,"keep only fill and first successful blit");
++    decorChange=DecorChange::normal;
++    RemoveButton(id);
++    check(UnloadGenericButtonImage(image),"release decoration skin");
++}
++#endif
++void decorMatrix(INT32 font) {
++    for (unsigned i=0;i<65536;++i) ShadeTable[i]=static_cast<UINT16>(i^0x62aeu);
++    SGPRect all{0,0,32,24}, partial{5,3,14,9}, tiny{6,4,7,5}, outside{30,22,32,24}, empty{3,4,3,4};
++    wchar_t text[]=L"A";
++    const auto draw=[&](INT32 id) {
++        for (auto clip:{all,partial,tiny,outside,empty}) {
++            SetClippingRect(&clip);
++            recordLayout(id);
++            SGPRect after{};
++            GetClippingRect(&after);
++            check(after.iLeft==clip.iLeft && after.iTop==clip.iTop && after.iRight==clip.iRight &&
++                  after.iBottom==clip.iBottom,"decoration preserves clipping");
++        }
++    };
++    for (unsigned source=0;source<4;++source) {
++        const auto image=LoadGenericButtonImages(source==3?"generic_on.sti":nullptr,"generic_off.sti",nullptr,
++            "generic_on.sti",nullptr,source==0?nullptr:"generic_background.sti",0,source==1?-3:2,source==2?5:-4);
++        check(image>=0,"load background and border");
++        for (auto size:std::array<std::array<INT16,2>,3>{{{4,3},{12,8},{17,11}}}) {
++            const auto id=CreateTextButton(nullptr,font,2,0,image,2,2,size[0],size[1],0,31,nullptr,nullptr);
++            auto* b=GetButtonPtr(id);
++            check(b!=nullptr,"create real generic button");
++            for (unsigned mode=0;mode<32;++mode) {
++                b->uiFlags=BUTTON_GENERIC|BUTTON_DIRTY|(mode&3u);
++                SpecifyButtonText(id,(mode&4)?text:nullptr);
++                SpecifyDisabledButtonStyle(id,static_cast<INT8>(mode>>3));
++                draw(id);
++            }
++            RemoveButton(id);
++        }
++        check(UnloadGenericButtonImage(image),"release background and border");
++    }
++    for (bool gray:{false,true}) {
++        const auto frames=LoadButtonImage("generic_off.sti",gray?0:-1,1,2,3,4);
++        check(frames>=0,"load decoration frames");
++        const auto id=QuickCreateButton(static_cast<UINT32>(frames),4,2,0,31,nullptr,nullptr);
++        auto* b=GetButtonPtr(id);
++        check(b!=nullptr,"create quick decoration button");
++        SpecifyButtonFont(id,font);
++        for (unsigned mode=0;mode<64;++mode) {
++            b->uiFlags=BUTTON_DIRTY|(mode&3u)|((mode&32)?BUTTON_CHECKBOX:0);
++            SpecifyButtonText(id,(mode&4)?text:nullptr);
++            SpecifyDisabledButtonStyle(id,static_cast<INT8>((mode>>3)&3));
++            draw(id);
++        }
++        RemoveButton(id);
++        UnloadButtonImage(frames);
++    }
++    SetClippingRect(&all);
++#ifdef P710_RUST_INPUT
++    if (decorStyles!=2560 || decorFills!=1024 || decorHatches!=172 || decorShades!=164 || decorBatches!=1920)
++        throw std::runtime_error("decoration dispatch totals");
++#endif
++}
++
+ void layoutMatrix(INT32 font) {
+     const auto image=skin(true);
+     const auto icon=LoadGenericButtonIcon("generic_icon.sti");
+@@ -504,6 +825,11 @@ void cleanup(){ShutdownButtonSystem();MSYS_Shutdown();ShutdownFontManager();Shut
+ }
+ int main(int argc,char** argv){try{
+ #ifdef P710_RUST_INPUT
++    if(argc==2 && !std::strcmp(argv[1],"--decor-abi")) {
++        decorAbi();
++        std::cout<<"PASS: "<<checks<<" decoration ABI checks\n";
++        return 0;
++    }
+     if(argc==2 && !std::strcmp(argv[1],"--layout-abi")) {
+         layoutAbi();
+         std::cout<<"PASS: "<<checks<<" layout ABI checks\n";
+@@ -520,6 +846,21 @@ int main(int argc,char** argv){try{
+     VSURFACE_DESC d{};d.fCreateFlags=VSURFACE_CREATE_DEFAULT;d.usWidth=32;d.usHeight=24;d.ubBitDepth=16;
+     check(AddVideoSurface(&d,&target)&&SetButtonDestBuffer(target),"real offscreen RGB565 destination");SGPRect all{0,0,32,24};SetClippingRect(&all);
+     if(argc==3) {
++        layoutRecord=!std::strcmp(argv[2],"--decor-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--decor")) {
++            decorMatrix(font);
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" decoration checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--decor-dispatch")) {
++            decorDispatch();
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" decoration dispatch checks\n";
++            return 0;
++        }
++#endif
+         layoutRecord=!std::strcmp(argv[2],"--repaint-record");
+         if (layoutRecord || !std::strcmp(argv[2],"--repaint")) {
+             repaintMatrix();

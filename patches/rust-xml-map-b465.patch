@@ -1,0 +1,1038 @@
+diff --git a/Laptop/XML_BriefingRoom.cpp b/Laptop/XML_BriefingRoom.cpp
+index c7400ce..ad06dd4 100644
+--- a/Laptop/XML_BriefingRoom.cpp
++++ b/Laptop/XML_BriefingRoom.cpp
+@@ -13,6 +13,9 @@
+ 	#include "GameSettings.h"
+ 
+ #include "BriefingRoom_Data.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ typedef enum
+ {
+@@ -37,6 +40,9 @@ typedef struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }encyclopediaLocationParseData;
+ 
+ 
+@@ -62,6 +68,21 @@ CHAR16		AdditionalInfoString[ SIZE_MERC_BIO_INFO ];
+ 
+ BOOLEAN bMERC;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 briefingRoomTag(const XML_Char *name)
++{
++	if(strcmp(name, "BRIEFINGROOM") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "DATA") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "Name") == 0 || strcmp(name, "Hidden") == 0 ||
++		strcmp(name, "MaxPages") == 0 || strcmp(name, "MaxImages") == 0 ||
++		strcmp(name, "ImagePositionX") == 0 || strcmp(name, "ImagePositionY") == 0 ||
++		strcmp(name, "NextMission") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ BOOLEAN LoadEncyclopediaMercBio( UINT8 ubIndex, STR16 pInfoString, STR16 pAddInfo,UINT32 Type )
+ {
+ 	HWFILE		hFile=NULL;
+@@ -171,6 +192,9 @@ encyclopediaLocationStartElementHandle(void *userData, const XML_Char *name, con
+ {
+ 	encyclopediaLocationParseData * pData = (encyclopediaLocationParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, briefingRoomTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "BRIEFINGROOM") == 0 && pData->curElement == ENCYCLOPEDIA_ELEMENT_NONE)
+@@ -204,6 +228,7 @@ encyclopediaLocationStartElementHandle(void *userData, const XML_Char *name, con
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -212,11 +237,16 @@ encyclopediaLocationCharacterDataHandle(void *userData, const XML_Char *str, int
+ {
+ 	encyclopediaLocationParseData * pData = (encyclopediaLocationParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -226,6 +256,72 @@ encyclopediaLocationEndElementHandle(void *userData, const XML_Char *name)
+ 	
+ //	char temp;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, briefingRoomTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		if(!EncyclopediaLocation_TextOnly)
++		{
++			wcscpy(pEncy[pData->curEncyclopediaData.uiIndex].Name,
++				pData->curEncyclopediaData.Name);
++			pEncy[pData->curEncyclopediaData.uiIndex].uiIndex = pData->curEncyclopediaData.uiIndex;
++			pEncy[pData->curEncyclopediaData.uiIndex].MaxPages = pData->curEncyclopediaData.MaxPages;
++			pEncy[pData->curEncyclopediaData.uiIndex].MaxImages = pData->curEncyclopediaData.MaxImages;
++			pEncy[pData->curEncyclopediaData.uiIndex].Hidden =
++				pData->curEncyclopediaData.Hidden == FALSE ? TRUE : FALSE;
++			pEncy[pData->curEncyclopediaData.uiIndex].NextMission = FileType == 4
++				? pData->curEncyclopediaData.NextMission : -1;
++			pEncy[pData->curEncyclopediaData.uiIndex].MissionID =
++				pData->curEncyclopediaData.uiIndex;
++			pEncy[pData->curEncyclopediaData.uiIndex].sImagePositionX[0] =
++				pData->curEncyclopediaData.sImagePositionX[0];
++			pEncy[pData->curEncyclopediaData.uiIndex].sImagePositionY[0] =
++				pData->curEncyclopediaData.sImagePositionY[0];
++		}
++		else
++		{
++			wcscpy(pEncy[pData->curEncyclopediaData.uiIndex].Name,
++				pData->curEncyclopediaData.Name);
++		}
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curEncyclopediaData.uiIndex = (UINT32) strtoul(pData->szCharData, NULL, 0);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Name") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEncyclopediaData.Name, sizeof(pData->curEncyclopediaData.Name)/sizeof(pData->curEncyclopediaData.Name[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEncyclopediaData.Name, sizeof(pData->curEncyclopediaData.Name)/sizeof(pData->curEncyclopediaData.Name[0]));
++#endif
++		pData->curEncyclopediaData.Name[sizeof(pData->curEncyclopediaData.Name)/sizeof(pData->curEncyclopediaData.Name[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Hidden") == 0)
++	{
++		pData->curEncyclopediaData.Hidden = (BOOLEAN) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "MaxPages") == 0)
++	{
++		pData->curEncyclopediaData.MaxPages = (UINT32) strtoul(pData->szCharData, NULL, 0);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "MaxImages") == 0)
++	{
++		pData->curEncyclopediaData.MaxImages = (INT32) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ImagePositionX") == 0)
++	{
++		pData->curEncyclopediaData.sImagePositionX[0] = (UINT32) strtoul(pData->szCharData, NULL, 0);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ImagePositionY") == 0)
++	{
++		pData->curEncyclopediaData.sImagePositionY[0] = (UINT32) strtoul(pData->szCharData, NULL, 0);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "NextMission") == 0)
++	{
++		pData->curEncyclopediaData.NextMission = (INT32) atol(pData->szCharData);
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "BRIEFINGROOM") == 0)
+@@ -334,6 +430,7 @@ encyclopediaLocationEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_M_DATA *Ency, UINT32 FileType2 )
+diff --git a/Laptop/XML_ShippingDestinations.cpp b/Laptop/XML_ShippingDestinations.cpp
+index 3dae372..4b1b95d 100644
+--- a/Laptop/XML_ShippingDestinations.cpp
++++ b/Laptop/XML_ShippingDestinations.cpp
+@@ -6,6 +6,9 @@
+ #include "expat.h"
+ #include "XML.h"
+ #include "PostalService.h"
++#ifdef P710_RUST_XML_TEXT
++#include "NativeXmlTextTransitions.h"
++#endif
+ #include <string>
+ #include <vector>
+ 
+@@ -34,16 +37,42 @@ struct
+ 	UINT32						curIndex;
+ 	UINT32						currentDepth;
+ 	UINT32						maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState				rustState;
++#endif
+ }
+ typedef destinationParseData;
+ 
+ BOOLEAN ShippingDestinations_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 shippingDestinationTag(const XML_Char *name)
++{
++	if(strcmp(name, "DESTINATIONLIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "DESTINATION") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "name") == 0 || strcmp(name, "ubMapX") == 0 ||
++		strcmp(name, "ubMapY") == 0 || strcmp(name, "ubMapZ") == 0 ||
++		strcmp(name, "sGridNo") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ destinationStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 tag = shippingDestinationTag(name);
++	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
++	if(accepted && tag == JA2_XML_TEXT_TAG_ENTRY)
++	{
++		memset(&pData->tempDest, 0, sizeof(DestinationReadInStruct));
++		pData->curIndex++;
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth)
+ 	{
+ 		if(strcmp(name, "DESTINATIONLIST") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -76,6 +105,7 @@ destinationStartElementHandle(void *userData, const XML_Char *name, const XML_Ch
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -84,11 +114,16 @@ destinationCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -96,6 +131,58 @@ destinationEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(
++		pData->rustState, shippingDestinationTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		if(!ShippingDestinations_TextOnly)
++		{
++			gPostalService.AddDestination(pData->tempDest.uiIndex, pData->tempDest.ubMapX,
++				pData->tempDest.ubMapY, pData->tempDest.ubMapZ,
++				pData->tempDest.sGridNo, pData->tempDest.szName);
++		}
++		else
++		{
++			DestinationListIterator dli = gPostalService.LookupDestinationList().begin();
++			while(DESTINATION(dli).uiIndex != pData->tempDest.uiIndex)
++			{
++				dli++;
++				if(dli == gPostalService.LookupDestinationList().end())
++					AssertMsg(0, "Loading invalid uiIndex inside ShippingDestinations.xml.");
++			}
++			DESTINATION(dli).wstrName = pData->tempDest.szName;
++		}
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->tempDest.uiIndex = (UINT8) strtoul(pData->szCharData, NULL, 10);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "name") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, pData->tempDest.szName, MAX_DEST_NAME_LENGTH);
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->tempDest.szName, MAX_DEST_NAME_LENGTH);
++#endif
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapX") == 0)
++	{
++		pData->tempDest.ubMapX = (UINT8) strtoul(pData->szCharData, NULL, 10);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapY") == 0)
++	{
++		pData->tempDest.ubMapY = (UINT8) strtoul(pData->szCharData, NULL, 10);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapZ") == 0)
++	{
++		pData->tempDest.ubMapZ = (UINT8) strtoul(pData->szCharData, NULL, 10);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sGridNo") == 0)
++	{
++		pData->tempDest.sGridNo = (UINT32) atoi(pData->szCharData);
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth)
+ 	{
+ 		if(strcmp(name, "DESTINATIONLIST") == 0)
+@@ -177,6 +264,7 @@ destinationEndElementHandle(void *userData, const XML_Char *name)
+ 	}
+ 
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInShippingDestinations(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Strategic/XML_Minerals.cpp b/Strategic/XML_Minerals.cpp
+index 02a655d..d9faa48 100644
+--- a/Strategic/XML_Minerals.cpp
++++ b/Strategic/XML_Minerals.cpp
+@@ -3,6 +3,9 @@
+ 	#include "expat.h"
+ 	#include "XML.h"
+ 	#include "Map Screen Interface Map.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -16,16 +19,34 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef mineralsParseData;
+ 
+ BOOLEAN Minerals_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 mineralsTag(const XML_Char *name)
++{
++	if(strcmp(name, "MINERALS") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "TYPE") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "sNameType") == 0 || strcmp(name, "sMineral") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ mineralsStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, mineralsTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "MINERALS") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -55,6 +76,7 @@ mineralsStartElementHandle(void *userData, const XML_Char *name, const XML_Char
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -63,11 +85,16 @@ mineralsCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -76,6 +103,40 @@ mineralsEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, mineralsTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		wcscpy(MineralsName[pData->curMinerals.uiIndex].sMinerals,
++			pData->curMinerals.sMinerals);
++		wcscpy(MineralsName[pData->curMinerals.uiIndex].sType,
++			pData->curMinerals.sType);
++		if(!Minerals_TextOnly)
++			MineralsName[pData->curMinerals.uiIndex].Type = pData->curMinerals.Type;
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curMinerals.uiIndex = (UINT16) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sNameType") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMinerals.sType, sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMinerals.sType, sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]));
++#endif
++		pData->curMinerals.sType[sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sMineral") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMinerals.sMinerals, sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMinerals.sMinerals, sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]));
++#endif
++		pData->curMinerals.sMinerals[sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]) - 1] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "MINERALS") == 0)
+@@ -128,6 +189,7 @@ mineralsEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ 
+diff --git a/Tactical/XML_LoadScreenHints.cpp b/Tactical/XML_LoadScreenHints.cpp
+index 8128290..bf5a9b0 100644
+--- a/Tactical/XML_LoadScreenHints.cpp
++++ b/Tactical/XML_LoadScreenHints.cpp
+@@ -3,6 +3,9 @@
+ 	#include "expat.h"
+ 	#include "XML.h"
+ 	#include "Animated ProgressBar.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -17,6 +20,9 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ 	CHAR16 gzLoadScreenHint[MAX_ENEMY_NAMES_CHARS];
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef enemyRankParseData;
+ 
+@@ -26,11 +32,35 @@ UINT16 num_found_loadscreenhints = 0;	// the correct number is set on reading th
+ 
+ LOADSCREENHINT_STRUCT zLoadScreenHint[LOADSCREENHINT_MAX];
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 loadScreenHintTag(const XML_Char *name)
++{
++	if(strcmp(name, "LOADSCREENHINTS") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "LOADSCREENHINT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "szName") == 0 || strcmp(name, "lore") == 0 ||
++		strcmp(name, "weapons") == 0 || strcmp(name, "items") == 0 ||
++		strcmp(name, "keybind") == 0 || strcmp(name, "food") == 0 ||
++		strcmp(name, "zombie") == 0 || strcmp(name, "overheat") == 0 ||
++		strcmp(name, "ncth") == 0 || strcmp(name, "covertops") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ loadscreenhintsStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 tag = loadScreenHintTag(name);
++	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
++	if(accepted && !localizedTextOnly_LoadScreenHints && tag == JA2_XML_TEXT_TAG_ROOT)
++		memset(pData->curArray, 0, sizeof(LOADSCREENHINT_STRUCT) * pData->maxArraySize);
++	else if(accepted && !localizedTextOnly_LoadScreenHints && tag == JA2_XML_TEXT_TAG_ENTRY)
++		memset(&pData->curLoadScreenHint, 0, sizeof(LOADSCREENHINT_STRUCT));
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "LOADSCREENHINTS") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -73,6 +103,7 @@ loadscreenhintsStartElementHandle(void *userData, const XML_Char *name, const XM
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -80,11 +111,16 @@ loadscreenhintsCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -92,6 +128,55 @@ loadscreenhintsEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, loadScreenHintTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		if(pData->curLoadScreenHint.uiIndex < pData->maxArraySize)
++		{
++			if(!localizedTextOnly_LoadScreenHints)
++				pData->curArray[pData->curLoadScreenHint.uiIndex] = pData->curLoadScreenHint;
++			else
++				wcscpy(zLoadScreenHint[pData->curLoadScreenHint.uiIndex].szName,
++					pData->curLoadScreenHint.szName);
++		}
++		num_found_loadscreenhints = pData->curLoadScreenHint.uiIndex;
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curLoadScreenHint.uiIndex = (UINT16) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "szName") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curLoadScreenHint.szName, sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curLoadScreenHint.szName, sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]));
++#endif
++		pData->curLoadScreenHint.szName[sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	{
++		if(strcmp(name, "lore") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_LORE : 0;
++		else if(strcmp(name, "weapons") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_WEAPON : 0;
++		else if(strcmp(name, "items") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_ITEM : 0;
++		else if(strcmp(name, "keybind") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_KEYBIND : 0;
++		else if(strcmp(name, "food") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_FOOD : 0;
++		else if(strcmp(name, "zombie") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_ZOMBIE : 0;
++		else if(strcmp(name, "overheat") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_OVERHEAT : 0;
++		else if(strcmp(name, "ncth") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_NCTH : 0;
++		else if(strcmp(name, "covertops") == 0)
++			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_COVERTOPS : 0;
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "LOADSCREENHINTS") == 0)
+@@ -181,6 +266,7 @@ loadscreenhintsEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInLoadScreenHints(STR fileName, BOOLEAN localizedVersion)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6f1e0eb..0a25de3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -241,12 +241,17 @@ if(P710_RUST_XML_TEXT)
+       "${P710_ENGINE_ROOT}/Laptop/XML_OldAIMArchive.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/XML_IMPVoices.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/XML_CampaignStatsEvents.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_BriefingRoom.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_ShippingDestinations.cpp"
++      "${P710_ENGINE_ROOT}/Tactical/XML_LoadScreenHints.cpp"
++      "${P710_ENGINE_ROOT}/Strategic/XML_Minerals.cpp"
+       "${P710_ENGINE_ROOT}/Strategic/XML_SquadNames.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_xml_text_include}")
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_text_header)
+   add_dependencies(p710_engine_Laptop p710_rust_text_header)
++  add_dependencies(p710_engine_Tactical p710_rust_text_header)
+   add_dependencies(p710_engine_Strategic p710_rust_text_header)
+ endif()
+ if(P710_MULTIPLAYER)
+@@ -314,11 +319,15 @@ add_test(NAME text.original_xml_error_paths COMMAND p710_native_xml_text_tests
+   --errors "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/errors")
+ add_test(NAME text.original_xml_ui_transitions COMMAND p710_native_xml_text_tests
+   --ui "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-parity")
++add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tests
++  --map "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-parity")
+ if(P710_RUST_XML_TEXT)
+   add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
+     --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
+   add_test(NAME text.xml_ui_rust_dispatch COMMAND p710_native_xml_text_tests
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
++  add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
++    --map-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-dispatch")
+ endif()
+ 
+ add_executable(p710_native_profile101_tests
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index b4e2829..a59e343 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -3,6 +3,10 @@
+ #include "AimArchives.h"
+ #include "CampaignStats.h"
+ #include "IMP Confirm.h"
++#include "Animated ProgressBar.h"
++#include "BriefingRoom_Data.h"
++#include "Map Screen Interface Map.h"
++#include "PostalService.h"
+ #include "Text.h"
+ #include "XML.h"
+ #include "expat.h"
+@@ -42,6 +46,8 @@ extern BOOLEAN fSortSenderUpwards;
+ extern BOOLEAN fCharacterIsMale;
+ extern INT32 iCurrentVoice;
+ extern std::vector<std::wstring> gSquadNameVector;
++extern CPostalService gPostalService;
++extern UINT16 num_found_loadscreenhints;
+ void IncrementVoice();
+ void FromCallback(GUI_BUTTON*, INT32);
+ void PlaceMessagesinPages();
+@@ -670,6 +676,278 @@ void uiParity(const fs::path& root)
+     verifyParserTracking(13, 13, 0, "UI text loaders release every Expat parser");
+ }
+ 
++void mapParity(const fs::path& root)
++{
++    const BoundaryText boundary = boundaries();
++    write(root / "minerals-base.xml",
++        u8"<MINERALS>"
++        "<IGNORED><TYPE><uiIndex>9</uiIndex><sMineral>wrong</sMineral></TYPE></IGNORED>"
++        "<TYPE><uiIndex>1</uiIndex><sNameType>Gold<![CDATA[ type]]></sNameType>"
++        "<sMineral>Ore α</sMineral></TYPE>"
++        "<TYPE><uiIndex>2</uiIndex><sNameType>before<UNKNOWN>discard</UNKNOWN>after</sNameType></TYPE>"
++        "<TYPE><uiIndex>254</uiIndex><sNameType>" + repeated("m", 49) + "</sNameType>"
++        "<sMineral>" + repeated("n", 50) + "</sMineral></TYPE>"
++        "</MINERALS>");
++    write(root / "minerals-overlay.xml",
++        u8"<MINERALS>"
++        "<TYPE><uiIndex>1</uiIndex><sNameType>Gold über</sNameType><sMineral>Erz</sMineral></TYPE>"
++        "<TYPE><uiIndex>2</uiIndex><sNameType>Zweiter</sNameType></TYPE>"
++        "</MINERALS>");
++    write(root / "minerals-broken.xml",
++        "<MINERALS><TYPE><uiIndex>3</uiIndex><sNameType>partial mineral</sNameType>"
++        "</TYPE><BROKEN>");
++
++    write(root / "hints-ignored.xml",
++        "<WRAPPER><LOADSCREENHINTS><LOADSCREENHINT><uiIndex>0</uiIndex>"
++        "<szName>wrong</szName></LOADSCREENHINT></LOADSCREENHINTS></WRAPPER>");
++    write(root / "hints-base.xml",
++        u8"<LOADSCREENHINTS>"
++        "<LOADSCREENHINT><uiIndex>10</uiIndex><szName>" + boundary.bytes499 + "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>11</uiIndex><szName>" + boundary.bytes500 + "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>12</uiIndex><szName>" + boundary.bytes501 + "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>13</uiIndex><szName>" + boundary.splitCodepoint + "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>1</uiIndex><szName>Hin<![CDATA[weis]]> α</szName>"
++        "<lore>1</lore><covertops>1</covertops></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>2</uiIndex><szName>before<UNKNOWN>discard</UNKNOWN>after</szName>"
++        "<weapons>1</weapons></LOADSCREENHINT>"
++        "</LOADSCREENHINTS>");
++    write(root / "hints-overlay.xml",
++        u8"<LOADSCREENHINTS>"
++        "<LOADSCREENHINT><uiIndex>1</uiIndex><szName>Über Hinweis</szName><items>1</items></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>2</uiIndex><weapons>0</weapons></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>1</uiIndex></LOADSCREENHINT>"
++        "</LOADSCREENHINTS>");
++    write(root / "hints-broken.xml",
++        "<LOADSCREENHINTS><LOADSCREENHINT><uiIndex>3</uiIndex><szName>partial hint</szName>"
++        "</LOADSCREENHINT><BROKEN>");
++
++    write(root / "briefing-base.xml",
++        u8"<BRIEFINGROOM>"
++        "<DATA><uiIndex>1</uiIndex><Name>Brief<![CDATA[ing]]> α</Name><Hidden>0</Hidden>"
++        "<MaxPages>3</MaxPages><MaxImages>2</MaxImages><ImagePositionX>11</ImagePositionX>"
++        "<ImagePositionY>12</ImagePositionY><SecretCode>hidden value</SecretCode>"
++        "<NextMission>7</NextMission></DATA>"
++        "<DATA><uiIndex>2</uiIndex><Name>Second briefing</Name></DATA>"
++        "<DATA><uiIndex>3</uiIndex><Name>" + boundary.bytes501 + "</Name></DATA>"
++        "</BRIEFINGROOM>");
++    write(root / "briefing-overlay.xml",
++        u8"<BRIEFINGROOM>"
++        "<DATA><uiIndex>1</uiIndex><Name>Über Briefing</Name><Hidden>1</Hidden>"
++        "<MaxPages>99</MaxPages></DATA>"
++        "<DATA><uiIndex>2</uiIndex></DATA>"
++        "</BRIEFINGROOM>");
++    write(root / "briefing-broken.xml",
++        "<BRIEFINGROOM><DATA><uiIndex>3</uiIndex><Name>partial briefing</Name>"
++        "</DATA><BROKEN>");
++
++    write(root / "shipping-base.xml",
++        u8"<DESTINATIONLIST>"
++        "<IGNORED><DESTINATION><uiIndex>99</uiIndex><name>wrong</name></DESTINATION></IGNORED>"
++        "<DESTINATION><uiIndex>41</uiIndex><name>Dras<![CDATA[sen]]> α</name>"
++        "<ubMapX>13</ubMapX><ubMapY>2</ubMapY><ubMapZ>1</ubMapZ><sGridNo>1234</sGridNo>"
++        "</DESTINATION>"
++        "<DESTINATION><uiIndex>298</uiIndex><name>" + repeated("o", 31) + "</name>"
++        "<ubMapX>5</ubMapX></DESTINATION>"
++        "</DESTINATIONLIST>");
++    write(root / "shipping-overlay.xml",
++        u8"<DESTINATIONLIST>"
++        "<DESTINATION><uiIndex>42</uiIndex><name>" + repeated("p", 32) + "</name></DESTINATION>"
++        "<DESTINATION><uiIndex>41</uiIndex><name>Über Drassen</name><ubMapX>99</ubMapX></DESTINATION>"
++        "</DESTINATIONLIST>");
++    write(root / "shipping-broken.xml",
++        "<DESTINATIONLIST><DESTINATION><uiIndex>43</uiIndex><name>partial shipping</name>"
++        "</DESTINATION><BROKEN>");
++
++    mount(root);
++    resetParserTracking();
++
++    for (const std::size_t index : {1u, 2u, 9u})
++    {
++        std::memset(&MineralsName[index], 0, sizeof(MineralsName[index]));
++        setWide(MineralsName[index].sType, L"mineral type sentinel");
++        setWide(MineralsName[index].sMinerals, L"mineral sentinel");
++        MineralsName[index].Type = 90 + static_cast<UINT16>(index);
++    }
++    check(ReadInMinerals(const_cast<char*>("minerals-base.xml"), FALSE), "load minerals base");
++    check(std::wstring(MineralsName[1].sType) == L"Gold type" &&
++            std::wstring(MineralsName[1].sMinerals) == L"Ore α" && MineralsName[1].Type == 0,
++        "minerals base preserves split UTF-8 and numeric default");
++    check(std::wstring(MineralsName[2].sType) == L"after" &&
++            std::wstring(MineralsName[2].sMinerals) == L"Ore α",
++        "minerals skip unknown children and carry missing fields");
++    check(std::wstring(MineralsName[9].sMinerals) == L"mineral sentinel",
++        "minerals ignore nested entries outside the accepted root");
++    check(std::wstring(MineralsName[254].sType) == repeated(L'm', 49) &&
++            std::wstring(MineralsName[254].sMinerals) == L"Ore α",
++        "last mineral accepts 49 characters and retains prior value for 50");
++    hash(MineralsName[254].sType);
++    hash(MineralsName[254].sMinerals);
++    MineralsName[1].Type = 71;
++    MineralsName[2].Type = 72;
++    check(ReadInMinerals(const_cast<char*>("minerals-overlay.xml"), TRUE),
++        "load minerals language overlay");
++    check(std::wstring(MineralsName[1].sType) == L"Gold über" &&
++            std::wstring(MineralsName[1].sMinerals) == L"Erz" && MineralsName[1].Type == 71 &&
++            std::wstring(MineralsName[2].sType) == L"Zweiter" &&
++            std::wstring(MineralsName[2].sMinerals) == L"Erz" && MineralsName[2].Type == 72,
++        "minerals overlay replaces text, carries missing text and preserves scalars");
++
++    std::memset(zLoadScreenHint, 0, sizeof(zLoadScreenHint));
++    setWide(zLoadScreenHint[0].szName, L"hint sentinel");
++    zLoadScreenHint[0].usFlags = 0xabcdef01;
++    check(ReadInLoadScreenHints(const_cast<char*>("hints-ignored.xml"), FALSE),
++        "load ignored load-screen root");
++    check(std::wstring(zLoadScreenHint[0].szName) == L"hint sentinel" &&
++            zLoadScreenHint[0].usFlags == 0xabcdef01,
++        "unaccepted load-screen root does not clear the table");
++    check(ReadInLoadScreenHints(const_cast<char*>("hints-base.xml"), FALSE),
++        "load screen-hint base");
++    check(std::wstring(zLoadScreenHint[1].szName) == L"Hinweis α" &&
++            zLoadScreenHint[1].usFlags == (LOADSCREEN_LORE | LOADSCREEN_COVERTOPS) &&
++            std::wstring(zLoadScreenHint[2].szName) == L"after" &&
++            zLoadScreenHint[2].usFlags == LOADSCREEN_WEAPON &&
++            std::wstring(zLoadScreenHint[0].szName).empty(),
++        "load-screen base clears the table and resets each accepted entry");
++    check(num_found_loadscreenhints == 2, "hint count follows the last index below the maximum");
++    check(std::wstring(zLoadScreenHint[10].szName) == boundary.wide499 &&
++            std::wstring(zLoadScreenHint[11].szName) == boundary.wide500 &&
++            std::wstring(zLoadScreenHint[12].szName) == boundary.wide500 &&
++            zLoadScreenHint[13].szName[0] == 0,
++        "hints cap text at 500 bytes and reject a partial UTF-8 character");
++    for (unsigned index = 10; index <= 13; ++index) hash(zLoadScreenHint[index].szName);
++    check(ReadInLoadScreenHints(const_cast<char*>("hints-overlay.xml"), TRUE),
++        "load screen-hint language overlay");
++    check(std::wstring(zLoadScreenHint[1].szName) == L"Über Hinweis" &&
++            zLoadScreenHint[1].usFlags == (LOADSCREEN_LORE | LOADSCREEN_COVERTOPS) &&
++            std::wstring(zLoadScreenHint[2].szName) == L"Über Hinweis" &&
++            zLoadScreenHint[2].usFlags == LOADSCREEN_WEAPON && num_found_loadscreenhints == 1,
++        "load-screen overlay changes text, carries fields and preserves flags");
++
++    hashValue(num_found_loadscreenhints);
++
++    std::array<BRIEFINGROOM_M_DATA, 4> briefing{};
++    for (const std::size_t index : {1u, 2u})
++    {
++        setWide(briefing[index].sCode, L"code sentinel");
++        briefing[index].bvisible = TRUE;
++        briefing[index].CheckMission = 99;
++    }
++    check(ReadInBriefingRoom(const_cast<char*>("briefing-base.xml"), FALSE,
++            briefing.data(), 4),
++        "load briefing-room base");
++    check(std::wstring(briefing[1].Name) == L"Briefing α" && briefing[1].uiIndex == 1 &&
++            briefing[1].Hidden == TRUE && briefing[1].MaxPages == 3 &&
++            briefing[1].MaxImages == 2 && briefing[1].sImagePositionX[0] == 11 &&
++            briefing[1].sImagePositionY[0] == 12 && briefing[1].NextMission == 7 &&
++            briefing[1].MissionID == 1,
++        "briefing base commits the observed scalar fields");
++    check(std::wstring(briefing[1].sCode) == L"code sentinel" &&
++            briefing[1].bvisible == TRUE && briefing[1].CheckMission == 99,
++        "briefing leaves hidden and non-loader fields untouched");
++    check(std::wstring(briefing[2].Name) == L"Second briefing" &&
++            briefing[2].MaxPages == 3 && briefing[2].NextMission == 7 &&
++            std::wstring(briefing[2].sCode) == L"code sentinel",
++        "briefing carries omitted fields between accepted entries");
++    check(std::wstring(briefing[3].Name) == boundary.wide500, "briefing name honors the byte limit");
++    hash(briefing[3].Name);
++    check(ReadInBriefingRoom(const_cast<char*>("briefing-overlay.xml"), TRUE,
++            briefing.data(), 4),
++        "load briefing-room language overlay");
++    check(std::wstring(briefing[1].Name) == L"Über Briefing" && briefing[1].Hidden == TRUE &&
++            briefing[1].MaxPages == 3 && std::wstring(briefing[2].Name) == L"Über Briefing" &&
++            briefing[2].NextMission == 7,
++        "briefing overlay replaces names, carries text and preserves scalars");
++
++    gPostalService.Clear(false);
++    check(ReadInShippingDestinations(const_cast<char*>("shipping-base.xml"), FALSE),
++        "load shipping-destination base");
++    check(gPostalService.LookupDestinationList().size() == 2,
++        "shipping ignores destinations outside the accepted root");
++    const DestinationStruct& firstDestination = gPostalService.GetDestination(1);
++    const DestinationStruct& secondDestination = gPostalService.GetDestination(2);
++    check(firstDestination.uiIndex == 41 && firstDestination.wstrName == L"Drassen α" &&
++            firstDestination.ubMapX == 13 && firstDestination.ubMapY == 2 &&
++            firstDestination.ubMapZ == 1 && firstDestination.sGridNo == 1234,
++        "shipping base reaches the postal-service consumer with every field");
++    check(secondDestination.uiIndex == 42 && secondDestination.wstrName == repeated(L'o', 31) &&
++            secondDestination.ubMapX == 5 && secondDestination.ubMapY == 0 &&
++            secondDestination.ubMapZ == 0 && secondDestination.sGridNo == 0,
++        "shipping resets every accepted base entry");
++    hash(secondDestination.wstrName);
++    check(ReadInShippingDestinations(const_cast<char*>("shipping-overlay.xml"), TRUE),
++        "load shipping-destination language overlay");
++    check(firstDestination.wstrName == L"Über Drassen" && firstDestination.ubMapX == 13 &&
++            secondDestination.wstrName.empty() && secondDestination.ubMapX == 5,
++        "shipping overlay finds reversed indices, rejects 32 characters and preserves coordinates");
++
++    for (const std::size_t index : {1u, 2u})
++    {
++        hash(MineralsName[index].sType);
++        hash(MineralsName[index].sMinerals);
++        hashValue(MineralsName[index].Type);
++        hash(zLoadScreenHint[index].szName);
++        hashValue(zLoadScreenHint[index].usFlags);
++        hash(briefing[index].Name);
++        hash(briefing[index].sCode);
++        hashValue(briefing[index].MaxPages);
++        hashValue(static_cast<std::uint32_t>(briefing[index].NextMission));
++    }
++    for (const DestinationStruct& destination : gPostalService.LookupDestinationList())
++    {
++        hashValue(destination.uiIndex);
++        hash(destination.wstrName);
++        hashValue(destination.ubMapX);
++        hashValue(destination.ubMapY);
++        hashValue(destination.ubMapZ);
++        hashValue(destination.sGridNo);
++    }
++    std::array<BRIEFINGROOM_M_DATA, 4> alternate{};
++    check(ReadInBriefingRoom(const_cast<char*>("briefing-base.xml"), FALSE, alternate.data(), 3) &&
++            alternate[1].NextMission == -1 && alternate[2].NextMission == -1,
++        "only type 4 retains the briefing successor");
++    hashValue(static_cast<std::uint32_t>(alternate[1].NextMission));
++    verifyParserTracking(10, 10, 0, "map text loaders release every Expat parser");
++    gPostalService.Clear(false);
++
++    resetParserTracking();
++    check(!ReadInMinerals(const_cast<char*>("missing-minerals.xml"), FALSE) &&
++            ReadInMinerals(const_cast<char*>("missing-minerals.xml"), TRUE),
++        "missing minerals base remains fatal and overlay optional");
++    check(!ReadInLoadScreenHints(const_cast<char*>("missing-hints.xml"), FALSE) &&
++            !ReadInLoadScreenHints(const_cast<char*>("missing-hints.xml"), TRUE),
++        "missing load-screen hints remain fatal in both modes");
++    check(!ReadInBriefingRoom(const_cast<char*>("missing-briefing.xml"), FALSE,
++              briefing.data(), 4) &&
++            ReadInBriefingRoom(const_cast<char*>("missing-briefing.xml"), TRUE,
++                briefing.data(), 4),
++        "missing briefing base remains fatal and overlay optional");
++    check(!ReadInShippingDestinations(const_cast<char*>("missing-shipping.xml"), FALSE) &&
++            !ReadInShippingDestinations(const_cast<char*>("missing-shipping.xml"), TRUE),
++        "missing shipping destinations remain fatal in both modes");
++
++    check(!ReadInMinerals(const_cast<char*>("minerals-broken.xml"), FALSE) &&
++            std::wstring(MineralsName[3].sType) == L"partial mineral",
++        "malformed minerals retain a completed entry before rejection");
++    check(!ReadInLoadScreenHints(const_cast<char*>("hints-broken.xml"), FALSE) &&
++            std::wstring(zLoadScreenHint[3].szName) == L"partial hint",
++        "malformed load-screen hints retain a completed entry before rejection");
++    check(!ReadInBriefingRoom(const_cast<char*>("briefing-broken.xml"), FALSE,
++              briefing.data(), 4) &&
++            std::wstring(briefing[3].Name) == L"partial briefing",
++        "malformed briefing data retain a completed entry before rejection");
++    check(!ReadInShippingDestinations(const_cast<char*>("shipping-broken.xml"), FALSE) &&
++            gPostalService.LookupDestinationList().size() == 1 &&
++            gPostalService.GetDestination(1).wstrName == L"partial shipping",
++        "malformed shipping data reach the consumer before later rejection");
++    hash(MineralsName[3].sType);
++    hash(zLoadScreenHint[3].szName);
++    hash(briefing[3].Name);
++    hash(gPostalService.GetDestination(1).wstrName);
++    verifyParserTracking(12, 0, 12,
++        "map loader early returns retain the historical Expat parsers");
++    gPostalService.Clear(false);
++}
++
+ void errors(const fs::path& root)
+ {
+     write(root / "sender-broken.xml",
+@@ -943,6 +1221,101 @@ void uiDispatch(const fs::path& root)
+ 
+     verifyParserTracking(28, 28, 0, "UI dispatch loaders release every Expat parser");
+ }
++
++void mapDispatch(const fs::path& root)
++{
++    write(root / "minerals-map-dispatch.xml",
++        "<MINERALS><TYPE><uiIndex>20</uiIndex><sMineral>value</sMineral></TYPE></MINERALS>");
++    write(root / "hints-map-dispatch.xml",
++        "<LOADSCREENHINTS><LOADSCREENHINT><uiIndex>20</uiIndex><szName>value</szName>"
++        "</LOADSCREENHINT></LOADSCREENHINTS>");
++    write(root / "briefing-map-dispatch.xml",
++        "<BRIEFINGROOM><DATA><uiIndex>20</uiIndex><Name>value</Name></DATA></BRIEFINGROOM>");
++    write(root / "shipping-map-dispatch.xml",
++        "<DESTINATIONLIST><DESTINATION><uiIndex>20</uiIndex><name>value</name>"
++        "</DESTINATION></DESTINATIONLIST>");
++    mount(root);
++    resetParserTracking();
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            setWide(MineralsName[20].sType, L"type sentinel");
++            setWide(MineralsName[20].sMinerals, L"mineral sentinel");
++            MineralsName[20].Type = 77;
++        },
++        [] { return ReadInMinerals(const_cast<char*>("minerals-map-dispatch.xml"), TRUE); },
++        [](DispatchMode mode) {
++            const std::wstring mineral = MineralsName[20].sMinerals;
++            if(mode == DispatchMode::Forward) return mineral == L"value";
++            if(mode == DispatchMode::SuppressData) return mineral.empty();
++            return mineral == L"mineral sentinel";
++        },
++        [] {
++            hash(MineralsName[20].sMinerals);
++            hashValue(MineralsName[20].Type);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            setWide(zLoadScreenHint[20].szName, L"hint sentinel");
++            zLoadScreenHint[20].usFlags = 78;
++        },
++        [] { return ReadInLoadScreenHints(
++            const_cast<char*>("hints-map-dispatch.xml"), TRUE); },
++        [](DispatchMode mode) {
++            const std::wstring name = zLoadScreenHint[20].szName;
++            if(mode == DispatchMode::Forward) return name == L"value";
++            if(mode == DispatchMode::SuppressData) return name.empty();
++            return name == L"hint sentinel";
++        },
++        [] {
++            hash(zLoadScreenHint[20].szName);
++            hashValue(zLoadScreenHint[20].usFlags);
++        });
++
++    std::array<BRIEFINGROOM_M_DATA, 24> briefing{};
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [&briefing] {
++            std::memset(&briefing[20], 0, sizeof(briefing[20]));
++            setWide(briefing[20].Name, L"briefing sentinel");
++            briefing[20].MaxPages = 79;
++        },
++        [&briefing] { return ReadInBriefingRoom(
++            const_cast<char*>("briefing-map-dispatch.xml"), TRUE, briefing.data(), 4); },
++        [&briefing](DispatchMode mode) {
++            const std::wstring name = briefing[20].Name;
++            if(mode == DispatchMode::Forward) return name == L"value";
++            if(mode == DispatchMode::SuppressData) return name.empty();
++            return name == L"briefing sentinel";
++        },
++        [&briefing] {
++            hash(briefing[20].Name);
++            hashValue(briefing[20].MaxPages);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            gPostalService.Clear(false);
++            CHAR16 name[] = L"shipping sentinel";
++            gPostalService.AddDestination(20, 1, 2, 3, 400, name);
++        },
++        [] { return ReadInShippingDestinations(
++            const_cast<char*>("shipping-map-dispatch.xml"), TRUE); },
++        [](DispatchMode mode) {
++            const DestinationStruct& destination = gPostalService.GetDestination(1);
++            if(mode == DispatchMode::Forward) return destination.wstrName == L"value";
++            if(mode == DispatchMode::SuppressData) return destination.wstrName.empty();
++            return destination.wstrName == L"shipping sentinel";
++        },
++        [] {
++            const DestinationStruct& destination = gPostalService.GetDestination(1);
++            hash(destination.wstrName);
++            hashValue(destination.sGridNo);
++        });
++
++    verifyParserTracking(16, 16, 0, "map dispatch loaders release every Expat parser");
++    gPostalService.Clear(false);
++}
+ #endif
+ }
+ 
+@@ -1034,9 +1407,11 @@ int main(int argc, char** argv)
+         if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
+         else if (mode == "--ui") uiParity(root);
++        else if (mode == "--map") mapParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
+         else if (mode == "--dispatch") dispatch(root);
+         else if (mode == "--ui-dispatch") uiDispatch(root);
++        else if (mode == "--map-dispatch") mapDispatch(root);
+ #endif
+         else throw std::runtime_error("unknown XML text test mode");
+ 

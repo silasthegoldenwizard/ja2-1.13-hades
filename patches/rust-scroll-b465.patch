@@ -1,0 +1,474 @@
+diff --git a/TileEngine/native_background.cpp b/TileEngine/native_background.cpp
+index 5f3ae2b..7dd4162 100644
+--- a/TileEngine/native_background.cpp
++++ b/TileEngine/native_background.cpp
+@@ -1,5 +1,8 @@
+ #include "native_background.h"
+ #include "clip_state.h"
++#ifdef P710_RUST_SCROLL
++#include "NativeScrollBridge.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdlib>
+@@ -17,14 +20,21 @@ using I=std::int64_t;
+ }
+ bool ValidBackgroundView(const BackgroundView& v)
+ {
++#ifdef P710_RUST_SCROLL
++    return ja2_blt_background_valid(backgroundView(v)) == 1;
++#else
+     if (!v.data || !v.width || !v.height || (v.pitch&1u) ||
+         std::uint64_t(v.width)*2>v.pitch) return false;
+     const std::uint64_t end=std::uint64_t(v.height-1)*v.pitch+std::uint64_t(v.width)*2;
+     return end<=v.bytes && end<=std::uint64_t(std::numeric_limits<std::ptrdiff_t>::max());
++#endif
+ }
+ bool CopyBackgroundRect(BackgroundView d,BackgroundView s,
+     INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 width,UINT32 height)
+ {
++#ifdef P710_RUST_SCROLL
++    return ja2_blt_background_copy(backgroundView(d), backgroundView(s), dx, dy, sx, sy, width, height) == 1;
++#else
+     if (!ValidBackgroundView(d) || !ValidBackgroundView(s)) return false;
+     const I l=std::max<I>({0,-I(dx),-I(sx)}),t=std::max<I>({0,-I(dy),-I(sy)});
+     const I r=std::min<I>({width,I(d.width)-dx,I(s.width)-sx});
+@@ -51,13 +61,20 @@ bool CopyBackgroundRect(BackgroundView d,BackgroundView s,
+         std::memcpy(d.data+std::size_t(I(dy)+y)*d.pitch+std::size_t(I(dx)+l)*2,source,rowBytes);
+     }
+     return true;
++#endif
+ }
+ INT16* AllocateBackgroundBuffer(UINT32 width,UINT32 height)
+ {
++#ifdef P710_RUST_SCROLL
++    const auto size = ja2_blt_background_size(width, height);
++    if (!size) return nullptr;
++    const UINT32 pitch = width * 2;
++#else
+     if (!width || !height || width>std::numeric_limits<UINT32>::max()/2) return nullptr;
+     const UINT32 pitch=width*2;
+     const auto size=std::uint64_t(pitch)*height;
+     if (size>std::uint64_t(std::numeric_limits<std::ptrdiff_t>::max()) || size>std::numeric_limits<std::size_t>::max()) return nullptr;
++#endif
+     auto* data=static_cast<BYTE*>(std::calloc(1,static_cast<std::size_t>(size)));
+     if (!data) return nullptr;
+     try { allocations.emplace(data,BackgroundView{data,static_cast<std::size_t>(size),width,height,pitch}); }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b3ed0c7..4df8bb3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -20,6 +20,7 @@ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
++option(P710_RUST_SCROLL "Plan and apply native background and scroll operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+@@ -30,7 +31,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_SCROLL)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/NativeScroll.cpp b/sgp/NativeScroll.cpp
+index bd8152c..19a353b 100644
+--- a/sgp/NativeScroll.cpp
++++ b/sgp/NativeScroll.cpp
+@@ -1,12 +1,45 @@
+ #include "NativeScroll.h"
++#ifdef P710_RUST_SCROLL
++#include "NativeScrollBridge.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
+ namespace sgp {
++#ifdef P710_RUST_SCROLL
++namespace {
++SGPRect rectangle(Ja2ScrollRect r)
++{
++    return {r.left, r.top, r.right, r.bottom};
++}
++
++bool runScroll(const BackgroundView& back, const BackgroundView& z, const NativeScrollRequest& request,
++               bool apply, NativeScrollPlan* output)
++{
++    const auto& v = request.viewport;
++    const auto result = ja2_blt_scroll(backgroundView(back), backgroundView(z),
++        {v.iLeft, v.iTop, v.iRight, v.iBottom}, request.direction, request.incrementX, request.incrementY, apply);
++    if (result.ok != 1 || result.strip_count == 0 || result.strip_count > 2) return false;
++    if (output) {
++        output->viewport = rectangle(result.viewport);
++        output->source = rectangle(result.source);
++        output->destination = rectangle(result.destination);
++        output->strips = {rectangle(result.strips[0]), rectangle(result.strips[1])};
++        output->stripCount = result.strip_count;
++        output->shiftX = result.shift_x;
++        output->shiftY = result.shift_y;
++    }
++    return true;
++}
++}
++#endif
+ bool PlanNativeScroll(const BackgroundView& back,const BackgroundView& z,
+     const NativeScrollRequest& request,NativeScrollPlan& output)
+ {
++#ifdef P710_RUST_SCROLL
++    return runScroll(back, z, request, false, &output);
++#else
+     if (!ValidBackgroundView(back) || !ValidBackgroundView(z) ||
+         back.width!=z.width || back.height!=z.height ||
+         back.width>UINT32(std::numeric_limits<INT32>::max()) ||
+@@ -59,10 +92,14 @@ bool PlanNativeScroll(const BackgroundView& back,const BackgroundView& z,
+         plan.strips[plan.stripCount++]=strip;
+     }
+     output=plan;return true;
++#endif
+ }
+ bool ApplyNativeScroll(BackgroundView back,BackgroundView z,
+     const NativeScrollRequest& request,NativeScrollPlan* applied)
+ {
++#ifdef P710_RUST_SCROLL
++    return runScroll(back, z, request, true, applied);
++#else
+     NativeScrollPlan plan;
+     if (!PlanNativeScroll(back,z,request,plan)) return false;
+     const auto& source=plan.source;const auto& dest=plan.destination;
+@@ -76,5 +113,6 @@ bool ApplyNativeScroll(BackgroundView back,BackgroundView z,
+     }
+     if (applied) *applied=plan;
+     return true;
++#endif
+ }
+ }
+diff --git a/sgp/NativeScrollBridge.h b/sgp/NativeScrollBridge.h
+new file mode 100644
+index 0000000..4047ec0
+--- /dev/null
++++ b/sgp/NativeScrollBridge.h
+@@ -0,0 +1,12 @@
++#ifndef P710_NATIVE_SCROLL_BRIDGE_H
++#define P710_NATIVE_SCROLL_BRIDGE_H
++#include "ja2_blit.h"
++#include "native_background.h"
++
++namespace sgp {
++inline Ja2BackgroundView backgroundView(const BackgroundView& view)
++{
++    return {view.data, view.bytes, view.width, view.height, view.pitch};
++}
++}
++#endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 188f27e..4894663 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -11,6 +11,7 @@ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
++option(P710_RUST_SCROLL "Plan and apply native background and scroll operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+@@ -34,7 +35,7 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG) AND
++if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_PCX_TGA OR P710_RUST_PNG) AND
+     NOT P710_RESOURCE_MANAGERS)
+   message(FATAL_ERROR "Rust resource operations require P710_RESOURCE_MANAGERS")
+ endif()
+@@ -42,14 +43,14 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
++if(P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
+     P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+-if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE)
++if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL)
+   include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+@@ -513,6 +514,11 @@ if(P710_IMAGES)
+     add_library(p710_background OBJECT "${P710_SOURCE_ROOT}/TileEngine/native_background.cpp")
+     target_include_directories(p710_background PUBLIC "${P710_SOURCE_ROOT}/TileEngine" "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_background PUBLIC p710_render)
++    if(P710_RUST_SCROLL)
++      add_dependencies(p710_background p710_rust_blit_header)
++      target_compile_definitions(p710_background PRIVATE P710_RUST_SCROLL)
++      target_link_libraries(p710_background PUBLIC ja2_blit_ffi)
++    endif()
+     add_executable(p710_native_background_tests native_background_tests.cpp)
+     target_link_libraries(p710_native_background_tests PRIVATE p710_background p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+@@ -657,6 +663,18 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_scroll p710_native_scroll_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_scroll_tests)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
++    add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
++    if(P710_RUST_SCROLL)
++      add_dependencies(p710_scroll p710_rust_blit_header)
++      target_compile_definitions(p710_scroll PRIVATE P710_RUST_SCROLL)
++      add_dependencies(p710_native_scroll_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_scroll_tests PRIVATE P710_TEST_RUST_SCROLL)
++      foreach(symbol IN ITEMS background_size background_valid background_copy scroll)
++        target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
++      endforeach()
++      add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
++      add_test(NAME video.scroll_rust_dispatch COMMAND p710_native_scroll_tests --dispatch)
++    endif()
+   endif()
+   if(P710_SDL_PRESENTATION)
+     if(NOT P710_RESOURCE_MANAGERS)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index c0fe431..63f2575 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -3,6 +3,9 @@
+ #include "NativeScroll.h"
+ #include "clip_state.h"
+ #include <array>
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ #include <cstring>
+ #include <iostream>
+ #include <stdexcept>
+@@ -84,7 +87,222 @@ void invalidAndClipping(sgp::BackgroundView back,sgp::BackgroundView z) {
+     check(sgp::PlanNativeScroll(back,z,request,plan)&&plan.source.iRight-plan.source.iLeft==1&&plan.source.iBottom-plan.source.iTop==2&&plan.strips[0].iRight==4&&plan.strips[1].iLeft==4&&plan.strips[1].iBottom==3,"nonunit diagonal steps retain one-column interior and disjoint strips");
+ }
+ }
+-int main() {
++#ifdef P710_TEST_RUST_SCROLL
++#include "ja2_blit.h"
++
++namespace {
++unsigned sizes, validations, copies, plans, applications;
++bool rejectBackground = false, changePlan = false, rejectApply = false;
++}
++extern "C" decltype(ja2_blt_background_size) __real_ja2_blt_background_size;
++extern "C" decltype(ja2_blt_background_valid) __real_ja2_blt_background_valid;
++extern "C" decltype(ja2_blt_background_copy) __real_ja2_blt_background_copy;
++extern "C" decltype(ja2_blt_scroll) __real_ja2_blt_scroll;
++extern "C" size_t __wrap_ja2_blt_background_size(uint32_t w, uint32_t h) {
++    ++sizes;
++    return rejectBackground ? 0 : __real_ja2_blt_background_size(w,h);
++}
++extern "C" uint32_t __wrap_ja2_blt_background_valid(Ja2BackgroundView v) {
++    ++validations;
++    return rejectBackground ? 0 : __real_ja2_blt_background_valid(v);
++}
++extern "C" uint32_t __wrap_ja2_blt_background_copy(Ja2BackgroundView d, Ja2BackgroundView s,
++    int32_t dx, int32_t dy, int32_t sx, int32_t sy, uint32_t w, uint32_t h) {
++    ++copies;
++    return rejectBackground ? 0 : __real_ja2_blt_background_copy(d,s,dx,dy,sx,sy,w,h);
++}
++extern "C" Ja2ScrollPlan __wrap_ja2_blt_scroll(Ja2BackgroundView b, Ja2BackgroundView z,
++    Ja2ScrollRect v, uint32_t dir, int32_t x, int32_t y, uint32_t apply) {
++    if (apply) ++applications;
++    else ++plans;
++    if (rejectApply && apply) return {};
++    auto result = __real_ja2_blt_scroll(b,z,v,dir,x,y,apply);
++    if (!apply && changePlan) result.shift_x = 17;
++    return result;
++}
++
++namespace {
++void abi()
++{
++    static_assert(sizeof(Ja2BackgroundView) == 32 && offsetof(Ja2BackgroundView, pitch) == 24);
++    static_assert(sizeof(Ja2ScrollPlan) == 96 && offsetof(Ja2ScrollPlan, ok) == 92);
++    std::array<BYTE, 220> bytes{};
++    for (unsigned i=0; i<bytes.size(); ++i) bytes[i] = BYTE(i+1);
++    const auto pristine=bytes;
++    Ja2BackgroundView b{bytes.data()+1,104,7,6,18}, z{bytes.data()+105,114,7,6,20};
++    const Ja2ScrollRect v{1,1,6,5};
++    check(ja2_blt_background_size(7,6)==84 && ja2_blt_background_size(0,1)==0 &&
++          ja2_blt_background_size(UINT32_MAX,1)==0 && ja2_blt_background_size(INT32_MAX,UINT32_MAX)==0,
++          "background storage limits");
++    check(ja2_blt_background_valid(b)==1 && ja2_blt_background_valid(z)==1, "exact views");
++    check(ja2_blt_scroll(b,z,v,8,1,0,0).ok==1, "adjacent allocations");
++    for (auto bad : std::array<Ja2BackgroundView,6>{{
++        {nullptr,104,7,6,18},{b.data,103,7,6,18},{b.data,104,7,6,15},
++        {b.data,104,7,6,12},{b.data,104,0,6,18},{b.data,104,7,0,18}}}) {
++        check(!ja2_blt_background_valid(bad), "bad background metadata");
++        check(!ja2_blt_background_copy(bad,z,0,0,0,0,1,1) &&
++              !ja2_blt_background_copy(z,bad,0,0,0,0,0,0), "copy validates both views");
++        check(!ja2_blt_scroll(bad,z,v,8,1,0,1).ok &&
++              !ja2_blt_scroll(z,bad,v,8,1,0,1).ok, "bad scroll views");
++    }
++    auto overlap=z;
++    --overlap.data;
++    check(!ja2_blt_scroll(b,overlap,v,8,1,0,1).ok &&
++          !ja2_blt_scroll(overlap,b,v,8,1,0,1).ok, "overlap by one byte");
++    check(!ja2_blt_scroll(b,z,v,8,1,0,2).ok && bytes==pristine, "no writes on failed ABI");
++    check(ja2_blt_background_copy(b,z,INT32_MIN,1,0,0,UINT32_MAX,UINT32_MAX)==1 &&
++          bytes==pristine, "successful clipped no-op");
++    const auto result=ja2_blt_scroll(b,z,v,0x200,2,1,1);
++    check(result.ok==1 && result.strip_count==2 && result.shift_x==-2 && result.shift_y==-1 &&
++          result.strips[0].left==4 && result.strips[1].right==4 && result.strips[1].top==4,
++          "successful diagonal apply");
++    check(bytes.front()==pristine.front() && bytes.back()==pristine.back() &&
++          bytes[1+18+2]==pristine[1+36+6] && !bytes[105+80+2], "guarded ABI writes");
++}
++
++void dispatch()
++{
++    using namespace sgp;
++    std::array<BYTE,80> bytes{};
++    for (unsigned i=0; i<bytes.size(); ++i) bytes[i]=BYTE(i+1);
++    const auto pristine=bytes;
++    BackgroundView b{bytes.data(),40,4,4,10}, z{bytes.data()+40,40,4,4,10};
++    NativeScrollRequest request{{0,0,4,4},8,1,0};
++    NativeScrollPlan plan{};
++    rejectBackground=true;
++    check(!AllocateBackgroundBuffer(4,4) && !ValidBackgroundView(b) &&
++          !CopyBackgroundRect(b,z,0,0,0,0,4,4) && bytes==pristine, "background refusal without fallback");
++    rejectBackground=false;
++    auto* data=AllocateBackgroundBuffer(4,4);
++    check(data && FreeBackgroundBuffer(data) && ValidBackgroundView(b), "allocation and view dispatch");
++    check(CopyBackgroundRect(b,z,0,0,0,0,4,4) && bytes[0]==41, "copy dispatch");
++    bytes=pristine;
++    changePlan=true;
++    check(PlanNativeScroll(b,z,request,plan) && plan.shiftX==17 && bytes==pristine, "plan consumed");
++    changePlan=false;
++    rejectApply=true;
++    check(!ApplyNativeScroll(b,z,request,&plan) && plan.shiftX==17 && bytes==pristine, "no apply fallback");
++    rejectApply=false;
++    check(ApplyNativeScroll(b,z,request,&plan) && plan.shiftX==1 && bytes[2]==1 && !bytes[40],
++          "apply publishes plan and writes both buffers");
++    check(sizes==2 && validations==2 && copies==2 && plans==1 && applications==2,
++          "exact dispatch totals");
++}
++}
++#endif
++
++namespace {
++std::uint64_t digest = UINT64_C(14695981039346656037);
++void addValue(std::uint32_t value)
++{
++    for (unsigned i = 0; i != 4; ++i) {
++        digest ^= (value >> (i * 8)) & 255;
++        digest *= UINT64_C(1099511628211);
++    }
++}
++void addPlan(const sgp::NativeScrollPlan& plan)
++{
++    for (auto r : {plan.viewport, plan.source, plan.destination, plan.strips[0], plan.strips[1]}) {
++        addValue(r.iLeft); addValue(r.iTop); addValue(r.iRight); addValue(r.iBottom);
++    }
++    addValue(plan.stripCount); addValue(plan.shiftX); addValue(plan.shiftY);
++}
++
++void matrix()
++{
++    using namespace sgp;
++    const auto fill = [](auto& bytes, unsigned seed) {
++        for (auto& b : bytes) { seed = seed * 1664525u + 1013904223u; b = BYTE(seed >> 24); }
++    };
++    std::array<BYTE, 280> bytes, before;
++    unsigned accepted = 0;
++    for (int delta : {-113, -18, -1, 0, 1, 23, 111}) {
++        for (unsigned stride : {14, 16, 20}) {
++            for (int dx : {INT32_MIN, -2, 0, 1, 7, INT32_MAX}) {
++                for (int sy : {-2, 0, 1, 5}) {
++                    for (auto n : {0u, 1u, 5u, 9u, UINT32_MAX}) {
++                        fill(bytes, accepted + 41);
++                        before = bytes;
++                        const int d0 = 5 + std::max(0, delta), s0 = 5 + std::max(0, -delta);
++                        BackgroundView d{bytes.data() + d0, 5 * stride + 14, 7, 6, stride};
++                        BackgroundView s{bytes.data() + s0, 104, 7, 6, 18};
++                        check(CopyBackgroundRect(d, s, dx, -1, 1, sy, n, n), "clipped background transfer");
++                        auto expected = before;
++                        for (int y=0; y<6; ++y) for (int x=0; x<7; ++x) {
++                            const auto col = std::int64_t(x) - dx;
++                            const int line = y + 1;
++                            if (col < 0 || col >= n || col + 1 >= 7 || unsigned(line) >= n ||
++                                sy + line < 0 || sy + line >= 6) continue;
++                            std::memcpy(expected.data()+d0+y*stride+x*2,
++                                before.data()+s0+(sy+line)*18+(col+1)*2, 2);
++                        }
++                        check(bytes == expected, "snapshot including crossed aliases, holes, guard bytes");
++                        for (auto v : bytes) addValue(v);
++                        ++accepted;
++                    }
++                }
++            }
++        }
++    }
++    for (auto direction : {8u, 4u, 1u, 2u, 32u, 64u, 128u, 512u, 0u, 9u}) {
++        for (const auto& viewport : std::array<SGPRect, 5>{{
++            {0,0,7,6}, {-3,1,6,9}, {2,1,5,4}, {5,2,2,5}, {INT32_MIN,INT32_MIN,INT32_MAX,INT32_MAX}}}) {
++            for (int ix : {-1,0,1,2,5,7,INT32_MAX}) for (int iy : {-1,0,1,3,6,INT32_MAX}) {
++                fill(bytes, direction + 91);
++                before = bytes;
++                BackgroundView back{bytes.data()+5, 114, 7, 6, 20};
++                BackgroundView z{bytes.data()+121, 104, 7, 6, 18};
++                NativeScrollRequest request{viewport, direction, ix, iy};
++                NativeScrollPlan plan{}, applied{};
++                plan.stripCount = applied.stripCount = 99;
++                bool ok = PlanNativeScroll(back, z, request, plan);
++                check(bytes == before, "planning without writes");
++                check(ApplyNativeScroll(back, z, request, &applied) == ok, "apply follows plan");
++                addValue(ok); addPlan(plan); addPlan(applied);
++                auto expected = before;
++                if (ok) {
++                    const auto& v = plan.viewport;
++                    check(plan.stripCount >= 1 && plan.stripCount <= 2, "exposed strip count");
++                    for (int y=v.iTop; y<v.iBottom; ++y) for (int x=v.iLeft; x<v.iRight; ++x) {
++                        int sx=x-plan.shiftX, sy=y-plan.shiftY;
++                        const bool outside=sx<v.iLeft || sx>=v.iRight || sy<v.iTop || sy>=v.iBottom;
++                        unsigned hits=0;
++                        for (UINT32 i=0; i<plan.stripCount; ++i) {
++                            const auto& strip=plan.strips[i];
++                            hits += x>=strip.iLeft && x<strip.iRight && y>=strip.iTop && y<strip.iBottom;
++                        }
++                        check(hits == unsigned(outside), "each exposed Z pixel covered exactly once");
++                        if (outside) std::memset(expected.data()+121+y*18+x*2, 0, 2);
++                        else std::memcpy(expected.data()+5+y*20+x*2, before.data()+5+sy*20+sx*2, 2);
++                    }
++                } else check(plan.stripCount==99 && applied.stripCount==99, "no failed plan published");
++                check(bytes == expected, "complete back, Z and padding");
++                for (auto v : bytes) addValue(v);
++            }
++        }
++    }
++    std::cout << "PASS: " << checks << " background and scroll matrix; digest=0x"
++              << std::hex << digest << '\n';
++}
++}
++int main(int argc, char** argv) {
++    if (argc == 2 && std::string(argv[1]) == "--matrix") {
++        try { matrix(); return 0; }
++        catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
++    }
++#ifdef P710_TEST_RUST_SCROLL
++    if (argc == 2) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode == "--abi") abi();
++            else if (mode == "--dispatch") dispatch();
++            else return 2;
++            std::cout << "PASS: " << checks << " scroll " << mode << " checks\n";
++            return 0;
++        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
++    }
++#endif
++    if (argc != 1) return 2;
+     try {
+         check(InitializeVideoSurfaceManager(),"manager initialization");
+         const UINT32 ids[]{surface(),surface(),surface(),surface()};

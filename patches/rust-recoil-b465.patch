@@ -1,0 +1,895 @@
+diff --git a/Tactical/LOS.cpp b/Tactical/LOS.cpp
+index 3f0daf1..8cacb54 100644
+--- a/Tactical/LOS.cpp
++++ b/Tactical/LOS.cpp
+@@ -5,6 +5,11 @@
+ #include "connect.h"
+ #include <stdio.h>
+ #include <math.h>
++#ifdef P710_RUST_RECOIL
++#include <cfenv>
++#include <cstddef>
++#include "ja2_tactical.h"
++#endif
+ #include "WCheck.h"
+ #include "Isometric Utils.h"
+ #include "DEBUG.H"
+@@ -60,6 +65,12 @@ static INT8 RecoilDirection(FLOAT value)
+ class OBJECTTYPE;
+ class SOLDIERTYPE;
+ 
++extern "C" FLOAT p710_native_counter_force_max(
++	SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT8 stance);
++extern "C" UINT32 p710_native_counter_force_accuracy(
++	SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT32 range, BOOLEAN tracer,
++	bool anticipate);
++
+ 
+ #define		STEPS_FOR_BULLET_MOVE_TRAILS					10
+ #define		STEPS_FOR_BULLET_MOVE_SMALL_TRAILS		5
+@@ -9882,7 +9893,11 @@ FLOAT CalcCounterForceMax(SOLDIERTYPE *pShooter, OBJECTTYPE *pWeapon, UINT8 uiSt
+ 	return iCounterForceMax;
+ }
+ 
++#ifdef P710_RUST_RECOIL
++static UINT32 AdjustCounterForceAccuracyForSightCpp(UINT32 uiAccuracy, UINT32 uiRange,
++#else
+ UINT32 AdjustCounterForceAccuracyForSight(UINT32 uiAccuracy, UINT32 uiRange,
++#endif
+ 	INT32 iSightRange, UINT8 ubVisibilityPenalty)
+ {
+ 
+@@ -9899,6 +9914,20 @@ UINT32 AdjustCounterForceAccuracyForSight(UINT32 uiAccuracy, UINT32 uiRange,
+ 	return static_cast<UINT32>(__max(0.0, __min(dAdjusted, 100.0)));
+ }
+ 
++#ifdef P710_RUST_RECOIL
++UINT32 AdjustCounterForceAccuracyForSight(UINT32 uiAccuracy, UINT32 uiRange,
++	INT32 iSightRange, UINT8 ubVisibilityPenalty)
++{
++	if (std::fegetround() == FE_TONEAREST)
++	{
++		return ja2_tactical_adjust_counter_force_accuracy(
++			uiAccuracy, uiRange, iSightRange, ubVisibilityPenalty);
++	}
++	return AdjustCounterForceAccuracyForSightCpp(
++		uiAccuracy, uiRange, iSightRange, ubVisibilityPenalty);
++}
++#endif
++
+ UINT32 CalcCounterForceAccuracy(SOLDIERTYPE *pShooter, OBJECTTYPE *pWeapon, UINT32 uiRange, BOOLEAN fTracer, bool fAnticipate)
+ {
+ 	INT8	traitLoop;
+@@ -10363,8 +10392,8 @@ void CalcRecoilOffset( SOLDIERTYPE *pShooter, FLOAT *dMuzzleOffsetX, FLOAT *dMuz
+ 	if ( gGameExternalOptions.fWeaponResting && pShooter->IsWeaponMounted() )
+ 		stance = ANIM_PRONE;
+ 
+-	FLOAT moda = CalcCounterForceMax(pShooter, pWeapon, stance);
+-	FLOAT modb = CalcCounterForceMax(pShooter, pWeapon, gAnimControl[ pShooter->usAnimState ].ubEndHeight);
++	FLOAT moda = p710_native_counter_force_max(pShooter, pWeapon, stance);
++	FLOAT modb = p710_native_counter_force_max(pShooter, pWeapon, gAnimControl[ pShooter->usAnimState ].ubEndHeight);
+ 	FLOAT dCounterForceMax = (gGameExternalOptions.ubProneModifierPercentage * moda + (100 - gGameExternalOptions.ubProneModifierPercentage) * modb) / 100;
+ 		
+ 	// iCounterForceMax is now the absolute limit.
+@@ -10375,7 +10404,8 @@ void CalcRecoilOffset( SOLDIERTYPE *pShooter, FLOAT *dMuzzleOffsetX, FLOAT *dMuz
+ 	// help, and the AUTO_WEAPONS skill is invaluable. In addition, tracers (when actually fired) will boost the
+ 	// ability to compensate correctly by a certain amount.
+ 
+-	UINT32 uiCounterForceAccuracy = CalcCounterForceAccuracy(pShooter, pWeapon, uiRange, fTracer);
++	UINT32 uiCounterForceAccuracy = p710_native_counter_force_accuracy(
++		pShooter, pWeapon, uiRange, fTracer, false);
+ 
+ 	// STEP 3: Now let's determine how much counter-force would be ideal. If the gun isn't kicking too powerfully,
+ 	// and/or not too much recoil has built up from previous bullets, the shooter should potentially be able to compensate
+@@ -10462,7 +10492,11 @@ void CalcRecoilOffset( SOLDIERTYPE *pShooter, FLOAT *dMuzzleOffsetX, FLOAT *dMuz
+ 	
+ }
+ 
++#ifdef P710_RUST_RECOIL
++static FLOAT CalcCounterForceChangeCpp( SOLDIERTYPE * pShooter, UINT32 uiCounterForceAccuracy, FLOAT dCounterForceMax, FLOAT dMuzzleOffset, FLOAT bRecoil, FLOAT dPrevCounterForce, UINT32 uiIntendedBullets )
++#else
+ FLOAT CalcCounterForceChange( SOLDIERTYPE * pShooter, UINT32 uiCounterForceAccuracy, FLOAT dCounterForceMax, FLOAT dMuzzleOffset, FLOAT bRecoil, FLOAT dPrevCounterForce, UINT32 uiIntendedBullets )
++#endif
+ {
+ 	/////////////////////////////////////////////////////////////////////////////////////////
+ 	// HEADROCK HAM 5: New Counter-Force Calculation
+@@ -10888,6 +10922,79 @@ FLOAT CalcCounterForceChange( SOLDIERTYPE * pShooter, UINT32 uiCounterForceAccur
+ 	return dDelta;
+ }
+ 
++#ifdef P710_RUST_RECOIL
++static_assert(sizeof(Ja2CounterForcePlan) == 20, "unexpected Rust counter-force plan size");
++static_assert(alignof(Ja2CounterForcePlan) == 4, "unexpected Rust counter-force plan alignment");
++static_assert(offsetof(Ja2CounterForcePlan, accepted) == 0, "unexpected accepted offset");
++static_assert(offsetof(Ja2CounterForcePlan, random_bound) == 4, "unexpected random-bound offset");
++static_assert(offsetof(Ja2CounterForcePlan, delta) == 8, "unexpected delta offset");
++static_assert(offsetof(Ja2CounterForcePlan, min_error) == 12, "unexpected minimum-error offset");
++static_assert(offsetof(Ja2CounterForcePlan, message) == 16, "unexpected message offset");
++
++static void ReportCounterForcePlan(UINT32 message)
++{
++	switch (message)
++	{
++		case 1:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Muzzle stable :: No change required.");
++			break;
++		case 2:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Muzzle stationary :: Increasing CF towards target.");
++			break;
++		case 3:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Muzzle at target but in motion :: Reversing CF.");
++			break;
++		case 4:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Muzzle moving away from target :: Reversing CF.");
++			break;
++		case 5:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Going to overshoot target :: Decreasing CF.");
++			break;
++		case 6:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Advancing to target :: Increasing CF.");
++			break;
++		case 7:
++			ScreenMsg( FONT_ORANGE, MSG_INTERFACE, L"CF CHANGE: Muzzle advancing at acceptable speed :: No change to CF.");
++			break;
++	}
++}
++
++FLOAT CalcCounterForceChange( SOLDIERTYPE * pShooter, UINT32 uiCounterForceAccuracy, FLOAT dCounterForceMax, FLOAT dMuzzleOffset, FLOAT bRecoil, FLOAT dPrevCounterForce, UINT32 uiIntendedBullets )
++{
++	// Rust preserves P710's default-rounding float sequence; other process modes stay in C++.
++	if (std::fegetround() == FE_TONEAREST)
++	{
++		const Ja2CounterForcePlan plan = ja2_tactical_counter_force_plan(
++			uiCounterForceAccuracy,
++			dCounterForceMax,
++			dMuzzleOffset,
++			bRecoil,
++			dPrevCounterForce,
++			uiIntendedBullets,
++			pShooter->bDoBurst,
++			static_cast<UINT8>(pShooter->ubAttackingHand == SECONDHANDPOS),
++			static_cast<UINT8>(pShooter->IsValidSecondHandBurst()),
++			gGameCTHConstants.RECOIL_COUNTER_INCREMENT,
++			gGameCTHConstants.RECOIL_COUNTER_ACCURACY_MIN_ERROR);
++		if (plan.accepted != 0)
++		{
++			if (gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN])
++			{
++				ReportCounterForcePlan(plan.message);
++			}
++			const UINT32 randomError = Random(plan.random_bound);
++			const UINT8 positiveError = static_cast<UINT8>(Random(2) != 0);
++			return ja2_tactical_counter_force_finish(
++				plan.delta, plan.min_error, randomError, positiveError);
++		}
++	}
++
++	return CalcCounterForceChangeCpp(
++		pShooter, uiCounterForceAccuracy, dCounterForceMax, dMuzzleOffset,
++		bRecoil, dPrevCounterForce, uiIntendedBullets);
++}
++#endif
++
+ // sevenfm: AI function to quickly determine LOS between soldiers, forcing raised gun status to get max view distance
+ INT32 LOS_Raised(SOLDIERTYPE * pStartSoldier, SOLDIERTYPE * pEndSoldier, int iTileSightLimit, UINT8 ubAimLocation)
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ceaa51f..52cc63c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -12,11 +12,12 @@ option(P710_MULTIPLAYER "Build the native multiplayer client/server and RakNet"
+ option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
++option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY)
++if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -115,6 +116,7 @@ target_link_libraries(p710_movies PRIVATE p710_engine_contract FFmpeg::avformat
+   FFmpeg::avcodec FFmpeg::avutil FFmpeg::swscale)
+ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp"
++  "${P710_ENGINE_ROOT}/platform/linux/NativeRecoil.cpp"
+   "${P710_ENGINE_ROOT}/Utils/NativeEncryptedText.cpp"
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+@@ -205,12 +207,17 @@ if(P710_RUST_KIT)
+   target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_KIT)
+   target_link_libraries(p710_engine_Tactical PRIVATE ja2_kit_ffi)
+ endif()
+-if(P710_RUST_CAPABLE_ENEMY)
++if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   include("${P710_RUST_WORKSPACE}/cmake/Tactical.cmake")
+   add_dependencies(p710_engine_Tactical p710_rust_tactical_header)
+-  target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_CAPABLE_ENEMY)
+   target_link_libraries(p710_engine_Tactical PRIVATE ja2_tactical_ffi)
+ endif()
++if(P710_RUST_CAPABLE_ENEMY)
++  target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_CAPABLE_ENEMY)
++endif()
++if(P710_RUST_RECOIL)
++  target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_RECOIL)
++endif()
+ if(P710_MULTIPLAYER)
+ 
+ 
+@@ -246,7 +253,7 @@ set(P710_NATIVE_LINK_PROVIDERS
+ if(P710_RUST_KIT)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_kit_ffi)
+ endif()
+-if(P710_RUST_CAPABLE_ENEMY)
++if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
+ endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+@@ -1345,7 +1352,27 @@ add_executable(p710_native_recoil_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_recoil_tests.cpp")
+ target_link_libraries(p710_native_recoil_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_recoil_tests PRIVATE
++  "LINKER:--wrap=_ZN11SOLDIERTYPE22IsValidSecondHandBurstEv"
++  "LINKER:--wrap=_Z9ScreenMsgthPKwz"
++  "LINKER:--wrap=_Z9GetRecoilP11SOLDIERTYPEP10OBJECTTYPEPfS3_h"
++  "LINKER:--wrap=_Z20WasPrevBulletATracerP11SOLDIERTYPEP10OBJECTTYPE"
++  "LINKER:--wrap=p710_native_counter_force_max"
++  "LINKER:--wrap=p710_native_counter_force_accuracy")
++if(P710_RUST_RECOIL)
++  target_compile_definitions(p710_native_recoil_tests PRIVATE P710_RUST_RECOIL)
++  target_link_options(p710_native_recoil_tests PRIVATE
++    "LINKER:--wrap=ja2_tactical_counter_force_plan"
++    "LINKER:--wrap=ja2_tactical_counter_force_finish"
++    "LINKER:--wrap=ja2_tactical_adjust_counter_force_accuracy")
++endif()
+ add_test(NAME combat.original_ncth_counter_force COMMAND p710_native_recoil_tests)
++add_test(NAME combat.original_ncth_counter_force_consumer
++  COMMAND p710_native_recoil_tests --consumer)
++if(P710_RUST_RECOIL)
++  add_test(NAME combat.ncth_counter_force_rust_dispatch
++    COMMAND p710_native_recoil_tests --dispatch)
++endif()
+ add_executable(p710_native_world_node_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_node_tests.cpp")
+ target_link_libraries(p710_native_world_node_tests PRIVATE
+diff --git a/platform/linux/NativeRecoil.cpp b/platform/linux/NativeRecoil.cpp
+new file mode 100644
+index 0000000..7893cc3
+--- /dev/null
++++ b/platform/linux/NativeRecoil.cpp
+@@ -0,0 +1,14 @@
++#include "LOS.h"
++
++extern "C" FLOAT p710_native_counter_force_max(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT8 stance)
++{
++    return CalcCounterForceMax(shooter, weapon, stance);
++}
++
++extern "C" UINT32 p710_native_counter_force_accuracy(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT32 range, BOOLEAN tracer,
++    bool anticipate)
++{
++    return CalcCounterForceAccuracy(shooter, weapon, range, tracer, anticipate);
++}
+diff --git a/tests/native-core/native_recoil_tests.cpp b/tests/native-core/native_recoil_tests.cpp
+index 2f74996..266cd7f 100644
+--- a/tests/native-core/native_recoil_tests.cpp
++++ b/tests/native-core/native_recoil_tests.cpp
+@@ -3,10 +3,22 @@
+ #include "GameSettings.h"
+ #include "LOS.h"
+ #include "random.h"
++#ifdef P710_RUST_RECOIL
++#include "ja2_tactical.h"
++#endif
++#include <array>
++#include <cfenv>
+ #include <cmath>
++#include <cstdint>
+ #include <cstdlib>
++#include <cstring>
++#include <iomanip>
+ #include <iostream>
++#include <limits>
+ #include <memory>
++#include <string>
++#include <string_view>
++#include <utility>
+ 
+ extern FLOAT CalcCounterForceChange(SOLDIERTYPE*, UINT32, FLOAT, FLOAT,
+                                     FLOAT, FLOAT, UINT32);
+@@ -15,6 +27,55 @@ extern bool is_networked;
+ 
+ namespace {
+ unsigned checks = 0;
++bool forcedSecondHandBurst = false;
++unsigned secondHandBurstCalls = 0;
++unsigned reportedMessageCalls = 0;
++std::wstring reportedMessage;
++
++struct ConsumerTrace {
++    SOLDIERTYPE* shooter = nullptr;
++    OBJECTTYPE* weapon = nullptr;
++    unsigned recoilCalls = 0;
++    unsigned maximumCalls = 0;
++    unsigned accuracyCalls = 0;
++    unsigned tracerCalls = 0;
++    bool pointersMatched = true;
++    UINT8 bullet = 0;
++    UINT32 range = 0;
++    BOOLEAN tracer = FALSE;
++    bool anticipate = true;
++};
++ConsumerTrace consumerTrace;
++
++#ifdef P710_RUST_RECOIL
++bool injectRustSentinel = false;
++unsigned rustPlanCalls = 0;
++unsigned rustFinishCalls = 0;
++unsigned rustSightCalls = 0;
++struct RustPlanInput {
++    uint32_t accuracy;
++    float maximum;
++    float offset;
++    float recoil;
++    float previous;
++    uint32_t bullets;
++    int8_t burst;
++    uint8_t secondHand;
++    uint8_t dual;
++    float increment;
++    float minError;
++};
++RustPlanInput rustPlanInput{};
++float rustFinishDelta = 0.0f;
++float rustFinishMinimum = 0.0f;
++uint32_t rustFinishRandom = 0;
++uint8_t rustFinishPositive = 0;
++uint32_t rustSightAccuracy = 0;
++uint32_t rustSightRange = 0;
++int32_t rustSightDistance = 0;
++uint8_t rustSightPenalty = 0;
++#endif
++
+ void expect(bool value, const char* why) {
+     ++checks;
+     if (!value) { std::cerr << "FAIL: " << why << '\n'; std::abort(); }
+@@ -31,7 +92,114 @@ void check(SOLDIERTYPE& shooter, FLOAT offset, FLOAT recoil, FLOAT force,
+ }
+ }
+ 
+-int main() {
++extern "C" BOOLEAN __wrap__ZN11SOLDIERTYPE22IsValidSecondHandBurstEv(SOLDIERTYPE*)
++{
++    ++secondHandBurstCalls;
++    return forcedSecondHandBurst ? TRUE : FALSE;
++}
++
++extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const wchar_t* message, ...)
++{
++    ++reportedMessageCalls;
++    reportedMessage = message == nullptr ? L"" : message;
++}
++
++extern "C" void __wrap__Z9GetRecoilP11SOLDIERTYPEP10OBJECTTYPEPfS3_h(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon, FLOAT* recoilX, FLOAT* recoilY,
++    UINT8 bullet)
++{
++    ++consumerTrace.recoilCalls;
++    consumerTrace.pointersMatched = consumerTrace.pointersMatched &&
++        shooter == consumerTrace.shooter && weapon == consumerTrace.weapon;
++    consumerTrace.bullet = bullet;
++    *recoilX = 1.5f;
++    *recoilY = -0.75f;
++}
++
++extern "C" FLOAT __wrap_p710_native_counter_force_max(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT8)
++{
++    ++consumerTrace.maximumCalls;
++    consumerTrace.pointersMatched = consumerTrace.pointersMatched &&
++        shooter == consumerTrace.shooter && weapon == consumerTrace.weapon;
++    return 10.0f;
++}
++
++extern "C" UINT32 __wrap_p710_native_counter_force_accuracy(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon, UINT32 range, BOOLEAN tracer,
++    bool anticipate)
++{
++    ++consumerTrace.accuracyCalls;
++    consumerTrace.pointersMatched = consumerTrace.pointersMatched &&
++        shooter == consumerTrace.shooter && weapon == consumerTrace.weapon;
++    consumerTrace.range = range;
++    consumerTrace.tracer = tracer;
++    consumerTrace.anticipate = anticipate;
++    return 100;
++}
++
++extern "C" BOOLEAN __wrap__Z20WasPrevBulletATracerP11SOLDIERTYPEP10OBJECTTYPE(
++    SOLDIERTYPE* shooter, OBJECTTYPE* weapon)
++{
++    ++consumerTrace.tracerCalls;
++    consumerTrace.pointersMatched = consumerTrace.pointersMatched &&
++        shooter == consumerTrace.shooter && weapon == consumerTrace.weapon;
++    return FALSE;
++}
++
++#ifdef P710_RUST_RECOIL
++extern "C" Ja2CounterForcePlan __real_ja2_tactical_counter_force_plan(
++    uint32_t, float, float, float, float, uint32_t, int8_t, uint8_t, uint8_t,
++    float, float);
++extern "C" float __real_ja2_tactical_counter_force_finish(
++    float, float, uint32_t, uint8_t);
++extern "C" uint32_t __real_ja2_tactical_adjust_counter_force_accuracy(
++    uint32_t, uint32_t, int32_t, uint8_t);
++
++extern "C" Ja2CounterForcePlan __wrap_ja2_tactical_counter_force_plan(
++    uint32_t accuracy, float maximum, float offset, float recoil, float previous,
++    uint32_t bullets, int8_t burst, uint8_t secondHand, uint8_t dual,
++    float increment, float minError)
++{
++    ++rustPlanCalls;
++    rustPlanInput = {accuracy, maximum, offset, recoil, previous, bullets, burst,
++                     secondHand, dual, increment, minError};
++    if (injectRustSentinel)
++        return {1, 100, 0.25f, 0.125f, 6};
++    return __real_ja2_tactical_counter_force_plan(
++        accuracy, maximum, offset, recoil, previous, bullets, burst, secondHand,
++        dual, increment, minError);
++}
++
++extern "C" float __wrap_ja2_tactical_counter_force_finish(
++    float delta, float minimum, uint32_t random, uint8_t positive)
++{
++    ++rustFinishCalls;
++    rustFinishDelta = delta;
++    rustFinishMinimum = minimum;
++    rustFinishRandom = random;
++    rustFinishPositive = positive;
++    if (injectRustSentinel)
++        return 37.25f;
++    return __real_ja2_tactical_counter_force_finish(delta, minimum, random, positive);
++}
++
++extern "C" uint32_t __wrap_ja2_tactical_adjust_counter_force_accuracy(
++    uint32_t accuracy, uint32_t range, int32_t distance, uint8_t penalty)
++{
++    ++rustSightCalls;
++    rustSightAccuracy = accuracy;
++    rustSightRange = range;
++    rustSightDistance = distance;
++    rustSightPenalty = penalty;
++    if (injectRustSentinel)
++        return 73;
++    return __real_ja2_tactical_adjust_counter_force_accuracy(
++        accuracy, range, distance, penalty);
++}
++#endif
++
++int runBaseline() {
+     auto shooter = std::make_unique<SOLDIERTYPE>();
+     shooter->bDoBurst = 1;
+     shooter->ubAttackingHand = HANDPOS;
+@@ -88,4 +256,417 @@ int main() {
+            "large authored values clamp before unsigned conversion");
+     is_networked = false; is_client = false;
+     std::cout << checks << " original NCTH counter-force assertions passed\n";
++    return 0;
++}
++
++namespace {
++uint32_t floatBits(FLOAT value)
++{
++    uint32_t bits = 0;
++    static_assert(sizeof(bits) == sizeof(value), "unexpected FLOAT width");
++    std::memcpy(&bits, &value, sizeof(bits));
++    return bits;
++}
++
++void mix32(uint64_t& digest, uint32_t value)
++{
++    for (unsigned shift = 0; shift < 32; shift += 8)
++    {
++        digest ^= (value >> shift) & 0xffU;
++        digest *= UINT64_C(1099511628211);
++    }
++}
++
++void mixFloat(uint64_t& digest, FLOAT value)
++{
++    mix32(digest, floatBits(value));
++}
++
++void resetRandom(UINT32 errorSource = 0, UINT32 signSource = 0)
++{
++    guiPreRandomIndex = 0;
++    for (auto& value : guiPreRandomNums)
++        value = 0;
++    guiPreRandomNums[0] = errorSource;
++    guiPreRandomNums[1] = signSource;
++}
++
++void setup(SOLDIERTYPE& shooter)
++{
++    shooter.bDoBurst = 1;
++    shooter.bDoAutofire = 0;
++    shooter.ubAttackingHand = HANDPOS;
++    shooter.usAnimState = 0;
++    forcedSecondHandBurst = false;
++    secondHandBurstCalls = 0;
++    reportedMessageCalls = 0;
++    reportedMessage.clear();
++    gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN] = FALSE;
++    gGameExternalOptions.fNewRandom = FALSE;
++    gGameCTHConstants.RECOIL_COUNTER_INCREMENT = 1;
++    gGameCTHConstants.RECOIL_COUNTER_ACCURACY_MIN_ERROR = 0.1f;
++    is_networked = true;
++    is_client = true;
++    resetRandom();
++    expect(std::fesetround(FE_TONEAREST) == 0, "default rounding mode is available");
++}
++
++FLOAT calculate(SOLDIERTYPE& shooter, UINT32 accuracy, FLOAT maximum,
++                FLOAT offset, FLOAT recoil, FLOAT previous, UINT32 bullets,
++                UINT32 errorSource = 0, UINT32 signSource = 0)
++{
++    resetRandom(errorSource, signSource);
++    return CalcCounterForceChange(&shooter, accuracy, maximum, offset, recoil,
++                                  previous, bullets);
++}
++
++void reportCase(SOLDIERTYPE& shooter, FLOAT offset, FLOAT recoil,
++                FLOAT previous, UINT32 bullets, const wchar_t* expected)
++{
++    reportedMessageCalls = 0;
++    reportedMessage.clear();
++    const FLOAT result = calculate(
++        shooter, 100, 10.0f, offset, recoil, previous, bullets);
++    expect(std::isfinite(result), "reported branch returns a finite change");
++    expect(guiPreRandomIndex == 2, "reported branch keeps both random draws");
++    expect(reportedMessageCalls == 1, "reported branch emits exactly one message");
++    expect(reportedMessage == expected, "reported branch keeps its P710 message");
++}
++
++void runMessageMatrix(SOLDIERTYPE& shooter)
++{
++    struct MessageCase {
++        FLOAT offset;
++        FLOAT recoil;
++        FLOAT previous;
++        UINT32 bullets;
++        const wchar_t* message;
++    };
++    const std::array<MessageCase, 7> cases{{
++        {0.0f, 1.0f, -1.0f, 1,
++         L"CF CHANGE: Muzzle stable :: No change required."},
++        {2.0f, 1.0f, -1.0f, 1,
++         L"CF CHANGE: Muzzle stationary :: Increasing CF towards target."},
++        {0.0f, 1.0f, 0.0f, 1,
++         L"CF CHANGE: Muzzle at target but in motion :: Reversing CF."},
++        {2.0f, 1.0f, 0.0f, 1,
++         L"CF CHANGE: Muzzle moving away from target :: Reversing CF."},
++        {2.0f, -3.0f, 0.0f, 2,
++         L"CF CHANGE: Going to overshoot target :: Decreasing CF."},
++        {10.0f, -1.0f, 0.0f, 20,
++         L"CF CHANGE: Advancing to target :: Increasing CF."},
++        {2.0f, -3.0f, 0.0f, 1,
++         L"CF CHANGE: Muzzle advancing at acceptable speed :: No change to CF."},
++    }};
++
++    gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN] = TRUE;
++    for (const auto& test : cases)
++    {
++        shooter.bDoBurst = 1;
++        shooter.ubAttackingHand = HANDPOS;
++        forcedSecondHandBurst = false;
++        reportCase(shooter, test.offset, test.recoil, test.previous,
++                   test.bullets, test.message);
++    }
++
++    shooter.bDoBurst = 3;
++    forcedSecondHandBurst = true;
++    shooter.ubAttackingHand = SECONDHANDPOS;
++    reportCase(shooter, 2.0f, -3.0f, 0.0f, 2,
++               L"CF CHANGE: Going to overshoot target :: Decreasing CF.");
++    shooter.ubAttackingHand = HANDPOS;
++    reportCase(shooter, 2.0f, -3.0f, 0.0f, 2,
++               L"CF CHANGE: Muzzle advancing at acceptable speed :: No change to CF.");
++    forcedSecondHandBurst = false;
++    reportCase(shooter, 2.0f, -3.0f, 0.0f, 2,
++               L"CF CHANGE: Going to overshoot target :: Decreasing CF.");
++    expect(secondHandBurstCalls > 0,
++           "hand accounting queries the production dual-burst predicate");
++    gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN] = FALSE;
++}
++
++std::pair<uint64_t, unsigned> runCounterForceSweep(SOLDIERTYPE& shooter)
++{
++    constexpr std::array<FLOAT, 8> offsets{
++        -8.0f, -2.0f, -0.05f, -0.0f, 0.0f, 0.05f, 2.0f, 8.0f};
++    constexpr std::array<FLOAT, 6> recoils{
++        -3.0f, -1.0f, -0.0f, 0.0f, 1.0f, 3.0f};
++    constexpr std::array<FLOAT, 5> previous{-3.0f, -1.0f, 0.0f, 1.0f, 3.0f};
++    constexpr std::array<UINT32, 3> accuracies{0, 37, 100};
++    constexpr std::array<FLOAT, 3> maxima{0.5f, 10.0f, 64.0f};
++    constexpr std::array<UINT8, 3> increments{1, 2, 7};
++    constexpr std::array<FLOAT, 3> minimums{0.0f, 0.1f, 0.35f};
++    constexpr std::array<UINT32, 4> bullets{1, 2, 6, 20};
++    constexpr std::array<INT8, 4> bursts{0, 1, 3, 4};
++    constexpr std::array<UINT32, 3> randomSources{
++        0, RAND_MAX / 2U, RAND_MAX - 1U};
++    constexpr std::array<UINT32, 3> signSources{
++        0, RAND_MAX / 2U + 1U, RAND_MAX};
++
++    uint64_t digest = UINT64_C(14695981039346656037);
++    unsigned count = 0;
++    for (FLOAT offset : offsets)
++        for (FLOAT recoil : recoils)
++            for (FLOAT prior : previous)
++            {
++                const unsigned index = count++;
++                const unsigned variant = index % accuracies.size();
++                gGameCTHConstants.RECOIL_COUNTER_INCREMENT = increments[variant];
++                gGameCTHConstants.RECOIL_COUNTER_ACCURACY_MIN_ERROR = minimums[variant];
++                shooter.bDoBurst = bursts[index % bursts.size()];
++                forcedSecondHandBurst = (index & 2U) != 0;
++                shooter.ubAttackingHand = (index & 4U) != 0
++                    ? SECONDHANDPOS : HANDPOS;
++                const FLOAT result = calculate(
++                    shooter, accuracies[variant], maxima[variant], offset,
++                    recoil, prior, bullets[index % bullets.size()],
++                    randomSources[index % randomSources.size()],
++                    signSources[(index / randomSources.size()) % signSources.size()]);
++                expect(std::isfinite(result), "bounded matrix returns a finite change");
++                expect(guiPreRandomIndex == 2,
++                       "bounded matrix consumes exactly two random values");
++                mix32(digest, index);
++                mixFloat(digest, result);
++            }
++    return {digest, count};
++}
++
++std::pair<uint64_t, unsigned> runSightSweep()
++{
++    constexpr std::array<UINT32, 4> accuracies{
++        0, 1, 80, std::numeric_limits<UINT32>::max()};
++    constexpr std::array<UINT32, 4> ranges{
++        0, 1, 100, std::numeric_limits<UINT32>::max()};
++    constexpr std::array<INT32, 5> distances{
++        -1, 0, 1, 100, std::numeric_limits<INT32>::max()};
++    constexpr std::array<UINT8, 5> penalties{0, 1, 2, 4, 255};
++    uint64_t digest = UINT64_C(14695981039346656037);
++    unsigned count = 0;
++    for (UINT32 accuracy : accuracies)
++        for (UINT32 range : ranges)
++            for (INT32 distance : distances)
++                for (UINT8 penalty : penalties)
++                {
++                    const UINT32 result = AdjustCounterForceAccuracyForSight(
++                        accuracy, range, distance, penalty);
++                    expect(result <= 100, "sight matrix remains clamped to 100");
++                    mix32(digest, count++);
++                    mix32(digest, result);
++                }
++    return {digest, count};
++}
++
++int runMatrix()
++{
++    runBaseline();
++    auto shooter = std::make_unique<SOLDIERTYPE>();
++    setup(*shooter);
++    runMessageMatrix(*shooter);
++    const auto recoil = runCounterForceSweep(*shooter);
++    const auto sight = runSightSweep();
++    is_networked = false;
++    is_client = false;
++    std::cout << checks << " total counter-force assertions passed; recoil_cases="
++              << recoil.second << " recoil_digest=0x" << std::hex << recoil.first
++              << " sight_cases=" << std::dec << sight.second << " sight_digest=0x"
++              << std::hex << sight.first << std::dec << '\n';
++    return 0;
++}
++
++int runConsumer()
++{
++    struct ConsumerCase {
++        bool dual;
++        UINT8 hand;
++        INT8 burst;
++        UINT8 expectedBullet;
++        unsigned slot;
++    };
++    constexpr std::array<ConsumerCase, 3> cases{{
++        {false, HANDPOS, 3, 3, 0},
++        {true, HANDPOS, 3, 2, 0},
++        {true, SECONDHANDPOS, 4, 2, 1},
++    }};
++    uint64_t digest = UINT64_C(14695981039346656037);
++    unsigned index = 0;
++    for (const auto& test : cases)
++    {
++        auto shooter = std::make_unique<SOLDIERTYPE>();
++        auto weapon = std::make_unique<OBJECTTYPE>();
++        setup(*shooter);
++        shooter->bDoBurst = test.burst;
++        shooter->bDoAutofire = 8;
++        shooter->ubAttackingHand = test.hand;
++        shooter->dPrevCounterForceX[0] = -0.5f;
++        shooter->dPrevCounterForceY[0] = 0.25f;
++        shooter->dPrevCounterForceX[1] = 3.25f;
++        shooter->dPrevCounterForceY[1] = -4.5f;
++        forcedSecondHandBurst = test.dual;
++        gGameExternalOptions.fWeaponResting = FALSE;
++        gGameExternalOptions.ubProneModifierPercentage = 37;
++        gGameCTHConstants.NORMAL_RECOIL_DISTANCE = 100;
++        consumerTrace = {};
++        consumerTrace.shooter = shooter.get();
++        consumerTrace.weapon = weapon.get();
++        const unsigned inactive = 1U - test.slot;
++        const uint32_t inactiveX = floatBits(shooter->dPrevCounterForceX[inactive]);
++        const uint32_t inactiveY = floatBits(shooter->dPrevCounterForceY[inactive]);
++        const uint32_t activeX = floatBits(shooter->dPrevCounterForceX[test.slot]);
++        const uint32_t activeY = floatBits(shooter->dPrevCounterForceY[test.slot]);
++        FLOAT muzzleX = 2.0f;
++        FLOAT muzzleY = -2.0f;
++        resetRandom();
++        CalcRecoilOffset(shooter.get(), &muzzleX, &muzzleY, weapon.get(), 100);
++
++        expect(consumerTrace.pointersMatched,
++               "consumer forwards the same soldier and weapon");
++        expect(consumerTrace.recoilCalls == 1 &&
++                   consumerTrace.bullet == test.expectedBullet,
++               "consumer preserves single- and dual-burst numbering");
++        expect(consumerTrace.maximumCalls == 2 &&
++                   consumerTrace.accuracyCalls == 1 && consumerTrace.tracerCalls == 1,
++               "consumer calls each recoil dependency the expected number of times");
++        expect(consumerTrace.range == 100 && consumerTrace.tracer == FALSE &&
++                   !consumerTrace.anticipate,
++               "consumer forwards range, tracer and anticipation state");
++        expect(guiPreRandomIndex == 4,
++               "consumer keeps two random draws for each axis");
++        expect(std::isfinite(muzzleX) && std::isfinite(muzzleY),
++               "consumer produces finite muzzle offsets");
++        expect(floatBits(shooter->dPrevCounterForceX[inactive]) == inactiveX &&
++                   floatBits(shooter->dPrevCounterForceY[inactive]) == inactiveY,
++               "consumer leaves the inactive hand byte-exact");
++        expect(floatBits(shooter->dPrevCounterForceX[test.slot]) != activeX ||
++                   floatBits(shooter->dPrevCounterForceY[test.slot]) != activeY,
++               "consumer updates the selected hand");
++
++        mix32(digest, index++);
++        mixFloat(digest, muzzleX);
++        mixFloat(digest, muzzleY);
++        mixFloat(digest, shooter->dPrevCounterForceX[0]);
++        mixFloat(digest, shooter->dPrevCounterForceY[0]);
++        mixFloat(digest, shooter->dPrevCounterForceX[1]);
++        mixFloat(digest, shooter->dPrevCounterForceY[1]);
++    }
++    is_networked = false;
++    is_client = false;
++    std::cout << checks << " CalcRecoilOffset consumer assertions passed; cases="
++              << cases.size() << " digest=0x" << std::hex << digest << std::dec
++              << '\n';
++    return 0;
++}
++
++#ifdef P710_RUST_RECOIL
++int runDispatch()
++{
++    auto shooter = std::make_unique<SOLDIERTYPE>();
++    setup(*shooter);
++    shooter->bDoBurst = 5;
++    shooter->ubAttackingHand = SECONDHANDPOS;
++    forcedSecondHandBurst = true;
++    gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN] = TRUE;
++    gGameCTHConstants.RECOIL_COUNTER_INCREMENT = 3;
++    gGameCTHConstants.RECOIL_COUNTER_ACCURACY_MIN_ERROR = 0.25f;
++    injectRustSentinel = true;
++    rustPlanCalls = rustFinishCalls = rustSightCalls = 0;
++    reportedMessageCalls = 0;
++    resetRandom(0, RAND_MAX / 2U + 1U);
++
++    const FLOAT sentinel = CalcCounterForceChange(
++        shooter.get(), 77, 11.5f, -2.25f, 1.75f, -0.5f, 9);
++    expect(floatBits(sentinel) == floatBits(37.25f),
++           "production dispatch returns the Rust finish sentinel");
++    expect(rustPlanCalls == 1 && rustFinishCalls == 1,
++           "production dispatch calls Rust plan and finish once");
++    expect(rustPlanInput.accuracy == 77 &&
++               floatBits(rustPlanInput.maximum) == floatBits(11.5f) &&
++               floatBits(rustPlanInput.offset) == floatBits(-2.25f) &&
++               floatBits(rustPlanInput.recoil) == floatBits(1.75f) &&
++               floatBits(rustPlanInput.previous) == floatBits(-0.5f) &&
++               rustPlanInput.bullets == 9 && rustPlanInput.burst == 5 &&
++               rustPlanInput.secondHand == 1 && rustPlanInput.dual == 1 &&
++               floatBits(rustPlanInput.increment) == floatBits(3.0f) &&
++               floatBits(rustPlanInput.minError) == floatBits(0.25f),
++           "production dispatch forwards every plan field byte-exact");
++    expect(floatBits(rustFinishDelta) == floatBits(0.25f) &&
++               floatBits(rustFinishMinimum) == floatBits(0.125f) &&
++               rustFinishRandom == 0 && rustFinishPositive == 1,
++           "production dispatch forwards controlled random results");
++    expect(guiPreRandomIndex == 2,
++           "Rust dispatch leaves random generation in C++");
++    expect(reportedMessageCalls == 1 && reportedMessage ==
++               L"CF CHANGE: Advancing to target :: Increasing CF.",
++           "Rust message uses the production ScreenMsg mapping");
++    expect(AdjustCounterForceAccuracyForSight(45, 90, 30, 4) == 73,
++           "production sight dispatch returns the Rust sentinel");
++    expect(rustSightCalls == 1 && rustSightAccuracy == 45 &&
++               rustSightRange == 90 && rustSightDistance == 30 &&
++               rustSightPenalty == 4,
++           "production sight dispatch forwards every input");
++
++    const Ja2CounterForcePlan boundary = __real_ja2_tactical_counter_force_plan(
++        0, 10.0f, 2.0f, 1.0f, -1.0f, 20, 1, 0, 0, 1.0f, 0.1f);
++    expect(boundary.accepted == 1 && boundary.random_bound == 300,
++           "Rust plan preserves the random upper bound");
++    const FLOAT lower = __real_ja2_tactical_counter_force_finish(
++        boundary.delta, boundary.min_error, 0, 0);
++    const FLOAT upper = __real_ja2_tactical_counter_force_finish(
++        boundary.delta, boundary.min_error, boundary.random_bound - 1, 1);
++    expect(std::isfinite(lower) && std::isfinite(upper) &&
++               lower < boundary.delta && upper > boundary.delta && upper <= 0.0f &&
++               floatBits(lower) != floatBits(upper),
++           "Rust finish keeps both bounded random endpoints distinct");
++
++    injectRustSentinel = false;
++    gGameSettings.fOptions[TOPTION_REPORT_MISS_MARGIN] = FALSE;
++    gGameCTHConstants.RECOIL_COUNTER_INCREMENT = 0;
++    const unsigned plansBeforeFallback = rustPlanCalls;
++    const unsigned finishesBeforeFallback = rustFinishCalls;
++    const FLOAT fallback = calculate(
++        *shooter, 100, 10.0f, 0.0f, 1.0f, -1.0f, 3);
++    expect(std::fabs(fallback - (-0.1f)) < 0.00001f,
++           "rejected Rust plan falls back to original C++");
++    expect(rustPlanCalls == plansBeforeFallback + 1 &&
++               rustFinishCalls == finishesBeforeFallback && guiPreRandomIndex == 2,
++           "rejected plan skips Rust finish and retains C++ random draws");
++
++    gGameCTHConstants.RECOIL_COUNTER_INCREMENT = 1;
++    const unsigned plansBeforeRounding = rustPlanCalls;
++    const unsigned sightsBeforeRounding = rustSightCalls;
++    expect(std::fesetround(FE_DOWNWARD) == 0,
++           "downward rounding is available for compatibility fallback");
++    const FLOAT rounded = calculate(
++        *shooter, 100, 10.0f, 0.0f, 1.0f, -1.0f, 3);
++    const UINT32 sight = AdjustCounterForceAccuracyForSight(80, 100, 100, 1);
++    expect(std::fesetround(FE_TONEAREST) == 0,
++           "default rounding is restored after fallback check");
++    expect(std::isfinite(rounded) && sight == 80 &&
++               rustPlanCalls == plansBeforeRounding &&
++               rustSightCalls == sightsBeforeRounding,
++           "non-default rounding bypasses both Rust entry points");
++    is_networked = false;
++    is_client = false;
++    std::cout << checks << " Rust counter-force dispatch assertions passed\n";
++    return 0;
++}
++#endif
++}
++
++int main(int argc, char** argv)
++{
++    if (argc == 1)
++        return runMatrix();
++    const std::string_view mode(argv[1]);
++    if (argc == 2 && mode == "--consumer")
++        return runConsumer();
++#ifdef P710_RUST_RECOIL
++    if (argc == 2 && mode == "--dispatch")
++        return runDispatch();
++#endif
++    std::cerr << "usage: native_recoil_tests [--consumer"
++#ifdef P710_RUST_RECOIL
++              << "|--dispatch"
++#endif
++              << "]\n";
++    return 2;
+ }

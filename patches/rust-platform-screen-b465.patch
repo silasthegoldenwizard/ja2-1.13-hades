@@ -1,0 +1,1220 @@
+diff --git b/Ja2/NativeScreenChange.inc b/Ja2/NativeScreenChange.inc
+new file mode 100644
+index 0000000..c9cc969
+--- /dev/null
++++ b/Ja2/NativeScreenChange.inc
+@@ -0,0 +1,71 @@
++#ifdef P710_RUST_PLATFORM
++    if (NativeScreenStep(3, uiNewScreen, uiOldScreen).action ==
++        ScreenAction_ResetHelp)
++    {
++        NewScreenSoResetHelpScreen();
++    }
++
++    const auto rainHandle = guiRainLoop;
++    if (NativeScreenStep(4, uiNewScreen, rainHandle).action ==
++        ScreenAction_StopRain)
++    {
++        SoundStop(rainHandle);
++        guiRainLoop = NO_SAMPLE;
++    }
++
++    const auto steadyHandle = guiCurrentSteadyStateSoundHandle;
++    switch (NativeScreenStep(5, uiNewScreen, steadyHandle).action)
++    {
++    case ScreenAction_StartSteady:
++        SetSSA();
++        break;
++    case ScreenAction_StopSteadyAndFire:
++        SoundStop(steadyHandle);
++        guiCurrentSteadyStateSoundHandle = NO_SAMPLE;
++        [[fallthrough]];
++    case ScreenAction_StopFire:
++        StopFireAmbient();
++        break;
++    default:
++        break;
++    }
++#else
++	//if we are not going into the message box screen, and we didnt just come from it
++	if( ( uiNewScreen != MSG_BOX_SCREEN && uiOldScreen != MSG_BOX_SCREEN && uiNewScreen != MP_CHAT_SCREEN && uiOldScreen != MP_CHAT_SCREEN ) )
++	{
++		//reset the help screen
++		NewScreenSoResetHelpScreen( );
++	}
++
++	//rain
++	if( uiNewScreen == MAP_SCREEN )
++	{
++		if ( guiRainLoop != NO_SAMPLE )
++		{
++			SoundStop( guiRainLoop );
++			guiRainLoop = NO_SAMPLE;
++		}
++	}
++	// end rain
++
++	// sevenfm: start/stop SSA
++	if (uiNewScreen == GAME_SCREEN)
++	{
++		// check that no sound is playing currently
++		if (guiCurrentSteadyStateSoundHandle == NO_SAMPLE)
++		{
++			SetSSA();
++		}
++	}
++	else if (uiNewScreen != MSG_BOX_SCREEN)
++	{
++		// Stop SSA
++		if (guiCurrentSteadyStateSoundHandle != NO_SAMPLE)
++		{
++			SoundStop(guiCurrentSteadyStateSoundHandle);
++			guiCurrentSteadyStateSoundHandle = NO_SAMPLE;
++		}
++		// stop ambients
++		StopFireAmbient();
++	}
++#endif
+diff --git b/Ja2/NativeScreenFrame.inc b/Ja2/NativeScreenFrame.inc
+new file mode 100644
+index 0000000..3446bf8
+--- /dev/null
++++ b/Ja2/NativeScreenFrame.inc
+@@ -0,0 +1,158 @@
++#ifdef P710_RUST_PLATFORM
++    const auto screenFlags = static_cast<uint8_t>(
++        (gfGlobalError != 0 ? 1u : 0u) |
++        (gfInMsgBox != 0 ? 2u : 0u) |
++        (gfInChatBox != 0 ? 4u : 0u));
++    const auto screenStep =
++        NativeScreenStep(0, guiCurrentScreen, guiPendingScreen, screenFlags);
++
++    if (screenStep.error != 0)
++    {
++        guiCurrentScreen = ERROR_SCREEN;
++    }
++    if (screenStep.message != 0)
++    {
++        guiPendingScreen = MSG_BOX_SCREEN;
++    }
++    if (screenStep.chat != 0)
++    {
++        guiPendingScreen = MP_CHAT_SCREEN;
++    }
++
++    if (screenStep.action != ScreenAction_Dispatch)
++    {
++        if (screenStep.action == ScreenAction_EndMap)
++        {
++            EndMapScreen(FALSE);
++        }
++        else if (screenStep.action == ScreenAction_ExitLaptop)
++        {
++            ExitLaptop();
++        }
++
++        if (NativeScreenStep(1, uiOldScreen, guiPendingScreen).action ==
++            ScreenAction_Notify)
++        {
++            uiOldScreen = guiPendingScreen;
++            HandleNewScreenChange(guiPendingScreen, guiCurrentScreen);
++        }
++        guiCurrentScreen = guiPendingScreen;
++        guiPendingScreen = NO_PENDING_SCREEN;
++    }
++
++    AssertNotNIL(GameScreens[guiCurrentScreen].HandleScreen);
++    uiOldScreen = (*(GameScreens[guiCurrentScreen].HandleScreen))();
++    if (NativeScreenStep(2, uiOldScreen, guiCurrentScreen).action ==
++        ScreenAction_Notify)
++    {
++        HandleNewScreenChange(uiOldScreen, guiCurrentScreen);
++        guiPreviousScreen = guiCurrentScreen;
++        guiCurrentScreen = uiOldScreen;
++    }
++#else
++	if ( gfGlobalError )
++	{
++		//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: global error");
++
++		guiCurrentScreen = ERROR_SCREEN;
++	}
++
++/*
++	// Madd: removed check because it kept coming up for me, even on new games, even though I have 12GB free!!	I think the "DoesUserHaveEnoughHardDriveSpace" function is busted.
++	//if we are to check for free space on the hard drive
++	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: check hard drive");
++	if( gubCheckForFreeSpaceOnHardDriveCount < DONT_CHECK_FOR_FREE_SPACE )
++	{
++		//only if we are in a screen that can get this check
++		if( guiCurrentScreen == MAP_SCREEN || guiCurrentScreen == GAME_SCREEN || guiCurrentScreen == SAVE_LOAD_SCREEN )
++		{
++			//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: check for free hard drive space");
++			if( gubCheckForFreeSpaceOnHardDriveCount < 1 )
++			{
++				gubCheckForFreeSpaceOnHardDriveCount++;
++			}
++			else
++			{
++				// Make sure the user has enough hard drive space
++				if( !DoesUserHaveEnoughHardDriveSpace() )
++				{
++					CHAR16	zText[512];
++					CHAR16	zSpaceOnDrive[512];
++					UINT32	uiSpaceOnDrive;
++					CHAR16	zSizeNeeded[512];
++
++					swprintf( zSizeNeeded, L"%d", REQUIRED_FREE_SPACE / BYTESINMEGABYTE );
++					InsertCommasForDollarFigure( zSizeNeeded );
++
++					uiSpaceOnDrive = GetFreeSpaceOnHardDriveWhereGameIsRunningFrom( );
++
++					swprintf( zSpaceOnDrive, L"%.2f", uiSpaceOnDrive / (FLOAT)BYTESINMEGABYTE );
++
++					swprintf( zText, pMessageStrings[ MSG_LOWDISKSPACE_WARNING ], zSpaceOnDrive, zSizeNeeded );
++
++					if( guiPreviousOptionScreen == MAP_SCREEN )
++						DoMapMessageBox( MSG_BOX_BASIC_STYLE, zText, MAP_SCREEN, MSG_BOX_FLAG_OK, NULL );
++					else
++						DoMessageBox( MSG_BOX_BASIC_STYLE, zText, GAME_SCREEN, MSG_BOX_FLAG_OK, NULL, NULL );
++				}
++				gubCheckForFreeSpaceOnHardDriveCount = DONT_CHECK_FOR_FREE_SPACE;
++			}
++		}
++	}
++*/
++	// ATE: Force to be in message box screen!
++	if ( gfInMsgBox )
++	{
++		//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: message box");
++		guiPendingScreen = MSG_BOX_SCREEN;
++	}
++
++	// OJW - 20090314 - new chatbox
++	if (gfInChatBox)
++	{
++		guiPendingScreen = MP_CHAT_SCREEN;
++	}
++	if ( guiPendingScreen != NO_PENDING_SCREEN )
++	{
++		// Based on active screen, deinit!
++		if( guiPendingScreen != guiCurrentScreen )
++		{
++			switch( guiCurrentScreen )
++			{
++			case MAP_SCREEN:
++				if( guiPendingScreen != MSG_BOX_SCREEN && guiPendingScreen != MP_CHAT_SCREEN )
++				{
++					EndMapScreen( FALSE );
++				}
++				break;
++			case LAPTOP_SCREEN:
++				ExitLaptop();
++				break;
++			}
++		}
++
++		// if the screen has chnaged
++		if( uiOldScreen != guiPendingScreen )
++		{
++			// Set the fact that the screen has changed
++			uiOldScreen = guiPendingScreen;
++
++			HandleNewScreenChange( guiPendingScreen, guiCurrentScreen );
++		}
++		guiCurrentScreen = guiPendingScreen;
++		guiPendingScreen = NO_PENDING_SCREEN;
++
++	}
++
++	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: screen changed");
++	AssertNotNIL (GameScreens[guiCurrentScreen].HandleScreen);
++	uiOldScreen = (*(GameScreens[guiCurrentScreen].HandleScreen))();
++
++	// if the screen has changed
++	if( uiOldScreen != guiCurrentScreen )
++	{
++		HandleNewScreenChange( uiOldScreen, guiCurrentScreen );
++		guiPreviousScreen = guiCurrentScreen;
++		guiCurrentScreen = uiOldScreen;
++	}
++#endif
+diff --git b/Ja2/NativeScreenStep.h b/Ja2/NativeScreenStep.h
+new file mode 100644
+index 0000000..210c218
+--- /dev/null
++++ b/Ja2/NativeScreenStep.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#include <stdexcept>
++#include "ja2_platform.h"
++
++static_assert(ERROR_SCREEN == 3 && GAME_SCREEN == 5 && MAP_SCREEN == 9 &&
++              LAPTOP_SCREEN == 10 && MSG_BOX_SCREEN == 14 && MP_CHAT_SCREEN == 28);
++static_assert(NO_PENDING_SCREEN == 0xffff && NO_SAMPLE == 0xffffffffu);
++static_assert(sizeof(ScreenAction) == 1 && sizeof(Ja2ScreenStep) == 4);
++
++static Ja2ScreenStep NativeScreenStep(uint8_t phase, uint32_t first, uint32_t second, uint8_t flags = 0)
++{
++    const auto step = ja2_platform_screen(phase, first, second, flags);
++    const auto action = step.action;
++    if (phase == 0) {
++        if (action >= ScreenAction_Dispatch && action <= ScreenAction_ExitLaptop &&
++            step.error <= 1 && step.message <= 1 && step.chat <= 1)
++            return step;
++    } else if (!step.error && !step.message && !step.chat && phase <= 5) {
++        if (action == ScreenAction_Keep ||
++            (phase <= 2 && action == ScreenAction_Notify) ||
++            (phase == 3 && action == ScreenAction_ResetHelp) ||
++            (phase == 4 && action == ScreenAction_StopRain) ||
++            (phase == 5 && action >= ScreenAction_StartSteady && action <= ScreenAction_StopFire))
++            return step;
++    }
++    throw std::logic_error("Invalid screen transition");
++}
+diff --git a/Ja2/gameloop.cpp b/Ja2/gameloop.cpp
+index 1be51d9..0bf3bfd 100644
+--- a/Ja2/gameloop.cpp
++++ b/Ja2/gameloop.cpp
+@@ -316,6 +316,10 @@ static BOOLEAN gfSkipFrame = FALSE;
+ 
+ extern void RefreshBoxes( );
+ 
++#ifdef P710_RUST_PLATFORM
++#include "NativeScreenStep.h"
++#endif
++
+ void GameLoop(void)
+ {
+ #if !defined(_WIN32)
+@@ -405,111 +409,7 @@ void GameLoop(void)
+ #endif
+ 
+ 	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: check for errors");
+-	if ( gfGlobalError )
+-	{
+-		//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: global error");
+-
+-		guiCurrentScreen = ERROR_SCREEN;
+-	}
+-
+-/*
+-	// Madd: removed check because it kept coming up for me, even on new games, even though I have 12GB free!!	I think the "DoesUserHaveEnoughHardDriveSpace" function is busted.
+-	//if we are to check for free space on the hard drive
+-	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: check hard drive");
+-	if( gubCheckForFreeSpaceOnHardDriveCount < DONT_CHECK_FOR_FREE_SPACE )
+-	{
+-		//only if we are in a screen that can get this check
+-		if( guiCurrentScreen == MAP_SCREEN || guiCurrentScreen == GAME_SCREEN || guiCurrentScreen == SAVE_LOAD_SCREEN )
+-		{
+-			//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: check for free hard drive space");
+-			if( gubCheckForFreeSpaceOnHardDriveCount < 1 )
+-			{
+-				gubCheckForFreeSpaceOnHardDriveCount++;
+-			}
+-			else
+-			{
+-				// Make sure the user has enough hard drive space
+-				if( !DoesUserHaveEnoughHardDriveSpace() )
+-				{
+-					CHAR16	zText[512];
+-					CHAR16	zSpaceOnDrive[512];
+-					UINT32	uiSpaceOnDrive;
+-					CHAR16	zSizeNeeded[512];
+-
+-					swprintf( zSizeNeeded, L"%d", REQUIRED_FREE_SPACE / BYTESINMEGABYTE );
+-					InsertCommasForDollarFigure( zSizeNeeded );
+-
+-					uiSpaceOnDrive = GetFreeSpaceOnHardDriveWhereGameIsRunningFrom( );
+-
+-					swprintf( zSpaceOnDrive, L"%.2f", uiSpaceOnDrive / (FLOAT)BYTESINMEGABYTE );
+-
+-					swprintf( zText, pMessageStrings[ MSG_LOWDISKSPACE_WARNING ], zSpaceOnDrive, zSizeNeeded );
+-
+-					if( guiPreviousOptionScreen == MAP_SCREEN )
+-						DoMapMessageBox( MSG_BOX_BASIC_STYLE, zText, MAP_SCREEN, MSG_BOX_FLAG_OK, NULL );
+-					else
+-						DoMessageBox( MSG_BOX_BASIC_STYLE, zText, GAME_SCREEN, MSG_BOX_FLAG_OK, NULL, NULL );
+-				}
+-				gubCheckForFreeSpaceOnHardDriveCount = DONT_CHECK_FOR_FREE_SPACE;
+-			}
+-		}
+-	}
+-*/
+-	// ATE: Force to be in message box screen!
+-	if ( gfInMsgBox )
+-	{
+-		//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: message box");
+-		guiPendingScreen = MSG_BOX_SCREEN;
+-	}
+-
+-	// OJW - 20090314 - new chatbox
+-	if (gfInChatBox)
+-	{
+-		guiPendingScreen = MP_CHAT_SCREEN;
+-	}
+-	if ( guiPendingScreen != NO_PENDING_SCREEN )
+-	{
+-		// Based on active screen, deinit!
+-		if( guiPendingScreen != guiCurrentScreen )
+-		{
+-			switch( guiCurrentScreen )
+-			{
+-			case MAP_SCREEN:
+-				if( guiPendingScreen != MSG_BOX_SCREEN && guiPendingScreen != MP_CHAT_SCREEN )
+-				{
+-					EndMapScreen( FALSE );
+-				}
+-				break;
+-			case LAPTOP_SCREEN:
+-				ExitLaptop();
+-				break;
+-			}
+-		}
+-
+-		// if the screen has chnaged
+-		if( uiOldScreen != guiPendingScreen )
+-		{
+-			// Set the fact that the screen has changed
+-			uiOldScreen = guiPendingScreen;
+-
+-			HandleNewScreenChange( guiPendingScreen, guiCurrentScreen );
+-		}
+-		guiCurrentScreen = guiPendingScreen;
+-		guiPendingScreen = NO_PENDING_SCREEN;
+-
+-	}
+-
+-	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"GameLoop: screen changed");
+-	AssertNotNIL (GameScreens[guiCurrentScreen].HandleScreen);
+-	uiOldScreen = (*(GameScreens[guiCurrentScreen].HandleScreen))();
+-
+-	// if the screen has changed
+-	if( uiOldScreen != guiCurrentScreen )
+-	{
+-		HandleNewScreenChange( uiOldScreen, guiCurrentScreen );
+-		guiPreviousScreen = guiCurrentScreen;
+-		guiCurrentScreen = uiOldScreen;
+-	}
++#include "NativeScreenFrame.inc"
+ 
+ 	// rain
+ 	RenderRain();
+@@ -633,44 +533,7 @@ extern UINT32 guiCurrentSteadyStateSoundHandle;
+ // Gets called when the screen changes, place any needed in code in here
+ void HandleNewScreenChange( UINT32 uiNewScreen, UINT32 uiOldScreen )
+ {
+-	//if we are not going into the message box screen, and we didnt just come from it
+-	if( ( uiNewScreen != MSG_BOX_SCREEN && uiOldScreen != MSG_BOX_SCREEN && uiNewScreen != MP_CHAT_SCREEN && uiOldScreen != MP_CHAT_SCREEN ) )
+-	{
+-		//reset the help screen
+-		NewScreenSoResetHelpScreen( );
+-	}
+-
+-	//rain
+-	if( uiNewScreen == MAP_SCREEN )
+-	{
+-		if ( guiRainLoop != NO_SAMPLE )
+-		{
+-			SoundStop( guiRainLoop );
+-			guiRainLoop = NO_SAMPLE;
+-		}
+-	}
+-	// end rain
+-
+-	// sevenfm: start/stop SSA
+-	if (uiNewScreen == GAME_SCREEN)
+-	{
+-		// check that no sound is playing currently
+-		if (guiCurrentSteadyStateSoundHandle == NO_SAMPLE)
+-		{
+-			SetSSA();
+-		}
+-	}
+-	else if (uiNewScreen != MSG_BOX_SCREEN)
+-	{
+-		// Stop SSA
+-		if (guiCurrentSteadyStateSoundHandle != NO_SAMPLE)
+-		{
+-			SoundStop(guiCurrentSteadyStateSoundHandle);
+-			guiCurrentSteadyStateSoundHandle = NO_SAMPLE;
+-		}
+-		// stop ambients
+-		StopFireAmbient();
+-	}
++#include "NativeScreenChange.inc"
+ }
+ 
+ void HandleShortCutExitState( void )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 24a7c31..b567da8 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -149,6 +149,8 @@ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
+ endif()
+ if(P710_RUST_INI)
+@@ -389,6 +391,9 @@ endif()
+ if(P710_RUST_RECOIL)
+   target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_RECOIL)
+ endif()
++if(P710_RUST_PLATFORM)
++  add_dependencies(p710_engine_Ja2 p710_rust_platform_header)
++endif()
+ if(P710_RUST_XML_TEXT)
+   get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source
+@@ -2361,6 +2366,7 @@ function(p710_platform_matrix target test_source suite symbol)
+ endfunction()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
++p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+@@ -2601,6 +2607,9 @@ foreach(pair "menu|MainMenuScreen.cpp" "loop|gameloop.cpp" "init|Init.cpp" "scre
+   add_library(p710_engine_${short}_compile OBJECT EXCLUDE_FROM_ALL
+     "${P710_ENGINE_ROOT}/Ja2/${source}")
+   target_link_libraries(p710_engine_${short}_compile PRIVATE p710_engine_contract)
++  if(P710_RUST_PLATFORM AND short STREQUAL "loop")
++    add_dependencies(p710_engine_loop_compile p710_rust_platform_header)
++  endif()
+   if(P710_RUST_XML_TEXT AND short STREQUAL "init")
+     add_dependencies(p710_engine_init_compile p710_rust_text_header)
+   endif()
+diff --git b/tests/native-core/native_screen_tests.cpp b/tests/native-core/native_screen_tests.cpp
+new file mode 100644
+index 0000000..60c6865
+--- /dev/null
++++ b/tests/native-core/native_screen_tests.cpp
+@@ -0,0 +1,724 @@
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
++#include <string>
++#include <vector>
++
++#include "../../Ja2/screenids.h"
++
++using UINT32 = std::uint32_t;
++using BOOLEAN = std::uint8_t;
++
++constexpr BOOLEAN FALSE = 0;
++constexpr UINT32 NO_PENDING_SCREEN = 0xffffu;
++constexpr UINT32 NO_SAMPLE = 0xffffffffu;
++
++#ifdef P710_RUST_PLATFORM
++#include "../../Ja2/NativeScreenStep.h"
++#endif
++
++namespace {
++
++struct Snapshot {
++    UINT32 current = GAME_SCREEN;
++    UINT32 pending = NO_PENDING_SCREEN;
++    UINT32 previous = GAME_SCREEN;
++    UINT32 rain = NO_SAMPLE;
++    UINT32 steady = NO_SAMPLE;
++    BOOLEAN error = FALSE;
++    BOOLEAN message = FALSE;
++    BOOLEAN chat = FALSE;
++};
++
++UINT32 guiCurrentScreen = GAME_SCREEN;
++UINT32 guiPendingScreen = NO_PENDING_SCREEN;
++UINT32 guiPreviousScreen = GAME_SCREEN;
++UINT32 guiRainLoop = NO_SAMPLE;
++UINT32 guiCurrentSteadyStateSoundHandle = NO_SAMPLE;
++BOOLEAN gfGlobalError = FALSE;
++BOOLEAN gfInMsgBox = FALSE;
++BOOLEAN gfInChatBox = FALSE;
++
++UINT32 result = GAME_SCREEN;
++std::function<void(char)> hook;
++std::vector<std::uint8_t> record;
++std::string trace;
++unsigned checks = 0;
++
++Snapshot snapshot()
++{
++    return {guiCurrentScreen, guiPendingScreen, guiPreviousScreen,
++            guiRainLoop, guiCurrentSteadyStateSoundHandle,
++            gfGlobalError, gfInMsgBox, gfInChatBox};
++}
++
++void reset(const Snapshot& s)
++{
++    guiCurrentScreen = s.current;
++    guiPendingScreen = s.pending;
++    guiPreviousScreen = s.previous;
++    guiRainLoop = s.rain;
++    guiCurrentSteadyStateSoundHandle = s.steady;
++    gfGlobalError = s.error;
++    gfInMsgBox = s.message;
++    gfInChatBox = s.chat;
++    result = s.current;
++    hook = {};
++    trace.clear();
++}
++
++void check(bool ok, const char* message)
++{
++    ++checks;
++    if (!ok) {
++        std::fprintf(stderr, "Check %u fehlgeschlagen: %s (trace: %s)\n",
++                     checks, message, trace.c_str());
++        std::exit(EXIT_FAILURE);
++    }
++}
++
++void append(BOOLEAN value)
++{
++    record.push_back(value);
++}
++
++void append(UINT32 value)
++{
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        record.push_back(static_cast<BOOLEAN>(value >> shift));
++    }
++}
++
++void append(const Snapshot& s)
++{
++    append(s.current);
++    append(s.pending);
++    append(s.previous);
++    append(s.rain);
++    append(s.steady);
++    append(s.error);
++    append(s.message);
++    append(s.chat);
++}
++
++template <typename... Args>
++void Emit(char id, Args... args)
++{
++    trace.push_back(id);
++    record.push_back(static_cast<std::uint8_t>(id));
++    (append(args), ...);
++    append(snapshot());
++    if (hook) {
++        hook(id);
++    }
++}
++
++void end_case()
++{
++    record.push_back(0);
++    append(snapshot());
++}
++
++void EndMapScreen(BOOLEAN value) { Emit('E', value); }
++void ExitLaptop() { Emit('L'); }
++void NewScreenSoResetHelpScreen() { Emit('H'); }
++void SoundStop(UINT32 sample) { Emit('S', sample); }
++void SetSSA() { Emit('A'); }
++void StopFireAmbient() { Emit('F'); }
++
++UINT32 handle_screen()
++{
++    Emit('D');
++    return result;
++}
++
++using ScreenHandler = UINT32 (*)();
++
++struct ScreenEntry {
++    ScreenHandler HandleScreen = handle_screen;
++};
++
++struct ScreenTable {
++    std::array<ScreenEntry, MAX_SCREENS> entries{};
++
++    ScreenEntry& operator[](UINT32 index)
++    {
++        return entries.at(index);
++    }
++};
++
++ScreenTable GameScreens;
++
++void AssertNotNIL(ScreenHandler handler)
++{
++    if (handler == nullptr) {
++        std::fputs("GameScreens: HandleScreen ist null\n", stderr);
++        std::abort();
++    }
++}
++
++void HandleNewScreenChange(UINT32 uiNewScreen, UINT32 uiOldScreen) {
++#include "../../Ja2/NativeScreenChange.inc"
++}
++
++void frame(UINT32 uiOldScreen) {
++#include "../../Ja2/NativeScreenFrame.inc"
++}
++
++void expect_sample(UINT32 sample)
++{
++    constexpr unsigned snapshot_bytes = 5 * 4 + 3;
++    check(record.size() >= 1 + 4 + snapshot_bytes, "SoundStop-Eintrag fehlt");
++    const auto pos = record.size() - snapshot_bytes - 4;
++    check(record[pos - 1] == 'S', "SoundStop-Kennung");
++    for (unsigned i = 0; i < 4; ++i)
++        check(record[pos + i] == static_cast<BOOLEAN>(sample >> (8 * i)),
++              "SoundStop-Argument");
++}
++
++void direct_changes()
++{
++    const struct {
++        UINT32 next, old, rain, steady;
++        const char* path;
++    } cases[] = {
++        {MP_CHAT_SCREEN, MAP_SCREEN, 71, NO_SAMPLE, "SF"},
++        {MAP_SCREEN, MP_CHAT_SCREEN, NO_SAMPLE, NO_SAMPLE, "SSF"},
++        {MSG_BOX_SCREEN, GAME_SCREEN, 71, 72, ""},
++        {GAME_SCREEN, MSG_BOX_SCREEN, 71, 72, ""},
++        {0xffffffffu, 0x80000000u, 71, NO_SAMPLE, "HSF"},
++        {MAP_SCREEN, 0xffffffffu, NO_SAMPLE, NO_SAMPLE, "HSSF"},
++    };
++    for (const auto& c : cases) {
++        reset({INIT_SCREEN, NO_PENDING_SCREEN, OPTIONS_SCREEN, 71, 72});
++        HandleNewScreenChange(c.next, c.old);
++        check(trace == c.path, "direkter Wechsel: Pfad");
++        check(guiRainLoop == c.rain && guiCurrentSteadyStateSoundHandle == c.steady,
++              "direkter Wechsel: Tonzustand");
++        check(guiCurrentScreen == INIT_SCREEN && guiPendingScreen == NO_PENDING_SCREEN &&
++              guiPreviousScreen == OPTIONS_SCREEN, "direkter Wechsel: Bildschirmzustand");
++        end_case();
++    }
++}
++
++struct ScreenProbeAbort {};
++
++void callback_cases()
++{
++    for (const UINT32 old : {UINT32{GAME_SCREEN}, UINT32{MAP_SCREEN}}) {
++        reset({MAP_SCREEN, LAPTOP_SCREEN});
++        result = GAME_SCREEN;
++        hook = [](char id) {
++            if (id == 'E') {
++                guiPendingScreen = GAME_SCREEN;
++                guiCurrentScreen = MP_CHAT_SCREEN;
++            } else if (id == 'A') {
++                check(guiPendingScreen == GAME_SCREEN && guiCurrentScreen == MP_CHAT_SCREEN,
++                      "SetSSA vor Übernahme des Ziels");
++            }
++        };
++        frame(old);
++        check(trace == (old == GAME_SCREEN ? "ED" : "EAD"), "EndMap und Frame-lokales old");
++        check(guiCurrentScreen == GAME_SCREEN && guiPendingScreen == NO_PENDING_SCREEN &&
++              guiPreviousScreen == GAME_SCREEN, "EndMap: Endzustand");
++        end_case();
++    }
++
++    reset({LAPTOP_SCREEN, GAME_SCREEN, INIT_SCREEN, 71, 72});
++    result = MAINMENU_SCREEN;
++    hook = [](char id) {
++        if (id == 'L') {
++            guiPendingScreen = MAP_SCREEN;
++            guiCurrentScreen = MSG_BOX_SCREEN;
++        } else if (id == 'S' && trace == "LS") {
++            expect_sample(71);
++            guiRainLoop = 91;
++            guiCurrentSteadyStateSoundHandle = 92;
++            guiPendingScreen = OPTIONS_SCREEN;
++            guiCurrentScreen = INIT_SCREEN;
++        } else if (id == 'S') {
++            expect_sample(92);
++            check(guiRainLoop == NO_SAMPLE && guiPendingScreen == OPTIONS_SCREEN &&
++                  guiCurrentScreen == INIT_SCREEN, "erster SoundStop: Rückrufzustand");
++            guiCurrentSteadyStateSoundHandle = 93;
++            guiPendingScreen = SAVE_LOAD_SCREEN;
++            guiCurrentScreen = GAME_SCREEN;
++        } else if (id == 'F') {
++            check(guiCurrentSteadyStateSoundHandle == NO_SAMPLE &&
++                  guiPendingScreen == SAVE_LOAD_SCREEN && guiCurrentScreen == GAME_SCREEN,
++                  "zweiter SoundStop: Rückrufzustand");
++            guiPendingScreen = MAINMENU_SCREEN;
++            guiCurrentScreen = ERROR_SCREEN;
++        } else if (id == 'D') {
++            check(guiCurrentScreen == MAINMENU_SCREEN && guiPendingScreen == NO_PENDING_SCREEN,
++                  "Dispatch nach StopFireAmbient");
++        }
++    };
++    frame(LAPTOP_SCREEN);
++    check(trace == "LSSFD" && guiCurrentScreen == MAINMENU_SCREEN &&
++          guiPendingScreen == NO_PENDING_SCREEN && guiPreviousScreen == INIT_SCREEN &&
++          guiRainLoop == NO_SAMPLE && guiCurrentSteadyStateSoundHandle == NO_SAMPLE,
++          "ExitLaptop und Audio-Rückrufe");
++    end_case();
++
++    reset({GAME_SCREEN, NO_PENDING_SCREEN, ERROR_SCREEN});
++    hook = [](char id) {
++        if (id == 'D') {
++            guiCurrentScreen = INIT_SCREEN;
++            guiPendingScreen = LAPTOP_SCREEN;
++        } else if (id == 'H') {
++            check(guiCurrentScreen == INIT_SCREEN && guiPendingScreen == LAPTOP_SCREEN,
++                  "Hilfe nach Handler-Mutation");
++            guiCurrentScreen = SAVE_LOAD_SCREEN;
++            guiPendingScreen = OPTIONS_SCREEN;
++            guiCurrentSteadyStateSoundHandle = 81;
++        }
++    };
++    frame(GAME_SCREEN);
++    check(trace == "DH" && guiCurrentScreen == GAME_SCREEN &&
++          guiPendingScreen == OPTIONS_SCREEN && guiPreviousScreen == SAVE_LOAD_SCREEN &&
++          guiCurrentSteadyStateSoundHandle == 81, "previous nach Hilfe-Rückruf neu lesen");
++    end_case();
++
++    reset({GAME_SCREEN, NO_PENDING_SCREEN, ERROR_SCREEN});
++    hook = [](char id) {
++        if (id == 'D') {
++            result = MP_CHAT_SCREEN;
++            guiCurrentScreen = MP_CHAT_SCREEN;
++            guiPendingScreen = MAP_SCREEN;
++        }
++    };
++    frame(INIT_SCREEN);
++    check(trace == "D" && guiCurrentScreen == MP_CHAT_SCREEN &&
++          guiPendingScreen == MAP_SCREEN && guiPreviousScreen == ERROR_SCREEN,
++          "Handler-Rückgabe gleicht neu gelesenem current");
++    end_case();
++
++    reset({GAME_SCREEN, MAP_SCREEN, OPTIONS_SCREEN, 71, 72});
++    hook = [](char id) {
++        if (id == 'S') {
++            expect_sample(71);
++            guiRainLoop = 91;
++            guiCurrentScreen = INIT_SCREEN;
++            guiPendingScreen = LAPTOP_SCREEN;
++            throw ScreenProbeAbort{};
++        }
++    };
++    bool caught = false;
++    try {
++        frame(GAME_SCREEN);
++    } catch (const ScreenProbeAbort&) {
++        caught = true;
++    }
++    check(caught && trace == "HS" && guiCurrentScreen == INIT_SCREEN &&
++          guiPendingScreen == LAPTOP_SCREEN && guiPreviousScreen == OPTIONS_SCREEN &&
++          guiRainLoop == 91 && guiCurrentSteadyStateSoundHandle == 72,
++          "Ausnahme vor Ton-Reset und Bildschirmübernahme");
++    end_case();
++}
++
++void matrix()
++{
++    constexpr UINT32 sources[] = {ERROR_SCREEN, INIT_SCREEN, GAME_SCREEN, MAP_SCREEN,
++        LAPTOP_SCREEN, MSG_BOX_SCREEN, MAINMENU_SCREEN, SAVE_LOAD_SCREEN, OPTIONS_SCREEN,
++        MP_CHAT_SCREEN};
++    constexpr UINT32 targets[] = {NO_PENDING_SCREEN, ERROR_SCREEN, INIT_SCREEN, GAME_SCREEN,
++        MAP_SCREEN, LAPTOP_SCREEN, MSG_BOX_SCREEN, MAINMENU_SCREEN, SAVE_LOAD_SCREEN,
++        OPTIONS_SCREEN, MP_CHAT_SCREEN};
++    for (UINT32 source : sources)
++    for (UINT32 target : targets)
++    for (unsigned flags = 0; flags < 8; ++flags)
++    for (bool occupied : {false, true})
++    for (bool different : {false, true}) {
++        const Snapshot initial{source, target, SAVE_LOAD_SCREEN,
++            occupied ? 71u : NO_SAMPLE, occupied ? 72u : NO_SAMPLE,
++            static_cast<BOOLEAN>((flags & 1u) ? 2 : 0),
++            static_cast<BOOLEAN>((flags & 2u) ? 128 : 0),
++            static_cast<BOOLEAN>((flags & 4u) ? 255 : 0)};
++        reset(initial);
++        const UINT32 dispatch = initial.chat ? UINT32{MP_CHAT_SCREEN}
++            : initial.message ? UINT32{MSG_BOX_SCREEN}
++            : target != NO_PENDING_SCREEN ? target
++            : initial.error ? UINT32{ERROR_SCREEN} : source;
++        result = different ? (dispatch == GAME_SCREEN ? MAP_SCREEN : GAME_SCREEN) : dispatch;
++        unsigned dispatches = 0;
++        hook = [&](char id) {
++            if (id == 'D') {
++                ++dispatches;
++                check(guiCurrentScreen == dispatch && guiPendingScreen == NO_PENDING_SCREEN &&
++                      guiPreviousScreen == initial.previous, "Matrix: Zustand bei Dispatch");
++            }
++        };
++        frame(source);
++        check(dispatches == 1 && guiCurrentScreen == result &&
++              guiPendingScreen == NO_PENDING_SCREEN, "Matrix: Dispatch und Endzustand");
++        check(guiPreviousScreen == (different ? dispatch : initial.previous),
++              "Matrix: previous");
++        check(gfGlobalError == initial.error && gfInMsgBox == initial.message &&
++              gfInChatBox == initial.chat, "Matrix: unveränderte Flags");
++        end_case();
++    }
++    direct_changes();
++    callback_cases();
++    check(record.size() < 3000000u, "Protokollgröße");
++}
++
++#ifdef P710_RUST_PLATFORM
++}
++
++extern "C" Ja2ScreenStep __real_ja2_platform_screen(
++    std::uint8_t, std::uint32_t, std::uint32_t, std::uint8_t);
++
++namespace {
++
++static_assert(offsetof(Ja2ScreenStep, action) == 0 &&
++              offsetof(Ja2ScreenStep, error) == 1 &&
++              offsetof(Ja2ScreenStep, message) == 2 &&
++              offsetof(Ja2ScreenStep, chat) == 3);
++static_assert(ScreenAction_Invalid == 0 && ScreenAction_Dispatch == 1 &&
++              ScreenAction_Pending == 2 && ScreenAction_EndMap == 3 &&
++              ScreenAction_ExitLaptop == 4 && ScreenAction_Keep == 5 &&
++              ScreenAction_Notify == 6 && ScreenAction_ResetHelp == 7 &&
++              ScreenAction_StopRain == 8 && ScreenAction_StartSteady == 9 &&
++              ScreenAction_StopSteadyAndFire == 10 && ScreenAction_StopFire == 11);
++
++constexpr Ja2ScreenStep step(ScreenAction action, BOOLEAN error = 0,
++                             BOOLEAN message = 0, BOOLEAN chat = 0)
++{
++    return {action, error, message, chat};
++}
++
++bool same_step(Ja2ScreenStep a, Ja2ScreenStep b)
++{
++    return a.action == b.action && a.error == b.error &&
++           a.message == b.message && a.chat == b.chat;
++}
++
++struct ScreenProbe {
++    unsigned phase;
++    Ja2ScreenStep original;
++    Ja2ScreenStep replacement;
++    bool mutate;
++    std::array<unsigned, 6> calls{};
++    unsigned edits = 0;
++};
++
++ScreenProbe* screen_probe = nullptr;
++std::array<unsigned, 6> phase_totals{};
++
++}
++
++extern "C" Ja2ScreenStep __wrap_ja2_platform_screen(
++    std::uint8_t phase, std::uint32_t first, std::uint32_t second,
++    std::uint8_t flags)
++{
++    const auto actual = __real_ja2_platform_screen(phase, first, second, flags);
++    if (screen_probe == nullptr) {
++        return actual;
++    }
++
++    auto& probe = *screen_probe;
++    check(phase < probe.calls.size(), "Adapter ruft nur gültige Phasen auf");
++    ++phase_totals[phase];
++    const auto occurrence = ++probe.calls[phase];
++    if (phase == probe.phase && occurrence == 1) {
++        check(same_step(actual, probe.original), "Unveränderte Rust-Antwort");
++        if (probe.mutate) {
++            ++probe.edits;
++            return probe.replacement;
++        }
++    }
++    return actual;
++}
++
++namespace {
++
++Ja2ScreenStep expected_step(unsigned phase, UINT32 first, UINT32 second,
++                            unsigned flags)
++{
++    if (phase > 5 || (phase == 0 ? flags > 7 : flags != 0)) {
++        return step(ScreenAction_Invalid);
++    }
++
++    switch (phase) {
++    case 0: {
++        const bool error = (flags & 1u) != 0;
++        const bool message = (flags & 2u) != 0;
++        const bool chat = (flags & 4u) != 0;
++        const UINT32 current = error ? 3u : first;
++        const UINT32 pending = chat ? 28u : message ? 14u : second;
++        auto action = ScreenAction_Pending;
++        if (pending == 65535u) {
++            action = ScreenAction_Dispatch;
++        } else if (pending != current) {
++            if (current == 10u) {
++                action = ScreenAction_ExitLaptop;
++            } else if (current == 9u && pending != 14u && pending != 28u) {
++                action = ScreenAction_EndMap;
++            }
++        }
++        return step(action, error, message, chat);
++    }
++    case 1:
++    case 2:
++        return step(first == second ? ScreenAction_Keep : ScreenAction_Notify);
++    case 3:
++        return step(first == 14u || first == 28u || second == 14u || second == 28u
++                        ? ScreenAction_Keep : ScreenAction_ResetHelp);
++    case 4:
++        return step(first == 9u && second != 0xffffffffu
++                        ? ScreenAction_StopRain : ScreenAction_Keep);
++    case 5:
++        if (first == 5u) {
++            return step(second == 0xffffffffu
++                            ? ScreenAction_StartSteady : ScreenAction_Keep);
++        }
++        if (first == 14u) {
++            return step(ScreenAction_Keep);
++        }
++        return step(second == 0xffffffffu
++                        ? ScreenAction_StopFire : ScreenAction_StopSteadyAndFire);
++    }
++    return step(ScreenAction_Invalid);
++}
++
++void test_screen_abi()
++{
++    const auto test = [](unsigned phase, UINT32 first, UINT32 second, unsigned flags) {
++        const auto actual = ja2_platform_screen(static_cast<std::uint8_t>(phase),
++                                                first, second,
++                                                static_cast<std::uint8_t>(flags));
++        const auto expected = expected_step(phase, first, second, flags);
++        check(same_step(actual, expected), "ABI: Aktion und drei Schreibbytes");
++    };
++
++    for (unsigned phase = 0; phase < 256; ++phase) {
++        for (unsigned flags = 0; flags < 256; ++flags) {
++            test(phase, MAP_SCREEN, NO_SAMPLE, flags);
++        }
++    }
++
++    constexpr UINT32 values[] = {
++        0u, 3u, 5u, 9u, 10u, 14u, 28u, 29u, 65534u, 65535u, 65536u,
++        0x80000000u, 0xfffffffeu, 0xffffffffu
++    };
++    for (unsigned phase = 0; phase < 6; ++phase) {
++        for (const auto first : values) {
++            for (const auto second : values) {
++                for (unsigned flags = 0; flags < (phase == 0 ? 8u : 1u); ++flags) {
++                    test(phase, first, second, flags);
++                }
++            }
++        }
++    }
++}
++
++template <typename Run>
++void causal(unsigned phase, Ja2ScreenStep original, Ja2ScreenStep replacement,
++            Run run)
++{
++    check(!same_step(original, replacement), "Mutation ändert mindestens ein Byte");
++    for (const bool mutate : {false, true}) {
++        ScreenProbe probe{phase, original, replacement, mutate};
++        struct ClearProbe {
++            ~ClearProbe() { screen_probe = nullptr; }
++        } clear_probe;
++        screen_probe = &probe;
++        record.clear();
++        run(mutate);
++        check(probe.calls[phase] != 0, "Zielphase erreicht");
++        check(probe.edits == static_cast<unsigned>(mutate), "Genau eine gezielte Mutation");
++    }
++}
++
++void return_current_on_dispatch(char event)
++{
++    if (event == 'D') {
++        result = guiCurrentScreen;
++    }
++}
++
++void test_screen_dispatch()
++{
++    causal(0, step(ScreenAction_Dispatch, 1), step(ScreenAction_Dispatch),
++           [](bool changed) {
++        Snapshot s;
++        s.error = 0x80;
++        reset(s);
++        const UINT32 expected = changed ? GAME_SCREEN : ERROR_SCREEN;
++        hook = [expected](char event) {
++            if (event == 'D') {
++                check(guiCurrentScreen == expected, "Error-Schreibentscheidung vor dem Handler");
++                result = guiCurrentScreen;
++            }
++        };
++        frame(s.current);
++        check(trace == "D" && guiCurrentScreen == expected, "Error-Pfad");
++        check(screen_probe->calls == std::array<unsigned, 6>{1, 0, 1, 0, 0, 0},
++              "Frame ohne Pending oder Handlerwechsel nutzt nur Phase 0 und 2");
++    });
++
++    causal(0, step(ScreenAction_Pending, 0, 1), step(ScreenAction_Pending),
++           [](bool changed) {
++        Snapshot s;
++        s.pending = GAME_SCREEN;
++        s.message = 2;
++        reset(s);
++        hook = return_current_on_dispatch;
++        frame(s.current);
++        check(trace == "D" && guiCurrentScreen == (changed ? GAME_SCREEN : MSG_BOX_SCREEN)
++                  && guiPendingScreen == NO_PENDING_SCREEN,
++              "Message-Schreibentscheidung");
++    });
++
++    causal(0, step(ScreenAction_Pending, 0, 1, 1), step(ScreenAction_Pending, 0, 1),
++           [](bool changed) {
++        Snapshot s;
++        s.message = 2;
++        s.chat = 0xff;
++        reset(s);
++        hook = return_current_on_dispatch;
++        frame(s.current);
++        check(guiCurrentScreen == (changed ? MSG_BOX_SCREEN : MP_CHAT_SCREEN) &&
++                  trace == (changed ? "D" : "FD"),
++              "Chat überschreibt Message und unterdrückt Hilfe, nicht Feuer-Ambiente");
++    });
++
++    causal(0, step(ScreenAction_EndMap), step(ScreenAction_Pending),
++           [](bool changed) {
++        Snapshot s;
++        s.current = MAP_SCREEN;
++        s.pending = GAME_SCREEN;
++        reset(s);
++        hook = [](char event) {
++            if (event == 'E') {
++                guiCurrentScreen = LAPTOP_SCREEN;
++                guiPendingScreen = LAPTOP_SCREEN;
++            }
++            return_current_on_dispatch(event);
++        };
++        frame(s.current);
++        check(trace == (changed ? "HAD" : "EHFD") &&
++                  guiCurrentScreen == (changed ? GAME_SCREEN : LAPTOP_SCREEN),
++              "EndMap-Entscheidung, frisches Pending und gespeicherter Frame-Anfang");
++    });
++
++    causal(0, step(ScreenAction_ExitLaptop), step(ScreenAction_Pending),
++           [](bool changed) {
++        Snapshot s;
++        s.current = LAPTOP_SCREEN;
++        s.pending = GAME_SCREEN;
++        s.rain = 17;
++        reset(s);
++        hook = [](char event) {
++            if (event == 'L') {
++                guiPendingScreen = NO_PENDING_SCREEN;
++            } else if (event == 'H' && guiCurrentScreen == LAPTOP_SCREEN && guiPendingScreen == NO_PENDING_SCREEN) {
++                guiPendingScreen = MAP_SCREEN;
++            }
++            return_current_on_dispatch(event);
++        };
++        frame(s.current);
++        check(trace == (changed ? "HAD" : "LHFD") &&
++                  guiCurrentScreen == (changed ? GAME_SCREEN : MAP_SCREEN) &&
++                  guiPendingScreen == NO_PENDING_SCREEN && guiRainLoop == 17,
++              "ExitLaptop: Eintritt in Pending bleibt gültig, spätere Schreibwerte sind frisch");
++    });
++
++    causal(0, step(ScreenAction_Pending), step(ScreenAction_Dispatch),
++           [](bool changed) {
++        Snapshot s;
++        s.pending = MSG_BOX_SCREEN;
++        reset(s);
++        hook = return_current_on_dispatch;
++        frame(s.current);
++        check(trace == "D" &&
++                  guiCurrentScreen == (changed ? GAME_SCREEN : MSG_BOX_SCREEN) &&
++                  guiPendingScreen == (changed ? MSG_BOX_SCREEN : NO_PENDING_SCREEN) &&
++                  screen_probe->calls[1] == (changed ? 0u : 1u),
++              "Pending statt direktem Dispatch ändert Verarbeitung und Globals");
++    });
++
++    for (unsigned phase : {1u, 2u}) {
++        causal(phase, step(ScreenAction_Notify), step(ScreenAction_Keep),
++               [phase](bool changed) {
++            reset({GAME_SCREEN, phase == 1 ? UINT32{MAP_SCREEN} : NO_PENDING_SCREEN,
++                   INIT_SCREEN, 31, 41});
++            result = MAP_SCREEN;
++            frame(GAME_SCREEN);
++            const bool before = phase == 1;
++            check(trace == (changed ? "D" : before ? "HSSFD" : "DHSSF"),
++                  "Benachrichtigung vor und nach dem Handler");
++            check(guiCurrentScreen == (changed && !before ? GAME_SCREEN : MAP_SCREEN),
++                  "Übernahme des Bildschirms");
++            check(guiPreviousScreen == (!changed && !before ? GAME_SCREEN : INIT_SCREEN),
++                  "Übernahme des Vorgängers");
++        });
++    }
++
++    const struct {
++        unsigned phase;
++        ScreenAction action;
++        UINT32 target, steady;
++        const char* original;
++        const char* changed;
++    } effects[] = {
++        {3, ScreenAction_ResetHelp, MAP_SCREEN, 41, "HSSF", "SSF"},
++        {4, ScreenAction_StopRain, MAP_SCREEN, 41, "HSSF", "HSF"},
++        {5, ScreenAction_StartSteady, GAME_SCREEN, NO_SAMPLE, "HA", "H"},
++        {5, ScreenAction_StopSteadyAndFire, MAP_SCREEN, 41, "HSSF", "HS"},
++        {5, ScreenAction_StopFire, MP_CHAT_SCREEN, NO_SAMPLE, "F", ""}
++    };
++    for (const auto& effect : effects) {
++        causal(effect.phase, step(effect.action), step(ScreenAction_Keep),
++               [&effect](bool changed) {
++            reset({INIT_SCREEN, NO_PENDING_SCREEN, GAME_SCREEN, 31, effect.steady});
++            HandleNewScreenChange(effect.target, INIT_SCREEN);
++            check(trace == (changed ? effect.changed : effect.original), "Hilfe und Ton");
++            check(guiRainLoop == (effect.target == MAP_SCREEN &&
++                                  !(changed && effect.phase == 4) ? NO_SAMPLE : 31u),
++                  "Regengeräusch nach dem Wechsel");
++            check(guiCurrentSteadyStateSoundHandle ==
++                      (changed && effect.phase == 5 ? effect.steady : NO_SAMPLE),
++                  "Umgebungston nach dem Wechsel");
++        });
++    }
++
++    for (const auto invalid : {step(ScreenAction_Invalid), step(ScreenAction_StopFire),
++                               step(ScreenAction_Dispatch, 2)}) {
++        causal(0, step(ScreenAction_Dispatch), invalid, [](bool changed) {
++            reset({});
++            bool rejected = false;
++            try {
++                frame(GAME_SCREEN);
++            } catch (const std::logic_error&) {
++                rejected = true;
++            }
++            check(rejected == changed && trace == (changed ? "" : "D"), "Ungültige Frame-Antwort");
++        });
++    }
++    for (unsigned total : phase_totals)
++        check(total > 0, "Alle sechs Phasen erreicht");
++}
++#endif
++}
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    if (mode == "--matrix" || mode == "--record") {
++        matrix();
++        if (mode == "--record")
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++    }
++#ifdef P710_RUST_PLATFORM
++    else if (mode == "--abi") test_screen_abi();
++    else if (mode == "--dispatch") test_screen_dispatch();
++#endif
++    else return 2;
++    std::printf("%u native screen checks passed\n", checks);
++}

@@ -1,0 +1,503 @@
+diff --git a/Strategic/mapscreen.cpp b/Strategic/mapscreen.cpp
+index 1ef66a1..e2dc377 100644
+--- a/Strategic/mapscreen.cpp
++++ b/Strategic/mapscreen.cpp
+@@ -4722,6 +4722,37 @@ UINT32 MapScreenShutdown(void)
+ 
+ 
+ 
++void InitMapTeamRows()
++{
++#ifdef P710_RUST_MAP
++	static_assert(_800x600 == 2 && _1280x720 == 4 && _1024x768 == 5);
++	maxNumberOfMercVisibleInStrategyList = ja2_map_rows(iResolution, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS);
++#else
++	if (isWidescreenUI())
++	{
++		if (giMAXIMUM_NUMBER_OF_PLAYER_SLOTS <= 57)
++			maxNumberOfMercVisibleInStrategyList = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++		else
++			maxNumberOfMercVisibleInStrategyList = 57;
++	}
++	else if (iResolution >= _1024x768)
++	{
++		if (giMAXIMUM_NUMBER_OF_PLAYER_SLOTS <= 51)
++			maxNumberOfMercVisibleInStrategyList = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++		else
++			maxNumberOfMercVisibleInStrategyList = 51;
++	}
++	else if ( iResolution >= _800x600 && iResolution < _1024x768)
++	{
++		maxNumberOfMercVisibleInStrategyList = 34;
++	}
++	else
++	{
++		maxNumberOfMercVisibleInStrategyList = 22;
++	}
++#endif
++}
++
+ UINT32 MapScreenHandle(void)
+ {
+ 	UINT32 uiNewScreen;
+@@ -5317,28 +5348,7 @@ UINT32 MapScreenHandle(void)
+ 		CreateMouseRegionForPauseOfClock( INTERFACE_CLOCK_X, INTERFACE_CLOCK_Y );
+ 
+ 		// WANNE: The number of merc we can display in the list, depends on the resolution
+-		if (isWidescreenUI())
+-		{
+-			if (giMAXIMUM_NUMBER_OF_PLAYER_SLOTS <= 57)
+-				maxNumberOfMercVisibleInStrategyList = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
+-			else
+-				maxNumberOfMercVisibleInStrategyList = 57;
+-		}
+-		else if (iResolution >= _1024x768)
+-		{
+-			if (giMAXIMUM_NUMBER_OF_PLAYER_SLOTS <= 51)
+-				maxNumberOfMercVisibleInStrategyList = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
+-			else
+-				maxNumberOfMercVisibleInStrategyList = 51;
+-		}
+-		else if ( iResolution >= _800x600 && iResolution < _1024x768)
+-		{
+-			maxNumberOfMercVisibleInStrategyList = 34;
+-		}
+-		else
+-		{
+-			maxNumberOfMercVisibleInStrategyList = 22;
+-		}
++		InitMapTeamRows();
+ 
+ 		// create mouse regions
+ 		CreateMouseRegionsForTeamList( );
+@@ -15657,6 +15667,45 @@ void CancelOrShortenPlottedPath( void )
+ 
+ BOOLEAN HandleCtrlOrShiftInTeamPanel( INT16 bCharNumber, BOOLEAN fFromRightClickAssignments )
+ {
++#ifdef P710_RUST_MAP
++	static_assert(VEHICLE == 43 && TRAIN_TEAMMATE == 50 && TRAIN_BY_OTHER == 51);
++	const BOOLEAN ctrl = _KeyDown(CTRL);
++	const BOOLEAN shift = ctrl ? FALSE : _KeyDown(SHIFT);
++	const BOOLEAN marked = fFromRightClickAssignments && (ctrl || shift) && fSelectedListOfMercsForMapScreen[bCharNumber];
++	const auto action = ja2_map_modifier(fFromRightClickAssignments, ctrl, shift, marked);
++	if (action == 1)
++		ToggleEntryInSelectedList(bCharNumber);
++	else if (action == 2)
++	{
++		ResetSelectedListForMapScreen();
++		BuildSelectedListFromAToB(bSelectedInfoChar, bCharNumber);
++	}
++	else if (action == 3 || action == 4)
++	{
++		const bool remove = action == 4;
++		auto apply = remove ? ResetEntryForSelectedList : SetEntryInSelectedCharacterList;
++		apply(bCharNumber);
++		auto member = [](const SOLDIERTYPE& s) -> Ja2MapMember
++		{
++			return {s.iVehicleId, s.sSectorX, s.sSectorY, s.sZLevel, s.bAssignment,
++			        s.bTrainStat, s.bVehicleID, static_cast<UINT8>((s.flags.uiStatusFlags & SOLDIER_VEHICLE) != 0)};
++		};
++		for (INT16 row = 0; row < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; ++row)
++		{
++			if (gCharactersList[row].fValid != TRUE || fSelectedListOfMercsForMapScreen[row] != remove)
++				continue;
++			const SOLDIERTYPE* anchor = gCharactersList[bCharNumber].usSolID;
++			const SOLDIERTYPE* candidate = gCharactersList[row].usSolID;
++			if (ja2_map_group(remove, member(*anchor), member(*candidate)))
++				apply(row);
++		}
++	}
++	else
++		return FALSE;
++	fTeamPanelDirty = TRUE;
++	fCharacterInfoPanelDirty = TRUE;
++	return TRUE;
++#else
+ 	// HEADROCK HAM B2.8: New condition based on new argument.
+ 	if (fFromRightClickAssignments)
+ 	{
+@@ -15809,6 +15858,7 @@ BOOLEAN HandleCtrlOrShiftInTeamPanel( INT16 bCharNumber, BOOLEAN fFromRightClick
+ 
+ 		return( FALSE );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -15930,6 +15980,9 @@ void ChangeSelectedInfoChar( INT16 bCharNumber, BOOLEAN fResetSelectedList )
+ 
+ 	// marke strogg more mercs
+ 	// we have to adapt FIRSTmercTOdisplay bCharNumber is 0 to 90 any merc
++#ifdef P710_RUST_MAP
++	FIRSTmercTOdisplay = ja2_map_scroll(bCharNumber, FIRSTmercTOdisplay, maxNumberOfMercVisibleInStrategyList);
++#else
+ 	if ( bCharNumber >= 0 )
+ 	{
+ 		if (bCharNumber < FIRSTmercTOdisplay)
+@@ -15945,6 +15998,7 @@ void ChangeSelectedInfoChar( INT16 bCharNumber, BOOLEAN fResetSelectedList )
+ 				FIRSTmercTOdisplay = 0;
+ 		}
+ 	}
++#endif
+ // now this should do the trick
+ // marke strogg end
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3733622..74ab625 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -633,6 +633,7 @@ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --displ
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
+ add_test(NAME strategic.map_roster COMMAND p710_native_map_filter_tests --roster)
+ add_test(NAME strategic.map_selection COMMAND p710_native_map_filter_tests --selection)
++add_test(NAME strategic.map_panel COMMAND p710_native_map_filter_tests --panel)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+@@ -646,10 +647,15 @@ if(P710_RUST_MAP)
+     "LINKER:--wrap=ja2_map_sort_expiry"
+     "LINKER:--wrap=ja2_map_select"
+     "LINKER:--wrap=ja2_map_counts"
+-    "LINKER:--wrap=ja2_map_walk")
++    "LINKER:--wrap=ja2_map_walk"
++    "LINKER:--wrap=ja2_map_rows"
++    "LINKER:--wrap=ja2_map_scroll"
++    "LINKER:--wrap=ja2_map_modifier"
++    "LINKER:--wrap=ja2_map_group")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
+   add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
+   add_test(NAME strategic.map_selection_dispatch COMMAND p710_native_map_filter_tests --selection-dispatch)
++  add_test(NAME strategic.map_panel_dispatch COMMAND p710_native_map_filter_tests --panel-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index b694f01..40585eb 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -1618,7 +1618,325 @@ void selectionDispatch() {
+ }
+ #endif
+ 
++BOOLEAN HandleCtrlOrShiftInTeamPanel(INT16, BOOLEAN);
++void InitMapTeamRows();
++void ChangeSelectedInfoChar(INT16, BOOLEAN);
++extern BOOLEAN gfKeyState[256];
++
++#ifdef P710_RUST_MAP
++enum class PanelHook { none, rows, scroll, modifier, group };
++static PanelHook panelOverride = PanelHook::none;
++static std::array<unsigned, 4> panelRealCalls{};
++
++extern "C" {
++UINT16 __real_ja2_map_rows(INT32, UINT16);
++UINT16 __real_ja2_map_scroll(INT16, UINT16, UINT16);
++UINT8 __real_ja2_map_modifier(UINT8, UINT8, UINT8, UINT8);
++UINT8 __real_ja2_map_group(UINT8, Ja2MapMember, Ja2MapMember);
++
++UINT16 __wrap_ja2_map_rows(INT32 resolution, UINT16 slots)
++{
++    ++panelRealCalls[0];
++    const auto real = __real_ja2_map_rows(resolution, slots);
++    return panelOverride == PanelHook::rows ? 19 : real;
++}
++
++UINT16 __wrap_ja2_map_scroll(INT16 row, UINT16 first, UINT16 visible)
++{
++    ++panelRealCalls[1];
++    const auto real = __real_ja2_map_scroll(row, first, visible);
++    return panelOverride == PanelHook::scroll ? first : real;
++}
++
++UINT8 __wrap_ja2_map_modifier(UINT8 assignments, UINT8 ctrl, UINT8 shift, UINT8 marked)
++{
++    ++panelRealCalls[2];
++    const auto real = __real_ja2_map_modifier(assignments, ctrl, shift, marked);
++    constexpr UINT8 panelToggle = 1;
++    return panelOverride == PanelHook::modifier ? panelToggle : real;
++}
++
++UINT8 __wrap_ja2_map_group(UINT8 remove, Ja2MapMember anchor, Ja2MapMember row)
++{
++    ++panelRealCalls[3];
++    const auto real = __real_ja2_map_group(remove, anchor, row);
++    return panelOverride == PanelHook::group ? 0 : real;
++}
++}
++#endif
++
++struct PanelSoldier {
++    INT8 assignment = 0, stat = 0;
++    INT16 x = 3, y = 4;
++    UINT16 level = 1;
++    INT32 vehicle = -12;
++    INT8 vehicleId = 0;
++    bool isVehicle = false;
++};
++
++enum : unsigned { panelAdd = 1, panelRemove = 2, panelBoth = 3 };
++
++struct PanelCandidate {
++    PanelSoldier soldier;
++    unsigned matches;
++    bool valid = true;
++};
++
++static void panelClearRows()
++{
++    giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 260;
++    for (int i = 0; i < 260; ++i) gCharactersList[i].fValid = 0;
++}
++
++static void panelPut(unsigned i, const PanelSoldier& spec, bool valid = true)
++{
++    const auto id = SoldierID(static_cast<INT32>(i + 1));
++    gCharactersList[i].fValid = valid;
++    gCharactersList[i].usSolID = id;
++    auto& soldier = Menptr[i + 1];
++    MercPtrs[i + 1] = &soldier;
++    soldier.ubID = id;
++    soldier.bAssignment = spec.assignment;
++    soldier.bTrainStat = spec.stat;
++    soldier.sSectorX = spec.x;
++    soldier.sSectorY = spec.y;
++    soldier.sZLevel = spec.level;
++    soldier.iVehicleId = spec.vehicle;
++    soldier.bVehicleID = spec.vehicleId;
++    soldier.flags.uiStatusFlags = spec.isVehicle ? SOLDIER_VEHICLE : 0;
++}
++
++static void panelSetSelection(const SelectionFlags& flags)
++{
++    std::memcpy(fSelectedListOfMercsForMapScreen, flags.data(), flags.size());
++}
++
++static void panelExpectRows(UINT16 expected)
++{
++    InitMapTeamRows();
++    record32(maxNumberOfMercVisibleInStrategyList);
++    check(maxNumberOfMercVisibleInStrategyList == expected, "panel visible rows");
++}
++
++static void panelExpectScroll(INT16 row, UINT16 first, UINT16 visible, UINT16 expected)
++{
++    FIRSTmercTOdisplay = first;
++    maxNumberOfMercVisibleInStrategyList = visible;
++    bSelectedInfoChar = row;
++    fTeamPanelDirty = fCharacterInfoPanelDirty = 0;
++    ChangeSelectedInfoChar(row, false);
++    record32(FIRSTmercTOdisplay);
++    record32(maxNumberOfMercVisibleInStrategyList);
++    record32(static_cast<UINT32>(bSelectedInfoChar));
++    record32(fTeamPanelDirty);
++    check(FIRSTmercTOdisplay == expected, "panel scroll start");
++    check(maxNumberOfMercVisibleInStrategyList == visible, "panel scroll visible rows");
++    check(bSelectedInfoChar == row, "panel scroll selected row");
++    check(fTeamPanelDirty == TRUE, "panel scroll dirty");
++}
++
++static void panelExpectModifier(unsigned keys, BOOLEAN assignments, INT16 last,
++                                const SelectionFlags& before, const SelectionFlags& expected,
++                                bool handled)
++{
++    gfKeyState[17] = (keys & 1u) != 0;
++    gfKeyState[16] = (keys & 2u) != 0;
++    bSelectedInfoChar = last;
++    fTeamPanelDirty = fCharacterInfoPanelDirty = 0;
++    panelSetSelection(before);
++    const auto actual = HandleCtrlOrShiftInTeamPanel(0, assignments);
++    record32(actual);
++    record32(fTeamPanelDirty);
++    record32(fCharacterInfoPanelDirty);
++    check(actual == handled, "panel modifier handled");
++    check(fTeamPanelDirty == handled, "panel modifier team dirty");
++    check(fCharacterInfoPanelDirty == handled, "panel modifier character dirty");
++    selectionState(expected);
++}
++
++static void panelFamily(const PanelSoldier& anchor, const std::vector<PanelCandidate>& candidates)
++{
++    panelClearRows();
++    panelPut(0, anchor);
++    INT16 last = 0;
++    for (unsigned i = 1; i <= candidates.size(); ++i) {
++        const auto& c = candidates[i - 1];
++        panelPut(i, c.soldier, c.valid);
++        if (c.valid) last = static_cast<INT16>(i);
++    }
++    for (unsigned keys = 0; keys < 4; ++keys) {
++        for (BOOLEAN assignments = 0; assignments < 2; ++assignments) {
++            for (BOOLEAN marked = 0; marked < 2; ++marked) {
++                for (unsigned parity = 0; parity < 2; ++parity) {
++                    SelectionFlags before{};
++                    before[0] = marked;
++                    before[173] = before[259] = 1;
++                    for (unsigned i = 1; i <= candidates.size(); ++i)
++                        before[i] = (i + parity) % 2;
++                    auto expected = before;
++                    if (keys && assignments) {
++                        expected[0] = !marked;
++                        const unsigned match = marked ? panelRemove : panelAdd;
++                        for (unsigned i = 1; i <= candidates.size(); ++i) {
++                            const auto& c = candidates[i - 1];
++                            if (c.valid && (c.matches & match)) expected[i] = !marked;
++                        }
++                    } else if (keys & 1u) {
++                        expected[0] = !marked;
++                    } else if (keys & 2u) {
++                        expected.fill(0);
++                        for (int i = 0; i <= last; ++i) expected[i] = 1;
++                    }
++                    panelExpectModifier(keys, assignments, last, before, expected, keys != 0);
++                }
++            }
++        }
++    }
++}
++
++void panelMatrix()
++{
++#ifdef P710_RUST_MAP
++    panelOverride = PanelHook::none;
++#endif
++    constexpr UINT16 slots[] = {0, 1, 22, 34, 50, 51, 56, 57, 58, 260};
++    for (int resolution = 0; resolution <= 26; ++resolution) {
++        for (UINT16 limit : slots) {
++            iResolution = resolution;
++            giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = limit;
++            const UINT16 cap = resolution == 4 ? 57 : 51;
++            panelExpectRows(resolution < 4 ? (resolution < 2 ? 22 : 34)
++                                           : (limit < cap ? limit : cap));
++        }
++    }
++
++    panelClearRows();
++    panelSetSelection(SelectionFlags{});
++    constexpr INT16 rows[] = {-1, 0, 1, 21, 22, 56, 57, 258, 259};
++    constexpr UINT16 starts[] = {0, 7, 259, 65535};
++    constexpr UINT16 widths[] = {0, 1, 22, 57, 65535};
++    panelPut(0, {});
++    for (INT16 row : rows) {
++        if (row >= 0) {
++            gCharactersList[row].fValid = TRUE;
++            gCharactersList[row].usSolID = SoldierID(1);
++        }
++        for (UINT16 first : starts) {
++            for (UINT16 visible : widths) {
++                const int offset = int(row) - int(first);
++                int expected = first;
++                if (row >= 0) {
++                    if (offset < 0) expected = row;
++                    else if (offset >= int(visible))
++                        expected = visible ? int(row) + 1 - int(visible) : 0;
++                }
++                panelExpectScroll(row, first, visible, static_cast<UINT16>(expected));
++            }
++        }
++    }
++
++    panelFamily({0, 0, 3, 4, 1, -12, -7, true}, {
++        {{0, 8}, panelBoth},
++        {{}, panelBoth, false},
++        {{0, 0, 2}, 0},
++        {{1}, 0},
++        {{43, 0, 9, 8, 0, -12}, panelRemove},
++        {{43, 0, 9, 8, 0, -7}, panelBoth},
++        {{43, 0, 9, 8, 0, 77, -12, true}, panelBoth},
++        {{43, 0, 9, 8, 0, 77, -12, false}, 0},
++        {{43, 0, 3, 4, 1, 249}, 0}
++    });
++
++    for (INT8 role = 50; role <= 51; ++role) {
++        const auto other = static_cast<INT8>(101 - role);
++        panelFamily({role, 4}, {
++            {{role, 4, 3, 4, 1, 90}, panelBoth},
++            {{role, 4}, panelBoth, false},
++            {{role, 5}, 0},
++            {{role, 4, 3, 4, 0}, 0},
++            {{role, 4, 2, 4, 1}, 0},
++            {{role, 4, 3, 5, 1}, 0},
++            {{other, 4}, 0},
++            {{role, 4}, panelBoth}
++        });
++    }
++
++    panelFamily({43, 0, 3, 4, 1, -21, -6, true}, {
++        {{43, 0, 9, 8, 0, -21}, panelBoth},
++        {{43, 0, 9, 8, 0, -21}, panelBoth, false},
++        {{43, 0, 3, 4, 1, -20}, 0},
++        {{43, 0, 9, 8, 0, -6}, panelBoth},
++        {{43, 0, 9, 8, 0, 44, -21, true}, panelBoth},
++        {{43, 0, 9, 8, 0, 44, -20, true}, 0},
++        {{0, 0, 3, 4, 1, -21}, 0}
++    });
++    gfKeyState[17] = gfKeyState[16] = 0;
++}
++
++#ifdef P710_RUST_MAP
++static void panelBeginDispatch(PanelHook hook)
++{
++    panelRealCalls.fill(0);
++    panelOverride = hook;
++}
++
++static void panelEndDispatch(const std::array<unsigned, 4>& expected)
++{
++    panelOverride = PanelHook::none;
++    check(panelRealCalls == expected, "panel real Rust calls");
++}
++
++void panelDispatch()
++{
++    for (bool replace : {false, true}) {
++        iResolution = 4;
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 58;
++        panelBeginDispatch(replace ? PanelHook::rows : PanelHook::none);
++        panelExpectRows(replace ? 19 : 57);
++        panelEndDispatch({1, 0, 0, 0});
++
++        panelClearRows();
++        panelPut(57, {});
++        panelSetSelection(SelectionFlags{});
++        panelBeginDispatch(replace ? PanelHook::scroll : PanelHook::none);
++        panelExpectScroll(57, 7, 22, replace ? 7 : 36);
++        panelEndDispatch({0, 1, 0, 0});
++
++        panelClearRows();
++        panelPut(0, {});
++        panelPut(1, {});
++        SelectionFlags before{};
++        before[259] = 1;
++        auto expected = before;
++        expected[0] = replace;
++        panelBeginDispatch(replace ? PanelHook::modifier : PanelHook::none);
++        panelExpectModifier(0, 0, 1, before, expected, replace);
++        panelEndDispatch({0, 0, 1, 0});
++
++        expected[0] = 1;
++        expected[1] = !replace;
++        panelBeginDispatch(replace ? PanelHook::group : PanelHook::none);
++        panelExpectModifier(1, 1, 1, before, expected, true);
++        panelEndDispatch({0, 0, 1, 1});
++    }
++    gfKeyState[17] = gfKeyState[16] = 0;
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--panel-dispatch")) {
++        panelDispatch();
++        std::cout << "PASS: " << checks << " panel dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--panel-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--panel"))) {
++        panelMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " panel checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--selection-dispatch")) {
+         selectionDispatch();

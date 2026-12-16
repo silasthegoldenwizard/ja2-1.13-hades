@@ -1,0 +1,1705 @@
+diff --git a/Laptop/XML_EmailMercAvailable.cpp b/Laptop/XML_EmailMercAvailable.cpp
+index 28e6274..d8ca643 100644
+--- a/Laptop/XML_EmailMercAvailable.cpp
++++ b/Laptop/XML_EmailMercAvailable.cpp
+@@ -6,7 +6,7 @@
+ 	#include "LuaInitNPCs.h"
+ 	#include "email.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlPair.h"
+ #endif
+ 
+ struct
+@@ -21,7 +21,8 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlPairState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ 
+@@ -29,25 +30,14 @@ typedef emailMercAvailableParseData;
+ 
+ BOOLEAN EmailMercAvailable_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 emailMercAvailableTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "EMAIL_MERC_AVAILABLE") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "Subject") == 0 || strcmp(name, "Message") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ emailMercAvailableStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, emailMercAvailableTag(name), pData->szCharData);
++	if(!pData->rustFailed && !p710::xml_pair::start(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE, name)) pData->rustFailed = TRUE;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -87,8 +77,8 @@ emailMercAvailableCharacterDataHandle(void *userData, const XML_Char *str, int l
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_pair::data(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -105,36 +95,30 @@ emailMercAvailableEndElementHandle(void *userData, const XML_Char *name)
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(
+-		pData->rustState, emailMercAvailableTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	if(pData->rustFailed) return;
++	Ja2XmlPairResult result{};
++	if(!p710::xml_pair::end(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE, name, result))
+ 	{
+-		wcscpy(EmailMercAvailableText[pData->curEmailMercAvailable.uiIndex].szSubject,
+-			pData->curEmailMercAvailable.szSubject);
+-		wcscpy(EmailMercAvailableText[pData->curEmailMercAvailable.uiIndex].szMessage,
+-			pData->curEmailMercAvailable.szMessage);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curEmailMercAvailable.uiIndex = (UINT8) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercAvailable.szSubject, sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercAvailable.szSubject, sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]));
+-#endif
+-		pData->curEmailMercAvailable.szSubject[sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]) - 1] = '\0';
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
++	if(result.action == JA2_XML_PAIR_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercAvailable.szMessage, sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercAvailable.szMessage, sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]));
+-#endif
+-		pData->curEmailMercAvailable.szMessage[sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]) - 1] = '\0';
++		constexpr std::size_t entries = sizeof(EmailMercAvailableText) /
++			sizeof(EmailMercAvailableText[0]);
++		static_assert(entries == 255);
++		if(!p710::xml_pair::validCommit(pData->rustState, result, entries,
++			sizeof(EmailMercAvailableText[0].szSubject) / sizeof(wchar_t),
++			sizeof(EmailMercAvailableText[0].szMessage) / sizeof(wchar_t)))
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_pair::copyFirst(pData->rustState,
++			EmailMercAvailableText[result.index].szSubject, result.first_units);
++		p710::xml_pair::copySecond(pData->rustState,
++			EmailMercAvailableText[result.index].szMessage, result.second_units);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -249,6 +233,10 @@ BOOLEAN ReadInEmailMercAvailable(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
++
+ 
+ 	return( TRUE );
+ }
+diff --git a/Laptop/XML_EmailMercLevelUp.cpp b/Laptop/XML_EmailMercLevelUp.cpp
+index 8ffb33a..28f5593 100644
+--- a/Laptop/XML_EmailMercLevelUp.cpp
++++ b/Laptop/XML_EmailMercLevelUp.cpp
+@@ -6,7 +6,7 @@
+ 	#include "LuaInitNPCs.h"
+ 	#include "email.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlPair.h"
+ #endif
+ 
+ struct
+@@ -21,7 +21,8 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlPairState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ 
+@@ -29,25 +30,14 @@ typedef emailMercLevelUpParseData;
+ 
+ BOOLEAN EmailMercLevelUp_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 emailMercLevelUpTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "EMAIL_MERC_LEVEL_UP") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "Subject") == 0 || strcmp(name, "Message") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ emailMercLevelUpStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, emailMercLevelUpTag(name), pData->szCharData);
++	if(!pData->rustFailed && !p710::xml_pair::start(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_LEVEL_UP, name)) pData->rustFailed = TRUE;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -87,8 +77,8 @@ emailMercLevelUpCharacterDataHandle(void *userData, const XML_Char *str, int len
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_pair::data(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_LEVEL_UP, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -105,36 +95,30 @@ emailMercLevelUpEndElementHandle(void *userData, const XML_Char *name)
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(
+-		pData->rustState, emailMercLevelUpTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	if(pData->rustFailed) return;
++	Ja2XmlPairResult result{};
++	if(!p710::xml_pair::end(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_EMAIL_MERC_LEVEL_UP, name, result))
+ 	{
+-		wcscpy(EmailMercLevelUpText[pData->curEmailMercLevelUp.uiIndex].szSubject,
+-			pData->curEmailMercLevelUp.szSubject);
+-		wcscpy(EmailMercLevelUpText[pData->curEmailMercLevelUp.uiIndex].szMessage,
+-			pData->curEmailMercLevelUp.szMessage);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curEmailMercLevelUp.uiIndex = (UINT8) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercLevelUp.szSubject, sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercLevelUp.szSubject, sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]));
+-#endif
+-		pData->curEmailMercLevelUp.szSubject[sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]) - 1] = '\0';
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
++	if(result.action == JA2_XML_PAIR_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercLevelUp.szMessage, sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercLevelUp.szMessage, sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]));
+-#endif
+-		pData->curEmailMercLevelUp.szMessage[sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]) - 1] = '\0';
++		constexpr std::size_t entries = sizeof(EmailMercLevelUpText) /
++			sizeof(EmailMercLevelUpText[0]);
++		static_assert(entries == 255);
++		if(!p710::xml_pair::validCommit(pData->rustState, result, entries,
++			sizeof(EmailMercLevelUpText[0].szSubject) / sizeof(wchar_t),
++			sizeof(EmailMercLevelUpText[0].szMessage) / sizeof(wchar_t)))
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_pair::copyFirst(pData->rustState,
++			EmailMercLevelUpText[result.index].szSubject, result.first_units);
++		p710::xml_pair::copySecond(pData->rustState,
++			EmailMercLevelUpText[result.index].szMessage, result.second_units);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -249,6 +233,10 @@ BOOLEAN ReadInEmailMercLevelUp(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
++
+ 
+ 	return( TRUE );
+ }
+diff --git a/Strategic/XML_Minerals.cpp b/Strategic/XML_Minerals.cpp
+index d9faa48..c0ffe8d 100644
+--- a/Strategic/XML_Minerals.cpp
++++ b/Strategic/XML_Minerals.cpp
+@@ -4,7 +4,7 @@
+ 	#include "XML.h"
+ 	#include "Map Screen Interface Map.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlPair.h"
+ #endif
+ 
+ struct
+@@ -20,32 +20,22 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlPairState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef mineralsParseData;
+ 
+ BOOLEAN Minerals_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 mineralsTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "MINERALS") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "TYPE") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "sNameType") == 0 || strcmp(name, "sMineral") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ mineralsStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, mineralsTag(name), pData->szCharData);
++	if(!pData->rustFailed && !p710::xml_pair::start(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_MINERALS, name)) pData->rustFailed = TRUE;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -86,8 +76,8 @@ mineralsCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_pair::data(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_MINERALS, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -104,37 +94,30 @@ mineralsEndElementHandle(void *userData, const XML_Char *name)
+ 	mineralsParseData * pData = (mineralsParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, mineralsTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	if(pData->rustFailed) return;
++	Ja2XmlPairResult result{};
++	if(!p710::xml_pair::end(pData->rustState,
++		JA2_XML_PAIR_SCHEMA_MINERALS, name, result))
+ 	{
+-		wcscpy(MineralsName[pData->curMinerals.uiIndex].sMinerals,
+-			pData->curMinerals.sMinerals);
+-		wcscpy(MineralsName[pData->curMinerals.uiIndex].sType,
+-			pData->curMinerals.sType);
+-		if(!Minerals_TextOnly)
+-			MineralsName[pData->curMinerals.uiIndex].Type = pData->curMinerals.Type;
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curMinerals.uiIndex = (UINT16) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sNameType") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMinerals.sType, sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMinerals.sType, sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]));
+-#endif
+-		pData->curMinerals.sType[sizeof(pData->curMinerals.sType)/sizeof(pData->curMinerals.sType[0]) - 1] = '\0';
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sMineral") == 0)
++	if(result.action == JA2_XML_PAIR_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMinerals.sMinerals, sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMinerals.sMinerals, sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]));
+-#endif
+-		pData->curMinerals.sMinerals[sizeof(pData->curMinerals.sMinerals)/sizeof(pData->curMinerals.sMinerals[0]) - 1] = '\0';
++		constexpr std::size_t entries = sizeof(MineralsName) / sizeof(MineralsName[0]);
++		static_assert(entries == 255);
++		if(!p710::xml_pair::validCommit(pData->rustState, result, entries,
++			sizeof(MineralsName[0].sType) / sizeof(wchar_t),
++			sizeof(MineralsName[0].sMinerals) / sizeof(wchar_t)))
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_pair::copySecond(pData->rustState,
++			MineralsName[result.index].sMinerals, result.second_units);
++		p710::xml_pair::copyFirst(pData->rustState,
++			MineralsName[result.index].sType, result.first_units);
++		if(!Minerals_TextOnly) MineralsName[result.index].Type = 0;
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -253,6 +236,10 @@ BOOLEAN ReadInMinerals(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
++
+ 
+ 	return( TRUE );
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7cd3312..73e67de 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -314,6 +314,7 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_start"
+     "LINKER:--wrap=ja2_text_xml_data"
+     "LINKER:--wrap=ja2_text_xml_end"
++    "LINKER:--wrap=ja2_text_xml_pair_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+@@ -324,11 +325,17 @@ add_test(NAME text.original_xml_ui_transitions COMMAND p710_native_xml_text_test
+   --ui "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-parity")
+ add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tests
+   --map "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-parity")
++add_test(NAME text.original_xml_pair_tables COMMAND p710_native_xml_text_tests
++  --pair "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-parity")
+ if(P710_RUST_XML_TEXT)
+   add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
+     --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
+   add_test(NAME text.xml_table_ffi_contract COMMAND p710_native_xml_text_tests
+     --table-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/table-abi")
++  add_test(NAME text.xml_pair_rust_dispatch COMMAND p710_native_xml_text_tests
++    --pair-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-dispatch")
++  add_test(NAME text.xml_pair_ffi_contract COMMAND p710_native_xml_text_tests
++    --pair-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-abi")
+   add_test(NAME text.xml_ui_rust_dispatch COMMAND p710_native_xml_text_tests
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+   add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
+diff --git a/sgp/NativeXmlPair.h b/sgp/NativeXmlPair.h
+new file mode 100644
+index 0000000..b09be84
+--- /dev/null
++++ b/sgp/NativeXmlPair.h
+@@ -0,0 +1,143 @@
++#ifndef P710_NATIVE_XML_PAIR_H
++#define P710_NATIVE_XML_PAIR_H
++
++#include "ja2_text.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++static_assert(sizeof(Ja2XmlPairState) == 3596 && alignof(Ja2XmlPairState) == 4);
++static_assert(offsetof(Ja2XmlPairState, stage) == 0 &&
++	offsetof(Ja2XmlPairState, current_depth) == 4 &&
++	offsetof(Ja2XmlPairState, max_read_depth) == 8 &&
++	offsetof(Ja2XmlPairState, text_length) == 12 &&
++	offsetof(Ja2XmlPairState, bytes) == 16 &&
++	offsetof(Ja2XmlPairState, index) == 516 &&
++	offsetof(Ja2XmlPairState, first_units) == 518 &&
++	offsetof(Ja2XmlPairState, second_units) == 520 &&
++	offsetof(Ja2XmlPairState, first) == 524 &&
++	offsetof(Ja2XmlPairState, second) == 1036);
++static_assert(sizeof(Ja2XmlPairResult) == 24 && alignof(Ja2XmlPairResult) == 4);
++static_assert(offsetof(Ja2XmlPairResult, status) == 0 &&
++	offsetof(Ja2XmlPairResult, action) == 4 &&
++	offsetof(Ja2XmlPairResult, rejection) == 8 &&
++	offsetof(Ja2XmlPairResult, index) == 12 &&
++	offsetof(Ja2XmlPairResult, first_units) == 16 &&
++	offsetof(Ja2XmlPairResult, second_units) == 20);
++static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++
++namespace p710::xml_pair
++{
++inline bool resultIsNone(const Ja2XmlPairResult &result)
++{
++	return result.status == JA2_XML_PAIR_OK &&
++		result.action == JA2_XML_PAIR_ACTION_NONE &&
++		result.rejection == JA2_XML_PAIR_REJECTION_NONE &&
++		result.index == 0 && result.first_units == 0 && result.second_units == 0;
++}
++
++inline bool validRejection(const Ja2XmlPairResult &result, std::uint16_t stateIndex)
++{
++	if(result.first_units != 0 || result.second_units != 0) return false;
++	switch(result.rejection)
++	{
++		case JA2_XML_PAIR_REJECTION_INVALID_UTF8:
++		case JA2_XML_PAIR_REJECTION_INVALID_UTF16:
++		case JA2_XML_PAIR_REJECTION_INVALID_SCALAR:
++		case JA2_XML_PAIR_REJECTION_INVALID_EXTENT:
++		case JA2_XML_PAIR_REJECTION_INVALID_TERMINATOR:
++		case JA2_XML_PAIR_REJECTION_WIRE_LIMIT:
++		case JA2_XML_PAIR_REJECTION_LENGTH_OVERFLOW:
++		case JA2_XML_PAIR_REJECTION_ALLOCATION:
++		case JA2_XML_PAIR_REJECTION_TEXT_TOO_LONG:
++			return result.index == 0;
++		case JA2_XML_PAIR_REJECTION_INDEX_OUT_OF_RANGE:
++			return result.index >= 255 && result.index == stateIndex;
++		default:
++			return false;
++	}
++}
++
++inline bool validEndResult(const Ja2XmlPairResult &result, std::uint16_t stateIndex)
++{
++	if(result.status != JA2_XML_PAIR_OK) return false;
++	if(result.action == JA2_XML_PAIR_ACTION_NONE) return result.rejection ==
++		JA2_XML_PAIR_REJECTION_NONE && result.index == 0 &&
++		result.first_units == 0 && result.second_units == 0;
++	if(result.action == JA2_XML_PAIR_ACTION_COMMIT)
++		return result.rejection == JA2_XML_PAIR_REJECTION_NONE;
++	return result.action == JA2_XML_PAIR_ACTION_REJECTED &&
++		validRejection(result, stateIndex);
++}
++
++inline bool start(Ja2XmlPairState &state, std::uint32_t schema, const char *name)
++{
++	if(!name || !*name) return false;
++	return resultIsNone(ja2_text_xml_pair_event(&state, schema,
++		JA2_XML_PAIR_EVENT_START, reinterpret_cast<const std::uint8_t*>(name),
++		std::strlen(name)));
++}
++
++inline bool data(Ja2XmlPairState &state, std::uint32_t schema,
++	const char *bytes, int length)
++{
++	if(length <= 0) return true;
++	if(!bytes) return false;
++	return resultIsNone(ja2_text_xml_pair_event(&state, schema,
++		JA2_XML_PAIR_EVENT_DATA, reinterpret_cast<const std::uint8_t*>(bytes),
++		static_cast<std::size_t>(length)));
++}
++
++inline bool end(Ja2XmlPairState &state, std::uint32_t schema,
++	const char *name, Ja2XmlPairResult &result)
++{
++	if(!name || !*name) return false;
++	result = ja2_text_xml_pair_event(&state, schema, JA2_XML_PAIR_EVENT_END,
++		reinterpret_cast<const std::uint8_t*>(name), std::strlen(name));
++	return validEndResult(result, state.index);
++}
++
++inline bool validScalar(std::uint32_t value)
++{
++	return value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff);
++}
++
++template<std::size_t N>
++inline bool validText(const std::uint32_t (&text)[N], std::uint16_t stateUnits,
++	std::uint32_t resultUnits, std::size_t capacity)
++{
++	if(resultUnits == 0 || resultUnits > capacity || resultUnits > N ||
++		resultUnits != stateUnits || text[resultUnits - 1] != 0) return false;
++	for(std::size_t index = 0; index + 1 < resultUnits; ++index)
++		if(text[index] == 0 || !validScalar(text[index])) return false;
++	return true;
++}
++
++inline bool validCommit(const Ja2XmlPairState &state,
++	const Ja2XmlPairResult &result, std::size_t entries,
++	std::size_t firstCapacity, std::size_t secondCapacity)
++{
++	return result.action == JA2_XML_PAIR_ACTION_COMMIT &&
++		result.rejection == JA2_XML_PAIR_REJECTION_NONE &&
++		result.index < entries && result.index == state.index &&
++		validText(state.first, state.first_units, result.first_units, firstCapacity) &&
++		validText(state.second, state.second_units, result.second_units, secondCapacity);
++}
++
++inline void copyFirst(const Ja2XmlPairState &state, wchar_t *destination,
++	std::size_t units)
++{
++	for(std::size_t index = 0; index < units; ++index)
++		destination[index] = static_cast<wchar_t>(state.first[index]);
++}
++
++inline void copySecond(const Ja2XmlPairState &state, wchar_t *destination,
++	std::size_t units)
++{
++	for(std::size_t index = 0; index < units; ++index)
++		destination[index] = static_cast<wchar_t>(state.second[index]);
++}
++}
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index e58ba6e..7cc8a34 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -14,6 +14,7 @@
+ #include "email.h"
+ #include "history.h"
+ #ifdef P710_TEST_RUST_XML_TEXT
++#include "NativeXmlPair.h"
+ #include "NativeXmlTable.h"
+ #endif
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -35,6 +36,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ namespace fs = std::filesystem;
+@@ -125,6 +127,61 @@ void setWide(wchar_t (&destination)[N], std::wstring_view text)
+     std::wmemcpy(destination, text.data(), text.size());
+ }
+ 
++template<std::size_t N>
++void prepareWide(wchar_t (&destination)[N], std::wstring_view text, wchar_t seed)
++{
++    check(text.size() < N, "prepared text fits destination");
++    for (std::size_t index = 0; index < N; ++index)
++        destination[index] = seed + static_cast<wchar_t>(index % 31);
++    std::wmemcpy(destination, text.data(), text.size());
++    destination[text.size()] = 0;
++}
++
++template<std::size_t N>
++void replaceWidePrefix(wchar_t (&destination)[N], std::wstring_view text)
++{
++    check(text.size() < N, "replacement text fits destination");
++    std::wmemcpy(destination, text.data(), text.size());
++    destination[text.size()] = 0;
++}
++
++template<typename T>
++void checkObject(const T& actual, const T& expected, const char* message)
++{
++    check(std::memcmp(&actual, &expected, sizeof(T)) == 0, message);
++}
++
++template<typename T>
++void copyObjectBytes(T& destination, const T& source)
++{
++    std::memcpy(&destination, &source, sizeof(T));
++}
++
++template<typename T>
++std::array<unsigned char, sizeof(T)> objectBytes(const T& object)
++{
++    std::array<unsigned char, sizeof(T)> bytes{};
++    std::memcpy(bytes.data(), &object, sizeof(T));
++    return bytes;
++}
++
++template<typename T>
++bool sameObjectBytes(const T& object, const std::array<unsigned char, sizeof(T)>& bytes)
++{
++    return std::memcmp(&object, bytes.data(), sizeof(T)) == 0;
++}
++
++template<typename T>
++void hashObject(const T& object)
++{
++    const auto* bytes = reinterpret_cast<const std::uint8_t*>(&object);
++    for (std::size_t index = 0; index < sizeof(T); ++index)
++    {
++        digest ^= bytes[index];
++        digest *= UINT64_C(1099511628211);
++    }
++}
++
+ void write(const fs::path& path, const std::string& bytes)
+ {
+     std::ofstream output(path, std::ios::binary | std::ios::trunc);
+@@ -997,6 +1054,303 @@ void mapParity(const fs::path& root)
+     gPostalService.Clear(false);
+ }
+ 
++void pairParity(const fs::path& root)
++{
++    const std::string emoji500 = repeated(u8"😀", 125);
++    const std::wstring emoji500Wide = repeated(L'\U0001f600', 125);
++    const std::string splitCodepoint = repeated("a", 499) + u8"é";
++
++    std::string availableBase =
++        "<EMAIL_MERC_AVAILABLE>"
++        "<IGNORED><EMAIL><uiIndex>9</uiIndex><Subject>wrong</Subject>"
++        "<Message>wrong</Message></EMAIL></IGNORED>"
++        "<EMAIL><uiIndex>254</uiIndex><Subject>last subject</Subject>"
++        "<Message>last message</Message></EMAIL>"
++        "<EMAIL><uiIndex>256</uiIndex><Subject>wrapped subject</Subject>"
++        "<Message>wrapped message</Message></EMAIL>"
++        "<EMAIL><uiIndex>2</uiIndex><Subject>first subject</Subject>"
++        "<Subject>second subject</Subject><Message>first message</Message>"
++        "<Message>second message</Message></EMAIL>"
++        "<EMAIL><uiIndex>3</uiIndex><Subject>before<UNKNOWN>discard</UNKNOWN>after</Subject>"
++        "<Message>";
++    availableBase += emoji500;
++    availableBase +=
++        "</Message></EMAIL><EMAIL><uiIndex>4</uiIndex><Subject>" +
++        repeated("x", 128) + "</Subject><Message>" + splitCodepoint +
++        "</Message></EMAIL><EMAIL><uiIndex>5</uiIndex></EMAIL>"
++        "</EMAIL_MERC_AVAILABLE>";
++    write(root / "pair-available-base.xml", availableBase);
++    write(root / "pair-available-overlay.xml",
++        u8"<EMAIL_MERC_AVAILABLE>"
++        "<EMAIL><uiIndex>2</uiIndex><Subject>overlay first</Subject></EMAIL>"
++        "<EMAIL><uiIndex>3</uiIndex><Message>overlay second</Message></EMAIL>"
++        "<EMAIL><uiIndex>4</uiIndex><Subject></Subject></EMAIL>"
++        "</EMAIL_MERC_AVAILABLE>");
++
++    write(root / "pair-level-base.xml",
++        u8"<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>8</uiIndex><Subject>Alpha α</Subject><Message>One</Message></EMAIL>"
++        "<EMAIL><uiIndex>9</uiIndex><Subject>Beta</Subject><Message>Two</Message></EMAIL>"
++        "<EMAIL><uiIndex>10</uiIndex><Subject>" + repeated("b", 127) +
++        "</Subject><Message></Message></EMAIL>"
++        "<EMAIL><uiIndex>11</uiIndex><Subject>" + repeated("c", 128) +
++        "</Subject></EMAIL></EMAIL_MERC_LEVEL_UP>");
++    write(root / "pair-level-overlay.xml",
++        u8"<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>8</uiIndex><Message>Localized one</Message></EMAIL>"
++        "<EMAIL><uiIndex>9</uiIndex><Subject>Localized two</Subject></EMAIL>"
++        "</EMAIL_MERC_LEVEL_UP>");
++
++    write(root / "pair-minerals-base.xml",
++        u8"<MINERALS>"
++        "<IGNORED><TYPE><uiIndex>9</uiIndex><sNameType>wrong</sNameType>"
++        "<sMineral>wrong</sMineral></TYPE></IGNORED>"
++        "<TYPE><uiIndex>1</uiIndex><sNameType>Gold type</sNameType>"
++        "<sMineral>Ore α</sMineral></TYPE>"
++        "<TYPE><uiIndex>2</uiIndex><sNameType>before<UNKNOWN>discard</UNKNOWN>after</sNameType>"
++        "</TYPE><TYPE><uiIndex>254</uiIndex><sNameType>" + repeated("m", 49) +
++        "</sNameType><sMineral>" + repeated("n", 50) +
++        "</sMineral></TYPE></MINERALS>");
++    write(root / "pair-minerals-overlay.xml",
++        u8"<MINERALS>"
++        "<TYPE><uiIndex>1</uiIndex><sNameType>Gold über</sNameType></TYPE>"
++        "<TYPE><uiIndex>2</uiIndex><sMineral>Erz</sMineral></TYPE>"
++        "<TYPE><uiIndex>254</uiIndex><sNameType></sNameType></TYPE>"
++        "</MINERALS>");
++
++    write(root / "pair-available-broken.xml",
++        "<EMAIL_MERC_AVAILABLE><EMAIL><uiIndex>30</uiIndex><Subject>broken subject</Subject>"
++        "<Message>broken message</Message></EMAIL><BROKEN>");
++    write(root / "pair-level-broken.xml",
++        "<EMAIL_MERC_LEVEL_UP><EMAIL><uiIndex>31</uiIndex><Subject>broken level</Subject>"
++        "<Message>broken level message</Message></EMAIL><BROKEN>");
++    write(root / "pair-minerals-broken.xml",
++        "<MINERALS><TYPE><uiIndex>32</uiIndex><sNameType>broken type</sNameType>"
++        "<sMineral>broken mineral</sMineral></TYPE><BROKEN>");
++
++    mount(root);
++    resetParserTracking();
++
++    const auto prepareAvailable = [](EMAIL_MERC_AVAILABLE_VALUES& row,
++        std::uint8_t marker, wchar_t seed) {
++        std::memset(&row, marker, sizeof(row));
++        row.uiIndex = marker;
++        prepareWide(row.szSubject, L"available subject sentinel", seed);
++        prepareWide(row.szMessage, L"available message sentinel", seed + 32);
++    };
++    for (const std::size_t index : {0u, 2u, 3u, 4u, 5u, 9u, 254u})
++        prepareAvailable(EmailMercAvailableText[index], static_cast<std::uint8_t>(index + 17),
++            L'\u0400' + static_cast<wchar_t>(index));
++
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable0{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable2{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable3{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable4{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable5{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable9{};
++    EMAIL_MERC_AVAILABLE_VALUES expectedAvailable254{};
++    copyObjectBytes(expectedAvailable0, EmailMercAvailableText[0]);
++    copyObjectBytes(expectedAvailable2, EmailMercAvailableText[2]);
++    copyObjectBytes(expectedAvailable3, EmailMercAvailableText[3]);
++    copyObjectBytes(expectedAvailable4, EmailMercAvailableText[4]);
++    copyObjectBytes(expectedAvailable5, EmailMercAvailableText[5]);
++    copyObjectBytes(expectedAvailable9, EmailMercAvailableText[9]);
++    copyObjectBytes(expectedAvailable254, EmailMercAvailableText[254]);
++    replaceWidePrefix(expectedAvailable0.szSubject, L"wrapped subject");
++    replaceWidePrefix(expectedAvailable0.szMessage, L"wrapped message");
++    replaceWidePrefix(expectedAvailable2.szSubject, L"second subject");
++    replaceWidePrefix(expectedAvailable2.szMessage, L"second message");
++    for (auto* row : {&expectedAvailable3, &expectedAvailable4, &expectedAvailable5})
++    {
++        replaceWidePrefix(row->szSubject, L"after");
++        replaceWidePrefix(row->szMessage, emoji500Wide);
++    }
++    replaceWidePrefix(expectedAvailable254.szSubject, L"last subject");
++    replaceWidePrefix(expectedAvailable254.szMessage, L"last message");
++
++    check(ReadInEmailMercAvailable(const_cast<char*>("pair-available-base.xml"), FALSE),
++        "load paired available-mail base");
++    checkObject(EmailMercAvailableText[0], expectedAvailable0,
++        "available UINT8 index narrowing changes only both text prefixes");
++    checkObject(EmailMercAvailableText[2], expectedAvailable2,
++        "available duplicate fields keep their last values and row bytes");
++    checkObject(EmailMercAvailableText[3], expectedAvailable3,
++        "available unknown children and 500 UTF-8 bytes match the reference");
++    checkObject(EmailMercAvailableText[4], expectedAvailable4,
++        "available overlong fields independently retain both prior values");
++    checkObject(EmailMercAvailableText[5], expectedAvailable5,
++        "available missing fields carry both prior values");
++    checkObject(EmailMercAvailableText[9], expectedAvailable9,
++        "available ignores entries nested outside the accepted root");
++    checkObject(EmailMercAvailableText[254], expectedAvailable254,
++        "available accepts the final table row");
++
++    copyObjectBytes(expectedAvailable2, EmailMercAvailableText[2]);
++    copyObjectBytes(expectedAvailable3, EmailMercAvailableText[3]);
++    copyObjectBytes(expectedAvailable4, EmailMercAvailableText[4]);
++    replaceWidePrefix(expectedAvailable2.szSubject, L"overlay first");
++    replaceWidePrefix(expectedAvailable2.szMessage, L"");
++    replaceWidePrefix(expectedAvailable3.szSubject, L"overlay first");
++    replaceWidePrefix(expectedAvailable3.szMessage, L"overlay second");
++    replaceWidePrefix(expectedAvailable4.szSubject, L"");
++    replaceWidePrefix(expectedAvailable4.szMessage, L"overlay second");
++    check(ReadInEmailMercAvailable(const_cast<char*>("pair-available-overlay.xml"), TRUE),
++        "load paired available-mail overlay");
++    checkObject(EmailMercAvailableText[2], expectedAvailable2,
++        "available overlay starts with an empty retained second field");
++    checkObject(EmailMercAvailableText[3], expectedAvailable3,
++        "available overlay carries fields only within the new file");
++    checkObject(EmailMercAvailableText[4], expectedAvailable4,
++        "available empty field writes only its terminator");
++
++    const auto prepareLevel = [](EMAIL_MERC_LEVEL_UP_VALUES& row,
++        std::uint8_t marker, wchar_t seed) {
++        std::memset(&row, marker, sizeof(row));
++        row.uiIndex = marker;
++        prepareWide(row.szSubject, L"level subject sentinel", seed);
++        prepareWide(row.szMessage, L"level message sentinel", seed + 32);
++    };
++    for (const std::size_t index : {8u, 9u, 10u, 11u})
++        prepareLevel(EmailMercLevelUpText[index], static_cast<std::uint8_t>(index + 31),
++            L'\u0600' + static_cast<wchar_t>(index));
++    EMAIL_MERC_LEVEL_UP_VALUES expectedLevel8{};
++    EMAIL_MERC_LEVEL_UP_VALUES expectedLevel9{};
++    EMAIL_MERC_LEVEL_UP_VALUES expectedLevel10{};
++    EMAIL_MERC_LEVEL_UP_VALUES expectedLevel11{};
++    copyObjectBytes(expectedLevel8, EmailMercLevelUpText[8]);
++    copyObjectBytes(expectedLevel9, EmailMercLevelUpText[9]);
++    copyObjectBytes(expectedLevel10, EmailMercLevelUpText[10]);
++    copyObjectBytes(expectedLevel11, EmailMercLevelUpText[11]);
++    replaceWidePrefix(expectedLevel8.szSubject, L"Alpha α");
++    replaceWidePrefix(expectedLevel8.szMessage, L"One");
++    replaceWidePrefix(expectedLevel9.szSubject, L"Beta");
++    replaceWidePrefix(expectedLevel9.szMessage, L"Two");
++    replaceWidePrefix(expectedLevel10.szSubject, repeated(L'b', 127));
++    replaceWidePrefix(expectedLevel10.szMessage, L"");
++    replaceWidePrefix(expectedLevel11.szSubject, repeated(L'b', 127));
++    replaceWidePrefix(expectedLevel11.szMessage, L"");
++    check(ReadInEmailMercLevelUp(const_cast<char*>("pair-level-base.xml"), FALSE),
++        "load paired level-up base");
++    checkObject(EmailMercLevelUpText[8], expectedLevel8,
++        "level-up first distinct row changes only authored prefixes");
++    checkObject(EmailMercLevelUpText[9], expectedLevel9,
++        "level-up second distinct row does not alias the first");
++    checkObject(EmailMercLevelUpText[10], expectedLevel10,
++        "level-up accepts 127 subject characters and an empty message");
++    checkObject(EmailMercLevelUpText[11], expectedLevel11,
++        "level-up rejects 128 subject characters and carries both fields");
++
++    copyObjectBytes(expectedLevel8, EmailMercLevelUpText[8]);
++    copyObjectBytes(expectedLevel9, EmailMercLevelUpText[9]);
++    replaceWidePrefix(expectedLevel8.szSubject, L"");
++    replaceWidePrefix(expectedLevel8.szMessage, L"Localized one");
++    replaceWidePrefix(expectedLevel9.szSubject, L"Localized two");
++    replaceWidePrefix(expectedLevel9.szMessage, L"Localized one");
++    check(ReadInEmailMercLevelUp(const_cast<char*>("pair-level-overlay.xml"), TRUE),
++        "load paired level-up overlay");
++    checkObject(EmailMercLevelUpText[8], expectedLevel8,
++        "level-up overlay starts with empty retained pair state");
++    checkObject(EmailMercLevelUpText[9], expectedLevel9,
++        "level-up overlay carries its second value to the next row");
++
++    const auto prepareMineral = [](MINERALS_VALUES& row, std::uint8_t marker, wchar_t seed) {
++        std::memset(&row, marker, sizeof(row));
++        row.uiIndex = UINT32_C(0xa1000000) | marker;
++        row.Type = static_cast<UINT16>(0x7100 | marker);
++        prepareWide(row.sType, L"type sentinel", seed);
++        prepareWide(row.sMinerals, L"mineral sentinel", seed + 32);
++    };
++    for (const std::size_t index : {1u, 2u, 9u, 254u})
++        prepareMineral(MineralsName[index], static_cast<std::uint8_t>(index + 43),
++            L'\u0800' + static_cast<wchar_t>(index));
++    MINERALS_VALUES expectedMineral1{};
++    MINERALS_VALUES expectedMineral2{};
++    MINERALS_VALUES expectedMineral9{};
++    MINERALS_VALUES expectedMineral254{};
++    copyObjectBytes(expectedMineral1, MineralsName[1]);
++    copyObjectBytes(expectedMineral2, MineralsName[2]);
++    copyObjectBytes(expectedMineral9, MineralsName[9]);
++    copyObjectBytes(expectedMineral254, MineralsName[254]);
++    replaceWidePrefix(expectedMineral1.sType, L"Gold type");
++    replaceWidePrefix(expectedMineral1.sMinerals, L"Ore α");
++    expectedMineral1.Type = 0;
++    replaceWidePrefix(expectedMineral2.sType, L"after");
++    replaceWidePrefix(expectedMineral2.sMinerals, L"Ore α");
++    expectedMineral2.Type = 0;
++    replaceWidePrefix(expectedMineral254.sType, repeated(L'm', 49));
++    replaceWidePrefix(expectedMineral254.sMinerals, L"Ore α");
++    expectedMineral254.Type = 0;
++    check(ReadInMinerals(const_cast<char*>("pair-minerals-base.xml"), FALSE),
++        "load paired minerals base");
++    checkObject(MineralsName[1], expectedMineral1,
++        "minerals base commits both fields and the zero scalar only");
++    checkObject(MineralsName[2], expectedMineral2,
++        "minerals unknown child and missing second field retain pair semantics");
++    checkObject(MineralsName[9], expectedMineral9,
++        "minerals ignore nested entries outside the accepted root");
++    checkObject(MineralsName[254], expectedMineral254,
++        "minerals accept 49 units, reject 50 and preserve all other bytes");
++
++    MineralsName[1].Type = 71;
++    MineralsName[2].Type = 72;
++    MineralsName[254].Type = 73;
++    copyObjectBytes(expectedMineral1, MineralsName[1]);
++    copyObjectBytes(expectedMineral2, MineralsName[2]);
++    copyObjectBytes(expectedMineral254, MineralsName[254]);
++    replaceWidePrefix(expectedMineral1.sType, L"Gold über");
++    replaceWidePrefix(expectedMineral1.sMinerals, L"");
++    replaceWidePrefix(expectedMineral2.sType, L"Gold über");
++    replaceWidePrefix(expectedMineral2.sMinerals, L"Erz");
++    replaceWidePrefix(expectedMineral254.sType, L"");
++    replaceWidePrefix(expectedMineral254.sMinerals, L"Erz");
++    check(ReadInMinerals(const_cast<char*>("pair-minerals-overlay.xml"), TRUE),
++        "load paired minerals overlay");
++    checkObject(MineralsName[1], expectedMineral1,
++        "minerals overlay begins empty and preserves its scalar");
++    checkObject(MineralsName[2], expectedMineral2,
++        "minerals overlay carries the first field and writes the second");
++    checkObject(MineralsName[254], expectedMineral254,
++        "minerals overlay empty field and carry leave nontext bytes untouched");
++
++    prepareAvailable(EmailMercAvailableText[30], 91, L'\u0a00');
++    EMAIL_MERC_AVAILABLE_VALUES expectedBrokenAvailable{};
++    copyObjectBytes(expectedBrokenAvailable, EmailMercAvailableText[30]);
++    replaceWidePrefix(expectedBrokenAvailable.szSubject, L"broken subject");
++    replaceWidePrefix(expectedBrokenAvailable.szMessage, L"broken message");
++    prepareLevel(EmailMercLevelUpText[31], 92, L'\u0b00');
++    EMAIL_MERC_LEVEL_UP_VALUES expectedBrokenLevel{};
++    copyObjectBytes(expectedBrokenLevel, EmailMercLevelUpText[31]);
++    replaceWidePrefix(expectedBrokenLevel.szSubject, L"broken level");
++    replaceWidePrefix(expectedBrokenLevel.szMessage, L"broken level message");
++    prepareMineral(MineralsName[32], 93, L'\u0c00');
++    MINERALS_VALUES expectedBrokenMineral{};
++    copyObjectBytes(expectedBrokenMineral, MineralsName[32]);
++    replaceWidePrefix(expectedBrokenMineral.sType, L"broken type");
++    replaceWidePrefix(expectedBrokenMineral.sMinerals, L"broken mineral");
++    expectedBrokenMineral.Type = 0;
++    check(!ReadInEmailMercAvailable(const_cast<char*>("pair-available-broken.xml"), FALSE),
++        "available rejects malformed trailing XML");
++    checkObject(EmailMercAvailableText[30], expectedBrokenAvailable,
++        "available retains its completed row before a later parser error");
++    check(!ReadInEmailMercLevelUp(const_cast<char*>("pair-level-broken.xml"), FALSE),
++        "level-up rejects malformed trailing XML");
++    checkObject(EmailMercLevelUpText[31], expectedBrokenLevel,
++        "level-up retains its completed row before a later parser error");
++    check(!ReadInMinerals(const_cast<char*>("pair-minerals-broken.xml"), FALSE),
++        "minerals reject malformed trailing XML");
++    checkObject(MineralsName[32], expectedBrokenMineral,
++        "minerals retain their completed row before a later parser error");
++
++    for (const std::size_t index : {0u, 2u, 3u, 4u, 5u, 9u, 30u, 254u})
++        hashObject(EmailMercAvailableText[index]);
++    for (const std::size_t index : {8u, 9u, 10u, 11u, 31u})
++        hashObject(EmailMercLevelUpText[index]);
++    for (const std::size_t index : {1u, 2u, 9u, 32u, 254u})
++        hashObject(MineralsName[index]);
++    verifyParserTracking(9, 6, 3,
++        "pair loaders preserve successful frees and historical parse-error leaks");
++}
++
+ void errors(const fs::path& root)
+ {
+     write(root / "sender-broken.xml",
+@@ -1052,6 +1406,16 @@ unsigned tableDataCalls = 0;
+ unsigned tableEndCalls = 0;
+ unsigned tableOverrides = 0;
+ 
++enum class PairDispatchMode {
++    Forward, RedirectIndex, ChangeFirst, ChangeSecond, InvalidSecondSpan, InvalidStatus
++};
++PairDispatchMode pairDispatchMode = PairDispatchMode::Forward;
++unsigned pairStartCalls = 0;
++unsigned pairDataCalls = 0;
++unsigned pairEndCalls = 0;
++unsigned pairOverrides = 0;
++std::array<unsigned, 3> pairSchemaCalls{};
++
+ void resetDispatch(DispatchMode mode, unsigned dataCall = 2,
+     std::uint32_t endAction = JA2_XML_TEXT_ACTION_COMMIT)
+ {
+@@ -1068,6 +1432,13 @@ void resetTableDispatch(TableDispatchMode mode)
+     tableStartCalls = tableDataCalls = tableEndCalls = tableOverrides = 0;
+ }
+ 
++void resetPairDispatch(PairDispatchMode mode)
++{
++    pairDispatchMode = mode;
++    pairStartCalls = pairDataCalls = pairEndCalls = pairOverrides = 0;
++    pairSchemaCalls.fill(0);
++}
++
+ using TableRow = std::array<wchar_t, 128>;
+ 
+ void prepareDispatchRow(wchar_t* destination, std::wstring_view text, wchar_t seed)
+@@ -1371,6 +1742,511 @@ void tableAbi()
+     }
+ }
+ 
++enum class PairLoader { Available, LevelUp, Minerals };
++
++struct PairSnapshot
++{
++    std::wstring first;
++    std::wstring second;
++    std::uint32_t index;
++    std::uint16_t scalar;
++};
++
++std::uint32_t pairSchema(PairLoader loader)
++{
++    switch(loader)
++    {
++        case PairLoader::Available: return JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE;
++        case PairLoader::LevelUp: return JA2_XML_PAIR_SCHEMA_EMAIL_MERC_LEVEL_UP;
++        case PairLoader::Minerals: return JA2_XML_PAIR_SCHEMA_MINERALS;
++    }
++    throw std::runtime_error("unknown pair loader");
++}
++
++void preparePairTarget(PairLoader loader, std::size_t index,
++    std::wstring_view first, std::wstring_view second)
++{
++    switch(loader)
++    {
++        case PairLoader::Available:
++            EmailMercAvailableText[index].uiIndex = static_cast<UINT8>(index + 71);
++            setWide(EmailMercAvailableText[index].szSubject, first);
++            setWide(EmailMercAvailableText[index].szMessage, second);
++            break;
++        case PairLoader::LevelUp:
++            EmailMercLevelUpText[index].uiIndex = static_cast<UINT8>(index + 73);
++            setWide(EmailMercLevelUpText[index].szSubject, first);
++            setWide(EmailMercLevelUpText[index].szMessage, second);
++            break;
++        case PairLoader::Minerals:
++            MineralsName[index].uiIndex = UINT32_C(0xa7100000) | static_cast<std::uint32_t>(index);
++            MineralsName[index].Type = static_cast<UINT16>(0x7100 + index);
++            setWide(MineralsName[index].sType, first);
++            setWide(MineralsName[index].sMinerals, second);
++            break;
++    }
++}
++
++PairSnapshot pairTarget(PairLoader loader, std::size_t index)
++{
++    switch(loader)
++    {
++        case PairLoader::Available:
++            return {EmailMercAvailableText[index].szSubject,
++                EmailMercAvailableText[index].szMessage,
++                EmailMercAvailableText[index].uiIndex, 0};
++        case PairLoader::LevelUp:
++            return {EmailMercLevelUpText[index].szSubject,
++                EmailMercLevelUpText[index].szMessage,
++                EmailMercLevelUpText[index].uiIndex, 0};
++        case PairLoader::Minerals:
++            return {MineralsName[index].sType, MineralsName[index].sMinerals,
++                MineralsName[index].uiIndex, MineralsName[index].Type};
++    }
++    throw std::runtime_error("unknown pair loader");
++}
++
++bool samePair(const PairSnapshot& left, const PairSnapshot& right)
++{
++    return left.first == right.first && left.second == right.second &&
++        left.index == right.index && left.scalar == right.scalar;
++}
++
++void hashPair(const PairSnapshot& value)
++{
++    hash(value.first);
++    hash(value.second);
++    hashValue(value.index);
++    hashValue(value.scalar);
++}
++
++BOOLEAN loadPair(PairLoader loader, const char* file, BOOLEAN localized = TRUE)
++{
++    switch(loader)
++    {
++        case PairLoader::Available:
++            return ReadInEmailMercAvailable(const_cast<char*>(file), localized);
++        case PairLoader::LevelUp:
++            return ReadInEmailMercLevelUp(const_cast<char*>(file), localized);
++        case PairLoader::Minerals:
++            return ReadInMinerals(const_cast<char*>(file), localized);
++    }
++    return FALSE;
++}
++
++void checkPairSchemaCalls(std::uint32_t schema, unsigned calls, const char* message)
++{
++    bool matches = schema < pairSchemaCalls.size() && pairSchemaCalls[schema] == calls;
++    for (std::size_t index = 0; index < pairSchemaCalls.size(); ++index)
++        if(index != schema && pairSchemaCalls[index] != 0) matches = false;
++    check(matches, message);
++}
++
++void pairDispatch(const fs::path& root)
++{
++    write(root / "available-pair-dispatch.xml",
++        "<EMAIL_MERC_AVAILABLE><EMAIL><uiIndex>20</uiIndex>"
++        "<Subject>first value</Subject><Message>second value</Message>"
++        "</EMAIL></EMAIL_MERC_AVAILABLE>");
++    write(root / "level-pair-dispatch.xml",
++        "<EMAIL_MERC_LEVEL_UP><EMAIL><uiIndex>20</uiIndex>"
++        "<Subject>first value</Subject><Message>second value</Message>"
++        "</EMAIL></EMAIL_MERC_LEVEL_UP>");
++    write(root / "minerals-pair-dispatch.xml",
++        "<MINERALS><TYPE><uiIndex>20</uiIndex><sNameType>first value</sNameType>"
++        "<sMineral>second value</sMineral></TYPE></MINERALS>");
++
++    write(root / "available-pair-rejected.xml",
++        "<EMAIL_MERC_AVAILABLE>"
++        "<EMAIL><uiIndex>255</uiIndex><Subject>rejected first</Subject>"
++        "<Message>rejected second</Message></EMAIL>"
++        "<EMAIL><uiIndex>23</uiIndex><Subject>accepted first</Subject>"
++        "<Message>accepted second</Message></EMAIL></EMAIL_MERC_AVAILABLE>");
++    write(root / "level-pair-rejected.xml",
++        "<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>255</uiIndex><Subject>rejected first</Subject>"
++        "<Message>rejected second</Message></EMAIL>"
++        "<EMAIL><uiIndex>23</uiIndex><Subject>accepted first</Subject>"
++        "<Message>accepted second</Message></EMAIL></EMAIL_MERC_LEVEL_UP>");
++    write(root / "minerals-pair-rejected.xml",
++        "<MINERALS><TYPE><uiIndex>255</uiIndex><sNameType>rejected first</sNameType>"
++        "<sMineral>rejected second</sMineral></TYPE>"
++        "<TYPE><uiIndex>23</uiIndex><sNameType>accepted first</sNameType>"
++        "<sMineral>accepted second</sMineral></TYPE></MINERALS>");
++
++    write(root / "available-pair-invalid-span.xml",
++        "<EMAIL_MERC_AVAILABLE>"
++        "<EMAIL><uiIndex>19</uiIndex><Subject>before first</Subject></EMAIL>"
++        "<EMAIL><UNKNOWN></UNKNOWN><uiIndex>20</uiIndex><Message>invalid second</Message></EMAIL>"
++        "<EMAIL><uiIndex>22</uiIndex><Subject>after first</Subject></EMAIL>"
++        "</EMAIL_MERC_AVAILABLE>");
++    write(root / "level-pair-invalid-span.xml",
++        "<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>19</uiIndex><Subject>before first</Subject></EMAIL>"
++        "<EMAIL><UNKNOWN></UNKNOWN><uiIndex>20</uiIndex><Message>invalid second</Message></EMAIL>"
++        "<EMAIL><uiIndex>22</uiIndex><Subject>after first</Subject></EMAIL>"
++        "</EMAIL_MERC_LEVEL_UP>");
++    write(root / "minerals-pair-invalid-span.xml",
++        "<MINERALS>"
++        "<TYPE><uiIndex>19</uiIndex><sNameType>before first</sNameType></TYPE>"
++        "<TYPE><UNKNOWN></UNKNOWN><uiIndex>20</uiIndex><sMineral>invalid second</sMineral></TYPE>"
++        "<TYPE><uiIndex>22</uiIndex><sNameType>after first</sNameType></TYPE>"
++        "</MINERALS>");
++
++    mount(root);
++    resetParserTracking();
++    const std::array<PairLoader, 3> loaders = {
++        PairLoader::Available, PairLoader::LevelUp, PairLoader::Minerals};
++    const std::array<const char*, 3> normalFiles = {
++        "available-pair-dispatch.xml", "level-pair-dispatch.xml",
++        "minerals-pair-dispatch.xml"};
++    const std::array<const char*, 3> rejectedFiles = {
++        "available-pair-rejected.xml", "level-pair-rejected.xml",
++        "minerals-pair-rejected.xml"};
++    const std::array<const char*, 3> invalidFiles = {
++        "available-pair-invalid-span.xml", "level-pair-invalid-span.xml",
++        "minerals-pair-invalid-span.xml"};
++
++    for (std::size_t loaderIndex = 0; loaderIndex < loaders.size(); ++loaderIndex)
++    {
++        const PairLoader loader = loaders[loaderIndex];
++        const std::uint32_t schema = pairSchema(loader);
++        for (const PairDispatchMode mode : {PairDispatchMode::Forward,
++            PairDispatchMode::RedirectIndex, PairDispatchMode::ChangeFirst,
++            PairDispatchMode::ChangeSecond})
++        {
++            preparePairTarget(loader, 20, L"authored first sentinel", L"authored second sentinel");
++            preparePairTarget(loader, 21, L"redirect first sentinel", L"redirect second sentinel");
++            const PairSnapshot before20 = pairTarget(loader, 20);
++            const PairSnapshot before21 = pairTarget(loader, 21);
++            resetPairDispatch(mode);
++            check(loadPair(loader, normalFiles[loaderIndex]),
++                "pair dispatch fixture loads through its production loader");
++            check(pairStartCalls == 5 && pairDataCalls == 3 && pairEndCalls == 5,
++                "pair loader emits exact Start/Data/End calls");
++            checkPairSchemaCalls(schema, 13,
++                "pair loader calls only its assigned Rust schema");
++            check(pairOverrides == (mode == PairDispatchMode::Forward ? 0u : 1u),
++                "pair loader receives exactly one normal-mode manipulation");
++
++            const PairSnapshot after20 = pairTarget(loader, 20);
++            const PairSnapshot after21 = pairTarget(loader, 21);
++            if(mode == PairDispatchMode::Forward)
++                check(after20.first == L"first value" && after20.second == L"second value" &&
++                        after20.index == before20.index && after20.scalar == before20.scalar &&
++                        samePair(after21, before21),
++                    "pair loader consumes the forwarded pair commit");
++            else if(mode == PairDispatchMode::RedirectIndex)
++                check(samePair(after20, before20) && after21.first == L"first value" &&
++                        after21.second == L"second value" && after21.index == before21.index &&
++                        after21.scalar == before21.scalar,
++                    "pair loader consumes the redirected Rust index");
++            else if(mode == PairDispatchMode::ChangeFirst)
++                check(after20.first == L"changed first" && after20.second == L"second value" &&
++                        after20.index == before20.index && after20.scalar == before20.scalar &&
++                        samePair(after21, before21),
++                    "pair loader consumes only the changed first Rust value");
++            else
++                check(after20.first == L"first value" && after20.second == L"changed second" &&
++                        after20.index == before20.index && after20.scalar == before20.scalar &&
++                        samePair(after21, before21),
++                    "pair loader consumes only the changed second Rust value");
++            hashPair(after20);
++            hashPair(after21);
++        }
++
++        preparePairTarget(loader, 20, L"status first sentinel", L"status second sentinel");
++        const PairSnapshot statusBefore = pairTarget(loader, 20);
++        resetPairDispatch(PairDispatchMode::InvalidStatus);
++        check(!loadPair(loader, normalFiles[loaderIndex]),
++            "pair loader returns FALSE for an invalid Rust status");
++        check(pairStartCalls == 5 && pairDataCalls == 3 && pairEndCalls == 4 &&
++                pairOverrides == 1,
++            "invalid Rust status stops calls after its pair commit");
++        checkPairSchemaCalls(schema, 12,
++            "invalid-status run remains on the assigned Rust schema");
++        check(samePair(pairTarget(loader, 20), statusBefore),
++            "invalid Rust status cannot write a destination prefix");
++        hashPair(pairTarget(loader, 20));
++
++        preparePairTarget(loader, 23, L"accepted first sentinel", L"accepted second sentinel");
++        preparePairTarget(loader, 254, L"upper first sentinel", L"upper second sentinel");
++        const PairSnapshot upperBefore = pairTarget(loader, 254);
++        resetPairDispatch(PairDispatchMode::Forward);
++        check(loadPair(loader, rejectedFiles[loaderIndex]),
++            "pair loader continues after semantic index rejection");
++        check(pairStartCalls == 9 && pairDataCalls == 6 && pairEndCalls == 9 &&
++                pairOverrides == 0,
++            "semantic rejection forwards both rows and the root");
++        checkPairSchemaCalls(schema, 24,
++            "semantic rejection remains on the assigned Rust schema");
++        const PairSnapshot accepted = pairTarget(loader, 23);
++        check(accepted.first == L"accepted first" && accepted.second == L"accepted second" &&
++                samePair(pairTarget(loader, 254), upperBefore),
++            "semantic rejection leaves the table bound and commits its successor");
++        hashPair(accepted);
++        hashPair(pairTarget(loader, 254));
++
++        for (const std::size_t index : {19u, 20u, 22u})
++            preparePairTarget(loader, index, L"span first sentinel", L"span second sentinel");
++        const PairSnapshot invalidBefore = pairTarget(loader, 20);
++        const PairSnapshot afterBefore = pairTarget(loader, 22);
++        resetPairDispatch(PairDispatchMode::InvalidSecondSpan);
++        check(!loadPair(loader, invalidFiles[loaderIndex]),
++            "pair loader returns FALSE for a malformed second Rust span");
++        check(pairStartCalls == 8 && pairDataCalls == 4 && pairEndCalls == 7 &&
++                pairOverrides == 1,
++            "invalid-span three-row fixture stops after exact 8/4/7 calls");
++        checkPairSchemaCalls(schema, 19,
++            "invalid-span run remains on the assigned Rust schema");
++        const PairSnapshot before = pairTarget(loader, 19);
++        check(before.first == L"before first" && before.second.empty() &&
++                samePair(pairTarget(loader, 20), invalidBefore) &&
++                samePair(pairTarget(loader, 22), afterBefore),
++            "invalid second span retains the earlier commit and suppresses this and later rows");
++        hashPair(before);
++        hashPair(pairTarget(loader, 20));
++        hashPair(pairTarget(loader, 22));
++    }
++    verifyParserTracking(21, 21, 0,
++        "pair dispatch loaders release every Expat parser");
++}
++
++void pairAbi()
++{
++    resetPairDispatch(PairDispatchMode::Forward);
++    Ja2XmlPairState state{};
++    const auto empty = objectBytes(state);
++    const auto call = [](Ja2XmlPairState* target, std::uint32_t schema,
++        std::uint32_t event, const char* text, std::size_t length) {
++        return ja2_text_xml_pair_event(target, schema, event,
++            reinterpret_cast<const std::uint8_t*>(text), length);
++    };
++    const char root[] = "MINERALS";
++
++    for (const Ja2XmlPairResult result : {
++        call(nullptr, JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_START,
++            root, std::strlen(root)),
++        call(&state, UINT32_MAX, JA2_XML_PAIR_EVENT_START, root, std::strlen(root)),
++        call(&state, JA2_XML_PAIR_SCHEMA_MINERALS, UINT32_MAX, root, std::strlen(root)),
++        call(&state, JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_START, nullptr, 1),
++        call(&state, JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_START, root, 0)})
++    {
++        check(result.status == JA2_XML_PAIR_INVALID &&
++                result.action == JA2_XML_PAIR_ACTION_NONE &&
++                result.rejection == JA2_XML_PAIR_REJECTION_NONE &&
++                result.index == 0 && result.first_units == 0 && result.second_units == 0,
++            "pair ABI rejects invalid pointers, extents and discriminants");
++        check(sameObjectBytes(state, empty),
++            "pair ABI errors preserve every state byte");
++    }
++
++    const Ja2XmlPairResult overlap = ja2_text_xml_pair_event(
++        &state, JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_DATA,
++        state.bytes, 1);
++    check(overlap.status == JA2_XML_PAIR_INVALID &&
++            sameObjectBytes(state, empty),
++        "pair ABI rejects overlapping input atomically");
++
++    alignas(Ja2XmlPairState)
++        std::array<std::uint8_t, sizeof(Ja2XmlPairState) + 1> storage{};
++    const Ja2XmlPairResult misaligned = call(
++        reinterpret_cast<Ja2XmlPairState*>(storage.data() + 1),
++        JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_START,
++        root, std::strlen(root));
++    check(misaligned.status == JA2_XML_PAIR_INVALID,
++        "pair ABI rejects a misaligned state");
++
++    auto event = [&state, &call](std::uint32_t kind, const char* text) {
++        return call(&state, JA2_XML_PAIR_SCHEMA_MINERALS, kind, text, std::strlen(text));
++    };
++    check(event(JA2_XML_PAIR_EVENT_START, "MINERALS").status == JA2_XML_PAIR_OK &&
++            event(JA2_XML_PAIR_EVENT_START, "TYPE").status == JA2_XML_PAIR_OK,
++        "pair ABI accepts a zero-initialized state");
++    Ja2XmlPairState openRow{};
++    copyObjectBytes(openRow, state);
++    const Ja2XmlPairResult emptyCommit = event(JA2_XML_PAIR_EVENT_END, "TYPE");
++    check(emptyCommit.status == JA2_XML_PAIR_OK &&
++            emptyCommit.action == JA2_XML_PAIR_ACTION_COMMIT &&
++            emptyCommit.index == 0 && emptyCommit.first_units == 1 &&
++            emptyCommit.second_units == 1 && state.first_units == 1 &&
++            state.second_units == 1 && state.first[0] == 0 && state.second[0] == 0,
++        "pair ABI exposes two terminated values for the first empty commit");
++    check(p710::xml_pair::validCommit(state, emptyCommit, 255, 50, 50),
++        "pair adapter accepts both validated empty spans");
++
++    Ja2XmlPairState invalidState{};
++    copyObjectBytes(invalidState, state);
++    invalidState.second[0] = 'x';
++    const auto invalidBefore = objectBytes(invalidState);
++    const Ja2XmlPairResult invalidResult = call(&invalidState,
++        JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_START, "TYPE", 4);
++    check(invalidResult.status == JA2_XML_PAIR_INVALID &&
++            sameObjectBytes(invalidState, invalidBefore),
++        "pair ABI validates both retained values before mutation");
++
++    for (const bool first : {true, false})
++    {
++        Ja2XmlPairState oversized{};
++        copyObjectBytes(oversized, openRow);
++        std::uint32_t* const text = first ? oversized.first : oversized.second;
++        std::uint16_t& units = first ? oversized.first_units : oversized.second_units;
++        std::fill_n(text, 49, std::uint32_t{'x'});
++        text[49] = 0;
++        units = 50;
++        Ja2XmlPairState limit{};
++        copyObjectBytes(limit, oversized);
++        const Ja2XmlPairResult accepted = call(&limit,
++            JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_END, "TYPE", 4);
++        check(accepted.status == JA2_XML_PAIR_OK &&
++                accepted.action == JA2_XML_PAIR_ACTION_COMMIT &&
++                (first ? accepted.first_units : accepted.second_units) == 50,
++            "pair ABI commits a retained mineral field at the exact limit");
++        text[49] = 'x';
++        text[50] = 0;
++        units = 51;
++        const auto before = objectBytes(oversized);
++        for (const auto& event : {
++            std::pair{JA2_XML_PAIR_EVENT_START, "MINERALS"},
++            std::pair{JA2_XML_PAIR_EVENT_START, "TYPE"},
++            std::pair{JA2_XML_PAIR_EVENT_DATA, "x"},
++            std::pair{JA2_XML_PAIR_EVENT_END, "TYPE"}})
++        {
++            const Ja2XmlPairResult result = call(&oversized,
++                JA2_XML_PAIR_SCHEMA_MINERALS, event.first, event.second,
++                std::strlen(event.second));
++            check(result.status == JA2_XML_PAIR_INVALID && sameObjectBytes(oversized, before),
++                "pair ABI rejects each oversized mineral field before every event");
++        }
++    }
++
++    Ja2XmlPairResult malformedCommit = emptyCommit;
++    malformedCommit.second_units = 51;
++    check(!p710::xml_pair::validCommit(state, malformedCommit, 255, 50, 50),
++        "pair adapter rejects the second span before either copy");
++    malformedCommit = emptyCommit;
++    malformedCommit.first_units = 129;
++    check(!p710::xml_pair::validCommit(state, malformedCommit, 255, 128, 640),
++        "pair adapter rejects a first span beyond physical storage");
++    Ja2XmlPairState invalidScalar = state;
++    invalidScalar.first_units = 2;
++    invalidScalar.first[0] = 0xd800;
++    invalidScalar.first[1] = 0;
++    malformedCommit = emptyCommit;
++    malformedCommit.first_units = 2;
++    check(!p710::xml_pair::validCommit(invalidScalar, malformedCommit, 255, 50, 50),
++        "pair adapter rejects invalid Unicode scalars");
++
++    state = {};
++    event(JA2_XML_PAIR_EVENT_START, "MINERALS");
++    event(JA2_XML_PAIR_EVENT_START, "TYPE");
++    event(JA2_XML_PAIR_EVENT_START, "uiIndex");
++    call(&state, JA2_XML_PAIR_SCHEMA_MINERALS, JA2_XML_PAIR_EVENT_DATA, "255", 3);
++    event(JA2_XML_PAIR_EVENT_END, "uiIndex");
++    const Ja2XmlPairResult rejected = event(JA2_XML_PAIR_EVENT_END, "TYPE");
++    check(rejected.status == JA2_XML_PAIR_OK &&
++            rejected.action == JA2_XML_PAIR_ACTION_REJECTED &&
++            rejected.rejection == JA2_XML_PAIR_REJECTION_INDEX_OUT_OF_RANGE &&
++            rejected.index == 255 && rejected.first_units == 0 &&
++            rejected.second_units == 0 && state.stage == JA2_XML_TEXT_STAGE_LIST,
++        "pair ABI advances a rejected out-of-range mineral row");
++    check(p710::xml_pair::validEndResult(rejected, state.index),
++        "pair adapter accepts a matching out-of-range rejection");
++
++    for (const std::uint32_t code : {
++        JA2_XML_PAIR_REJECTION_INVALID_UTF8,
++        JA2_XML_PAIR_REJECTION_INVALID_UTF16,
++        JA2_XML_PAIR_REJECTION_INVALID_SCALAR,
++        JA2_XML_PAIR_REJECTION_INVALID_EXTENT,
++        JA2_XML_PAIR_REJECTION_INVALID_TERMINATOR,
++        JA2_XML_PAIR_REJECTION_WIRE_LIMIT,
++        JA2_XML_PAIR_REJECTION_LENGTH_OVERFLOW,
++        JA2_XML_PAIR_REJECTION_ALLOCATION,
++        JA2_XML_PAIR_REJECTION_TEXT_TOO_LONG})
++    {
++        Ja2XmlPairResult defined{};
++        defined.status = JA2_XML_PAIR_OK;
++        defined.action = JA2_XML_PAIR_ACTION_REJECTED;
++        defined.rejection = code;
++        check(p710::xml_pair::validEndResult(defined, state.index),
++            "pair adapter accepts each defined field rejection code");
++        defined.index = 1;
++        check(!p710::xml_pair::validEndResult(defined, state.index),
++            "pair adapter rejects a field reason carrying an index");
++    }
++    Ja2XmlPairResult badRejection = rejected;
++    badRejection.rejection = UINT32_MAX;
++    check(!p710::xml_pair::validEndResult(badRejection, state.index),
++        "pair adapter rejects an unknown rejection code");
++    badRejection = rejected;
++    badRejection.index = 254;
++    check(!p710::xml_pair::validEndResult(badRejection, state.index),
++        "pair adapter rejects an out-of-range reason with a valid index");
++    badRejection = rejected;
++    badRejection.index = 256;
++    check(!p710::xml_pair::validEndResult(badRejection, state.index),
++        "pair adapter rejects a nonmatching out-of-range index");
++    badRejection = rejected;
++    badRejection.first_units = 1;
++    check(!p710::xml_pair::validEndResult(badRejection, state.index),
++        "pair adapter rejects a semantic reason carrying a value span");
++
++    for (const char* indexText : {
++        " \t\n\v\f\r+65537tail", "-1", "65536", "invalid", "+", "+ 7", "--1",
++        "9223372036854775807", "9223372036854775808",
++        "999999999999999999999999999999", "-9223372036854775808",
++        "-9223372036854775809", "-999999999999999999999999999999"})
++    {
++        for (const std::uint32_t schema : {
++            JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE, JA2_XML_PAIR_SCHEMA_MINERALS})
++        {
++            state = {};
++            const char* schemaRoot = schema == JA2_XML_PAIR_SCHEMA_MINERALS
++                ? "MINERALS" : "EMAIL_MERC_AVAILABLE";
++            const char* schemaEntry = schema == JA2_XML_PAIR_SCHEMA_MINERALS ? "TYPE" : "EMAIL";
++            const auto schemaEvent = [&state, &call, schema](std::uint32_t kind,
++                const char* text) {
++                return call(&state, schema, kind, text, std::strlen(text));
++            };
++            check(schemaEvent(JA2_XML_PAIR_EVENT_START, schemaRoot).status == JA2_XML_PAIR_OK &&
++                    schemaEvent(JA2_XML_PAIR_EVENT_START, schemaEntry).status == JA2_XML_PAIR_OK &&
++                    schemaEvent(JA2_XML_PAIR_EVENT_START, "uiIndex").status == JA2_XML_PAIR_OK &&
++                    call(&state, schema, JA2_XML_PAIR_EVENT_DATA,
++                        indexText, std::strlen(indexText)).status == JA2_XML_PAIR_OK &&
++                    schemaEvent(JA2_XML_PAIR_EVENT_END, "uiIndex").status == JA2_XML_PAIR_OK,
++                "pair ABI accepts an atol compatibility case");
++            const long parsed = std::atol(indexText);
++            const std::uint16_t expected = schema == JA2_XML_PAIR_SCHEMA_MINERALS
++                ? static_cast<std::uint16_t>(parsed)
++                : static_cast<std::uint8_t>(parsed);
++            check(state.index == expected,
++                "pair index conversion matches narrowing by the active C++ runtime");
++        }
++    }
++
++    state = {};
++    const auto emailEvent = [&state, &call](std::uint32_t kind, const char* text) {
++        return call(&state, JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE,
++            kind, text, std::strlen(text));
++    };
++    emailEvent(JA2_XML_PAIR_EVENT_START, "EMAIL_MERC_AVAILABLE");
++    emailEvent(JA2_XML_PAIR_EVENT_START, "EMAIL");
++    emailEvent(JA2_XML_PAIR_EVENT_START, "uiIndex");
++    call(&state, JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE,
++        JA2_XML_PAIR_EVENT_DATA, "256", 3);
++    emailEvent(JA2_XML_PAIR_EVENT_END, "uiIndex");
++    const Ja2XmlPairResult narrowed = emailEvent(JA2_XML_PAIR_EVENT_END, "EMAIL");
++    check(narrowed.action == JA2_XML_PAIR_ACTION_COMMIT && narrowed.index == 0,
++        "email index 256 narrows to the valid first row before its bound check");
++    hashValue(narrowed.status);
++    hashValue(narrowed.action);
++    hashValue(narrowed.index);
++    hashValue(narrowed.first_units);
++    hashValue(narrowed.second_units);
++    hashValue(state.stage);
++    hashValue(state.index);
++}
++
+ template<typename Reset, typename Load, typename Verify, typename Observe>
+ void dispatchUiLoader(unsigned expectedStartCalls, unsigned expectedDataCalls,
+     unsigned expectedEndCalls, unsigned dataCall, std::uint32_t endAction,
+@@ -1397,12 +2273,6 @@ void dispatchUiLoader(unsigned expectedStartCalls, unsigned expectedDataCalls,
+ 
+ void uiDispatch(const fs::path& root)
+ {
+-    write(root / "available-ui-dispatch.xml",
+-        "<EMAIL_MERC_AVAILABLE><EMAIL><uiIndex>20</uiIndex><Subject>value</Subject>"
+-        "</EMAIL></EMAIL_MERC_AVAILABLE>");
+-    write(root / "level-ui-dispatch.xml",
+-        "<EMAIL_MERC_LEVEL_UP><EMAIL><uiIndex>21</uiIndex><Subject>value</Subject>"
+-        "</EMAIL></EMAIL_MERC_LEVEL_UP>");
+     write(root / "emails-ui-dispatch.xml",
+         "<EMAILS><EMAIL><Sender>7</Sender></EMAIL></EMAILS>");
+     write(root / "archive-ui-dispatch.xml",
+@@ -1418,42 +2288,6 @@ void uiDispatch(const fs::path& root)
+     mount(root);
+     resetParserTracking();
+ 
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            setWide(EmailMercAvailableText[20].szSubject, L"available sentinel");
+-            setWide(EmailMercAvailableText[20].szMessage, L"message sentinel");
+-        },
+-        [] { return ReadInEmailMercAvailable(
+-            const_cast<char*>("available-ui-dispatch.xml"), FALSE); },
+-        [](DispatchMode mode) {
+-            const std::wstring subject = EmailMercAvailableText[20].szSubject;
+-            if(mode == DispatchMode::Forward) return subject == L"value";
+-            if(mode == DispatchMode::SuppressData) return subject.empty();
+-            return subject == L"available sentinel";
+-        },
+-        [] {
+-            hash(EmailMercAvailableText[20].szSubject);
+-            hash(EmailMercAvailableText[20].szMessage);
+-        });
+-
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            setWide(EmailMercLevelUpText[21].szSubject, L"level sentinel");
+-            setWide(EmailMercLevelUpText[21].szMessage, L"message sentinel");
+-        },
+-        [] { return ReadInEmailMercLevelUp(
+-            const_cast<char*>("level-ui-dispatch.xml"), FALSE); },
+-        [](DispatchMode mode) {
+-            const std::wstring subject = EmailMercLevelUpText[21].szSubject;
+-            if(mode == DispatchMode::Forward) return subject == L"value";
+-            if(mode == DispatchMode::SuppressData) return subject.empty();
+-            return subject == L"level sentinel";
+-        },
+-        [] {
+-            hash(EmailMercLevelUpText[21].szSubject);
+-            hash(EmailMercLevelUpText[21].szMessage);
+-        });
+-
+     dispatchUiLoader(3, 1, 3, 1, JA2_XML_TEXT_ACTION_TEXT,
+         [] { gEmails.clear(); },
+         [] { return ReadInExternalizedEmails(
+@@ -1541,13 +2375,12 @@ void uiDispatch(const fs::path& root)
+             if(!gSquadNameVector.empty()) hash(gSquadNameVector[0]);
+         });
+ 
+-    verifyParserTracking(28, 28, 0, "UI dispatch loaders release every Expat parser");
++    verifyParserTracking(20, 20, 0,
++        "five remaining UI transition loaders release every Expat parser");
+ }
+ 
+ void mapDispatch(const fs::path& root)
+ {
+-    write(root / "minerals-map-dispatch.xml",
+-        "<MINERALS><TYPE><uiIndex>20</uiIndex><sMineral>value</sMineral></TYPE></MINERALS>");
+     write(root / "hints-map-dispatch.xml",
+         "<LOADSCREENHINTS><LOADSCREENHINT><uiIndex>20</uiIndex><szName>value</szName>"
+         "</LOADSCREENHINT></LOADSCREENHINTS>");
+@@ -1559,24 +2392,6 @@ void mapDispatch(const fs::path& root)
+     mount(root);
+     resetParserTracking();
+ 
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            setWide(MineralsName[20].sType, L"type sentinel");
+-            setWide(MineralsName[20].sMinerals, L"mineral sentinel");
+-            MineralsName[20].Type = 77;
+-        },
+-        [] { return ReadInMinerals(const_cast<char*>("minerals-map-dispatch.xml"), TRUE); },
+-        [](DispatchMode mode) {
+-            const std::wstring mineral = MineralsName[20].sMinerals;
+-            if(mode == DispatchMode::Forward) return mineral == L"value";
+-            if(mode == DispatchMode::SuppressData) return mineral.empty();
+-            return mineral == L"mineral sentinel";
+-        },
+-        [] {
+-            hash(MineralsName[20].sMinerals);
+-            hashValue(MineralsName[20].Type);
+-        });
+-
+     dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+         [] {
+             setWide(zLoadScreenHint[20].szName, L"hint sentinel");
+@@ -1635,7 +2450,8 @@ void mapDispatch(const fs::path& root)
+             hashValue(destination.sGridNo);
+         });
+ 
+-    verifyParserTracking(16, 16, 0, "map dispatch loaders release every Expat parser");
++    verifyParserTracking(12, 12, 0,
++        "three remaining map transition loaders release every Expat parser");
+     gPostalService.Clear(false);
+ }
+ #endif
+@@ -1664,6 +2480,8 @@ extern "C" Ja2XmlTextResult __real_ja2_text_xml_data(Ja2XmlTextState, std::uint3
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_end(Ja2XmlTextState, std::uint32_t);
+ extern "C" Ja2XmlTableResult __real_ja2_text_xml_table_event(
+     Ja2XmlTableState*, std::uint32_t, std::uint32_t, const std::uint8_t*, std::size_t);
++extern "C" Ja2XmlPairResult __real_ja2_text_xml_pair_event(
++    Ja2XmlPairState*, std::uint32_t, std::uint32_t, const std::uint8_t*, std::size_t);
+ 
+ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_start(Ja2XmlTextState state, std::uint32_t tag)
+ {
+@@ -1755,6 +2573,56 @@ extern "C" Ja2XmlTableResult __wrap_ja2_text_xml_table_event(
+     ++tableOverrides;
+     return result;
+ }
++
++extern "C" Ja2XmlPairResult __wrap_ja2_text_xml_pair_event(
++    Ja2XmlPairState* state, std::uint32_t schema, std::uint32_t event,
++    const std::uint8_t* bytes, std::size_t length)
++{
++    if(event == JA2_XML_PAIR_EVENT_START) ++pairStartCalls;
++    else if(event == JA2_XML_PAIR_EVENT_DATA) ++pairDataCalls;
++    else if(event == JA2_XML_PAIR_EVENT_END) ++pairEndCalls;
++    if(schema < pairSchemaCalls.size()) ++pairSchemaCalls[schema];
++    Ja2XmlPairResult result = __real_ja2_text_xml_pair_event(
++        state, schema, event, bytes, length);
++    if(pairOverrides != 0 || result.status != JA2_XML_PAIR_OK ||
++        result.action != JA2_XML_PAIR_ACTION_COMMIT || result.index != 20 ||
++        pairDispatchMode == PairDispatchMode::Forward)
++        return result;
++
++    if(pairDispatchMode == PairDispatchMode::RedirectIndex)
++    {
++        state->index = 21;
++        result.index = 21;
++    }
++    else if(pairDispatchMode == PairDispatchMode::ChangeFirst)
++    {
++        constexpr std::uint32_t replacement[] = {
++            'c', 'h', 'a', 'n', 'g', 'e', 'd', ' ', 'f', 'i', 'r', 's', 't', 0};
++        constexpr std::uint16_t units = sizeof(replacement) / sizeof(replacement[0]);
++        std::copy_n(replacement, units, state->first);
++        state->first_units = units;
++        result.first_units = units;
++    }
++    else if(pairDispatchMode == PairDispatchMode::ChangeSecond)
++    {
++        constexpr std::uint32_t replacement[] = {
++            'c', 'h', 'a', 'n', 'g', 'e', 'd', ' ', 's', 'e', 'c', 'o', 'n', 'd', 0};
++        constexpr std::uint16_t units = sizeof(replacement) / sizeof(replacement[0]);
++        std::copy_n(replacement, units, state->second);
++        state->second_units = units;
++        result.second_units = units;
++    }
++    else if(pairDispatchMode == PairDispatchMode::InvalidSecondSpan)
++    {
++        result.second_units = 641;
++    }
++    else if(pairDispatchMode == PairDispatchMode::InvalidStatus)
++    {
++        result.status = JA2_XML_PAIR_INVALID;
++    }
++    ++pairOverrides;
++    return result;
++}
+ #endif
+ 
+ int main(int argc, char** argv)
+@@ -1766,6 +2634,17 @@ int main(int argc, char** argv)
+             "sender table width remains pinned");
+         static_assert(sizeof(HistoryName[0].sHistory) / sizeof(wchar_t) == 128,
+             "history table width remains pinned");
++        static_assert(sizeof(EmailMercAvailableText) / sizeof(EmailMercAvailableText[0]) == 255 &&
++                sizeof(EmailMercLevelUpText) / sizeof(EmailMercLevelUpText[0]) == 255 &&
++                sizeof(MineralsName) / sizeof(MineralsName[0]) == 255,
++            "all paired XML destination tables remain pinned to 255 rows");
++        static_assert(sizeof(EmailMercAvailableText[0].szSubject) / sizeof(wchar_t) == 128 &&
++                sizeof(EmailMercAvailableText[0].szMessage) / sizeof(wchar_t) == 640 &&
++                sizeof(EmailMercLevelUpText[0].szSubject) / sizeof(wchar_t) == 128 &&
++                sizeof(EmailMercLevelUpText[0].szMessage) / sizeof(wchar_t) == 640 &&
++                sizeof(MineralsName[0].sType) / sizeof(wchar_t) == 50 &&
++                sizeof(MineralsName[0].sMinerals) / sizeof(wchar_t) == 50,
++            "paired XML field capacities remain pinned");
+         if (argc != 2 && argc != 3) throw std::runtime_error("expected mode and fixture directory");
+         const bool hasMode = argc == 3;
+         const std::string_view mode = hasMode ? argv[1] : "--parity";
+@@ -1776,9 +2655,12 @@ int main(int argc, char** argv)
+         else if (mode == "--errors") errors(root);
+         else if (mode == "--ui") uiParity(root);
+         else if (mode == "--map") mapParity(root);
++        else if (mode == "--pair") pairParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
+         else if (mode == "--dispatch") dispatch(root);
+         else if (mode == "--table-abi") tableAbi();
++        else if (mode == "--pair-dispatch") pairDispatch(root);
++        else if (mode == "--pair-abi") pairAbi();
+         else if (mode == "--ui-dispatch") uiDispatch(root);
+         else if (mode == "--map-dispatch") mapDispatch(root);
+ #endif

@@ -1,0 +1,566 @@
+diff --git a/sgp/NativeVideo.cpp b/sgp/NativeVideo.cpp
+index b873153..e0a7930 100644
+--- a/sgp/NativeVideo.cpp
++++ b/sgp/NativeVideo.cpp
+@@ -246,10 +246,25 @@ bool sgp::RefreshNativeVideo()
+     auto state=regionState();
+ 
+ 
++#ifdef P710_RUST_VIEWPORT
++    const auto hooks=scrollHooks;
++    const bool completeHooks=hooks.renderStrip && hooks.beginOverlays &&
++        hooks.finishOverlays && hooks.endOverlays;
++    const UINT32 flags=(state.scrolling ? 1u : 0u) |
++        (gfNextRefreshFullScreen && state.gameScreen ? 2u : 0u) | (completeHooks ? 4u : 0u);
++    auto step=ja2_blt_video_refresh(Ja2RefreshStart,flags,1,0);
++    if (step==Ja2RefreshInvalidate) {
++        InvalidateScreen();
++        state.scrolling=false;
++        step=ja2_blt_video_refresh(step,flags,1,0);
++    }
++    if (step!=Ja2RefreshAcquire) return false;
++#else
+     if (gfNextRefreshFullScreen && state.gameScreen) { InvalidateScreen();state.scrolling=false; }
+     const auto hooks=scrollHooks;
+     if (state.scrolling && (!hooks.renderStrip || !hooks.beginOverlays ||
+         !hooks.finishOverlays || !hooks.endOverlays)) return false;
++#endif
+     struct Locks {
+         const UINT32 aliases[3]{PRIMARY_SURFACE,BACKBUFFER,FRAME_BUFFER};
+         std::array<sgp::BackgroundView,3> views{};
+@@ -275,13 +290,19 @@ bool sgp::RefreshNativeVideo()
+         }
+         ~Locks() { release(); }
+     } locks;
++#ifdef P710_RUST_VIEWPORT
++    step=ja2_blt_video_refresh(step,flags,locks.acquire(),0);
++    if (step==Ja2RefreshReject) return false;
++#else
+     if (!locks.acquire()) return false;
++#endif
+     sgp::BackgroundView z{};sgp::NativeScrollPlan scrollPlan;
+     std::array<std::vector<BYTE>,4> saved;
+     bool overlayTransaction=false;
+     const auto pendingDirty=dirty,pendingExtended=extendedDirty;
+     const auto pendingCount=count,pendingExtendedCount=extendedCount;
+     const bool pendingFull=full;
++#ifndef P710_RUST_VIEWPORT
+     if (state.scrolling) {
+         if (!sgp::OwnedZBufferView(state.zBuffer,&z) ||
+             !sgp::PlanNativeScroll(locks.views[1],z,state.scroll,scrollPlan)) return false;
+@@ -300,6 +321,7 @@ bool sgp::RefreshNativeVideo()
+             return false;
+         }
+     }
++#endif
+     const auto rollback=[&]() {
+ 
+ 
+@@ -316,8 +338,71 @@ bool sgp::RefreshNativeVideo()
+         return false;
+     };
+ #ifdef P710_RUST_VIEWPORT
+-    if (!copyUpdates(locks.views[1], locks.views[2], state))
+-        return state.scrolling ? rollback() : false;
++    UINT32 strips=0;
++    while (step!=Ja2RefreshCommit) {
++        bool success=false;
++        switch (step) {
++        case Ja2RefreshPlan:
++            if (sgp::OwnedZBufferView(state.zBuffer,&z) &&
++                sgp::PlanNativeScroll(locks.views[1],z,state.scroll,scrollPlan)) {
++                try {
++                    for (std::size_t i=0;i<3;++i)
++                        saved[i].assign(locks.views[i].data,locks.views[i].data+locks.views[i].bytes);
++                    saved[3].assign(z.data,z.data+z.bytes);
++                    strips=scrollPlan.stripCount;
++                    success=true;
++                } catch (...) {}
++            }
++            break;
++        case Ja2RefreshBegin:
++            locks.release();
++            try { success=hooks.beginOverlays(); } catch (...) {}
++            overlayTransaction=success;
++            break;
++        case Ja2RefreshReopen:
++            try { success=locks.acquire(); } catch (...) {}
++            break;
++        case Ja2RefreshUpdates:
++            success=copyUpdates(locks.views[1],locks.views[2],state);
++            break;
++        case Ja2RefreshApply:
++            success=sgp::ApplyNativeScroll(locks.views[1],z,state.scroll);
++            if (success) locks.release();
++            break;
++        case Ja2RefreshFirst:
++        case Ja2RefreshSecond:
++            try {
++                const auto& strip=scrollPlan.strips[step==Ja2RefreshFirst ? 0 : 1];
++                if (hooks.renderStrip(strip) && locks.acquire()) {
++                    const auto rect=frameRect(strip);
++                    success=copyFrame(FrameCopy::Strip,locks.views[1],locks.views[2],&rect,1);
++                    if (success) locks.release();
++                }
++            } catch (...) {}
++            break;
++        case Ja2RefreshFinish:
++            try {
++                success=hooks.finishOverlays(scrollPlan.shiftX,scrollPlan.shiftY) && locks.acquire();
++            } catch (...) {}
++            break;
++        case Ja2RefreshPrimary:
++            success=copyFrame(FrameCopy::Present,locks.views[0],locks.views[1]);
++            break;
++        case Ja2RefreshPresent:
++            success=window.Present565(locks.views[0].data,locks.views[0].bytes,locks.views[0].pitch);
++            break;
++        case Ja2RefreshCancel:
++            hooks.endOverlays(false);
++            return false;
++        case Ja2RefreshRollback:
++            return rollback();
++        case Ja2RefreshReject:
++        default:
++            return overlayTransaction ? rollback() : false;
++        }
++        step=ja2_blt_video_refresh(step,flags,success,strips);
++    }
++    const bool ok=true;
+ #else
+     const SGPRect all{0,0,static_cast<INT32>(width),static_cast<INT32>(height)};
+     auto transfer=[&](const SGPRect& rect) {
+@@ -333,7 +418,6 @@ bool sgp::RefreshNativeVideo()
+             transfer(extendedDirty[i]);
+         }
+     }
+-#endif
+     if (state.scrolling) {
+         if (!sgp::ApplyNativeScroll(locks.views[1],z,state.scroll)) return rollback();
+         locks.release();
+@@ -341,26 +425,16 @@ bool sgp::RefreshNativeVideo()
+             for (UINT32 i=0;i<scrollPlan.stripCount;++i) {
+                 const auto& strip=scrollPlan.strips[i];
+                 if (!hooks.renderStrip(strip) || !locks.acquire()) return rollback();
+-#ifdef P710_RUST_VIEWPORT
+-                const auto rect = frameRect(strip);
+-                if (!copyFrame(FrameCopy::Strip, locks.views[1], locks.views[2], &rect, 1))
+-                    return rollback();
+-#else
+                 transfer(strip);
+-#endif
+                 locks.release();
+             }
+             if (!hooks.finishOverlays(scrollPlan.shiftX,scrollPlan.shiftY) || !locks.acquire()) return rollback();
+         } catch (...) { return rollback(); }
+     }
+-#ifdef P710_RUST_VIEWPORT
+-    if (!copyFrame(FrameCopy::Present, locks.views[0], locks.views[1]))
+-        return state.scrolling ? rollback() : false;
+-#else
+     copy(locks.views[0].data,locks.views[0].pitch,locks.views[1].data,locks.views[1].pitch,all);
+-#endif
+     const bool ok=window.Present565(locks.views[0].data,locks.views[0].bytes,locks.views[0].pitch);
+     if (!ok && state.scrolling) return rollback();
++#endif
+     locks.release();
+     if (overlayTransaction) { hooks.endOverlays(true);overlayTransaction=false; }
+     if (ok) {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 9f70afa..4001d9f 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -880,14 +880,20 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_scroll_refresh_tests)
+     add_test(NAME video.scroll_refresh_rollback COMMAND p710_native_scroll_refresh_tests)
+     add_test(NAME video.frame_transfers COMMAND p710_native_scroll_refresh_tests --frame)
+-    set_tests_properties(video.scroll_refresh_rollback video.frame_transfers PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++    add_test(NAME video.refresh_flow COMMAND p710_native_scroll_refresh_tests --refresh)
++    target_link_options(p710_native_scroll_refresh_tests PRIVATE "LINKER:--wrap=_Z16LockVideoSurfacejPj"
++      "LINKER:--wrap=_ZN3sgp15SDLPresentation10Present565EPKvmm")
++    set_tests_properties(video.scroll_refresh_rollback video.frame_transfers video.refresh_flow PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
+     if(P710_RUST_VIEWPORT)
+       add_dependencies(p710_native_scroll_refresh_tests p710_rust_blit_header)
+       target_compile_definitions(p710_native_scroll_refresh_tests PRIVATE P710_TEST_RUST_VIEWPORT)
+       target_link_options(p710_native_scroll_refresh_tests PRIVATE "LINKER:--wrap=ja2_blt_video_transfer")
+       add_test(NAME video.frame_ffi_contract COMMAND p710_native_scroll_refresh_tests --frame-abi)
+       add_test(NAME video.frame_rust_dispatch COMMAND p710_native_scroll_refresh_tests --frame-dispatch)
+-      set_tests_properties(video.frame_rust_dispatch PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++      target_link_options(p710_native_scroll_refresh_tests PRIVATE "LINKER:--wrap=ja2_blt_video_refresh")
++      add_test(NAME video.refresh_ffi_contract COMMAND p710_native_scroll_refresh_tests --refresh-abi)
++      add_test(NAME video.refresh_rust_dispatch COMMAND p710_native_scroll_refresh_tests --refresh-dispatch)
++      set_tests_properties(video.frame_rust_dispatch video.refresh_rust_dispatch PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
+     endif()
+     add_library(p710_input OBJECT "${P710_SOURCE_ROOT}/sgp/NativeInput.cpp"
+       "${P710_SOURCE_ROOT}/sgp/English.cpp")
+diff --git a/tests/native-core/native_scroll_refresh_tests.cpp b/tests/native-core/native_scroll_refresh_tests.cpp
+index 9134cce..cfe6b0e 100644
+--- a/tests/native-core/native_scroll_refresh_tests.cpp
++++ b/tests/native-core/native_scroll_refresh_tests.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "native_video.h"
+ #include "clip_state.h"
++namespace sgp { class SDLPresentation; }
+ #include <algorithm>
+ #include <array>
+ #include <climits>
+@@ -596,11 +597,358 @@ void frameAbi() {
+     run(m, b, 0, q + 1, 0, 0, 1, 1, true);
+ }
+ #endif
++namespace refresh_probe {
++constexpr UINT32 ids[]{PRIMARY_SURFACE, BACKBUFFER, FRAME_BUFFER};
++enum Mode { Normal, Early, ThrowBegin, Relock, Second, FinishThrow, NoPresent };
++bool rejectLock=false, rejectOutput=false;
++Mode mode;
++sgp::NativeVideoRegionState probeState{};
++sgp::BackgroundView probeZ{};
++bool active;
++std::array<char, 8> trace{};
++std::size_t used;
++using Image = std::array<Bytes, 4>;
++
++void mark(char c) noexcept { if (used < trace.size()) trace[used] = c; ++used; }
++extern "C" BYTE* __real__Z16LockVideoSurfacejPj(UINT32,UINT32*);
++extern "C" BYTE* __wrap__Z16LockVideoSurfacejPj(UINT32 id,UINT32* pitch)
++{
++    if (rejectLock) { rejectLock=false; mark('X'); return nullptr; }
++    return __real__Z16LockVideoSurfacejPj(id,pitch);
++}
++extern "C" bool __real__ZN3sgp15SDLPresentation10Present565EPKvmm(
++    sgp::SDLPresentation*,const void*,std::size_t,std::size_t);
++extern "C" bool __wrap__ZN3sgp15SDLPresentation10Present565EPKvmm(
++    sgp::SDLPresentation* self,const void* ptr,std::size_t size,std::size_t pitch)
++{
++    if (rejectOutput) { rejectOutput=false; mark('V'); return false; }
++    return __real__ZN3sgp15SDLPresentation10Present565EPKvmm(self,ptr,size,pitch);
++}
++sgp::NativeVideoRegionState source() noexcept { return probeState; }
++Image snapshot()
++{
++    return {surfaceBytes(ids[0]), surfaceBytes(ids[1]), surfaceBytes(ids[2]),
++            Bytes(probeZ.data, probeZ.data + probeZ.bytes)};
++}
++UINT16 pixel(UINT32 id, unsigned x, unsigned y)
++{
++    UINT32 p = 0; auto* b = LockVideoSurface(id, &p); check(b, "probe pixel lock");
++    const auto v = read(b, y*p + 2*x); UnLockVideoSurface(id); return v;
++}
++void paint(UINT32 id, const SGPRect& r, UINT16 base)
++{
++    UINT32 p = 0; auto* b = LockVideoSurface(id, &p); check(b, "probe paint lock");
++    for (INT32 y = r.iTop; y < r.iBottom; ++y)
++        for (INT32 x = r.iLeft; x < r.iRight; ++x)
++            write(b, std::size_t(y)*p + 2*std::size_t(x), UINT16(base + 6*y + x));
++    UnLockVideoSurface(id);
++}
++void poisonPadding()
++{
++    for (auto id : ids) {
++        UINT32 p = 0; auto* b = LockVideoSurface(id, &p);
++        check(b && p > 12, "real surface padding"); b[12] ^= 0xff;
++        UnLockVideoSurface(id);
++    }
++    probeZ.data[12] ^= 0xff;
++}
++bool start()
++{
++    check(!active && pixel(BACKBUFFER, 3, 3) == 33, "begin precedes copy and scroll");
++    mark('B');
++    if (mode == ThrowBegin) throw 5;
++    rejectLock = mode == Relock;
++    active = mode != Early;
++    return active;
++}
++bool strip(const SGPRect& r)
++{
++    // 0x20 -> (+1,+1): left strip first, then top excluding the left strip.
++    const bool left = used == 1;
++    check(active && r.iLeft == (left ? 0 : 1) && r.iTop == 1 &&
++          r.iRight == (left ? 1 : 6) && r.iBottom == (left ? 5 : 2), "strip order");
++    check(pixel(BACKBUFFER, 3, 3) == 122 && pixel(BACKBUFFER, 4, 3) == 23 &&
++          pixel(BACKBUFFER, 0, 2) == (left ? 20 : 0xc00c) &&
++          pixel(BACKBUFFER, 1, 1) == 11 &&
++          read(probeZ.data, 2*probeZ.pitch) == 0 &&
++          read(probeZ.data, probeZ.pitch + 4) == 0, "apply before render, copy between strips");
++    paint(FRAME_BUFFER, r, left ? 0xc000 : 0xd000);
++    if (!left && mode == Second) poisonPadding();
++    mark(left ? 'L' : 'T');
++    return left || mode != Second;
++}
++bool finishScroll(INT32 dx, INT32 dy)
++{
++    check(active && dx == 1 && dy == 1 && pixel(BACKBUFFER, 1, 1) == 0xd007 &&
++          pixel(PRIMARY_SURFACE, 1, 1) == 211, "finish after strip copies, before present");
++    paint(BACKBUFFER, {5,4,6,5}, 0xbeef - 29);
++    write(probeZ.data, 0, 0x1234);
++    if (mode == FinishThrow) poisonPadding();
++    mark('F');
++    if (mode == FinishThrow) throw 7;
++    rejectOutput = mode == NoPresent;
++    return true;
++}
++void endScroll(bool commit) noexcept { mark(active ? (commit ? 'C' : 'R') : '?'); active = false; }
++void presented() noexcept { mark(active ? '?' : 'P'); probeState.scrolling = false; }
++}
++
++void refreshMatrix(bool record)
++{
++    namespace p = refresh_probe;
++    check(sgp::ConfigureNativeVideo(6,6,16,8,"refresh parity"), "configure real video");
++    check(InitializeVideoManager(nullptr,0,nullptr), "initialize real video");
++    const auto* driver = sgp::NativeVideoDriver();
++    check(driver && std::strcmp(driver,"x11") == 0, "real X11 presentation");
++    check(sgp::RefreshNativeVideo(), "initial present");
++    UINT32 pitch = 0;
++    check(LockVideoSurface(FRAME_BUFFER,&pitch), "frame pitch"); UnLockVideoSurface(FRAME_BUFFER);
++    auto* z = zBuffer = InitZBuffer(pitch,6);
++    check(z && sgp::OwnedZBufferView(z,&p::probeZ) && p::probeZ.pitch > 12 &&
++          p::probeZ.bytes >= 6*std::size_t(p::probeZ.pitch), "padded owned Z");
++    seed(PRIMARY_SURFACE,200,0xd1); seed(BACKBUFFER,0,0xb2); seed(FRAME_BUFFER,100,0xf3);
++    std::memset(p::probeZ.data,0xa4,p::probeZ.bytes);
++    p::probeState = {5,true,{{0,1,6,5},0x20,1,1},z};
++    p::active = false;
++    sgp::SetNativeVideoRegionSource(&p::source);
++    InvalidateRegion(2,2,3,3);
++    InvalidateRegionEx(3,2,4,3,0); // skipped while scrolling
++    InvalidateRegionEx(4,5,5,6,0); // copied outside the viewport
++
++    struct Trial { p::Mode mode; const char* events; bool success; };
++    const Trial trials[]{
++        {p::Normal,"",false}, {p::Normal,"",false}, {p::Normal,"",false}, {p::Normal,"",false},
++        {p::Early,"B",false}, {p::ThrowBegin,"B",false}, {p::Relock,"BXR",false},
++        {p::Second,"BLTR",false}, {p::FinishThrow,"BLTFR",false}, {p::NoPresent,"BLTFVR",false},
++        {p::Normal,"BLTFCP",true}, {p::Normal,"P",true}
++    };
++    for (std::size_t i = 0; i < std::size(trials); ++i) {
++        const bool force = i + 1 == std::size(trials);
++        if (force) {
++            seed(FRAME_BUFFER,300,0xe4);
++            p::probeState.gameScreen = p::probeState.scrolling = true;
++            gfNextRefreshFullScreen = TRUE;
++        }
++        p::mode = trials[i].mode;
++        sgp::SetNativeVideoScrollHooks({i == 0 || force ? nullptr : &p::strip,
++            i == 1 || force ? nullptr : &p::start, i == 2 || force ? nullptr : &p::finishScroll,
++            i == 3 || force ? nullptr : &p::endScroll, &p::presented});
++        auto expected = p::snapshot();
++        auto put = [&](unsigned b, unsigned x, unsigned y, UINT16 v) {
++            const auto stride = b == 3 ? p::probeZ.pitch : expected[b].size()/6;
++            write(expected[b].data(), y*stride + 2*x, v);
++        };
++        p::used = 0;
++        const bool ok = sgp::RefreshNativeVideo();
++        const char* ev = trials[i].events;
++        check(!p::rejectLock && !p::rejectOutput, "injected failures reached");
++        check(ok == trials[i].success && !p::active && p::used == std::strlen(ev) &&
++              std::memcmp(p::trace.data(),ev,p::used) == 0, "refresh result and hook order");
++        check(p::probeState.scrolling == !ok && !gfNextRefreshFullScreen, "refresh completion state");
++        if (ok) for (unsigned y = 0; y < 6; ++y) for (unsigned x = 0; x < 6; ++x) {
++            UINT16 v = UINT16(y*10+x);
++            if (force) v = UINT16(300+y*10+x);
++            else if (y >= 1 && y <= 4) {
++                if (!x || y == 1) {
++                    v = UINT16((x ? 0xd000 : 0xc000)+6*y+x);
++                    put(2,x,y,v); put(3,x,y,0);
++                } else v = UINT16((y-1)*10+x-1);
++            }
++            if (!force && x == 3 && y == 3) v = 122;
++            if (!force && x == 5 && y == 4) v = 0xbeef;
++            if (!force && x == 4 && y == 5) v = 154;
++            put(0,x,y,v); put(1,x,y,v);
++        }
++        if (ok && !force) put(3,0,0,0x1234);
++        const auto after = p::snapshot();
++        check(after == expected, "all four padded buffers match rollback or final effects");
++        if (record) {
++            std::cout.write(p::trace.data(),std::streamsize(p::used));
++            for (const auto& b : after)
++                std::cout.write(reinterpret_cast<const char*>(b.data()),std::streamsize(b.size()));
++        }
++    }
++    sgp::SetNativeVideoScrollHooks({});
++    sgp::SetNativeVideoRegionSource(nullptr);
++    check(ShutdownZBuffer(z), "Z teardown"); zBuffer = nullptr; p::probeZ = {};
++    check(sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager(), "manager teardown");
++}
++
++#ifdef P710_TEST_RUST_VIEWPORT
++extern "C" decltype(ja2_blt_video_refresh) __real_ja2_blt_video_refresh;
++std::array<UINT32,16> refreshSteps{};
++std::size_t stepCount=0;
++Ja2RefreshAction stopAt=Ja2RefreshCommit;
++bool watchSteps=false;
++extern "C" Ja2RefreshAction __wrap_ja2_blt_video_refresh(UINT32 phase, UINT32 flags, UINT32 ok, UINT32 n)
++{
++    const auto next=__real_ja2_blt_video_refresh(phase,flags,ok,n);
++    if (!watchSteps) return next;
++    if (stepCount<refreshSteps.size())
++        refreshSteps[stepCount]=(flags==5 && ok==1 && n==UINT32(phase>=Ja2RefreshPlan)) ? phase : UINT32_MAX;
++    ++stepCount;
++    if (phase!=stopAt) return next;
++    if (phase<=Ja2RefreshPlan) return Ja2RefreshReject;
++    if (phase==Ja2RefreshBegin) return Ja2RefreshCancel;
++    return Ja2RefreshRollback;
++}
++
++void refreshDispatch()
++{
++    check(sgp::ConfigureNativeVideo(6,6,16,8,"refresh dispatch"),"configure");
++    check(InitializeVideoManager(nullptr,0,nullptr),"initialize");
++    check(sgp::RefreshNativeVideo(),"initial full transfer");
++    seed(PRIMARY_SURFACE,200,0xd1);seed(BACKBUFFER,0,0xb2);seed(FRAME_BUFFER,100,0xf3);
++    const auto primary=surfaceBytes(PRIMARY_SURFACE),back=surfaceBytes(BACKBUFFER),frame=surfaceBytes(FRAME_BUFFER);
++    zBuffer=InitZBuffer(UINT32(frame.size()/6),6);
++    check(zBuffer && sgp::OwnedZBufferView(zBuffer,&zView),"owned Z");
++    std::memset(zView.data,0xa4,zView.bytes);
++    const Bytes oldZ(zView.data,zView.data+zView.bytes);
++    state={5,true,{{0,1,6,5},0x08,1,1},zBuffer};
++    sgp::SetNativeVideoRegionSource(&region);
++    sgp::SetNativeVideoScrollHooks({&render,&begin,&finish,&end,&committedFrame});
++    InvalidateRegion(5,0,6,1);
++    constexpr Ja2RefreshAction sequence[]{Ja2RefreshStart,Ja2RefreshAcquire,Ja2RefreshPlan,
++        Ja2RefreshBegin,Ja2RefreshReopen,Ja2RefreshUpdates,Ja2RefreshApply,Ja2RefreshFirst,
++        Ja2RefreshFinish,Ja2RefreshPrimary,Ja2RefreshPresent};
++    watchSteps=true;
++    for (std::size_t i=0;i+1<std::size(sequence);++i) {
++        stopAt=sequence[i];
++        stepCount=0;
++        const unsigned prior=rollbacks;
++        check(!sgp::RefreshNativeVideo() && stepCount==i+1 &&
++              std::equal(sequence,sequence+stepCount,refreshSteps.begin()),"stop at selected action");
++        check(state.scrolling && !overlayActive && !commits && !presents &&
++              rollbacks==prior+unsigned(stopAt>=Ja2RefreshBegin),"end only open transactions");
++        check(surfaceBytes(PRIMARY_SURFACE)==primary && surfaceBytes(BACKBUFFER)==back &&
++              surfaceBytes(FRAME_BUFFER)==frame && !std::memcmp(zView.data,oldZ.data(),zView.bytes),
++              "four surfaces unchanged after stop");
++    }
++    stopAt=Ja2RefreshCommit;
++    stepCount=0;
++    check(sgp::RefreshNativeVideo() && commits==1 && presents==1 && !state.scrolling &&
++          !overlayActive && stepCount==std::size(sequence) &&
++          std::equal(sequence,sequence+stepCount,refreshSteps.begin()),"unmodified actions commit");
++    watchSteps=false;
++    check(read(surfaceBytes(PRIMARY_SURFACE).data(),10)==105,"preserved queued pixel");
++    sgp::SetNativeVideoRegionSource(nullptr);sgp::SetNativeVideoScrollHooks({});
++    check(ShutdownZBuffer(zBuffer),"Z cleanup");zBuffer=nullptr;
++    check(sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager(),"teardown");
++}
++
++void refreshAbi() {
++    using A = Ja2RefreshAction;
++    using U = std::uint32_t;
++    using Fn = A (*)(U, U, U, U);
++    static_assert(std::is_same_v<decltype(&ja2_blt_video_refresh), Fn>);
++    static_assert(std::is_same_v<decltype(&__real_ja2_blt_video_refresh), Fn>);
++    static_assert(std::is_same_v<std::underlying_type_t<A>, U>);
++    static_assert(sizeof(A) == 4 && alignof(A) == alignof(U));
++
++    constexpr std::array actions{
++        A::Ja2RefreshStart, A::Ja2RefreshInvalidate, A::Ja2RefreshAcquire,
++        A::Ja2RefreshPlan, A::Ja2RefreshBegin, A::Ja2RefreshReopen,
++        A::Ja2RefreshUpdates, A::Ja2RefreshApply, A::Ja2RefreshFirst,
++        A::Ja2RefreshSecond, A::Ja2RefreshFinish, A::Ja2RefreshPrimary,
++        A::Ja2RefreshPresent, A::Ja2RefreshCommit, A::Ja2RefreshReject,
++        A::Ja2RefreshCancel, A::Ja2RefreshRollback
++    };
++    static_assert([](const auto& values) constexpr {
++        for (std::size_t i = 0; i < values.size(); ++i)
++            if (static_cast<U>(values[i]) != i) return false;
++        return true;
++    }(actions));
++
++    struct Row {
++        U phase, flags, success, strips;
++        A next;
++    };
++    std::vector<Row> rows;
++    const auto add = [&](A phase, U flags, U success, U strips, A next) {
++        rows.push_back({static_cast<U>(phase), flags, success, strips, next});
++    };
++    const auto path = [&](U flags, U strips, const auto& phases) {
++        for (std::size_t i = 1; i < phases.size(); ++i)
++            add(phases[i - 1], flags, 1, strips, phases[i]);
++    };
++
++    constexpr std::array plain{
++        A::Ja2RefreshStart, A::Ja2RefreshAcquire, A::Ja2RefreshUpdates,
++        A::Ja2RefreshPrimary, A::Ja2RefreshPresent, A::Ja2RefreshCommit
++    };
++    constexpr std::array forced{
++        A::Ja2RefreshStart, A::Ja2RefreshInvalidate, A::Ja2RefreshAcquire,
++        A::Ja2RefreshUpdates, A::Ja2RefreshPrimary, A::Ja2RefreshPresent,
++        A::Ja2RefreshCommit
++    };
++    for (U flags : std::array<U, 2>{0, 4}) path(flags, 0, plain);
++    for (U flags : std::array<U, 4>{2, 3, 6, 7}) path(flags, 0, forced);
++
++    // The Plan input is the first successful input that carries the strip count.
++    constexpr U scrollFlags = 5;
++    path(scrollFlags, 0, std::array{
++        A::Ja2RefreshStart, A::Ja2RefreshAcquire, A::Ja2RefreshPlan
++    });
++    for (U strips = 0; strips <= 2; ++strips) {
++        std::vector<A> scroll{
++            A::Ja2RefreshPlan, A::Ja2RefreshBegin, A::Ja2RefreshReopen,
++            A::Ja2RefreshUpdates, A::Ja2RefreshApply
++        };
++        if (strips >= 1) scroll.push_back(A::Ja2RefreshFirst);
++        if (strips == 2) scroll.push_back(A::Ja2RefreshSecond);
++        scroll.insert(scroll.end(), {
++            A::Ja2RefreshFinish, A::Ja2RefreshPrimary, A::Ja2RefreshPresent,
++            A::Ja2RefreshCommit
++        });
++        path(scrollFlags, strips, scroll);
++        add(A::Ja2RefreshReopen, scrollFlags, 0, strips, A::Ja2RefreshCancel);
++        const auto updates = std::find(scroll.begin(), scroll.end(), A::Ja2RefreshUpdates);
++        for (auto it = updates; it != scroll.end() - 1; ++it)
++            add(*it, scrollFlags, 0, strips, A::Ja2RefreshRollback);
++    }
++
++    constexpr U max = std::numeric_limits<U>::max();
++    for (U p = 0; p <= 18; ++p)
++        for (U f = 0; f <= 9; ++f)
++            for (U ok = 0; ok <= 3; ++ok)
++                for (U n = 0; n <= 4; ++n) {
++                    const U phase = p == 18 ? max : p;
++                    const U flags = f == 9 ? max : f;
++                    const U success = ok == 3 ? max : ok;
++                    const U strips = n == 4 ? max : n;
++                    const auto row = std::find_if(rows.begin(), rows.end(), [&](const Row& r) {
++                        return r.phase == phase && r.flags == flags &&
++                               r.success == success && r.strips == strips;
++                    });
++                    const A expected = row == rows.end() ? A::Ja2RefreshReject : row->next;
++                    check(__real_ja2_blt_video_refresh(phase, flags, success, strips) == expected,
++                          "ja2_blt_video_refresh ABI action mismatch");
++                }
++}
++#endif
+ }
+ int main(int argc, char** argv)
+ {
+     try {
+         if (argc==2) {
++            if (!std::strcmp(argv[1],"--refresh") || !std::strcmp(argv[1],"--refresh-record")) {
++                const bool emit=!std::strcmp(argv[1],"--refresh-record");
++                refreshMatrix(emit);
++                if (!emit) std::cout<<"PASS: "<<checks<<" refresh flow checks\n";
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_VIEWPORT
++            if (!std::strcmp(argv[1],"--refresh-abi")) {
++                refreshAbi();
++                std::cout<<"PASS: "<<checks<<" refresh ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--refresh-dispatch")) {
++                refreshDispatch();
++                std::cout<<"PASS: "<<checks<<" refresh dispatch checks\n";
++                return 0;
++            }
++#endif
+             const bool record=!std::strcmp(argv[1],"--frame-record");
+             if (record || !std::strcmp(argv[1],"--frame")) {
+                 frameMatrix(record);

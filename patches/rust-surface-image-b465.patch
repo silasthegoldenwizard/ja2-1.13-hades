@@ -1,0 +1,602 @@
+diff --git a/sgp/NativePaletteFormat.h b/sgp/NativePaletteFormat.h
+index acab478..71b4dc8 100644
+--- a/sgp/NativePaletteFormat.h
++++ b/sgp/NativePaletteFormat.h
+@@ -1,7 +1,9 @@
+ #pragma once
+ 
+ #include "himage.h"
++#ifdef P710_RUST_PALETTE
+ #include "ja2_palette.h"
++#endif
+ 
+ inline bool UseRustRGB565Palette()
+ {
+diff --git a/sgp/NativeSurface.cpp b/sgp/NativeSurface.cpp
+index 2833407..593e15d 100644
+--- a/sgp/NativeSurface.cpp
++++ b/sgp/NativeSurface.cpp
+@@ -5,11 +5,16 @@
+ #include "STCI.h"
+ #include "vobject.h"
+ #include "etrle_blitters.h"
+-#ifdef P710_RUST_ETRLE_BLIT
++#if defined(P710_RUST_ETRLE_BLIT) || defined(P710_RUST_SURFACE)
+ #include "ja2_blit.h"
+ #endif
+ #ifdef P710_RUST_SURFACE
+ #include "NativeSurfaceOps.h"
++#include "NativePaletteFormat.h"
++#include <cfenv>
++#ifdef __SSE__
++#include <xmmintrin.h>
++#endif
+ #endif
+ #include <array>
+ #include <algorithm>
+@@ -160,6 +165,23 @@ BOOLEAN blit(NativeSurface* d, NativeSurface* s, UINT16 index, INT32 x, INT32 y,
+ }
+ 
+ 
++#ifdef P710_RUST_SURFACE
++bool rustImage(NativeSurface& surface, const BYTE* data, std::size_t bytes, UINT32 kind)
++{
++    const auto* colors = surface.depth == 16 ? surface.colors.get() : nullptr;
++    return rustAccepted(sgp::surface_ops::Image(rustSurface(&surface),data,bytes,kind,
++        colors ? colors->data() : nullptr,colors ? colors->size() : 0));
++}
++
++bool standardImageRounding()
++{
++#ifdef __SSE__
++    if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) return false;
++#endif
++    return std::fegetround() == FE_TONEAREST;
++}
++#endif
++
+ bool imagePixels(NativeSurface& surface, HIMAGE image)
+ {
+     if (!image || !(image->fFlags & IMAGE_BITMAPDATA) || !image->pImageData ||
+@@ -199,6 +221,9 @@ bool imagePixels(NativeSurface& surface, HIMAGE image)
+         const auto& frame = image->pETRLEObject[0];
+         if (frame.usWidth != image->usWidth || frame.usHeight != image->usHeight ||
+             frame.uiDataOffset > length || frame.uiDataLength > length - frame.uiDataOffset) return false;
++#ifdef P710_RUST_SURFACE
++        return rustImage(surface,data+frame.uiDataOffset,frame.uiDataLength,JA2_SURFACE_IMAGE_ETRLE8);
++#else
+         const BYTE* cursor = data + frame.uiDataOffset;
+         const BYTE* end = cursor + frame.uiDataLength;
+         for (UINT32 y=0; y<surface.height; ++y)
+@@ -225,6 +250,7 @@ bool imagePixels(NativeSurface& surface, HIMAGE image)
+             if (!ended || x != surface.width) return false;
+         }
+         return cursor == end;
++#endif
+     }
+     std::size_t offset=0;
+ 
+@@ -241,6 +267,20 @@ bool imagePixels(NativeSurface& surface, HIMAGE image)
+     const unsigned pixelBytes=depth/8;
+     if (offset > length || count*pixelBytes > length-offset) return false;
+     data += offset;
++#ifdef P710_RUST_SURFACE
++    const auto bytes = count * pixelBytes;
++    if (depth == 8) return rustImage(surface,data,bytes,JA2_SURFACE_IMAGE_INDEXED8);
++    if (depth == 16)
++        return rustImage(surface,data,bytes,image->iFileLoader == TGA_FILE_READER ?
++            JA2_SURFACE_IMAGE_TGA555 : JA2_SURFACE_IMAGE_RGB565);
++    if (UseRustRGB565Palette())
++    {
++        if (image->iFileLoader == STCI_FILE_READER)
++            return rustImage(surface,data,bytes,depth == 24 ? JA2_SURFACE_IMAGE_BGR : JA2_SURFACE_IMAGE_BGRX);
++        if (depth == 24) return rustImage(surface,data,bytes,JA2_SURFACE_IMAGE_RGB);
++        if (standardImageRounding()) return rustImage(surface,data,bytes,JA2_SURFACE_IMAGE_RGBA);
++    }
++#endif
+     for (UINT32 y=0; y<surface.height; ++y)
+         for (UINT32 x=0; x<surface.width; ++x)
+         {
+diff --git a/sgp/NativeSurfaceOps.cpp b/sgp/NativeSurfaceOps.cpp
+index bb38860..1cb0963 100644
+--- a/sgp/NativeSurfaceOps.cpp
++++ b/sgp/NativeSurfaceOps.cpp
+@@ -31,6 +31,16 @@ std::uint32_t options(bool clipped, bool keyed=false)
+ 
+ namespace sgp::surface_ops
+ {
++std::int32_t Image(MutableSurface destination, const std::uint8_t* source,
++                   std::size_t sourceBytes, std::uint32_t kind,
++                   const std::uint16_t* palette, std::size_t paletteWords)
++{
++    return ja2_blt_surface_image(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source, sourceBytes, kind, palette, paletteWords);
++}
++
+ std::int32_t Fill(MutableSurface destination, Rect area, Rect clip,
+                   bool clipped, std::uint16_t color)
+ {
+diff --git a/sgp/NativeSurfaceOps.h b/sgp/NativeSurfaceOps.h
+index a66dbb3..6fa9564 100644
+--- a/sgp/NativeSurfaceOps.h
++++ b/sgp/NativeSurfaceOps.h
+@@ -34,6 +34,9 @@ struct Rect
+     std::int32_t bottom;
+ };
+ 
++std::int32_t Image(MutableSurface destination, const std::uint8_t* source,
++                   std::size_t sourceBytes, std::uint32_t kind,
++                   const std::uint16_t* palette, std::size_t paletteWords);
+ std::int32_t Fill(MutableSurface destination, Rect area, Rect clip,
+                   bool clipped, std::uint16_t color);
+ std::int32_t Copy(MutableSurface destination, Surface source, Rect sourceArea,
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index f4fa227..168594e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -442,6 +442,17 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_indexed_surface_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_indexed_surface_tests)
+     add_test(NAME rendering.native_indexed_surfaces COMMAND p710_native_indexed_surface_tests)
++    add_executable(p710_native_surface_image_tests native_surface_image_tests.cpp)
++    target_link_libraries(p710_native_surface_image_tests PRIVATE p710_render p710_resources
++      p710_images p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_surface_image_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_surface_image_tests)
++    if(P710_RUST_SURFACE)
++      add_dependencies(p710_native_surface_image_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_surface_image_tests PRIVATE P710_TEST_RUST_SURFACE)
++      target_link_libraries(p710_native_surface_image_tests PRIVATE ja2_blit_ffi)
++      target_link_options(p710_native_surface_image_tests PRIVATE "LINKER:--wrap=ja2_blt_surface_image")
++    endif()
+     add_executable(p710_native_surface_ops_tests native_surface_ops_tests.cpp)
+     target_link_libraries(p710_native_surface_ops_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+@@ -897,6 +908,18 @@ if(P710_IMAGES)
+       set_tests_properties(resources.pcx_tga_rust_abi resources.pcx_tga_rust_dispatch
+         PROPERTIES FIXTURES_REQUIRED resource_inputs)
+     endif()
++    add_test(NAME rendering.native_surface_image_matrix COMMAND p710_native_surface_image_tests
++      --matrix "${CMAKE_CURRENT_BINARY_DIR}/artifacts")
++    set_tests_properties(rendering.native_surface_image_matrix PROPERTIES
++      FIXTURES_REQUIRED "resource_inputs;png_inputs;image_inputs")
++    if(P710_RUST_SURFACE)
++      add_test(NAME rendering.native_surface_image_abi COMMAND p710_native_surface_image_tests
++        --abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts")
++      add_test(NAME rendering.native_surface_image_dispatch COMMAND p710_native_surface_image_tests
++        --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts")
++      set_tests_properties(rendering.native_surface_image_abi rendering.native_surface_image_dispatch
++        PROPERTIES FIXTURES_REQUIRED "resource_inputs;png_inputs;image_inputs")
++    endif()
+     add_test(NAME rendering.menu_surface_resources COMMAND p710_native_surface_resource_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/resources"
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/png"
+diff --git a/tests/native-core/generate_image_fixtures.py b/tests/native-core/generate_image_fixtures.py
+index 93fcf21..c74cd2a 100644
+--- a/tests/native-core/generate_image_fixtures.py
++++ b/tests/native-core/generate_image_fixtures.py
+@@ -132,6 +132,11 @@ def main():
+     write("sprite_canvas.sti", collection([(7, 5, -1, 2, STREAM0),
+           (3, 2, 2, -1, STREAM1)], canvas=(7, 5)), load=True)
+ 
++    span = collection([(1, 1, 0, 0, bytes.fromhex("aa 01 01 00 bb"))], canvas=(1, 1))
++    for name, length in (("span_exact", 3), ("span_extra", 4)):
++        write(name + ".sti", patch(span, 64 + len(PALETTE), "<II", 1, length), load=True,
++              reason="single surface frame with a prefix and optional in-frame padding")
++
+     write("sprite_trailing.sti", collection([(7, 5, -1, 2, STREAM0 + b"\xA5\x5A"),
+           (3, 2, 2, -1, STREAM1)]), load=True,
+           reason="two benign trailing bytes inside frame 0 data region")
+diff --git a/tests/native-core/native_surface_image_tests.cpp b/tests/native-core/native_surface_image_tests.cpp
+new file mode 100644
+index 0000000..32ab086
+--- /dev/null
++++ b/tests/native-core/native_surface_image_tests.cpp
+@@ -0,0 +1,405 @@
++#include "native_surface.h"
++#include "himage.h"
++#include "FileManBackend.h"
++#ifdef P710_TEST_RUST_SURFACE
++#include "ja2_blit.h"
++#include <cfenv>
++#ifdef __SSE__
++#include <xmmintrin.h>
++#endif
++#endif
++#include <vfs/Core/vfs.h>
++#include <vfs/Core/vfs_profile.h>
++#include <vfs/Core/Location/vfs_directory_tree.h>
++#include <vfs/Tools/vfs_allocator.h>
++#include <vfs/Tools/vfs_log.h>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <iostream>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace
++{
++using Bytes = std::vector<UINT8>;
++using Pixels = std::vector<UINT16>;
++unsigned checks = 0;
++const char* context = "fixtures";
++void check(bool ok, const char* message)
++{
++    ++checks;
++    if (!ok) throw std::runtime_error(std::string(context) + ": " + message);
++}
++
++void mount(const std::filesystem::path& root, const char* name, const char* manifest)
++{
++    const auto path = std::filesystem::canonical(root / name);
++    check(std::filesystem::is_regular_file(path / manifest), "missing generated manifest");
++    auto tree = std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(), vfs::Path(path.u8string()));
++    check(tree->init(), "read-only fixture directory");
++    auto profile = std::make_unique<vfs::CVirtualProfile>(name, vfs::Path(path.u8string()), false);
++    profile->addLocation(tree.get());
++    tree.release();
++    auto* entry = profile.get();
++    getVFS()->getProfileStack()->pushProfile(entry);
++    profile.release();
++    for (auto it = entry->begin(); !it.end(); it.next())
++        check(getVFS()->addLocation(it.value(), entry), "mount fixture directory");
++}
++
++void shutdownVfs()
++{
++    fileman::CloseAll();
++    vfs::Log::flushDeleteAll();
++    vfs::CVirtualFileSystem::shutdownVFS();
++    vfs::ObjectAllocator::clear();
++}
++
++enum class Kind : std::uint32_t { Indexed = 1, Native, Etrle, Tga, Bgr, Bgrx, Rgb, Rgba };
++
++struct Sample
++{
++    const char* name;
++    Kind kind;
++    std::size_t sourceBytes;
++    UINT16 width, height;
++    UINT8 depth;
++    Pixels pixels;
++};
++
++const Sample keyed{"surface_indexed_key.png", Kind::Etrle, 4, 2, 1, 16, {0,0x07e0}};
++const Sample rgba{"surface_rgba.png", Kind::Rgba, 12, 3, 1, 16, {0,0x0042,0x5bda}};
++const Sample samples[] = {
++    {"padded.pcx", Kind::Indexed, 6, 3, 2, 8, {1,2,3,193,0,0}},
++    {"padded.pcx", Kind::Indexed, 6, 3, 2, 16, {0xf800,0x07e0,0x001f,0,0,0}},
++    {"indexed8_zlib.sti", Kind::Indexed, 6, 3, 2, 8, {0,1,2,3,4,5}},
++    {"indexed8.sti", Kind::Indexed, 6, 3, 2, 16, {0,0xf800,0x07e0,0x001f,0xffff,1}},
++    {"span_exact.sti", Kind::Etrle, 3, 1, 1, 16, {0xf800}},
++    {"indexed.png", Kind::Etrle, 13, 4, 2, 8, {0,1,1,0,2,0,3,3}},
++    keyed,
++    {"single_indexed.jpc.7z", Kind::Etrle, 13, 4, 2, 16, {0,0xf800,0xf800,0,0x07e0,0,0x001f,0x001f}},
++    {"rgb16_zlib.sti", Kind::Native, 12, 3, 2, 16, {0,0xf800,0x07e0,0x001f,0xffff,0xffe0}},
++    {"rgb.png", Kind::Native, 6, 3, 1, 16, {0xf800,0x07e0,0x001f}},
++    {"rgb16_high_right.tga", Kind::Tga, 12, 3, 2, 16, {0,0xffff,0xffff,1,0x2474,0}},
++    {"rgb24.sti", Kind::Bgr, 18, 3, 2, 16, {0,0xf800,0x07e0,0x001f,0xffff,0xffe0}},
++    {"rgb32_zlib.sti", Kind::Bgrx, 24, 3, 2, 16, {0,0xf800,0x07e0,0x001f,0xffff,0xffe0}},
++    {"top_right.tga", Kind::Rgb, 18, 3, 2, 16, {0xf800,0x07e0,0xffe0,0x001f,0xffff,0}},
++    rgba,
++    {"single_rgba.jpc.7z", Kind::Rgba, 8, 2, 1, 16, {0x0042,0x5bda}},
++};
++
++VSURFACE_DESC description(const char* name, UINT32 extra = 0)
++{
++    context = name;
++    VSURFACE_DESC result{};
++    result.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | extra;
++    check(std::strlen(name) < sizeof result.ImageFile, "fixture name length");
++    std::strcpy(result.ImageFile, name);
++    return result;
++}
++
++Bytes capture(HVSURFACE handle, const Sample& sample)
++{
++    check(GetVideoSurfaceWidth(handle) == sample.width && GetVideoSurfaceHeight(handle) == sample.height,
++          "surface dimensions");
++    check(sample.pixels.size() == std::size_t(sample.width) * sample.height, "oracle dimensions");
++    const std::size_t pixelBytes = sample.depth / 8u;
++    const std::size_t stride = ((sample.width * pixelBytes + 7u) & ~std::size_t(7)) + 8u;
++    Bytes expected(stride * sample.height, 0xa5);
++    for (std::size_t i = 0; i < sample.pixels.size(); ++i)
++    {
++        const auto offset = (i / sample.width) * stride + (i % sample.width) * pixelBytes;
++        std::memcpy(expected.data() + offset, &sample.pixels[i], pixelBytes);
++    }
++    Bytes actual(expected.size());
++    UINT32 pitch = 0;
++    auto* data = LockVideoSurfaceBuffer(handle, &pitch);
++    check(data != nullptr, "lock surface");
++    if (pitch == stride) std::memcpy(actual.data(), data, actual.size());
++    UnLockVideoSurfaceBuffer(handle);
++    check(pitch == stride && actual == expected, "pixels or row padding");
++    return actual;
++}
++
++UINT32 load(const Sample& sample, HVSURFACE& handle)
++{
++    auto desc = description(sample.name, sample.depth == 8 ? VSURFACE_NATIVE_INDEXED8 : 0u);
++    UINT32 id = 0;
++    check(AddVideoSurface(&desc, &id) && id && GetVideoSurface(&handle, id), "add managed image");
++    UINT16 width = 0, height = 0;
++    UINT8 depth = 0;
++    check(GetVideoSurfaceDescription(id, &width, &height, &depth) && width == sample.width &&
++          height == sample.height && depth == sample.depth, "managed image layout");
++    return id;
++}
++
++std::uint64_t matrix()
++{
++    std::uint64_t hash = UINT64_C(14695981039346656037);
++    for (const auto& sample : samples)
++    {
++        HVSURFACE handle = nullptr;
++        const auto id = load(sample, handle);
++        for (auto byte : capture(handle, sample))
++        {
++            hash ^= byte;
++            hash *= UINT64_C(1099511628211);
++        }
++        check(DeleteVideoSurfaceFromIndex(id), "release managed image");
++    }
++    auto desc = description(keyed.name);
++    auto* kept = CreateVideoSurface(&desc);
++    check(kept != nullptr, "create direct surface");
++    std::array<UINT16, 256> colors{};
++    check(GetVideoSurfacePalette16(kept, colors.data()) && colors[0] == 0xf800 && colors[1] == 0x07e0,
++          "surface owns nonblack transparent palette after image destruction");
++    const auto before = capture(kept, keyed);
++    std::unique_ptr<image_type, decltype(&DestroyImage)> extra(
++        CreateImage("span_extra.sti", IMAGE_ALLIMAGEDATA), DestroyImage);
++    check(extra && extra->usNumberOfObjects == 1 && extra->pETRLEObject &&
++          extra->pETRLEObject[0].uiDataOffset == 1 && extra->pETRLEObject[0].uiDataLength == 4,
++          "image loader should keep the longer frame");
++    for (const auto* name : {"span_extra.sti", "sprite_canvas.sti", "frames.jpc.7z", "bad_cross_row.pcx",
++                             "bad_short.tga", "bad_crc.png", "broken.sti"})
++    {
++        auto invalid = description(name, VSURFACE_CREATE_FROMPNG_FALLBACK);
++        UINT32 id = 123;
++        check(!AddVideoSurface(&invalid, &id) && id == 0, "invalid image published an ID");
++    }
++    auto truecolor = description("rgb.png", VSURFACE_NATIVE_INDEXED8);
++    check(!CreateVideoSurface(&truecolor), "truecolor accepted as indexed");
++    check(capture(kept, keyed) == before, "failed loads altered a live surface");
++    check(DeleteVideoSurface(kept), "release direct surface");
++    return hash;
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++static_assert(JA2_SURFACE_IMAGE_INDEXED8 == 1 && JA2_SURFACE_IMAGE_RGB565 == 2 &&
++              JA2_SURFACE_IMAGE_ETRLE8 == 3 && JA2_SURFACE_IMAGE_TGA555 == 4 &&
++              JA2_SURFACE_IMAGE_BGR == 5 && JA2_SURFACE_IMAGE_BGRX == 6 &&
++              JA2_SURFACE_IMAGE_RGB == 7 && JA2_SURFACE_IMAGE_RGBA == 8);
++
++constexpr Ja2SurfaceLayout rgbTarget{9, 5, 2, 2, JA2_SURFACE_FORMAT_RGB565};
++constexpr Ja2SurfaceLayout indexTarget{5, 3, 2, 2, JA2_SURFACE_FORMAT_INDEXED8};
++using Palette = std::array<UINT16, 256>;
++
++void convert(std::uint32_t kind, Ja2SurfaceLayout layout, const Bytes& source,
++             const std::array<UINT16, 4>& values, const Palette* palette = nullptr)
++{
++    std::array<UINT8, 11> storage{};
++    storage.fill(0x5a);
++    auto expected = storage;
++    const std::size_t size = layout.format == JA2_SURFACE_FORMAT_INDEXED8 ? 1u : 2u;
++    for (std::size_t i = 0; i < values.size(); ++i)
++        std::memcpy(expected.data() + 1 + (i / 2) * layout.pitch_bytes + (i % 2) * size,
++                    &values[i], size);
++    const auto status = ja2_blt_surface_image(storage.data() + 1, layout, source.data(), source.size(),
++        kind, palette ? palette->data() : nullptr, palette ? palette->size() : 0);
++    check(status == JA2_SURFACE_STATUS_OK, "valid conversion rejected");
++    check(storage == expected, "pixel, transparency, pitch or guard mismatch");
++}
++
++void abi()
++{
++    Palette palette{};
++    palette[0] = 0x7137;
++    palette[1] = 0xf0f0;
++    palette[2] = 0x00ff;
++    palette[255] = 0x9a37;
++    const Bytes indices{0,1,255,2};
++    const Bytes encoded{0x80,1,0,0x81,0,2,1,255,0};
++    context = "indexed and ETRLE";
++    convert(JA2_SURFACE_IMAGE_INDEXED8, indexTarget, indices, {0,1,255,2});
++    convert(JA2_SURFACE_IMAGE_INDEXED8, rgbTarget, indices, {0x7137,0xf0f0,0x9a37,0x00ff}, &palette);
++    convert(JA2_SURFACE_IMAGE_ETRLE8, indexTarget, encoded, {0,0x5a,1,255});
++    convert(JA2_SURFACE_IMAGE_ETRLE8, rgbTarget, encoded, {0x7137,0x5a5a,0xf0f0,0x9a37}, &palette);
++    context = "native and TGA";
++    const Bytes words{1,0x80,0,2,0xe0,1,0,0xfc};
++    convert(JA2_SURFACE_IMAGE_RGB565, rgbTarget, words, {0x8001,0x0200,0x01e0,0xfc00});
++    convert(JA2_SURFACE_IMAGE_TGA555, rgbTarget, words, {1,0x0420,0x03c0,0xf800});
++    context = "channel order and alpha";
++    const Bytes colors{255,0,0,0,0,255,0,0,0,1,1,1};
++    convert(JA2_SURFACE_IMAGE_BGR, rgbTarget, colors, {0x001f,0xf800,0,1});
++    convert(JA2_SURFACE_IMAGE_RGB, rgbTarget, colors, {0xf800,0x001f,0,1});
++    convert(JA2_SURFACE_IMAGE_BGRX, rgbTarget, {255,0,0,0, 0,0,255,19, 0,0,0,255, 1,1,1,1},
++            {0x001f,0xf800,0,1});
++    convert(JA2_SURFACE_IMAGE_RGBA, rgbTarget, {250,120,65,0, 12,34,56,78, 90,123,210,255, 1,1,1,255},
++            {0x5a5a,0x0042,0x5bda,1});
++
++    std::array<UINT8, 16> output{};
++    output.fill(0x73);
++    const auto before = output;
++    const auto initialPalette = palette;
++    auto reject = [&](std::int32_t status, Ja2SurfaceLayout layout, std::uint32_t kind,
++                      const Bytes& source, const UINT16* table = nullptr, std::size_t count = 0) {
++        check(ja2_blt_surface_image(output.data(), layout, source.data(), source.size(), kind,
++              table, count) == status, "unexpected rejection status");
++        check(output == before && palette == initialPalette, "rejection changed caller memory");
++    };
++    context = "layout and format";
++    auto shortTarget = rgbTarget;
++    --shortTarget.bytes;
++    reject(JA2_SURFACE_STATUS_INVALID_LAYOUT, shortTarget, JA2_SURFACE_IMAGE_RGB565, words);
++    auto narrow = rgbTarget;
++    narrow.pitch_bytes = 3;
++    reject(JA2_SURFACE_STATUS_INVALID_LAYOUT, narrow, JA2_SURFACE_IMAGE_RGB565, words);
++    reject(JA2_SURFACE_STATUS_INVALID_LAYOUT, rgbTarget, JA2_SURFACE_IMAGE_RGB565, {1,2,3,4,5,6,7});
++    reject(JA2_SURFACE_STATUS_INVALID_LAYOUT, rgbTarget, JA2_SURFACE_IMAGE_RGB565, {1,2,3,4,5,6,7,8,9});
++    reject(JA2_SURFACE_STATUS_UNSUPPORTED_FORMAT, indexTarget, JA2_SURFACE_IMAGE_RGB565, words);
++    reject(JA2_SURFACE_STATUS_UNSUPPORTED_FORMAT, rgbTarget, 99, words);
++    context = "malformed second row and trailing data";
++    for (const Bytes& stream : {Bytes{2,1,2,0,2,3}, Bytes{2,1,2,0,0x83,0},
++                                Bytes{2,1,2,0,1,3,0}, Bytes{2,1,2,0,0x82}, Bytes{2,1,2,0,0x82,0,0}})
++        reject(JA2_SURFACE_STATUS_INVALID_VALUE, rgbTarget, JA2_SURFACE_IMAGE_ETRLE8,
++               stream, palette.data(), palette.size());
++    context = "palette and aliases";
++    reject(JA2_SURFACE_STATUS_MISSING_TABLE, rgbTarget, JA2_SURFACE_IMAGE_INDEXED8, indices);
++    reject(JA2_SURFACE_STATUS_MISSING_TABLE, rgbTarget, JA2_SURFACE_IMAGE_ETRLE8, encoded, palette.data(), 255);
++    std::array<UINT16, 257> oversized{};
++    reject(JA2_SURFACE_STATUS_MISSING_TABLE, rgbTarget, JA2_SURFACE_IMAGE_INDEXED8, indices,
++           oversized.data(), oversized.size());
++    reject(JA2_SURFACE_STATUS_INVALID_VALUE, indexTarget, JA2_SURFACE_IMAGE_INDEXED8, indices,
++           palette.data(), palette.size());
++    reject(JA2_SURFACE_STATUS_INVALID_VALUE, rgbTarget, JA2_SURFACE_IMAGE_RGB565, words, nullptr, 1);
++    auto* aliased = reinterpret_cast<UINT8*>(palette.data());
++    check(ja2_blt_surface_image(output.data(), rgbTarget, output.data() + 8, 4,
++          JA2_SURFACE_IMAGE_INDEXED8, palette.data(), palette.size()) == JA2_SURFACE_STATUS_OVERLAP,
++          "last destination byte overlaps source");
++    check(ja2_blt_surface_image(aliased, rgbTarget, indices.data(), indices.size(),
++          JA2_SURFACE_IMAGE_INDEXED8, palette.data(), palette.size()) == JA2_SURFACE_STATUS_OVERLAP,
++          "destination overlaps palette");
++    check(ja2_blt_surface_image(output.data(), rgbTarget, aliased, 4,
++          JA2_SURFACE_IMAGE_INDEXED8, palette.data(), palette.size()) == JA2_SURFACE_STATUS_OVERLAP,
++          "source overlaps palette");
++    check(output == before && palette == initialPalette, "alias rejection changed caller memory");
++}
++
++struct Observation
++{
++    unsigned calls;
++    std::uint32_t kind;
++    Ja2SurfaceLayout layout;
++    std::size_t bytes, words;
++    bool hasPalette;
++    std::int32_t status;
++};
++Observation seen{};
++bool forceFailure = false;
++
++void expectCpp(const Sample& sample)
++{
++    auto desc = description(sample.name);
++    seen = {};
++    auto* handle = CreateVideoSurface(&desc);
++    check(handle && seen.calls == 0, "nonstandard conversion used Rust");
++    capture(handle, sample);
++    check(DeleteVideoSurface(handle), "release nonstandard surface");
++}
++
++void dispatch()
++{
++    UINT32 last = 0;
++    for (const auto& sample : samples)
++    {
++        HVSURFACE handle = nullptr;
++        seen = {};
++        const auto id = load(sample, handle);
++        check(!last || id == last + 1, "failed load consumed a handle");
++        last = id;
++        const bool palette = sample.depth == 16 &&
++            (sample.kind == Kind::Indexed || sample.kind == Kind::Etrle);
++        check(seen.calls == 1 && seen.status == JA2_SURFACE_STATUS_OK &&
++              seen.kind == static_cast<std::uint32_t>(sample.kind) && seen.bytes == sample.sourceBytes,
++              "wrong conversion or source span");
++        check(seen.hasPalette == palette && seen.words == (palette ? 256u : 0u), "wrong palette span");
++        check(seen.layout.width == sample.width && seen.layout.height == sample.height &&
++              seen.layout.format == (sample.depth == 8 ? JA2_SURFACE_FORMAT_INDEXED8 : JA2_SURFACE_FORMAT_RGB565) &&
++              seen.layout.pitch_bytes == 16 && seen.layout.bytes == 16u * sample.height, "wrong target layout");
++        const auto before = capture(handle, sample);
++        auto desc = description(sample.name, sample.depth == 8 ? VSURFACE_NATIVE_INDEXED8 : 0u);
++        UINT32 rejected = 123;
++        seen = {};
++        forceFailure = true;
++        const bool loaded = AddVideoSurface(&desc, &rejected);
++        forceFailure = false;
++        check(!loaded && rejected == 0 && seen.calls == 1 && seen.status == JA2_SURFACE_STATUS_INVALID_VALUE,
++              "forced Rust failure bypassed or retried");
++        check(capture(handle, sample) == before, "rejection changed live surface");
++        check(DeleteVideoSurfaceFromIndex(id), "release dispatch image");
++    }
++    seen = {};
++    auto padded = description("span_extra.sti");
++    check(!CreateVideoSurface(&padded) && seen.calls == 1 && seen.kind == JA2_SURFACE_IMAGE_ETRLE8 &&
++          seen.bytes == 4 && seen.status == JA2_SURFACE_STATUS_INVALID_VALUE,
++          "accepted an extra byte within a frame or skipped the image conversion");
++    gusRedMask = 0x7800;
++    expectCpp({"rgb24.sti", Kind::Bgr, 18, 3, 2, 16, {0,0x7800,0x07e0,0x001f,0x7fff,0x7fe0}});
++    ConfigureRGB565ImageFormat();
++    check(std::fesetround(FE_DOWNWARD) == 0, "change rounding mode");
++    expectCpp(rgba);
++    check(std::fesetround(FE_TONEAREST) == 0, "restore rounding mode");
++#ifdef __SSE__
++    const unsigned prior = _MM_GET_ROUNDING_MODE();
++    _MM_SET_ROUNDING_MODE(_MM_ROUND_UP);
++    expectCpp(rgba);
++    _MM_SET_ROUNDING_MODE(prior);
++#endif
++    HVSURFACE restored = nullptr;
++    seen = {};
++    const auto id = load(rgba, restored);
++    check(seen.calls == 1 && seen.kind == JA2_SURFACE_IMAGE_RGBA, "standard conversion did not resume");
++    check(DeleteVideoSurfaceFromIndex(id), "release restored surface");
++}
++#endif
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++extern "C" decltype(ja2_blt_surface_image) __real_ja2_blt_surface_image;
++extern "C" std::int32_t __wrap_ja2_blt_surface_image(
++    std::uint8_t* destination, Ja2SurfaceLayout layout, const std::uint8_t* source,
++    std::size_t bytes, std::uint32_t kind, const std::uint16_t* palette, std::size_t words)
++{
++    const auto status = forceFailure ? JA2_SURFACE_STATUS_INVALID_VALUE :
++        __real_ja2_blt_surface_image(destination, layout, source, bytes, kind, palette, words);
++    seen = {seen.calls + 1, kind, layout, bytes, words, palette != nullptr, status};
++    return status;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    try
++    {
++        if (argc != 3) throw std::runtime_error("expected mode and generated artifacts directory");
++        const std::string mode = argv[1];
++        mount(argv[2], "resources", "resource_manifest.json");
++        mount(argv[2], "png", "png_manifest.json");
++        mount(argv[2], "images", "image_manifest.json");
++        check(InitializeVideoSurfaceManager(), "surface manager init");
++        std::uint64_t digest = 0;
++        if (mode == "--matrix") digest = matrix();
++#ifdef P710_TEST_RUST_SURFACE
++        else if (mode == "--abi") abi();
++        else if (mode == "--dispatch") dispatch();
++#endif
++        else throw std::runtime_error("unknown image test mode");
++        check(ShutdownVideoSurfaceManager(), "surface manager shutdown");
++        shutdownVfs();
++        std::cout << "PASS: " << checks << " surface image "
++                  << (mode == "--abi" ? "ABI" : mode.substr(2)) << " assertions";
++        if (mode == "--matrix") std::cout << "; digest=0x" << std::hex << digest << std::dec;
++        std::cout << '\n';
++        return 0;
++    }
++    catch (const std::exception& error)
++    {
++        std::cerr << "FAIL after " << checks << " checks: " << error.what() << '\n';
++        ShutdownVideoSurfaceManager();
++        shutdownVfs();
++        return 1;
++    }
++}

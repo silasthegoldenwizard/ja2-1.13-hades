@@ -1,0 +1,493 @@
+diff --git a/Tactical/Squads.cpp b/Tactical/Squads.cpp
+index 40afdf5..f24e576 100644
+--- a/Tactical/Squads.cpp
++++ b/Tactical/Squads.cpp
+@@ -16,6 +16,9 @@
+ 	#include "Soldier macros.h"
+ 	#include "GameSettings.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ 
+ typedef struct
+@@ -566,6 +569,39 @@ INT8 AddCharacterToUniqueSquad( SOLDIERTYPE *pCharacter )
+ }
+ 
+ // WDS - make number of mercenaries, etc. be configurable
++#ifdef P710_RUST_SAVE
++static_assert(NUMBER_OF_SOLDIERS_PER_SQUAD == 10 && TOTAL_SOLDIERS == 1284);
++static_assert(sizeof(SAVE_SQUAD_INFO_STRUCT) == 12);
++
++static Ja2SquadRow ReadSquadRow(INT8 squad, bool withIDs)
++{
++	Ja2SquadRow row{};
++	for (unsigned i = 0; i < NUMBER_OF_SOLDIERS_PER_SQUAD; ++i)
++	{
++		const auto* soldier = Squad[squad][i];
++		if (!soldier) continue;
++		row.occupied |= 1u << i;
++		if (withIDs) row.ids[i] = soldier->ubID;
++	}
++	return row;
++}
++
++static void OrderSquadRow(INT8 squad, bool compact)
++{
++	const auto order = ja2_save_squad_order(ReadSquadRow(squad, !compact), compact);
++	SOLDIERTYPE* sorted[NUMBER_OF_SOLDIERS_PER_SQUAD];
++	unsigned used = 0;
++	for (unsigned i = 0; i < NUMBER_OF_SOLDIERS_PER_SQUAD; ++i)
++	{
++		const unsigned from = order.slots[i];
++		if (from >= NUMBER_OF_SOLDIERS_PER_SQUAD || (used & (1u << from))) return;
++		used |= 1u << from;
++		sorted[i] = Squad[squad][from];
++	}
++	memcpy(Squad[squad], sorted, sizeof(sorted));
++}
++#endif
++
+ void SortSquadByID( INT8 bSquadValue )
+ {
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+@@ -573,6 +609,9 @@ void SortSquadByID( INT8 bSquadValue )
+ 		return;
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	OrderSquadRow(bSquadValue, false);
++#else
+ 	for(unsigned idx1 = 0; idx1 < NUMBER_OF_SOLDIERS_PER_SQUAD-1; ++idx1) {
+ 		if (Squad[bSquadValue][idx1]) {
+ 			for(unsigned idx2 = idx1+1; idx2 < NUMBER_OF_SOLDIERS_PER_SQUAD; ++idx2) {
+@@ -585,6 +624,7 @@ void SortSquadByID( INT8 bSquadValue )
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ BOOLEAN SquadIsEmpty( INT8 bSquadValue )
+@@ -1361,6 +1401,11 @@ BOOLEAN SaveSquadInfoToSavedGameFile( HWFILE hFile )
+ 
+ 	for( iCounter = 0; iCounter <	NUMBER_OF_SQUADS; iCounter++ )
+ 	{
++#ifdef P710_RUST_SAVE
++		const auto saved = ja2_save_squad_encode(ReadSquadRow(static_cast<INT8>(iCounter), true));
++			for (iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; ++iCounterB)
++				sSquadSaveStruct[iCounter][iCounterB].uiID = saved.ids[iCounterB];
++#else
+ 		for( iCounterB =0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; iCounterB++ )
+ 		{
+ 			if( Squad[ iCounter ][ iCounterB ] )
+@@ -1368,6 +1413,7 @@ BOOLEAN SaveSquadInfoToSavedGameFile( HWFILE hFile )
+ 			else
+ 				sSquadSaveStruct[ iCounter ][ iCounterB ].uiID = -1;
+ 		}
++#endif
+ 	}
+ 
+ 	//Save the squad info to the Saved Game File
+@@ -1421,6 +1467,19 @@ BOOLEAN LoadSquadInfoFromSavedGameFile(CHAR8** ppBuffer)
+ 
+ 	for ( iCounter = 0; iCounter < NUMBER_OF_SQUADS; iCounter++ )
+ 	{
++#ifdef P710_RUST_SAVE
++		Ja2SquadSaved saved{};
++			for (iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; ++iCounterB)
++				saved.ids[iCounterB] = sSquadSaveStruct[iCounter][iCounterB].uiID;
++			const auto row = ja2_save_squad_decode(saved);
++			if (row.occupied >= (1u << NUMBER_OF_SOLDIERS_PER_SQUAD)) return false;
++			for (iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; ++iCounterB)
++			{
++				if (!(row.occupied & (1u << iCounterB))) continue;
++				if (row.ids[iCounterB] >= TOTAL_SOLDIERS) return false;
++				loadedSquads[iCounter][iCounterB] = &Menptr[row.ids[iCounterB]];
++			}
++#else
+ 		for ( iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; iCounterB++ )
+ 		{
+ 			const INT16 soldierID = sSquadSaveStruct[iCounter][iCounterB].uiID;
+@@ -1431,6 +1490,7 @@ BOOLEAN LoadSquadInfoFromSavedGameFile(CHAR8** ppBuffer)
+ 			loadedSquads[iCounter][iCounterB] =
+ 				soldierID == -1 ? NULL : &Menptr[soldierID];
+ 		}
++#endif
+ 	}
+ 
+ 
+@@ -1493,12 +1553,17 @@ BOOLEAN IsThisSquadOnTheMove( INT8 bSquadValue )
+ // rebuild this squad after someone has been removed, to 'squeeze' together any empty spots
+ void RebuildSquad( INT8 bSquadValue )
+ {
++#ifndef P710_RUST_SAVE
+ 	INT32 iCounter = 0, iCounterB = 0;
++#endif
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+ 		return;
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	OrderSquadRow(bSquadValue, true);
++#else
+ 	for( iCounterB = 0; iCounterB <NUMBER_OF_SOLDIERS_PER_SQUAD - 1; iCounterB++ )
+ 	{
+ 		for( iCounter = 0 ;iCounter < NUMBER_OF_SOLDIERS_PER_SQUAD - 1; iCounter++ )
+@@ -1513,6 +1578,7 @@ void RebuildSquad( INT8 bSquadValue )
+ 			}
+ 		}
+ 	}
++#endif
+ 
+ 	return;
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 565a1e2..3f19c57 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -326,6 +326,10 @@ if(P710_RUST_SAVE)
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_save_header)
+   add_dependencies(p710_engine_Strategic p710_rust_save_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+ if(P710_RUST_KIT)
+   include("${P710_RUST_WORKSPACE}/cmake/Kit.cmake")
+@@ -922,6 +926,16 @@ if(P710_RUST_SAVE)
+ endif()
+ add_test(NAME saves.original_bullet_table_lifecycle COMMAND p710_native_bullet_save_tests)
+ add_test(NAME saves.original_squad_table_lifecycle COMMAND p710_native_squad_save_tests)
++add_test(NAME save.squads_matrix COMMAND p710_native_squad_save_tests --squads)
++target_link_options(p710_native_squad_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_squad_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_squad_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS encode decode order)
++    target_link_options(p710_native_squad_save_tests PRIVATE "LINKER:--wrap=ja2_save_squad_${symbol}")
++  endforeach()
++  add_test(NAME save.squads_dispatch COMMAND p710_native_squad_save_tests --squads-dispatch)
++endif()
+ add_test(NAME saves.original_militia_movement_lifecycle COMMAND p710_native_militia_movement_save_tests)
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
+diff --git a/tests/native-core/native_squad_save_tests.cpp b/tests/native-core/native_squad_save_tests.cpp
+index c2c3ecc..8425f6b 100644
+--- a/tests/native-core/native_squad_save_tests.cpp
++++ b/tests/native-core/native_squad_save_tests.cpp
+@@ -20,6 +20,10 @@
+ #include <cstring>
+ #include <iostream>
+ #include <vector>
++#include <array>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ extern INT8 SquadMovementGroups[NUMBER_OF_SQUADS];
+ extern BOOLEAN GetSoldiersInSquad(INT32, SOLDIERTYPE*[]);
+@@ -622,8 +626,299 @@ int finish()
+ }
+ }
+ 
++void RebuildSquad(INT8);
++
++namespace {
++bool squadsRecording = false;
++std::uint64_t squadsDigest = UINT64_C(14695981039346656037);
++
++void squadsEq(UINT32 actual, UINT32 expected, const char* what)
++{
++    check(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        squadsDigest = (squadsDigest ^ value) * UINT64_C(1099511628211);
++        if (squadsRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++}
++
++namespace {
++constexpr int Rows = 40, Slots = 10, Cells = Rows * Slots, RecordBytes = 12;
++constexpr UINT32 TableBytes = Cells * RecordBytes;
++struct SquadCapture {
++    bool active, complete[2];
++    int shortChunk;
++    UINT32 calls, sizes[2];
++    std::array<INT16, Cells> ids;
++    std::array<INT8, Rows> groups;
++} squadCapture{};
++}
++
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* data, UINT32 n, UINT32* written) {
++    auto& c = squadCapture;
++    if (!c.active) return __real__Z9FileWritejPKvjPj(file, data, n, written);
++    const UINT32 k = c.calls++;
++    if (k >= 2 || !written) return 0;
++    c.sizes[k] = n;
++    const bool shortWrite = static_cast<int>(k) == c.shortChunk;
++    *written = shortWrite && n ? n - 1 : n;
++    if (!shortWrite && data && n == (k == 0 ? TableBytes : Rows)) {
++        const auto* bytes = static_cast<const unsigned char*>(data);
++        if (k == 0)
++            for (int i = 0; i < Cells; ++i)
++                std::memcpy(&c.ids[i], bytes + i * RecordBytes, sizeof(INT16));
++        else
++            std::memcpy(c.groups.data(), bytes, Rows);
++        c.complete[k] = true;
++    }
++    return 1;
++}
++
++namespace {
++bool saveOccupied(int r, int s) { return s == 0 || (r + 2 * s) % 5 < 2; }
++UINT16 saveID(int r, int s) { return static_cast<UINT16>(32750 + 101 * (r * Slots + s)); }
++INT8 saveGroup(int r) { return static_cast<INT8>(6 * r - 120); }
++void installSaveRows() {
++    clearState();
++    for (int r = 0; r < Rows; ++r) {
++        SquadMovementGroups[r] = saveGroup(r);
++        for (int s = 0; s < Slots; ++s) {
++            auto& soldier = Menptr[r * Slots + s];
++            soldier.ubID.i = saveID(r, s);
++            Squad[r][s] = saveOccupied(r, s) ? &soldier : nullptr;
++        }
++    }
++}
++void captureSave(int shortChunk, int changedCell = -1) {
++    squadCapture = {};
++    squadCapture.shortChunk = shortChunk;
++    squadCapture.active = true;
++    const BOOLEAN result = SaveSquadInfoToSavedGameFile(1);
++    squadCapture.active = false;
++    squadsEq(result != 0, shortChunk < 0, "save result");
++    squadsEq(squadCapture.calls, shortChunk == 0 ? 1 : 2, "save chunks");
++    squadsEq(squadCapture.sizes[0], TableBytes, "table bytes");
++    if (shortChunk != 0) squadsEq(squadCapture.sizes[1], Rows, "movement bytes");
++    if (shortChunk >= 0 || !result) return;
++    check(squadCapture.complete[0] && squadCapture.complete[1], "complete capture");
++    if (!squadCapture.complete[0] || !squadCapture.complete[1]) return;
++    for (int r = 0; r < Rows; ++r) {
++        squadsEq(squadCapture.groups[r], saveGroup(r), "saved movement");
++        for (int s = 0; s < Slots; ++s) {
++            const int i = r * Slots + s;
++            const INT32 id = saveID(r, s);
++            const INT32 expected = i == changedCell ? 1222 :
++                !saveOccupied(r, s) ? -1 : id >= 32768 ? id - 65536 : id;
++            squadsEq(squadCapture.ids[i], expected, "saved id");
++        }
++    }
++}
++INT16 wireID(int r, int s) {
++    const INT16 first = r == 0 ? 1283 : static_cast<INT16>(r + 20);
++    return s == 0 || (s == 2 && r % 2 == 0) ? first :
++        s == 9 && r % 3 == 0 ? static_cast<INT16>(1000 + r) : -1;
++}
++void putWireField(Bytes& bytes, int cell, int field, INT16 value) {
++    std::memcpy(bytes.data() + cell * RecordBytes + field * sizeof(INT16), &value, sizeof(value));
++}
++Bytes fullSquadTable() {
++    Bytes bytes = squadData(1283);
++    for (int i = 0; i < Cells; ++i) {
++        putWireField(bytes, i, 0, wireID(i / Slots, i % Slots));
++        for (int f = 1; f <= 5; ++f) putWireField(bytes, i, f, static_cast<INT16>(i + f));
++    }
++    return bytes;
++}
++int squadIdentity(const SOLDIERTYPE* ptr) {
++    if (!ptr) return -1;
++    for (int i = 0; i < TOTAL_SOLDIERS; ++i)
++        if (ptr == &Menptr[i]) return i;
++    return -2;
++}
++
++void expectSquadLoad(Bytes bytes, bool success, bool truncated, int changedRow = -1) {
++    publishSentinelState();
++    if (bytes.empty()) bytes.reserve(1);
++    std::size_t cursor = 0;
++    const BOOLEAN result = load(bytes, cursor);
++    squadsEq(result != 0, success, "load result");
++    squadsEq(static_cast<UINT32>(cursor), success ? TableBytes + Rows : 0, "load cursor");
++    squadsEq(gfBufferLoadFailed != 0, truncated, "buffer failure");
++    if (!success) {
++        for (int r = 0; r < Rows; ++r) {
++            check(SquadMovementGroups[r] == 40 + r, "no group publication");
++            for (int s = 0; s < Slots; ++s)
++                check(Squad[r][s] == (r || s ? nullptr : &Menptr[0]), "no row publication");
++        }
++        return;
++    }
++    if (!result) return;
++    for (int r = 0; r < Rows; ++r) {
++        squadsEq(SquadMovementGroups[r], r + 1, "loaded movement");
++        for (int s = 0; s < Slots; ++s) {
++            const INT16 id = r == changedRow && s == 0 ? 1282 :
++                r == changedRow && s == 2 ? -1 : wireID(r, s);
++            squadsEq(squadIdentity(Squad[r][s]), id, "loaded pointer");
++        }
++    }
++}
++void squadsMatrix() {
++    clearState();
++    constexpr UINT16 keys[Slots] = {4, 4, 1, 3, 1, 0, 5, 3, 0, 2};
++    for (int mask = 0; mask < (1 << Slots); ++mask)
++        for (int compact = 0; compact < 2; ++compact) {
++            std::array<int, Slots> model;
++            model.fill(-1);
++            int next = 0;
++            for (int s = 0; s < Slots; ++s) {
++                Menptr[s].ubID.i = keys[s];
++                const bool live = (mask & (1 << s)) != 0;
++                Squad[39][s] = live ? &Menptr[s] : nullptr;
++                if (live) model[compact ? next++ : s] = s;
++            }
++            if (compact) RebuildSquad(39);
++            else {
++                for (int i = 0; i < Slots - 1; ++i)
++                    for (int j = i + 1; j < Slots; ++j)
++                        if (model[i] >= 0 && model[j] >= 0 && keys[model[j]] < keys[model[i]]) {
++                            const int old = model[i]; model[i] = model[j]; model[j] = old;
++                        }
++                SortSquadByID(39);
++            }
++            for (int s = 0; s < Slots; ++s)
++                squadsEq(squadIdentity(Squad[39][s]), model[s], "matrix pointer");
++        }
++    for (INT8 row : std::array<INT8, 2>{-1, 40}) {
++        publishSentinelState(); SortSquadByID(row); check(sentinelStateIsPublished(), "invalid sort row");
++        publishSentinelState(); RebuildSquad(row); check(sentinelStateIsPublished(), "invalid rebuild row");
++    }
++    installSaveRows();
++    captureSave(0); captureSave(1); captureSave(-1);
++    const Bytes valid = fullSquadTable();
++    expectSquadLoad(valid, true, false);
++    for (INT16 id : std::array<INT16, 4>{-32768, -2, 1284, 32767})
++        for (int cell : std::array<int, 2>{0, Cells - 1}) {
++            Bytes bad = valid; putWireField(bad, cell, 0, id); expectSquadLoad(bad, false, false);
++        }
++    for (UINT32 n : std::array<UINT32, 4>{0, TableBytes - 1, TableBytes, TableBytes + Rows - 1}) {
++        Bytes shortTable = valid; shortTable.resize(n); expectSquadLoad(shortTable, false, true);
++    }
++    clearState();
++}
++}
++
++#ifdef P710_RUST_SAVE
++
++namespace {
++struct SquadDispatchLog {
++    UINT32 enc, dec, order;
++    int editEnc, editDec, rejectDec;
++    UINT8 editOrder;
++    UINT8 compact;
++    Ja2SquadRow encIn[Rows], orderIn;
++    Ja2SquadSaved decIn[Rows];
++} dispatchLog{0, 0, 0, -1, -1, -1, false, 0, {}, {}, {}};
++void resetSquadDispatch() {
++    dispatchLog = {};
++    dispatchLog.editEnc = dispatchLog.editDec = dispatchLog.rejectDec = -1;
++}
++}
++
++extern "C" Ja2SquadSaved __real_ja2_save_squad_encode(Ja2SquadRow);
++extern "C" Ja2SquadRow __real_ja2_save_squad_decode(Ja2SquadSaved);
++extern "C" Ja2SquadOrder __real_ja2_save_squad_order(Ja2SquadRow, UINT8);
++extern "C" Ja2SquadSaved __wrap_ja2_save_squad_encode(Ja2SquadRow in) {
++    const auto k = dispatchLog.enc++;
++    if (k < Rows) dispatchLog.encIn[k] = in;
++    auto out = __real_ja2_save_squad_encode(in);
++    if (dispatchLog.editEnc >= 0 && k == static_cast<UINT32>(dispatchLog.editEnc)) out.ids[0] = 1222;
++    return out;
++}
++extern "C" Ja2SquadRow __wrap_ja2_save_squad_decode(Ja2SquadSaved in) {
++    const auto k = dispatchLog.dec++;
++    if (k < Rows) dispatchLog.decIn[k] = in;
++    auto out = __real_ja2_save_squad_decode(in);
++    if (dispatchLog.editDec >= 0 && k == static_cast<UINT32>(dispatchLog.editDec)) {
++        out.ids[0] = 1282; out.occupied = static_cast<UINT16>(out.occupied & ~(1u << 2));
++    }
++    if (dispatchLog.rejectDec >= 0 && k == static_cast<UINT32>(dispatchLog.rejectDec)) out.occupied = 65535;
++    return out;
++}
++extern "C" Ja2SquadOrder __wrap_ja2_save_squad_order(Ja2SquadRow in, UINT8 compact) {
++    ++dispatchLog.order; dispatchLog.orderIn = in; dispatchLog.compact = compact;
++    auto out = __real_ja2_save_squad_order(in, compact);
++    if (dispatchLog.editOrder) { out.slots[0] = 1; out.slots[1] = 0; }
++    if (dispatchLog.editOrder == 2) out.slots[9] = 0;
++    if (dispatchLog.editOrder == 3) out.slots[9] = 10;
++    return out;
++}
++
++namespace {
++void squadsDispatch() {
++    resetSquadDispatch(); installSaveRows(); dispatchLog.editEnc = 17; captureSave(-1, 17 * Slots);
++    squadsEq(dispatchLog.enc, Rows, "encode calls");
++    for (int r = 0; r < Rows && static_cast<UINT32>(r) < dispatchLog.enc; ++r) {
++        UINT16 mask = 0;
++        for (int s = 0; s < Slots; ++s) if (saveOccupied(r, s)) {
++            mask |= static_cast<UINT16>(1u << s);
++            squadsEq(dispatchLog.encIn[r].ids[s], saveID(r, s), "encode input id");
++        }
++        squadsEq(dispatchLog.encIn[r].occupied, mask, "encode occupancy");
++    }
++    resetSquadDispatch(); dispatchLog.editDec = 16;
++    const Bytes valid = fullSquadTable();
++    expectSquadLoad(valid, true, false, 16);
++    squadsEq(dispatchLog.dec, Rows, "decode calls");
++    for (int r = 0; r < Rows && static_cast<UINT32>(r) < dispatchLog.dec; ++r)
++        for (int s = 0; s < Slots; ++s) squadsEq(dispatchLog.decIn[r].ids[s], wireID(r, s), "decode input id");
++    resetSquadDispatch(); dispatchLog.rejectDec = Rows - 1; expectSquadLoad(valid, false, false);
++    squadsEq(dispatchLog.dec, Rows, "rejected decode calls");
++    for (UINT8 compact = 0; compact < 2; ++compact) {
++        resetSquadDispatch(); clearState(); dispatchLog.editOrder = 1;
++        for (int s = 0; s < 2; ++s) { Menptr[s].ubID.i = static_cast<UINT16>(12 + s); Squad[39][s] = &Menptr[s]; }
++        if (compact) { RebuildSquad(-1); RebuildSquad(40); RebuildSquad(39); }
++        else { SortSquadByID(-1); SortSquadByID(40); SortSquadByID(39); }
++        squadsEq(dispatchLog.order, 1, "order calls"); squadsEq(dispatchLog.compact, compact, "order mode");
++        squadsEq(dispatchLog.orderIn.occupied, 3, "order occupancy");
++        for (int s = 0; s < 2; ++s) squadsEq(dispatchLog.orderIn.ids[s], compact ? 0 : 12 + s, "order input id");
++        for (int s = 0; s < Slots; ++s)
++            squadsEq(squadIdentity(Squad[39][s]), s < 2 ? 1 - s : -1, "order adoption");
++        for (UINT8 mode : std::array<UINT8, 2>{2, 3}) {
++            dispatchLog.editOrder = mode;
++            Squad[39][0] = &Menptr[0];
++            Squad[39][1] = &Menptr[1];
++            if (compact) RebuildSquad(39); else SortSquadByID(39);
++            for (int s = 0; s < Slots; ++s)
++                squadsEq(squadIdentity(Squad[39][s]), s < 2 ? s : -1, "reject malformed order");
++        }
++    }
++    resetSquadDispatch(); clearState();
++}
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--squads-dispatch")) {
++            squadsDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " squads dispatch checks\n";
++            return 0;
++        }
++#endif
++        squadsRecording = !std::strcmp(argv[1], "--squads-record");
++        if (squadsRecording || !std::strcmp(argv[1], "--squads")) {
++            squadsMatrix();
++            if (failures || !std::cout) return 1;
++            if (!squadsRecording)
++                std::cout << "PASS: " << checks << " squads checks digest=0x" << std::hex << squadsDigest << "\n";
++            return 0;
++        }
++    }
+     if (argc == 2 && std::strcmp(argv[1], "--invalid-id") == 0) {
+         invalidIDRegression(INT16_MAX);
+         return finish();

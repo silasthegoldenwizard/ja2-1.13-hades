@@ -1,0 +1,578 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index e1030d4..cc8cb5a 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -2472,7 +2472,13 @@ INT8 AimMemberHireMerc()
+ 	INT8			bTypeOfContract=0;
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++	static_assert(CONTRACT_EXTEND_1_DAY == 0 && CONTRACT_EXTEND_1_WEEK == 1 && CONTRACT_EXTEND_2_WEEK == 2);
++	const auto contract = ja2_laptop_contract(LaptopSaveInfo.iCurrentBalance, giContractAmount, gubContractLength);
++	if (!contract.funded)
++#else
+ 	if( LaptopSaveInfo.iCurrentBalance < giContractAmount )
++#endif
+ 	{
+ 		//wasnt hired because of lack of funds
+ 		InitCreateDeleteAimPopUpBox(AIM_POPUP_CREATE, AimPopUpText[AIM_MEMBER_FUNDS_TRANSFER_FAILED], AimPopUpText[AIM_MEMBER_NOT_ENOUGH_FUNDS], AIM_POPUP_BOX_X, AIM_POPUP_BOX_Y, AIM_POPUP_BOX_FAILURE);
+@@ -2507,6 +2513,10 @@ INT8 AimMemberHireMerc()
+ 	}
+ 
+ 		//If 1 day
++#ifdef P710_RUST_LAPTOP
++	bTypeOfContract = contract.kind;
++	HireMercStruct.iTotalContractLength = contract.days;
++#else
+ 	if( gubContractLength == AIM_CONTRACT_LENGTH_ONE_DAY)
+ 	{
+ 		bTypeOfContract = CONTRACT_EXTEND_1_DAY;
+@@ -2522,6 +2532,7 @@ INT8 AimMemberHireMerc()
+ 		bTypeOfContract = CONTRACT_EXTEND_2_WEEK;
+ 		HireMercStruct.iTotalContractLength = 14;
+ 	}
++#endif
+ 
+ 	//specify when the merc should arrive
+ 	HireMercStruct.uiTimeTillMercArrives = GetMercArrivalTimeOfDay( );// + ubCurrentSoldier
+@@ -2532,13 +2543,23 @@ INT8 AimMemberHireMerc()
+ 
+ 	//if we succesfully hired the merc
+ 	bReturnCode = HireMerc( &HireMercStruct );
++#ifdef P710_RUST_LAPTOP
++	static_assert(MERC_HIRE_OVER_PLAYER_LIMIT == -1 && MERC_HIRE_FAILED == 0);
++	const auto outcome = ja2_laptop_outcome(bReturnCode);
++	if (outcome == 1)
++#else
+ 	if( bReturnCode == MERC_HIRE_OVER_PLAYER_LIMIT )
++#endif
+ 	{
+ 		//display a warning saying u cant hire more than the max mercs
+ 		DoLapTopMessageBox( MSG_BOX_LAPTOP_DEFAULT, AimPopUpText[ AIM_MEMBER_ALREADY_HAVE_MAX_MERCS ], LAPTOP_SCREEN, MSG_BOX_FLAG_OK, NULL);
+ 		return(FALSE);
+ 	}
++#ifdef P710_RUST_LAPTOP
++	else if (outcome == 0)
++#else
+ 	else if( bReturnCode == MERC_HIRE_FAILED )
++#endif
+ 	{
+ 		return(FALSE);
+ 	}
+@@ -2552,6 +2573,16 @@ INT8 AimMemberHireMerc()
+ 
+ 
+ 	//add an entry in the finacial page for the hiring of the merc
++#ifdef P710_RUST_LAPTOP
++	const auto readBooking = [] {
++		const auto& p = gMercProfiles[gbCurrentSoldier];
++		return ja2_laptop_booking(giContractAmount, p.sMedicalDepositAmount, p.bMedicalDeposit);
++	};
++	AddTransactionToPlayersBook(HIRED_MERC, ubCurrentSoldier, GetWorldTotalMin(), readBooking().fee);
++	const auto remaining = readBooking();
++	if (remaining.separate)
++		AddTransactionToPlayersBook(MEDICAL_DEPOSIT, ubCurrentSoldier, GetWorldTotalMin(), remaining.deposit);
++#else
+ 	AddTransactionToPlayersBook(HIRED_MERC, ubCurrentSoldier, GetWorldTotalMin(), -( giContractAmount - gMercProfiles[gbCurrentSoldier].sMedicalDepositAmount ) );
+ 
+ 	if( gMercProfiles[ gbCurrentSoldier ].bMedicalDeposit )
+@@ -2560,6 +2591,7 @@ INT8 AimMemberHireMerc()
+ 		AddTransactionToPlayersBook(	MEDICAL_DEPOSIT, ubCurrentSoldier, GetWorldTotalMin(), -(gMercProfiles[gbCurrentSoldier].sMedicalDepositAmount) );
+ 	}
+ 
++#endif
+ 	//add an entry in the history page for the hiring of the merc
+ 	if(!is_client)AddHistoryToPlayersLog(HISTORY_HIRED_MERC_FROM_AIM, ubCurrentSoldier, GetWorldTotalMin(), -1, -1 );
+ 	return(TRUE);
+diff --git a/Tactical/Merc Hiring.cpp b/Tactical/Merc Hiring.cpp
+index bb0e87a..4c103a8 100644
+--- a/Tactical/Merc Hiring.cpp	
++++ b/Tactical/Merc Hiring.cpp	
+@@ -782,6 +782,13 @@ void SetFlagToForceHireMerc( BOOLEAN fForceHire )
+ 
+ UINT32 GetMercArrivalTimeOfDay( )
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(MIN_FLIGHT_PREP_TIME == 6 && MERC_ARRIVE_TIME_SLOT_1 == 450 &&
++	              MERC_ARRIVE_TIME_SLOT_2 == 810 && MERC_ARRIVE_TIME_SLOT_3 == 1170);
++	const auto arrival = ja2_laptop_arrival(GetWorldHour());
++	const UINT32 midnight = arrival.tomorrow ? GetMidnightOfFutureDayInMinutes(1) : GetWorldDayInMinutes();
++	return midnight + arrival.offset;
++#else
+ 	UINT32		uiCurrHour;
+ 	UINT32		uiMinHour;
+ 
+@@ -815,6 +822,7 @@ UINT32 GetMercArrivalTimeOfDay( )
+ 	{
+ 		return( GetWorldDayInMinutes() + MERC_ARRIVE_TIME_SLOT_3 ); // 7:30 pm
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ecfbcfc..b4b9967 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -616,6 +616,16 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z12GetWorldHourv"
++  "LINKER:--wrap=_Z20GetWorldDayInMinutesv"
++  "LINKER:--wrap=_Z31GetMidnightOfFutureDayInMinutesj"
++  "LINKER:--wrap=_Z18DoLapTopMessageBoxhPwjhPFvhE"
++  "LINKER:--wrap=_Z22AddHistoryToPlayersLoghhjss"
++  "LINKER:--wrap=_Z22GetSoldierIDFromMercIDh"
++  "LINKER:--wrap=_Z27AddTransactionToPlayersBookhhji"
++  "LINKER:--wrap=_Z8HireMercP16MERC_HIRE_STRUCT"
++  "LINKER:--wrap=_Z22AddStandardVideoObjectP12VOBJECT_DESCPj"
++  "LINKER:--wrap=_Z26SpecifyDisabledButtonStyleia"
+   "LINKER:--wrap=Get16BPPColor"
+   "LINKER:--wrap=_Z11FormatMoneyB5cxx11i"
+   "LINKER:--wrap=_Z16DrawTextToScreenPKwtttihhhj"
+@@ -657,11 +667,12 @@ add_test(NAME laptop.noise COMMAND p710_native_laptop_state_tests --noise)
+ add_test(NAME laptop.avail COMMAND p710_native_laptop_state_tests --avail)
+ add_test(NAME laptop.consent COMMAND p710_native_laptop_state_tests --consent)
+ add_test(NAME laptop.terms COMMAND p710_native_laptop_state_tests --terms)
++add_test(NAME laptop.hire COMMAND p710_native_laptop_state_tests --hire)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -675,6 +686,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.avail_dispatch COMMAND p710_native_laptop_state_tests --avail-dispatch)
+   add_test(NAME laptop.consent_dispatch COMMAND p710_native_laptop_state_tests --consent-dispatch)
+   add_test(NAME laptop.terms_dispatch COMMAND p710_native_laptop_state_tests --terms-dispatch)
++  add_test(NAME laptop.hire_dispatch COMMAND p710_native_laptop_state_tests --hire-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 7621f71..bf70876 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,11 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Merc Hiring.h"
++#include "finances.h"
++#include "history.h"
++extern INT8 AimMemberHireMerc();
++extern INT32 giXToCloseVideoConfButton;
+ #include "Text.h"
+ #include "Overhead.h"
+ extern UINT8 gubContractLength;
+@@ -1558,6 +1563,8 @@ void noiseDispatch()
+ }
+ #endif
+ 
++bool inHiring;
++UINT32 hireClock, hireCloses;
+ UINT8 availPartner;
+ int availFacts, availLookups, availTeam, availEvents, availMinutesRead, availEnabled, availDisabled;
+ bool availChanged;
+@@ -1590,6 +1597,7 @@ extern "C" BOOLEAN __wrap__Z9CheckFactth(UINT16 fact, UINT8 profile)
+ 
+ extern "C" UINT32 __wrap__Z16GetWorldTotalMinv()
+ {
++    if (inHiring) return ++hireClock;
+     check(deviceRandomCalls == 1, "jitter before minutes");
+     ++availMinutesRead;
+     return availMinutes;
+@@ -1614,6 +1622,10 @@ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id)
+ 
+ extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id)
+ {
++    if (inHiring && id == 19) {
++        ++hireCloses;
++        return TRUE;
++    }
+     check(id == 20 + availDisabled, "disabled button");
+     ++availDisabled;
+     return TRUE;
+@@ -2415,6 +2427,353 @@ void termsDispatch()
+ }
+ #endif
+ 
++struct HireCase {
++    INT32 balance = 2000, amount = 1500;
++    UINT8 duration = 1, buy = 0;
++    INT8 code = 1, medical = 0;
++    UINT16 deposit = 0;
++    bool missing = false, client = false, mutate = false;
++};
++
++struct Hired {
++    bool ok;
++    unsigned requested, found, boxes, messages, books, history;
++    INT16 days;
++    INT8 kind;
++    INT32 fee, deposit;
++};
++
++HireCase hireInput;
++Hired hireOutput;
++UINT32 hireHour, hireToday, hireTomorrow, hourCalls, todayCalls, tomorrowCalls, hireStyles;
++
++extern "C" UINT32 __wrap__Z12GetWorldHourv()
++{
++    ++hourCalls;
++    return hireHour;
++}
++
++extern "C" UINT32 __wrap__Z20GetWorldDayInMinutesv()
++{
++    ++todayCalls;
++    return hireToday;
++}
++
++extern "C" UINT32 __wrap__Z31GetMidnightOfFutureDayInMinutesj(UINT32 day)
++{
++    check(day == 1, "arrival day");
++    ++tomorrowCalls;
++    return hireTomorrow;
++}
++
++UINT32 arrivalProbe(UINT32 hour, UINT32 today, UINT32 tomorrow)
++{
++    hireHour = hour;
++    hireToday = today;
++    hireTomorrow = tomorrow;
++    hourCalls = todayCalls = tomorrowCalls = 0;
++    const auto value = GetMercArrivalTimeOfDay();
++    check(hourCalls == 1 && todayCalls + tomorrowCalls == 1, "arrival reads");
++    record32(hour); record32(today); record32(tomorrow);
++    record32(todayCalls); record32(tomorrowCalls); record32(value);
++    return value;
++}
++
++extern "C" BOOLEAN __wrap__Z22AddStandardVideoObjectP12VOBJECT_DESCPj(VOBJECT_DESC*, UINT32*)
++{
++    ++hireOutput.boxes;
++    return FALSE;
++}
++
++extern "C" void __wrap__Z26SpecifyDisabledButtonStyleia(INT32 id, INT8 style)
++{
++    check(id == 23 + INT32(hireStyles) && style == DISABLED_STYLE_NONE, "funding button");
++    ++hireStyles;
++}
++
++extern "C" BOOLEAN __wrap__Z18DoLapTopMessageBoxhPwjhPFvhE(UINT8 style, STR16 text, UINT32 screen,
++                                                         UINT8 flags, void (*callback)(UINT8))
++{
++    check(!callback && text == AimPopUpText[AIM_MEMBER_ALREADY_HAVE_MAX_MERCS], "limit message");
++    ++hireOutput.messages;
++    record32(style); record32(screen); record32(flags);
++    return TRUE;
++}
++
++extern "C" INT8 __wrap__Z8HireMercP16MERC_HIRE_STRUCT(MERC_HIRE_STRUCT* h)
++{
++    const auto& p = gMercProfiles[7];
++    ++hireOutput.requested;
++    check(h->ubProfileID == 7 && h->sSectorX == 14 && h->sSectorY == 3 && !h->bSectorZ &&
++          h->fUseLandingZoneForArrival && !h->usInsertionData && h->fCopyProfileItemsOver == hireInput.buy,
++          "contract transfer");
++    check(p.usOptionalGearCost == (hireInput.buy ? 0 : 83) && p.ubMiscFlags == (hireInput.buy ? 0x85 : 5),
++          "profile change before hiring");
++    hireOutput.days = h->iTotalContractLength;
++    record32(h->ubInsertionCode); record32(h->iTotalContractLength); record32(h->uiTimeTillMercArrives);
++    record32(h->fCopyProfileItemsOver); record32(h->ubProfileID);
++    return hireInput.code;
++}
++
++extern "C" SoldierID __wrap__Z22GetSoldierIDFromMercIDh(UINT8 id)
++{
++    check(id == 7 && hireOutput.requested == 1, "lookup after hiring");
++    ++hireOutput.found;
++    return hireInput.missing ? SoldierID(NOBODY) : SoldierID(2);
++}
++
++extern "C" UINT32 __wrap__Z27AddTransactionToPlayersBookhhji(UINT8 type, UINT8 id, UINT32 date, INT32 amount)
++{
++    check(id == 7 && hireOutput.found && date == 1 + hireOutput.books, "transaction ordering");
++    check(type == (hireOutput.books ? MEDICAL_DEPOSIT : HIRED_MERC), "transaction type");
++    record32(type); record32(id); record32(date); record32(amount); record32(Menptr[2].bTypeOfLastContract);
++    if (!hireOutput.books++) {
++        hireOutput.fee = amount;
++        if (hireInput.mutate) {
++            gMercProfiles[5].bMedicalDeposit = !hireInput.medical;
++            gMercProfiles[5].sMedicalDepositAmount = 333;
++        }
++    } else hireOutput.deposit = amount;
++    return 0;
++}
++
++extern "C" UINT32 __wrap__Z22AddHistoryToPlayersLoghhjss(UINT8 type, UINT8 id, UINT32 date, INT16 x, INT16 y)
++{
++    check(id == 7 && type == HISTORY_HIRED_MERC_FROM_AIM && x == -1 && y == -1 &&
++          date == hireOutput.books + 1, "history entry");
++    ++hireOutput.history;
++    record32(type); record32(id); record32(date);
++    return 0;
++}
++
++Hired hiringProbe(const HireCase& input)
++{
++    static CHAR16 limit[] = L"limit", funds[] = L"funds";
++    static STR16 labels[AIM_MEMBER_ALREADY_HAVE_MAX_MERCS + 1]{};
++    labels[AIM_MEMBER_ALREADY_HAVE_MAX_MERCS] = limit;
++    labels[AIM_MEMBER_FUNDS_TRANSFER_FAILED] = labels[AIM_MEMBER_NOT_ENOUGH_FUNDS] = funds;
++    AimPopUpText = labels;
++    gbCurrentIndex = 0;
++    AimMercArray[0] = 3;
++    gAimAvailability[3].ProfilId = 7;
++    gbCurrentSoldier = 5;
++    gMercProfiles[5].sMedicalDepositAmount = input.deposit;
++    gMercProfiles[5].bMedicalDeposit = input.medical;
++    gMercProfiles[7].usOptionalGearCost = 83;
++    gMercProfiles[7].ubMiscFlags = 5;
++    gMercProfiles[7].sMedicalDepositAmount = 13;
++    MercPtrs[2] = &Menptr[2];
++    Menptr[2].bTypeOfLastContract = 0;
++    gsMercArriveSectorX = 14;
++    gsMercArriveSectorY = 3;
++    gubContractLength = input.duration;
++    LaptopSaveInfo.iCurrentBalance = input.balance;
++    giContractAmount = input.amount;
++    gfBuyEquipment = input.buy;
++    is_client = input.client;
++    giXToCloseVideoConfButton = 19;
++    for (int i = 0; i < 3; ++i) giContractLengthButton[i] = 20 + i;
++    for (int i = 0; i < 2; ++i) {
++        giBuyEquipmentButton[i] = 23 + i;
++        giAuthorizeButton[i] = 25 + i;
++    }
++    hireInput = input;
++    hireOutput = {};
++    hireHour = 8;
++    hireToday = 2000;
++    hireTomorrow = 3000;
++    hireClock = hireCloses = hireStyles = hourCalls = todayCalls = tomorrowCalls = 0;
++    availEnabled = availDisabled = 0;
++    record32(input.amount); record32(input.balance); record32(input.duration); record32(input.buy);
++    record32(input.code); record32(input.medical); record32(input.deposit);
++    record32(input.missing); record32(input.client); record32(input.mutate);
++    inHiring = true;
++    hireOutput.ok = AimMemberHireMerc();
++    hireOutput.kind = Menptr[2].bTypeOfLastContract;
++    check(hireOutput.requested == hourCalls && hourCalls == todayCalls && !tomorrowCalls, "request time");
++    check(hireClock == hireOutput.history + hireOutput.books, "booking clock");
++    check(hireStyles == 2 * hireOutput.boxes && hireCloses == hireOutput.boxes &&
++          availDisabled == int(hireOutput.boxes) * 7, "funding effects");
++    record32(hireOutput.ok); record32(hireOutput.kind); record32(hireOutput.requested); record32(hireOutput.found);
++    record32(hireOutput.boxes); record32(hireOutput.messages); record32(hireOutput.books); record32(hireOutput.history);
++    record32(gMercProfiles[7].usOptionalGearCost); record32(gMercProfiles[7].ubMiscFlags);
++    EnableDisableCurrentVideoConferenceButtons(FALSE);
++    inHiring = false;
++    return hireOutput;
++}
++
++void hireMatrix() {
++    const UINT32 maxU = static_cast<UINT32>(0xffffffffULL);
++    const UINT32 offsets[] = {
++        450, 450, 810, 810, 810, 810, 810, 810,
++        1170, 1170, 1170, 1170, 1170, 1170
++    };
++    const UINT32 dates[][2] = {
++        {0, 0}, {12345, 98765}, {maxU, maxU - 449u},
++        {maxU - 809u, maxU}, {maxU - 1169u, 42}
++    };
++    for (const auto& date : dates) {
++        for (unsigned i = 0; i < 25; ++i) {
++            const UINT32 hour = i == 24 ? maxU : static_cast<UINT32>(i);
++            const bool sameDay = i < 14;
++            const UINT32 base = date[sameDay ? 0 : 1];
++            const UINT32 offset = sameDay ? offsets[i] : UINT32{450};
++            const UINT32 expected =
++                static_cast<UINT32>(static_cast<unsigned long long>(base) + offset);
++            check(arrivalProbe(hour, date[0], date[1]) == expected, "arrival");
++        }
++    }
++
++    const auto verify = [](const HireCase& c) {
++        const Hired actual = hiringProbe(c);
++        Hired expected{};
++        if (c.balance < c.amount) {
++            expected.boxes = 1;
++        } else {
++            const INT16 days[] = {1, 7, 14};
++            expected.requested = 1;
++            expected.days = c.duration < 3 ? days[c.duration] : INT16{0};
++            expected.messages = c.code == -1 ? 1u : 0u;
++            if (c.code != -1 && c.code != 0) {
++                expected.found = 1;
++                if (!c.missing) {
++                    const bool second = (c.medical != 0) != c.mutate;
++                    expected.ok = true;
++                    expected.kind = c.duration < 3 ? static_cast<INT8>(c.duration) : INT8{0};
++                    expected.books = second ? 2u : 1u;
++                    expected.fee = static_cast<INT32>(c.deposit) - c.amount;
++                    expected.deposit = second
++                        ? -(c.mutate ? INT32{333} : static_cast<INT32>(c.deposit))
++                        : INT32{0};
++                    expected.history = c.client ? 0u : 1u;
++                }
++            }
++        }
++        check(actual.ok == expected.ok, "hire ok");
++        check(actual.requested == expected.requested, "hire requested");
++        check(actual.found == expected.found, "hire found");
++        check(actual.boxes == expected.boxes, "hire boxes");
++        check(actual.messages == expected.messages, "hire messages");
++        check(actual.books == expected.books, "hire books");
++        check(actual.history == expected.history, "hire history");
++        check(actual.days == expected.days, "hire days");
++        check(actual.kind == expected.kind, "hire kind");
++        check(actual.fee == expected.fee, "hire fee");
++        check(actual.deposit == expected.deposit, "hire deposit");
++    };
++
++    const bool flags[] = {false, true};
++    const UINT8 buys[] = {0, 1, 2, 255};
++    for (int code = -128; code <= 127; ++code) {
++        for (bool missing : flags) {
++            HireCase c{};
++            c.code = static_cast<INT8>(code);
++            c.missing = missing;
++            c.buy = buys[(code + 128) % 4];
++            verify(c);
++        }
++    }
++    for (unsigned duration = 0; duration < 256; ++duration) {
++        for (bool mutate : flags) {
++            HireCase c{};
++            c.duration = static_cast<UINT8>(duration);
++            c.code = mutate ? INT8{-128} : INT8{127};
++            c.medical = mutate ? INT8{0} : INT8{-1};
++            c.deposit = static_cast<UINT16>(duration * 257u);
++            c.mutate = mutate;
++            c.client = (duration % 2u) != 0;
++            verify(c);
++        }
++    }
++
++    const INT32 amounts[][2] = {
++        {2000, 1500}, {1500, 1500}, {1499, 1500},
++        {-1000000, -1000000}, {-1000000, -999999},
++        {2147483647, 2147483647}, {2147483646, 2147483647}
++    };
++    const INT8 medicals[] = {-128, 0, 1, 127};
++    for (const auto& pair : amounts) {
++        for (INT8 medical : medicals) {
++            for (bool mutate : flags) {
++                for (bool client : flags) {
++                    for (UINT8 buy : buys) {
++                        HireCase c{};
++                        c.balance = pair[0];
++                        c.amount = pair[1];
++                        c.medical = medical;
++                        c.mutate = mutate;
++                        c.client = client;
++                        c.buy = buy;
++                        c.deposit = UINT16{65535};
++                        verify(c);
++                    }
++                }
++            }
++        }
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopArrival) == 4 && sizeof(Ja2LaptopContract) == 4 && sizeof(Ja2LaptopBooking) == 12);
++extern "C" Ja2LaptopContract __real_ja2_laptop_contract(int32_t, int32_t, uint8_t);
++extern "C" Ja2LaptopArrival __real_ja2_laptop_arrival(uint32_t);
++extern "C" uint8_t __real_ja2_laptop_outcome(int8_t);
++extern "C" Ja2LaptopBooking __real_ja2_laptop_booking(int32_t, uint16_t, int8_t);
++unsigned hireChange, hirePlans, hireFlights, hireCodes, hireEntries;
++
++extern "C" Ja2LaptopContract __wrap_ja2_laptop_contract(int32_t balance, int32_t amount, uint8_t duration)
++{
++    const auto plan = __real_ja2_laptop_contract(balance, amount, duration);
++    if (!hireChange) return plan;
++    ++hirePlans;
++    check(plan.days == 7 && plan.kind == 1 && !plan.funded, "contract input");
++    return {14, 2, 1};
++}
++
++extern "C" Ja2LaptopArrival __wrap_ja2_laptop_arrival(uint32_t hour)
++{
++    const auto flight = __real_ja2_laptop_arrival(hour);
++    if (!hireChange || inHiring) return flight;
++    ++hireFlights;
++    check(flight.offset == 1170 && !flight.tomorrow && !flight.reserved, "arrival input");
++    return {432, 1, 0};
++}
++
++extern "C" uint8_t __wrap_ja2_laptop_outcome(int8_t code)
++{
++    const auto result = __real_ja2_laptop_outcome(code);
++    if (!hireChange) return result;
++    ++hireCodes;
++    check(!result, "outcome input");
++    return hireChange == 1 ? 2 : 1;
++}
++
++extern "C" Ja2LaptopBooking __wrap_ja2_laptop_booking(int32_t amount, uint16_t deposit, int8_t medical)
++{
++    const auto result = __real_ja2_laptop_booking(amount, deposit, medical);
++    if (!hireChange) return result;
++    ++hireEntries;
++    check(result.fee == -1500 && !result.separate && !result.deposit, "booking input");
++    return {-72, -16, 1, {0, 0, 0}};
++}
++
++void hireDispatch()
++{
++    hireChange = 1;
++    check(arrivalProbe(8, 1000, 2000) == 2432 && tomorrowCalls == 1, "arrival ignored");
++    HireCase input;
++    input.balance = 1499;
++    input.code = 0;
++    const auto out = hiringProbe(input);
++    check(out.ok && out.days == 14 && out.kind == 2 && out.fee == -72 && out.deposit == -16 &&
++          out.books == 2 && out.history == 1, "booking ignored");
++    hireChange = 2;
++    const auto limit = hiringProbe(input);
++    check(!limit.ok && limit.messages == 1 && limit.requested == 1 && !limit.found, "limit ignored");
++    check(hirePlans == 2 && hireFlights == 1 && hireCodes == 2 && hireEntries == 2, "hiring dispatch");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -3066,6 +3425,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " terms checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--hire-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--hire"))) {
++            hireMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " hire checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -3117,6 +3482,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " terms dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--hire-dispatch")) {
++            hireDispatch();
++            std::cout << "PASS: " << checks << " hire dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

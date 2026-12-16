@@ -1,0 +1,360 @@
+diff --git a/sgp/NativeEffectBlitters.cpp b/sgp/NativeEffectBlitters.cpp
+index 0080c41..c59cdee 100644
+--- a/sgp/NativeEffectBlitters.cpp
++++ b/sgp/NativeEffectBlitters.cpp
+@@ -5,6 +5,7 @@
+ #include "ja2_blit.h"
+ #endif
+ #include <algorithm>
++#include <array>
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
+@@ -147,6 +148,20 @@ BOOLEAN blit(UINT16* b,UINT32 pitch,UINT16* z,UINT16 depth,HVOBJECT source,INT32
+         d.top>=std::numeric_limits<INT32>::min() &&
+         d.right<=std::numeric_limits<INT32>::max() &&
+         d.bottom<=std::numeric_limits<INT32>::max();
++    if(effect==Effect::Land && rustClipFits) {
++        if(!patch || aliases(d,patch,16*sizeof(INT16)))return FALSE;
++        std::array<const UINT16*,HVOBJECT_SHADE_TABLES> shadeTables{};
++        for(std::size_t j=0;j<shadeTables.size();++j)shadeTables[j]=source->pShades[j];
++        return ja2_blt_etrle_land_gradient_to_16(d.color.data,
++            {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++            d.z.data,{d.z.bytes,d.z.pitch,d.z.width,d.z.height},
++            d.sprite.data,d.sprite.length,shadeTables.data(),patch,
++            d.sprite.object->sOffsetX,d.sprite.object->sOffsetY,d.tint,
++            {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++            {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++             static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
++            d.depth,d.writeZ ? UINT8(1) : UINT8(0));
++    }
+     if(effect==Effect::Translucent && rustClipFits)
+         return ja2_blt_etrle_translucent_z_to_16(d.color.data,
+             {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 5824e5a..ef7216d 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -379,7 +379,8 @@ if(P710_IMAGES)
+         "LINKER:--wrap=ja2_blt_etrle_pixelate_z_to_16"
+         "LINKER:--wrap=ja2_blt_etrle_obscured_z_to_16"
+         "LINKER:--wrap=ja2_blt_etrle_outline_obscured_z_to_16"
+-        "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_land_gradient_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_effect_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
+       add_test(NAME rendering.etrle_shadow_rust_dispatch
+diff --git a/tests/native-core/native_effect_blitters_tests.cpp b/tests/native-core/native_effect_blitters_tests.cpp
+index e763dbf..2d87a7e 100644
+--- a/tests/native-core/native_effect_blitters_tests.cpp
++++ b/tests/native-core/native_effect_blitters_tests.cpp
+@@ -6,6 +6,7 @@
+ #endif
+ #include <algorithm>
+ #include <array>
++#include <cstdint>
+ #include <cstring>
+ #include <iostream>
+ #include <stdexcept>
+@@ -13,6 +14,13 @@
+ extern UINT32 guiTranslucentMask;
+ namespace {
+ unsigned checks=0;
++std::uint64_t landDigest=14695981039346656037ull;
++void mixLand(const BYTE* data,std::size_t size) {
++    for(std::size_t i=0;i<size;++i) {
++        landDigest^=data[i];
++        landDigest*=1099511628211ull;
++    }
++}
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+ unsigned rustTranslucentZCalls=0;
+ unsigned rustTranslucentWriteZCalls=0;
+@@ -23,6 +31,10 @@ unsigned rustPixelateNoWriteZCalls=0;
+ unsigned rustObscuredZCalls=0;
+ unsigned rustOutlineObscuredZCalls=0;
+ unsigned rustOutlineShadowCalls=0;
++unsigned rustLandGradientCalls=0;
++unsigned rustLandWriteZCalls=0;
++unsigned rustLandNoWriteZCalls=0;
++unsigned rustLandNoDepthCalls=0;
+ std::array<unsigned,2> rustOutlineShadowMarkerCalls{};
+ unsigned rustShadowCalls=0;
+ unsigned rustIntensityCalls=0;
+@@ -38,23 +50,27 @@ bool rejectRustPixelateZ=false;
+ bool rejectRustObscuredZ=false;
+ bool rejectRustOutlineObscuredZ=false;
+ bool rejectRustOutlineShadow=false;
++bool rejectRustLandGradient=false;
+ Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
+ Ja2Rgb565Surface lastTranslucentColorSurface{},lastTranslucentDepthSurface{};
+ Ja2Rgb565Surface lastPixelateColorSurface{},lastPixelateDepthSurface{};
+ Ja2Rgb565Surface lastObscuredColorSurface{},lastObscuredDepthSurface{};
+ Ja2Rgb565Surface lastOutlineObscuredColorSurface{},lastOutlineObscuredDepthSurface{};
+ Ja2Rgb565Surface lastOutlineShadowSurface{};
++Ja2Rgb565Surface lastLandColorSurface{},lastLandDepthSurface{};
+ Ja2ClipRect lastTableZClip{};
+ Ja2ClipRect lastTranslucentClip{};
+ Ja2ClipRect lastPixelateClip{};
+ Ja2ClipRect lastObscuredClip{};
+ Ja2ClipRect lastOutlineObscuredClip{};
+ Ja2ClipRect lastOutlineShadowClip{};
++Ja2ClipRect lastLandClip{};
+ Ja2EtrleFrame lastTranslucentFrame{};
+ Ja2EtrleFrame lastPixelateFrame{};
+ Ja2EtrleFrame lastObscuredFrame{};
+ Ja2EtrleFrame lastOutlineObscuredFrame{};
+ Ja2EtrleFrame lastOutlineShadowFrame{};
++Ja2EtrleFrame lastLandFrame{};
+ const UINT16* lastTableZTable=nullptr;
+ const UINT16* lastTranslucentPalette=nullptr;
+ const UINT16* lastPixelatePalette=nullptr;
+@@ -62,6 +78,8 @@ const UINT16* lastObscuredPalette=nullptr;
+ const UINT16* lastOutlineObscuredPalette=nullptr;
+ const UINT8* lastOutlineShadowEncoded=nullptr;
+ const UINT16* lastOutlineShadowTable=nullptr;
++std::array<const UINT16*,HVOBJECT_SHADE_TABLES> lastLandShadeTables{};
++const INT16* lastLandPatch=nullptr;
+ std::size_t lastOutlineShadowLength=0,lastOutlineShadowEntries=0;
+ UINT16 lastTableZDepth=0;
+ UINT16 lastTranslucentDepth=0;
+@@ -69,12 +87,16 @@ UINT16 lastPixelateDepth=0;
+ UINT16 lastObscuredDepth=0;
+ UINT16 lastOutlineObscuredDepth=0;
+ UINT16 lastOutlineObscuredColor=0;
++UINT16 lastLandTint=0;
++UINT16 lastLandDepth=0;
+ UINT8 lastTableZWrite=0;
+ UINT8 lastTranslucentWrite=0;
+ UINT8 lastPixelateWrite=0;
+ UINT8 lastOutlineObscuredDraw=0;
+ UINT8 lastOutlineObscuredClipped=0;
+ UINT8 lastOutlineShadowMarker=255;
++UINT8 lastLandWrite=255;
++INT16 lastLandOffsetX=0,lastLandOffsetY=0;
+ UINT32 lastTranslucentMask=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_translucent_z_to_16(UINT8*,
+     Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
+@@ -202,6 +224,30 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_table_z_to_16(UINT8* destination,
+     return __real_ja2_blt_etrle_table_z_to_16(destination,surface,depth,depthSurface,
+         encoded,length,table,entries,frame,clip,depthValue,writeDepth);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_land_gradient_to_16(UINT8*,
++    Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
++    const UINT16* const*,const INT16*,INT16,INT16,UINT16,Ja2EtrleFrame,
++    Ja2ClipRect,UINT16,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_land_gradient_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,UINT8* depth,Ja2Rgb565Surface depthSurface,
++    const UINT8* encoded,std::size_t length,const UINT16* const* shadeTables,
++    const INT16* patch,INT16 offsetX,INT16 offsetY,UINT16 tint,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 writeDepth)
++{
++    ++rustLandGradientCalls;
++    if(writeDepth==1)++rustLandWriteZCalls;
++    if(writeDepth==0)++rustLandNoWriteZCalls;
++    if(!depth)++rustLandNoDepthCalls;
++    lastLandColorSurface=surface;lastLandDepthSurface=depthSurface;
++    lastLandClip=clip;lastLandFrame=frame;
++    std::copy(shadeTables,shadeTables+lastLandShadeTables.size(),lastLandShadeTables.begin());
++    lastLandPatch=patch;lastLandOffsetX=offsetX;lastLandOffsetY=offsetY;
++    lastLandTint=tint;lastLandDepth=depthValue;lastLandWrite=writeDepth;
++    if(rejectRustLandGradient)return 0;
++    return __real_ja2_blt_etrle_land_gradient_to_16(destination,surface,depth,
++        depthSurface,encoded,length,shadeTables,patch,offsetX,offsetY,tint,
++        frame,clip,depthValue,writeDepth);
++}
+ #endif
+ void check(bool b,const char* why) {++checks;if(!b)throw std::runtime_error(why);}
+ UINT16 read(BYTE* p,std::size_t o) {UINT16 v;std::memcpy(&v,p+o,2);return v;}
+@@ -834,14 +880,23 @@ void test() {
+           "outline obscured dispatch preserves palette, raw color and entry policy");
+ #endif
+     reset();std::array<INT16,16> patch{};patch.fill(4);
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto landCallsBefore=rustLandGradientCalls;
++    const auto landWriteBefore=rustLandWriteZCalls;
++    const auto landNoWriteBefore=rustLandNoWriteZCalls;
++    const auto landNoDepthBefore=rustLandNoDepthCalls;
++#endif
+     check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"flat tinted land");
+     check(px(0,0)==0x2400&&px(3,0)==0x24fe&&px(4,0)==0x2222&&zp(0,0)==depth,"flat bank20 palette and depth");
++    mixLand(color,cv.bytes);mixLand(zv.data,zv.bytes);
+     reset();patch.fill(0);patch[1]=8;patch[4]=8;patch[5]=12;
+     check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,nullptr,depth,&f.source,patch.data(),0,0,0,0,&full,FALSE),"nonflat land without optional Z");
+     check(px(0,0)==0x1800&&px(1,0)==0x1801&&px(2,0)==0x1802,"lattice at row0 uses bank8 with independent rounded corner samples");
++    mixLand(color,cv.bytes);mixLand(zv.data,zv.bytes);
+     reset();f.object.sOffsetX=20;f.object.sOffsetY=10;
+     check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),0,-20,-10,0,&full,FALSE),"land gradient uses object offsets from anchor");
+     check(px(0,0)==0x1c00&&zp(0,0)==depth-1,"own lattice cell bank12; no-write depth");
++    mixLand(color,cv.bytes);mixLand(zv.data,zv.bytes);
+     f.object.sOffsetX=f.object.sOffsetY=0;
+     reset();auto* current=f.source.pShadeCurrent;f.source.pShadeCurrent=nullptr;
+     check(Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"mask needs no unused current palette");
+@@ -849,7 +904,41 @@ void test() {
+     reset();patch.fill(4);
+     check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,nullptr,depth,&f.source,patch.data(),0,0,0,0,&full,FALSE),"land uses shade banks without current palette");
+     check(px(0,0)==0x1400,"palette-free land bank4 output");
++    mixLand(color,cv.bytes);mixLand(zv.data,zv.bytes);
+     f.source.pShadeCurrent=current;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustLandGradientCalls==landCallsBefore+4&&
++          rustLandWriteZCalls==landWriteBefore+1&&
++          rustLandNoWriteZCalls==landNoWriteBefore+3&&
++          rustLandNoDepthCalls==landNoDepthBefore+2,
++          "land variants reach Rust with matching depth policies");
++    check(lastLandColorSurface.bytes==cv.bytes&&
++          lastLandColorSurface.pitch==cv.pitch&&
++          lastLandColorSurface.width==cv.width&&
++          lastLandColorSurface.height==cv.height&&
++          lastLandDepthSurface.bytes==0&&lastLandDepthSurface.pitch==0&&
++          lastLandDepthSurface.width==0&&lastLandDepthSurface.height==0&&
++          lastLandFrame.x==0&&lastLandFrame.y==0&&
++          lastLandFrame.width==6&&lastLandFrame.height==2&&
++          lastLandClip.left==0&&lastLandClip.top==0&&
++          lastLandClip.right==6&&lastLandClip.bottom==2,
++          "land dispatch passes complete color and optional depth views");
++    check(lastLandShadeTables[4]==f.shades[4].data()&&lastLandPatch==patch.data()&&
++          lastLandOffsetX==0&&lastLandOffsetY==0&&lastLandTint==0&&
++          lastLandDepth==depth&&lastLandWrite==0,
++          "land dispatch preserves palettes, patch, offsets, tint and depth policy");
++    reset();const std::vector<BYTE> beforeLandReject(color,color+cv.bytes);
++    const std::vector<BYTE> beforeLandRejectZ(zv.data,zv.data+zv.bytes);
++    rejectRustLandGradient=true;
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,
++          patch.data(),0,0,0,0,&full,TRUE),"Rust land rejection is final");
++    rejectRustLandGradient=false;
++    check(!std::memcmp(color,beforeLandReject.data(),cv.bytes)&&
++          !std::memcmp(zv.data,beforeLandRejectZ.data(),zv.bytes),
++          "rejected Rust land draw preserves complete targets");
++    check(rustLandGradientCalls==landCallsBefore+5,
++          "rejected Rust land draw has no C++ retry");
++#endif
+ 
+ 
+     reset();SGPRect strip{1,1,4,2};SetClippingRect(&strip);
+@@ -1124,6 +1213,7 @@ void test() {
+     const auto outlineObscuredCallsBeforePrevalidation=rustOutlineObscuredZCalls;
+     const auto outlineShadowCallsBeforePrevalidation=rustOutlineShadowCalls;
+     const auto tableZCallsBeforePrevalidation=rustTableZCalls;
++    const auto landCallsBeforePrevalidation=rustLandGradientCalls;
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+               b,pitch+2,z,depth,&f.source,0,0,0),
+@@ -1174,6 +1264,15 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,nullptr,depth,&f.source,0,0,0),"null Z");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,b,depth,&f.source,0,0,0),"shadow Z/color alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,8,0,0),"table Z actual width");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch+2,z,depth,
++              &f.source,patch.data(),0,0,0,0,&full,TRUE),
++          "land actual pitch");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,b,depth,
++              &f.source,patch.data(),0,0,0,0,&full,TRUE),
++          "land Z/color alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,
++              &f.source,reinterpret_cast<const INT16*>(color),0,0,0,0,&full,TRUE),
++          "land patch aliases destination");unchanged();
+     UINT16 foreign[80]{};
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,foreign,depth,&f.source,0,0,0),"foreign Z");unchanged();
+     auto* mismatched=sgp::AllocateBackgroundBuffer(pitch/2,2);
+@@ -1193,6 +1292,10 @@ void test() {
+               b,pitch,reinterpret_cast<UINT16*>(mismatchedBytes),depth,&f.source,
+               0,0,0,INT16(0xbeef),TRUE),
+           "outline obscured mismatched registered Z geometry");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,
++              reinterpret_cast<UINT16*>(mismatchedBytes),depth,&f.source,
++              patch.data(),0,0,0,0,&full,TRUE),
++          "land mismatched registered Z geometry");unchanged();
+     check(!std::memcmp(mismatchedBytes,mismatchedBefore.data(),mismatchedBefore.size()),
+           "mismatched registered Z remains unchanged");
+     check(sgp::FreeBackgroundBuffer(mismatched),"free mismatched registered Z");
+@@ -1243,10 +1346,19 @@ void test() {
+           "outline obscured prevalidation rejects before Rust dispatch");
+     check(rustOutlineShadowCalls==outlineShadowCallsBeforePrevalidation,
+           "outline shadow prevalidation rejects before Rust dispatch");
++    check(rustLandGradientCalls==landCallsBeforePrevalidation,
++          "land surface, alias and patch checks reject before Rust dispatch");
++    const auto landCallsBeforeInvalid=rustLandGradientCalls;
+ #endif
+     patch.fill(47);check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"invalid bank OR rejected");unchanged();
+     patch.fill(0);patch[0]=1;f.object.sOffsetX=200;SGPRect invalid{0,0,400,4};
+     check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),0,-200,0,0,&invalid,TRUE),"unsafe original gradient corner rejected");unchanged();f.object.sOffsetX=0;
++    patch.fill(4);f.bytes.back()=7;
++    check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),0,0,0,0,&full,TRUE),"malformed land stream rejected atomically");unchanged();f.bytes.back()=0;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustLandGradientCalls==landCallsBeforeInvalid+3,
++          "invalid land bank, corner and stream each reach Rust exactly once");
++#endif
+     SGPRect off{50,50,60,60},inverted{4,2,1,1};
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto translucentCallsBeforeNoOps=rustTranslucentZCalls;
+@@ -1255,6 +1367,7 @@ void test() {
+     const auto outlineObscuredCallsBeforeNoOps=rustOutlineObscuredZCalls;
+     const auto outlineShadowCallsBeforeNoOps=rustOutlineShadowCalls;
+     const auto tableZCallsBeforeNoOps=rustTableZCalls;
++    const auto landCallsBeforeNoOps=rustLandGradientCalls;
+ #endif
+     f.bytes.back()=7;
+     check(Blt8BPPDataTo16BPPBufferTransZClipTranslucent(
+@@ -1274,6 +1387,9 @@ void test() {
+               b,pitch,&f.source,0,0,0,&off),
+           "fully clipped outline shadow keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&off),"fully clipped table Z keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,
++              patch.data(),0,0,0,0,&off,TRUE),
++          "fully clipped land keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(
+               b,pitch,&f.source,0,0,0,&inverted),
+@@ -1293,6 +1409,8 @@ void test() {
+           "fully clipped outline shadow no-ops do not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeNoOps,
+           "fully clipped table Z no-ops do not reach Rust");
++    check(rustLandGradientCalls==landCallsBeforeNoOps,
++          "fully clipped land no-op does not reach Rust");
+ #endif
+     auto* blankData=f.source.pPixData;auto* blankPalette=f.source.pShadeCurrent;
+     f.source.pPixData=nullptr;f.source.pShadeCurrent=nullptr;
+@@ -1303,6 +1421,7 @@ void test() {
+     const auto outlineObscuredCallsBeforeBlank=rustOutlineObscuredZCalls;
+     const auto outlineShadowCallsBeforeBlank=rustOutlineShadowCalls;
+     const auto tableZCallsBeforeBlank=rustTableZCalls;
++    const auto landCallsBeforeBlank=rustLandGradientCalls;
+ #endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         f.object.usWidth=dimensions[0];f.object.usHeight=dimensions[1];
+@@ -1326,6 +1445,9 @@ void test() {
+         check(Blt8BPPDataTo16BPPBufferOutlineZPixelateObscuredClip(
+                   b,pitch,z,depth,&f.source,0,0,0,INT16(0xbeef),TRUE,&full),
+               "blank clipped outline obscured succeeds before palette bind");unchanged();
++        check(Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,
++                  &f.source,patch.data(),0,0,0,0,&full,TRUE),
++              "blank clipped land succeeds before payload bind");unchanged();
+     }
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     check(rustTranslucentZCalls==translucentCallsBeforeBlank,
+@@ -1340,6 +1462,8 @@ void test() {
+           "blank outline shadow inputs do not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeBlank,
+           "blank table Z inputs do not reach Rust");
++    check(rustLandGradientCalls==landCallsBeforeBlank,
++          "blank land inputs do not reach Rust");
+ #endif
+     f.object.usWidth=5;f.object.usHeight=2;f.source.pPixData=blankData;f.source.pShadeCurrent=blankPalette;
+ 
+@@ -1363,10 +1487,13 @@ void test() {
+     check(rustTableZCalls==17&&rustShadowZCalls==10&&rustIntensityZCalls==7&&
+           rustWriteZCalls==9&&rustNoWriteZCalls==8,
+           "all valid, malformed and forced-rejection table Z paths reached Rust exactly once");
++    check(rustLandGradientCalls==8&&rustLandWriteZCalls==5&&
++          rustLandNoWriteZCalls==3&&rustLandNoDepthCalls==2,
++          "all valid, malformed and forced-rejection land paths reached Rust exactly once");
+ #endif
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"retired lock rejected");
+     check(ShutdownZBuffer(z)&&sgp::ReleaseReservedVideoSurfaces()&&ShutdownVideoSurfaceManager(),"real cleanup");
+ }
+ }
+-int main() {try {test();std::cout<<checks<<" effect-blitter checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
++int main() {try {test();std::cout<<checks<<" effect-blitter checks passed; land "<<std::hex<<landDigest<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+

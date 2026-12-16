@@ -1,0 +1,62 @@
+find_package(Corrosion 0.5 REQUIRED CONFIG)
+find_program(P710_CBINDGEN cbindgen REQUIRED)
+
+set(_p710_save_crate "${CMAKE_CURRENT_LIST_DIR}/../ja2-save-ffi")
+corrosion_import_crate(MANIFEST_PATH "${_p710_save_crate}/Cargo.toml"
+  CRATES ja2_save_ffi FLAGS --offline --locked)
+
+set(_p710_save_include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(_p710_save_header "${_p710_save_include}/ja2_save.h")
+add_custom_command(OUTPUT "${_p710_save_header}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_p710_save_include}"
+  COMMAND "${CMAKE_COMMAND}" -E env CARGO_NET_OFFLINE=true
+    "${P710_CBINDGEN}" --config "${_p710_save_crate}/cbindgen.toml"
+    --crate ja2_save_ffi --output "${_p710_save_header}" "${_p710_save_crate}"
+  DEPENDS "${_p710_save_crate}/src/lib.rs" "${_p710_save_crate}/Cargo.toml"
+    "${_p710_save_crate}/cbindgen.toml"
+    "${_p710_save_crate}/src/buffer.rs"
+    "${_p710_save_crate}/src/messages.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/messages.rs"
+    "${_p710_save_crate}/src/route.rs"
+    "${_p710_save_crate}/../ja2-core/src/message_route.rs"
+    "${_p710_save_crate}/src/scroll.rs"
+    "${_p710_save_crate}/../ja2-core/src/message_scroll.rs"
+    "${_p710_save_crate}/src/display.rs"
+    "${_p710_save_crate}/../ja2-core/src/message_display.rs"
+    "${_p710_save_crate}/src/ledger.rs"
+    "${_p710_save_crate}/src/pages.rs"
+    "${_p710_save_crate}/src/finance.rs"
+    "${_p710_save_crate}/src/posting.rs"
+    "${_p710_save_crate}/src/dossier.rs"
+    "${_p710_save_crate}/src/mail.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/ledger.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/pages.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/finance.rs"
+    "${_p710_save_crate}/src/sector.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/sector.rs"
+    "${_p710_save_crate}/src/schedule.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/schedule.rs"
+    "${_p710_save_crate}/src/patrol.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/patrol.rs"
+    "${_p710_save_crate}/src/vehicle.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/vehicle.rs"
+    "${_p710_save_crate}/src/roster.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/roster.rs"
+    "${_p710_save_crate}/src/squads.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/squads.rs"
+    "${_p710_save_crate}/src/movement.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/movement.rs"
+    "${_p710_save_crate}/src/groups.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/groups.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/posting.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/dossier.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/mail.rs"
+    "${_p710_save_crate}/../ja2-core/src/save/buffer.rs"
+    "${_p710_save_crate}/../ja2-core/src/save.rs"
+    "${_p710_save_crate}/../ja2-core/src/lib.rs"
+    "${_p710_save_crate}/../ja2-core/Cargo.toml"
+    "${_p710_save_crate}/../Cargo.toml" "${_p710_save_crate}/../Cargo.lock"
+  VERBATIM)
+add_custom_target(p710_rust_save_header DEPENDS "${_p710_save_header}")
+add_dependencies(ja2_save_ffi p710_rust_save_header)
+target_include_directories(ja2_save_ffi INTERFACE "${_p710_save_include}")

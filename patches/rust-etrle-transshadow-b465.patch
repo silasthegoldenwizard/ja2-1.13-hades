@@ -1,0 +1,446 @@
+--- a/sgp/NativeShadowBlitters.cpp
++++ b/sgp/NativeShadowBlitters.cpp
+@@ -1,9 +1,13 @@
+ #include "NativeShadowBlitters.h"
+ #include "NativeRawBlitters.h"
+ #include "native_background.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
++#include <limits>
+ #include <new>
+ #include <vector>
+ 
+@@ -14,7 +18,7 @@
+ namespace {
+ using I=std::int64_t;
+ using sgp::etrle::Sprite;
+-enum class Policy { Plain, WriteZ, NoWriteZ, Obscured, ObscuredTest };
++enum class Policy : std::uint8_t { Plain=0, WriteZ=1, NoWriteZ=2, Obscured=3, ObscuredTest=4 };
+ bool overlap(const void* a,std::size_t an,const void* b,std::size_t bn)
+ {
+     if(!an || !bn) return false;
+@@ -140,6 +144,22 @@
+        alias(sprite.data,sprite.length) || alias(palette,256*sizeof(UINT16)) || alias(ShadeTable,sizeof(ShadeTable))) return FALSE;
+     if(alpha && (alias(alpha,sizeof(*alpha)) || alias(alpha->pETRLEObject,std::size_t(alpha->usNumberOfObjects)*sizeof(ETRLEObject)) ||
+                  alias(alphaSprite.data,alphaSprite.length))) return FALSE;
++#ifdef P710_RUST_ETRLE_BLIT
++    const bool rustClipFits=l>=std::numeric_limits<INT32>::min() &&
++        t>=std::numeric_limits<INT32>::min() && r<=std::numeric_limits<INT32>::max() &&
++        b<=std::numeric_limits<INT32>::max();
++    if(!alpha && rustClipFits) {
++        const bool usesDepth=policy!=Policy::Plain;
++        const Ja2Rgb565Surface depthSurface=usesDepth ?
++            Ja2Rgb565Surface{z.bytes,z.pitch,z.width,z.height} : Ja2Rgb565Surface{};
++        return ja2_blt_etrle_trans_shadow_to_16(color.data,
++            {color.bytes,color.pitch,color.width,color.height},usesDepth?z.data:nullptr,depthSurface,
++            sprite.data,sprite.length,palette,256,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++            {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++            {static_cast<INT32>(l),static_cast<INT32>(t),static_cast<INT32>(r),static_cast<INT32>(b)},
++            depth,static_cast<UINT8>(policy),ignore ? UINT8(1) : UINT8(0));
++    }
++#endif
+     if(!sgp::etrle::ValidateEncoding(sprite)) return FALSE;
+     std::vector<std::size_t> shifts;
+     try { if(alpha && !alphaAlignment(sprite,alphaSprite,clip,t,b,l,shifts)) return FALSE; }
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -338,6 +338,8 @@
+     if(P710_RUST_ETRLE_BLIT)
+       target_compile_definitions(p710_world_blitters PRIVATE P710_RUST_ETRLE_BLIT)
+       target_link_libraries(p710_world_blitters PUBLIC ja2_blit_ffi)
++      target_compile_definitions(p710_shadow_blitters PRIVATE P710_RUST_ETRLE_BLIT)
++      target_link_libraries(p710_shadow_blitters PUBLIC ja2_blit_ffi)
+       target_compile_definitions(p710_effect_blitters PRIVATE P710_RUST_ETRLE_BLIT)
+       target_link_libraries(p710_effect_blitters PUBLIC ja2_blit_ffi)
+     endif()
+@@ -380,6 +382,19 @@
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
+       add_test(NAME rendering.etrle_shadow_rust_dispatch
+         COMMAND p710_native_rust_effect_dispatch_tests)
++      add_executable(p710_native_rust_transshadow_dispatch_tests
++        native_shadow_blitters_tests.cpp)
++      target_compile_definitions(p710_native_rust_transshadow_dispatch_tests PRIVATE
++        P710_TEST_RUST_TRANSSHADOW_DISPATCH)
++      target_link_libraries(p710_native_rust_transshadow_dispatch_tests PRIVATE
++        p710_shadow_blitters p710_raw_blitters p710_world_blitters p710_background
++        p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
++      target_link_options(p710_native_rust_transshadow_dispatch_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_etrle_trans_shadow_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_transshadow_dispatch_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_transshadow_dispatch_tests)
++      add_test(NAME rendering.etrle_transshadow_rust_dispatch
++        COMMAND p710_native_rust_transshadow_dispatch_tests)
+     endif()
+     add_library(p710_scroll STATIC "${P710_SOURCE_ROOT}/sgp/NativeScroll.cpp")
+     target_link_libraries(p710_scroll PUBLIC p710_background)
+--- a/tests/native-core/native_shadow_blitters_tests.cpp
++++ b/tests/native-core/native_shadow_blitters_tests.cpp
+@@ -1,7 +1,13 @@
+ #include "NativeShadowBlitters.h"
++#include "NativeRawBlitters.h"
+ #include "native_background.h"
+ #include "shading.h"
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++#include "ja2_blit.h"
++#endif
++#include <algorithm>
+ #include <array>
++#include <cstdint>
+ #include <cstring>
+ #include <functional>
+ #include <iostream>
+@@ -9,14 +15,47 @@
+ #include <vector>
+ namespace {
+ unsigned checks=0;
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++unsigned rustCalls=0;
++std::array<unsigned,5> rustPolicyCalls{};
++bool rejectRust=false;
++UINT8 lastPolicy=255,lastIgnore=255;
++Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
++Ja2EtrleFrame lastFrame{};
++Ja2ClipRect lastClip{};
++const UINT16* lastPalette=nullptr;
++const UINT16* lastShadeTable=nullptr;
++extern "C" UINT8 __real_ja2_blt_etrle_trans_shadow_to_16(
++    UINT8*,Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
++    const UINT16*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,
++    Ja2ClipRect,UINT16,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_trans_shadow_to_16(
++    UINT8* destination,Ja2Rgb565Surface surface,UINT8* depth,
++    Ja2Rgb565Surface depthSurface,const UINT8* encoded,std::size_t encodedLength,
++    const UINT16* selectedPalette,std::size_t paletteLength,
++    const UINT16* shadeTable,std::size_t shadeTableLength,Ja2EtrleFrame frame,
++    Ja2ClipRect clip,UINT16 depthValue,UINT8 policy,UINT8 ignore)
++{
++    ++rustCalls;if(policy<rustPolicyCalls.size())++rustPolicyCalls[policy];
++    lastPolicy=policy;lastIgnore=ignore;lastColorSurface=surface;
++    lastDepthSurface=depthSurface;lastFrame=frame;lastClip=clip;
++    lastPalette=selectedPalette;lastShadeTable=shadeTable;
++    if(rejectRust)return 0;
++    return __real_ja2_blt_etrle_trans_shadow_to_16(destination,surface,depth,
++        depthSurface,encoded,encodedLength,selectedPalette,paletteLength,
++        shadeTable,shadeTableLength,frame,clip,depthValue,policy,ignore);
++}
++#endif
+ void check(bool ok,const char* why) { ++checks;if(!ok) throw std::runtime_error(why); }
+ struct Sprite {
+     std::vector<UINT8> data;
+     ETRLEObject object{};
+     SGPVObject value{};
+     Sprite(UINT16 width,UINT16 height,std::initializer_list<UINT8> bytes):data(bytes) {
+-        object.usWidth=width;object.usHeight=height;object.uiDataLength=data.size();
+-        value.pPixData=data.data();value.uiSizePixData=data.size();value.pETRLEObject=&object;
++        object.usWidth=width;object.usHeight=height;
++        object.uiDataLength=static_cast<UINT32>(data.size());
++        value.pPixData=data.data();value.uiSizePixData=static_cast<UINT32>(data.size());
++        value.pETRLEObject=&object;
+         value.usNumberOfObjects=1;value.ubBitDepth=8;
+     }
+ };
+@@ -32,30 +71,34 @@
+ {
+     Buffers b;Sprite s(6,1,{6,1,254,2,254,3,0,0}),a(6,1,{6,255,1,255,2,255,255,0});
+     SGPRect clip{0,0,8,4};
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    const auto callsBefore=rustCalls;
++    const auto policiesBefore=rustPolicyCalls;
++#endif
+     using Call=std::function<BOOLEAN()>;
+-    struct Case{const char* name;Call draw;unsigned policy;};
++    struct Case{const char* name;Call draw;unsigned policy;bool rust;UINT8 rustPolicy;};
+ #define COMMON b.color,16,b.z,10,&s.value
+ #define TAIL 0,0,0,palette.data(),FALSE
+ #define CTAIl 0,0,0,&clip,palette.data(),FALSE
+     std::vector<Case> cases{
+-        {"plain",[&]{return Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,TAIL);},0},
+-        {"plain alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,TAIL);},0},
+-        {"plain clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,CTAIl);},0},
+-        {"plain clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,CTAIl);},0},
+-        {"Z",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZ(COMMON,TAIL);},1},
+-        {"Z alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZAlpha(COMMON,&a.value,TAIL);},1},
+-        {"Z clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClip(COMMON,CTAIl);},1},
+-        {"Z clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClipAlpha(COMMON,&a.value,CTAIl);},1},
+-        {"NB",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNB(COMMON,TAIL);},2},
+-        {"NB alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBAlpha(COMMON,&a.value,TAIL);},2},
+-        {"NB clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClip(COMMON,CTAIl);},2},
+-        {"NB clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClipAlpha(COMMON,&a.value,CTAIl);},2},
+-        {"obscured",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscured(COMMON,TAIL);},3},
+-        {"obscured alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredAlpha(COMMON,&a.value,TAIL);},3},
+-        {"obscured test",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(COMMON,TAIL);},4},
+-        {"obscured clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(COMMON,CTAIl);},3},
+-        {"obscured clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClipAlpha(COMMON,&a.value,CTAIl);},3},
+-        {"below or equal",[&]{return Blt8BPPDataTo16BPPBufferTransShadowBelowOrEqualZNBClip(COMMON,0,0,0,&clip,palette.data());},2}
++        {"plain",[&]{return Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,TAIL);},0,true,0},
++        {"plain alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,TAIL);},0,false,0},
++        {"plain clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,CTAIl);},0,true,0},
++        {"plain clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,CTAIl);},0,false,0},
++        {"Z",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZ(COMMON,TAIL);},1,true,1},
++        {"Z alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZAlpha(COMMON,&a.value,TAIL);},1,false,1},
++        {"Z clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClip(COMMON,CTAIl);},1,true,1},
++        {"Z clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClipAlpha(COMMON,&a.value,CTAIl);},1,false,1},
++        {"NB",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNB(COMMON,TAIL);},2,true,2},
++        {"NB alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBAlpha(COMMON,&a.value,TAIL);},2,false,2},
++        {"NB clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClip(COMMON,CTAIl);},2,true,2},
++        {"NB clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClipAlpha(COMMON,&a.value,CTAIl);},2,false,2},
++        {"obscured",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscured(COMMON,TAIL);},3,true,3},
++        {"obscured alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredAlpha(COMMON,&a.value,TAIL);},3,false,3},
++        {"obscured test",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(COMMON,TAIL);},4,true,4},
++        {"obscured clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(COMMON,CTAIl);},3,true,3},
++        {"obscured clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClipAlpha(COMMON,&a.value,CTAIl);},3,false,3},
++        {"below or equal",[&]{return Blt8BPPDataTo16BPPBufferTransShadowBelowOrEqualZNBClip(COMMON,0,0,0,&clip,palette.data());},2,true,2}
+     };
+     const UINT16 expected[5][6]{
+         {0xf800,0x7bcf,0xf800,0x7bcf,0xf800,0xf800},
+@@ -65,7 +108,15 @@
+         {0xfc10,0x7bcf,0xfc10,0xffff,0xfc10,0xffff}
+     };
+     for(auto& c:cases) {
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++        const auto callsBeforeEntry=rustCalls;
++#endif
+         b.reset();check(c.draw(),c.name);
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++        check(rustCalls==callsBeforeEntry+(c.rust?1:0),
++              "each export uses exactly its intended C++ or Rust provider");
++        if(c.rust)check(lastPolicy==c.rustPolicy,"each Rust export uses its intended policy");
++#endif
+         for(unsigned i=0;i<32;++i) {
+             check(b.color[i]==(i<6?expected[c.policy][i]:0xffff),c.name);
+             const UINT16 z=i<2 ? (c.policy==1?10:9) : (i<4?10:11);
+@@ -76,6 +127,28 @@
+     check(b.color[1]==0xffff&&b.z[1]==10,"ignored shadow still claims depth in write-Z");
+     b.reset();check(Blt8BPPDataTo16BPPBufferTransShadowZNB(COMMON,0,0,0,palette.data(),TRUE),"ignore NB");
+     check(b.color[1]==0xffff&&b.z[1]==9,"ignored NB shadow leaves both buffers");
++    for(BOOLEAN ignore:{BOOLEAN(0),BOOLEAN(1),BOOLEAN(2),BOOLEAN(255)}) {
++        b.reset();check(Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,0,0,0,palette.data(),ignore),"all historical ignore values");
++        check(b.color[1]==(ignore?0xffff:0x7bcf),"every nonzero ignore value suppresses marker shading");
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++        check(lastIgnore==(ignore?1:0),"C++ normalizes the historical ignore byte for Rust");
++#endif
++    }
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    const std::array<unsigned,5> expectedDelta{6,3,4,2,1};
++    check(rustCalls==callsBefore+16,"all ten non-alpha exports and ignore cases reach Rust once");
++    for(std::size_t policy=0;policy<expectedDelta.size();++policy)
++        check(rustPolicyCalls[policy]==policiesBefore[policy]+expectedDelta[policy],
++              "each non-alpha policy reaches its Rust discriminator");
++    check(lastPolicy==0&&lastColorSurface.bytes==64&&lastColorSurface.pitch==16&&
++          lastColorSurface.width==8&&lastColorSurface.height==4&&
++          lastDepthSurface.bytes==0&&lastDepthSurface.pitch==0&&
++          lastDepthSurface.width==0&&lastDepthSurface.height==0&&
++          lastFrame.x==0&&lastFrame.y==0&&lastFrame.width==6&&lastFrame.height==1&&
++          lastClip.left==0&&lastClip.top==0&&lastClip.right==6&&lastClip.bottom==1&&
++          lastPalette==palette.data()&&lastShadeTable==ShadeTable,
++          "plain dispatch passes complete color, frame, clip, palette and shade table data");
++#endif
+ #undef COMMON
+ #undef TAIL
+ #undef CTAIl
+@@ -147,6 +220,9 @@
+ {
+     Buffers b;SGPRect clip{0,0,8,4};
+     const std::vector<UINT16> color(b.color,b.color+32),depth(b.z,b.z+32);
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    const auto callsBefore=rustCalls;
++#endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         Sprite s(dimensions[0],dimensions[1],{}),alpha(dimensions[0],dimensions[1],{});
+         check(Blt8BPPDataTo16BPPBufferTransShadowZNBClip(b.color,16,b.z,10,&s.value,1,1,0,&clip,palette.data(),FALSE),
+@@ -156,14 +232,34 @@
+         check(std::equal(color.begin(),color.end(),b.color)&&std::equal(depth.begin(),depth.end(),b.z),
+               "blank shadow/alpha frame preserves entire color and depth buffers");
+     }
++    Sprite malformed(2,2,{1});
++    for(auto silentClip:{SGPRect{7,0,8,4},SGPRect{7,0,6,4}}) {
++        check(Blt8BPPDataTo16BPPBufferTransShadowZNBClip(b.color,16,b.z,10,
++                  &malformed.value,0,0,0,&silentClip,palette.data(),FALSE),
++              "outside and inverted clips remain early no-ops for malformed frames");
++        check(std::equal(color.begin(),color.end(),b.color)&&std::equal(depth.begin(),depth.end(),b.z),
++              "fully clipped malformed frames preserve complete targets");
++    }
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    check(rustCalls==callsBefore,"blank clipped frames remain C++ early no-ops");
++#endif
+ }
+ void rejectionAndGeometry()
+ {
+     Buffers b;Sprite s(2,2,{2,1,1,0,2,1,1,0}),a(2,2,{2,255,255,0,2,255,255,0});
+     const std::vector<UINT16> before(b.color,b.color+32),zbefore(b.z,b.z+32);
+     auto atomic=[&]{check(std::equal(before.begin(),before.end(),b.color)&&std::equal(zbefore.begin(),zbefore.end(),b.z),"rejection is atomic for entire buffers");};
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    const auto callsBefore=rustCalls;rejectRust=true;
++    check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.z,10,&s.value,0,0,0,palette.data(),FALSE),
++          "forced Rust rejection is final");
++    rejectRust=false;atomic();check(rustCalls==callsBefore+1,"forced rejection has no C++ retry");
++#endif
+     s.data.back()=1;
+     check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.z,10,&s.value,0,0,0,palette.data(),FALSE),"malformed later row rejects before first row");atomic();s.data.back()=0;
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    check(rustCalls==callsBefore+2,"malformed later row reaches Rust exactly once");
++#endif
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,7,0,0,palette.data(),FALSE),"out of actual width rejects");atomic();
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(b.color,18,&s.value,0,0,0,palette.data(),FALSE),"mismatched actual pitch rejects");atomic();
+     check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.color,10,&s.value,0,0,0,palette.data(),FALSE),"color/depth alias rejects");atomic();
+@@ -178,6 +274,144 @@
+     SGPRect clip{0,0,8,4};s.object.sOffsetX=-1;s.object.sOffsetY=-1;
+     check(Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,0,0,0,&clip,palette.data(),FALSE),"negative offsets clipped into real allocation");
+     check(b.color[0]==0xf800&&b.color[1]==0xffff&&b.color[8]==0xffff,"literal clipped source offset result");
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    check(rustCalls==callsBefore+3,"C++ prevalidation rejects invalid ownership before Rust");
++#endif
++}
++void shadeTableMatrix()
++{
++    constexpr unsigned inner=256,outer=inner+2;
++    auto* color=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(outer,outer));
++    check(color,"full shade-table production buffer");
++    sgp::BackgroundView view;check(sgp::BackgroundBufferView(color,&view),"full shade-table registered view");
++    std::memset(view.data,0xa5,view.bytes);
++    for(unsigned value=0;value<=UINT16_MAX;++value) {
++        const unsigned y=value/inner+1,x=value%inner+1;
++        const UINT16 pixel=static_cast<UINT16>(value);
++        std::memcpy(view.data+std::size_t(y)*view.pitch+std::size_t(x)*2,&pixel,2);
++    }
++    std::vector<UINT8> encoded;
++    for(unsigned y=0;y<inner;++y) {
++        for(UINT8 run:{UINT8(127),UINT8(127),UINT8(2)}) {
++            encoded.push_back(run);encoded.insert(encoded.end(),run,UINT8(254));
++        }
++        encoded.push_back(0);
++    }
++    const auto encodedBefore=encoded;
++    ETRLEObject object{};object.usWidth=inner;object.usHeight=inner;
++    object.uiDataLength=static_cast<UINT32>(encoded.size());
++    SGPVObject source{};source.pPixData=encoded.data();
++    source.uiSizePixData=static_cast<UINT32>(encoded.size());
++    source.pETRLEObject=&object;source.usNumberOfObjects=1;source.ubBitDepth=8;
++    std::array<UINT16,65536> originalTable{},configuredTable{};
++    std::memcpy(originalTable.data(),ShadeTable,sizeof(ShadeTable));
++    for(unsigned value=0;value<=UINT16_MAX;++value)
++        ShadeTable[value]=static_cast<UINT16>((value<<7)|(value>>9))^UINT16(0xa55a);
++    std::memcpy(configuredTable.data(),ShadeTable,sizeof(ShadeTable));
++    std::vector<UINT8> expected(view.data,view.data+view.bytes);
++    for(unsigned value=0;value<=UINT16_MAX;++value) {
++        const unsigned y=value/inner+1,x=value%inner+1;
++        const UINT16 pixel=ShadeTable[value];
++        std::memcpy(expected.data()+std::size_t(y)*view.pitch+std::size_t(x)*2,&pixel,2);
++    }
++    check(Blt8BPPDataTo16BPPBufferTransShadow(color,view.pitch,&source,1,1,0,
++              palette.data(),FALSE),"all RGB565 values traverse TransShadow marker shading");
++    check(!std::memcmp(view.data,expected.data(),view.bytes),
++          "TransShadow shades every RGB565 value and preserves border and padding");
++    check(encoded==encodedBefore,"full marker matrix preserves its ETRLE source");
++    check(!std::memcmp(ShadeTable,configuredTable.data(),sizeof(ShadeTable)),
++          "full marker matrix preserves the shade table");
++    std::memcpy(ShadeTable,originalTable.data(),sizeof(ShadeTable));
++    check(sgp::FreeBackgroundBuffer(color),"full shade-table buffer cleanup");
++}
++void fixedAlphaMatrix()
++{
++    const auto originalPalette=palette;
++    for(const auto [shift,limit]:{std::array<unsigned,2>{0,32},
++                                  std::array<unsigned,2>{5,64},
++                                  std::array<unsigned,2>{11,32}}) {
++        const unsigned inner=limit*limit,outer=inner+2;
++        auto* color=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(outer,1));
++        auto* depth=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(outer,1));
++        check(color&&depth,"fixed-alpha production buffers");
++        sgp::BackgroundView cv,zv;
++        check(sgp::BackgroundBufferView(color,&cv)&&sgp::BackgroundBufferView(depth,&zv),
++              "fixed-alpha registered views");
++        std::memset(cv.data,0xa5,cv.bytes);std::memset(zv.data,0x5a,zv.bytes);
++        std::vector<UINT8> literals;literals.reserve(inner);
++        for(unsigned old=0;old<limit;++old)for(unsigned fresh=0;fresh<limit;++fresh) {
++            literals.push_back(static_cast<UINT8>(fresh));
++            const UINT16 oldPixel=static_cast<UINT16>(old<<shift),zero=0;
++            const auto x=std::size_t(literals.size());
++            std::memcpy(cv.data+x*2,&oldPixel,2);std::memcpy(zv.data+x*2,&zero,2);
++        }
++        for(unsigned fresh=0;fresh<limit;++fresh)
++            palette[fresh]=static_cast<UINT16>(fresh<<shift);
++        std::vector<UINT8> encoded;
++        for(std::size_t cursor=0;cursor<literals.size();) {
++            const auto count=std::min<std::size_t>(127,literals.size()-cursor);
++            encoded.push_back(static_cast<UINT8>(count));
++            encoded.insert(encoded.end(),literals.data()+cursor,literals.data()+cursor+count);
++            cursor+=count;
++        }
++        encoded.push_back(0);const auto encodedBefore=encoded;
++        ETRLEObject object{};object.usWidth=static_cast<UINT16>(inner);object.usHeight=1;
++        object.uiDataLength=static_cast<UINT32>(encoded.size());
++        SGPVObject source{};source.pPixData=encoded.data();
++        source.uiSizePixData=static_cast<UINT32>(encoded.size());
++        source.pETRLEObject=&object;source.usNumberOfObjects=1;source.ubBitDepth=8;
++        std::vector<UINT8> expected(cv.data,cv.data+cv.bytes),expectedZ(zv.data,zv.data+zv.bytes);
++        for(unsigned old=0;old<limit;++old)for(unsigned fresh=0;fresh<limit;++fresh) {
++            const auto x=std::size_t(old)*limit+fresh+1;
++            const UINT16 value=blendWithAlpha(palette[fresh],UINT16(old<<shift),127);
++            std::memcpy(expected.data()+x*2,&value,2);
++        }
++        check(Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(color,cv.pitch,depth,10,
++                  &source,1,0,0,palette.data(),FALSE),
++              "fixed alpha-127 channel matrix reaches production TransShadow");
++        check(!std::memcmp(cv.data,expected.data(),cv.bytes)&&
++              !std::memcmp(zv.data,expectedZ.data(),zv.bytes),
++              "fixed alpha-127 matches the C++ oracle for every RGB565 channel pair");
++        check(encoded==encodedBefore,"fixed-alpha matrix preserves its ETRLE source");
++        check(sgp::FreeBackgroundBuffer(color)&&sgp::FreeBackgroundBuffer(depth),
++              "fixed-alpha buffers cleanup");
++    }
++    palette=originalPalette;
++}
++void checkerPitchAndDepthEdges()
++{
++    auto* color=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(7,2));
++    auto* depth=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(7,2));
++    check(color&&depth,"two-mod-four checker buffers");
++    sgp::BackgroundView cv,zv;
++    check(sgp::BackgroundBufferView(color,&cv)&&sgp::BackgroundBufferView(depth,&zv)&&
++          cv.pitch%4==2&&zv.pitch==cv.pitch,"two-mod-four registered checker views");
++    std::memset(cv.data,0x22,cv.bytes);std::memset(zv.data,0x5a,zv.bytes);
++    constexpr UINT16 depthValue=0x8000;
++    for(unsigned y=0;y<2;++y)for(unsigned x=0;x<7;++x) {
++        const UINT16 z=x==5 ? UINT16_MAX : UINT16(depthValue+1);
++        std::memcpy(zv.data+std::size_t(y)*zv.pitch+std::size_t(x)*2,&z,2);
++    }
++    Sprite source(6,2,{6,0,254,255,1,2,3,0,6,0,254,255,1,2,3,0});
++    SGPRect clip{0,1,6,2};
++    std::vector<UINT8> expected(cv.data,cv.data+cv.bytes),expectedZ(zv.data,zv.data+zv.bytes);
++    const UINT8 indices[6]{0,254,255,1,2,3};
++    for(unsigned x=0;x<6;++x) {
++        const auto offset=std::size_t(cv.pitch)+std::size_t(x)*2;
++        const bool checker=bool(reinterpret_cast<std::uintptr_t>(cv.data+offset)&2)==true;
++        if(indices[x]!=254&&checker) {
++            const UINT16 pixel=palette[indices[x]];
++            std::memcpy(expected.data()+offset,&pixel,2);
++        }
++    }
++    check(Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(color,cv.pitch,depth,
++              depthValue,&source.value,0,0,0,&clip,palette.data(),FALSE),
++          "two-mod-four top-clipped obscured path");
++    check(!std::memcmp(cv.data,expected.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedZ.data(),zv.bytes),
++          "obscured checker uses physical address, absolute row and preserves all depth");
++    check(sgp::FreeBackgroundBuffer(color)&&sgp::FreeBackgroundBuffer(depth),
++          "two-mod-four checker buffers cleanup");
+ }
+ }
+ int main()
+@@ -186,6 +420,11 @@
+         ConfigureRGB565ImageFormat();BuildShadeTable();palette.fill(0xf800);
+         check(ShadeTable[0xffff]==0x7bcf,"real production shade table literal reference");
+         exportsAndDepth();alphaAndClips();blankFrames();rejectionAndGeometry();realSurfaceAndZ();
++        shadeTableMatrix();fixedAlphaMatrix();checkerPitchAndDepthEdges();
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++        check(rustCalls==27&&rustPolicyCalls==std::array<unsigned,5>{9,6,4,4,4},
++              "all and only the expected non-alpha TransShadow calls reach Rust");
++#endif
+         std::cout<<"PASS: "<<checks<<" portable TransShadow production-provider checks\n";return 0;
+     }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}
+ }

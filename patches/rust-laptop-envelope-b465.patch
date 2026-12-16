@@ -1,0 +1,393 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index c8e735a..372c5a4 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -1803,6 +1803,56 @@ static void DisplayMessageList(INT32 iPageNum)
+ }
+ #endif
+ 
++#ifdef P710_RUST_LAPTOP
++static void DrawEnvelope(INT32 index, EmailPtr message)
++{
++	const auto row = ja2_laptop_envelope_row(iScreenWidthOffset, iScreenHeightOffset,
++		static_cast<UINT8>(index), iHighLightLine, message->fRead, message->EmailVersion, message->iDate);
++	const INT32 font = row.bold ? FONT10ARIALBOLD : MESSAGE_FONT;
++	SetFontForeground(row.ink);
++	SetFontBackground(FONT_BLACK);
++	HVOBJECT handle;
++	GetVideoObject(&handle, guiEmailIndicator);
++	BltVideoObject(FRAME_BUFFER, handle, row.icon, row.icon_x, row.icon_y, VO_BLT_SRCTRANSPARENCY, NULL);
++
++	SetFontDestBuffer(FRAME_BUFFER, row.subject_x, row.clip_top, row.subject_x + SUBJECT_WIDTH,
++		row.clip_top + MIDDLE_WIDTH, FALSE);
++	SetFontShadow(NO_SHADOW);
++	SetFontForeground(FONT_BLACK);
++	SetFontBackground(FONT_BLACK);
++	CHAR16 subject[320];
++	wcsncpy(subject, message->pSubject, 319);
++	subject[319] = 0;
++	if (ja2_laptop_envelope_reduce(StringPixLength(subject, font)))
++		ReduceStringLength(subject, SUBJECT_WIDTH - 10, font);
++	IanDisplayWrappedString(row.subject_x, row.text_y, SUBJECT_WIDTH, MESSAGE_GAP,
++		font, MESSAGE_COLOR, subject, 0, FALSE, LEFT_JUSTIFIED);
++	SetFontShadow(DEFAULT_SHADOW);
++	SetFontDestBuffer(FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, FALSE);
++
++	const auto beginText = [font]() {
++		SetFontShadow(NO_SHADOW);
++		SetFontForeground(FONT_BLACK);
++		SetFontBackground(FONT_BLACK);
++		SetFont(font);
++	};
++	if (row.sender)
++	{
++		SetFontShadow(NO_SHADOW);
++		beginText();
++		const auto sender = message->ubSender;
++		mprintf(row.sender_x, row.text_y, row.sender == 2 ? gMercProfiles[sender].zNickname : pSenderNameList[sender]);
++		SetFont(MESSAGE_FONT);
++		SetFontShadow(DEFAULT_SHADOW);
++	}
++	beginText();
++	CHAR16 date[20];
++	swprintf(date, L"%s %d", pDayStrings[0], row.day);
++	mprintf(row.date_x, row.text_y, date);
++	SetFont(MESSAGE_FONT);
++	SetFontShadow(DEFAULT_SHADOW);
++}
++#else
+ static void DrawLetterIcon(INT32 iCounter, BOOLEAN fRead)
+ {
+ 	HVOBJECT hHandle;
+@@ -1924,6 +1974,7 @@ static void DrawDate(INT32 iCounter, INT32 iDate, BOOLEAN fRead)
+ 	SetFont( MESSAGE_FONT );
+ 	SetFontShadow(DEFAULT_SHADOW);
+ }
++#endif
+ 
+ void DisplayEmailList()
+ {
+@@ -1964,6 +2015,9 @@ void DisplayEmailList()
+ 	while(pEmail)
+ 	{
+ 		// highlighted message, set text of message in list to blue
++#ifdef P710_RUST_LAPTOP
++		DrawEnvelope(iCounter, pEmail);
++#else
+ 		if(iCounter==iHighLightLine)
+ 		{
+ 			SetFontForeground(FONT_BLUE);
+@@ -1995,6 +2049,7 @@ void DisplayEmailList()
+ 			DrawSender(iCounter, pEmail->ubSender, pEmail->fRead, pEmail->EmailVersion);
+ 
+ 		DrawDate(iCounter, pEmail->iDate, pEmail->fRead );
++#endif
+ 
+ 		++iCounter;
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index d38fbc5..8207190 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,13 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z15StringPixLengthPKwi"
++  "LINKER:--wrap=_Z17SetFontBackgroundh"
++  "LINKER:--wrap=_Z17SetFontDestBufferjiiiih"
++  "LINKER:--wrap=_Z17SetFontForegroundh"
++  "LINKER:--wrap=_Z18ReduceStringLengthPwji"
++  "LINKER:--wrap=_Z23IanDisplayWrappedStringttthihPwhhj"
++  "LINKER:--wrap=_Z7SetFonti"
+   "LINKER:--wrap=_Z7mprintfiiPKwz"
+   "LINKER:--wrap=_Z10FileExistsPKc"
+   "LINKER:--wrap=_Z16MarkButtonsDirtyv"
+@@ -874,6 +881,7 @@ add_test(NAME laptop.archive COMMAND p710_native_laptop_state_tests --archive)
+ add_test(NAME laptop.shelf COMMAND p710_native_laptop_state_tests --shelf)
+ add_test(NAME laptop.post COMMAND p710_native_laptop_state_tests --post)
+ add_test(NAME laptop.controls COMMAND p710_native_laptop_state_tests --controls)
++add_test(NAME laptop.envelope COMMAND p710_native_laptop_state_tests --envelope)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -889,7 +897,8 @@ if(P710_RUST_LAPTOP)
+       archive_insert archive_row archive_region
+       shelf_push shelf_find shelf_initial shelf_clear
+       post_scan post_header post_remove
+-      controls_sort controls_pointer controls_button controls_page)
++      controls_sort controls_pointer controls_button controls_page
++      envelope_row envelope_reduce)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -917,6 +926,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.shelf_dispatch COMMAND p710_native_laptop_state_tests --shelf-dispatch)
+   add_test(NAME laptop.post_dispatch COMMAND p710_native_laptop_state_tests --post-dispatch)
+   add_test(NAME laptop.controls_dispatch COMMAND p710_native_laptop_state_tests --controls-dispatch)
++  add_test(NAME laptop.envelope_dispatch COMMAND p710_native_laptop_state_tests --envelope-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 898be05..cf25842 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -16,6 +16,7 @@
+ #include <vector>
+ extern INT32 giMessageId, giPrevMessageId, giMessagePage, giMailPageButtons[2];
+ void PlaceMessagesinPages();
++void DisplayEmailList();
+ void UpdateStatusOfNextPreviousButtons();
+ void EmailBtnCallBack(MOUSE_REGION*, INT32);
+ #include "NativeHireTime.h"
+@@ -484,6 +485,57 @@ void rosterClick(UINT8 choice, INT32 reason)
+     callbacks.at(choice)(nullptr, reason);
+ }
+ 
++struct EnvelopeIcon { UINT16 image; INT32 x, y; };
++struct EnvelopeText { INT32 x, y, font; std::wstring s; };
++struct EnvelopeClip { INT32 x, y, right, bottom; };
++static bool envelopeActive;
++static INT16 envelopePixels;
++static std::vector<EnvelopeIcon> envelopeIcons;
++static std::vector<UINT8> envelopeInks;
++static std::vector<EnvelopeText> envelopeTexts;
++static std::vector<EnvelopeClip> envelopeClips;
++
++extern "C" BOOLEAN __wrap__Z7SetFonti(INT32 font) {
++    if (envelopeActive) record32(font);
++    return TRUE;
++}
++extern "C" void __wrap__Z17SetFontForegroundh(UINT8 ink) {
++    if (envelopeActive) {
++        envelopeInks.push_back(ink);
++        record32(ink);
++    }
++}
++extern "C" void __wrap__Z17SetFontBackgroundh(UINT8 ink) {
++    if (envelopeActive) check(ink == 0, "row background");
++}
++extern "C" BOOLEAN __wrap__Z17SetFontDestBufferjiiiih(UINT32 buffer, INT32 x, INT32 y, INT32 right,
++                                                      INT32 bottom, BOOLEAN wrap) {
++    if (envelopeActive) {
++        check(!wrap, "row wrap");
++        envelopeClips.push_back({x, y, right, bottom});
++        record32(buffer); record32(x); record32(y); record32(right); record32(bottom);
++    }
++    return TRUE;
++}
++extern "C" INT16 __wrap__Z15StringPixLengthPKwi(const wchar_t*, INT32 font) {
++    if (envelopeActive) record32(font);
++    return envelopePixels;
++}
++extern "C" BOOLEAN __wrap__Z18ReduceStringLengthPwji(STR16 s, UINT32 width, INT32 font) {
++    check(envelopeActive && width == 244, "subject reduction width");
++    record32(font);
++    std::wcscpy(s, L"short");
++    return TRUE;
++}
++extern "C" UINT16 __wrap__Z23IanDisplayWrappedStringttthihPwhhj(
++    UINT16 x, UINT16 y, UINT16 width, UINT8 gap, INT32 font, UINT8 ink, STR16 s,
++    UINT8 back, BOOLEAN dirty, UINT32 flags) {
++    check(envelopeActive && width == 254 && gap == 2 && !ink && !back && !dirty && flags == 1,
++          "subject drawing");
++    envelopeTexts.push_back({x, y, font, s});
++    return 0;
++}
++
+ extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* obj, UINT32 index)
+ {
+     record32(index);
+@@ -494,6 +546,11 @@ extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* obj, UIN
+ extern "C" BOOLEAN __wrap__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(
+     UINT32 dest, HVOBJECT, UINT16 image, INT32 x, INT32 y, UINT32 flags, blt_fx*)
+ {
++    if (envelopeActive) {
++        envelopeIcons.push_back({image, x, y});
++        record32(dest); record32(image); record32(x); record32(y); record32(flags);
++        return TRUE;
++    }
+     check(rosterLights < 2, "extra select light");
+     rosterImages[rosterLights++] = image;
+     record32(dest); record32(image); record32(x); record32(y); record32(flags);
+@@ -4372,7 +4429,9 @@ extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32) { ++paperFontReads; return
+ extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32) {
+     return static_cast<INT16>(std::wcslen(s));
+ }
+-extern "C" void __wrap__Z13SetFontShadowh(UINT8) {}
++extern "C" void __wrap__Z13SetFontShadowh(UINT8 shade) {
++    if (envelopeActive) record32(shade);
++}
+ 
+ namespace {
+ struct LetterTestScope {
+@@ -6216,8 +6275,168 @@ void controlsDispatch() {
+ }
+ #endif
+ 
++#ifdef P710_RUST_LAPTOP
++static UINT32 envelopeRowCalls = 0, envelopeReduceCalls = 0;
++static bool envelopeOverride = false;
++
++extern "C" Ja2EnvelopeRow __real_ja2_laptop_envelope_row(
++    INT16, INT16, UINT8, INT32, UINT8, UINT8, UINT32);
++extern "C" Ja2EnvelopeRow __wrap_ja2_laptop_envelope_row(
++    INT16 x, INT16 y, UINT8 i, INT32 hover, UINT8 read, UINT8 version, UINT32 date)
++{
++    ++envelopeRowCalls;
++    auto row = __real_ja2_laptop_envelope_row(x, y, i, hover, read, version, date);
++    if (envelopeOverride) {
++        row.icon = 7;
++        row.sender = 0;
++    }
++    return row;
++}
++
++extern "C" UINT8 __real_ja2_laptop_envelope_reduce(INT16);
++extern "C" UINT8 __wrap_ja2_laptop_envelope_reduce(INT16 pixels)
++{
++    ++envelopeReduceCalls;
++    const UINT8 r = __real_ja2_laptop_envelope_reduce(pixels);
++    return envelopeOverride ? UINT8(!r) : r;
++}
++#endif
++
++static void envelopeCase(int n, int first, int readPhase, INT16 pixels,
++                         INT16 x, INT16 y, INT32 hover, bool overrideDraw = false)
++{
++    wchar_t day[] = L"D";
++    STR16 days[] = {day};
++    struct Restore {
++        INT16 x = iScreenWidthOffset, y = iScreenHeightOffset, px = envelopePixels;
++        INT32 hover = iHighLightLine;
++        STR16* days = pDayStrings;
++        bool active = envelopeActive;
++        std::wstring nick = gMercProfiles[0].zNickname;
++        ~Restore() {
++            iScreenWidthOffset = x; iScreenHeightOffset = y; envelopePixels = px;
++            iHighLightLine = hover; pDayStrings = days; envelopeActive = active;
++            std::wcscpy(gMercProfiles[0].zNickname, nick.c_str());
++        }
++    } restore;
++    mailBox box(n);
++    gp10PointArial = 28;
++    gp10PointArialBold = 29;
++    std::wcscpy(box.senders[0], L"Table");
++    std::wcscpy(gMercProfiles[0].zNickname, L"Nick");
++    const UINT32 dates[] = {0u, 1439u, 1440u, 1441u, 2879u, 2880u, 100800u,
++                            0x7fffffffu, 0x80000000u, 0x800005a0u, 0xffffffffu};
++    const auto subject = [](int i) { return L"Subject " + std::to_wstring(i); };
++    const auto sender = [overrideDraw](UINT8 v) -> const wchar_t* {
++        if (overrideDraw) return nullptr;
++        if (v >= 1 && v <= 3) return L"Nick";
++        return v == 0 || (v >= 4 && v <= 7) || v == 18 ? L"Table" : nullptr;
++    };
++    unsigned senderCount = 0;
++    for (int i = 0; i < n; ++i) {
++        auto& m = box.nodes[i];
++        m.ubSender = 0;
++        m.EmailVersion = UINT8(first + i);
++        m.fRead = UINT8((i + readPhase) % 3);
++        m.iDate = dates[(first + i + readPhase) % 11];
++        std::wcscpy(m.pSubject, subject(i).c_str());
++        senderCount += sender(m.EmailVersion) != nullptr;
++    }
++    envelopeActive = false;
++    iScreenWidthOffset = x; iScreenHeightOffset = y;
++    iHighLightLine = hover; envelopePixels = pixels; pDayStrings = days;
++    PlaceMessagesinPages();
++    archivePrints.clear(); envelopeIcons.clear(); envelopeInks.clear();
++    envelopeTexts.clear(); envelopeClips.clear();
++    envelopeActive = true;
++    deviceUsed = 0;
++    DisplayEmailList();
++    check(deviceUsed == 1, "inbox invalidation");
++    envelopeActive = false;
++
++    const auto rows = static_cast<unsigned>(n);
++    check(envelopeIcons.size() == rows, "icon count");
++    check(envelopeTexts.size() == rows, "subject count");
++    check(envelopeClips.size() == 2 * rows, "clip count");
++    check(envelopeInks.size() == 3 * rows + senderCount, "ink count");
++    check(archivePrints.size() == rows + senderCount, "print count");
++    unsigned p = 0, k = 0;
++    for (int i = 0; i < n; ++i) {
++        const auto& m = box.nodes[i];
++        const bool read = (i + readPhase) % 3 != 0;
++        const int top = y + 94 + 19 * i, clipY = UINT16(top), textY = UINT16(top + 4);
++        const auto& icon = envelopeIcons.at(i);
++        check(icon.image == (overrideDraw ? 7 : read ? 0 : 1) &&
++              icon.x == x + 128 && icon.y == top + 2, "envelope icon");
++        const auto& clip = envelopeClips.at(2 * i);
++        check(clip.x == x + 286 && clip.y == clipY &&
++              clip.right == x + 540 && clip.bottom == clipY + 19, "subject clip");
++        const auto& text = envelopeTexts.at(i);
++        const auto original = subject(i);
++        check(text.x == UINT16(x + 286) && text.y == textY &&
++              text.font == (read ? gp10PointArial : gp10PointArialBold), "subject placement");
++        check(text.s == ((pixels >= 244) != overrideDraw ? L"short" : original), "subject text");
++        check(original == m.pSubject, "source subject unchanged");
++        check(envelopeInks.at(k++) == (hover == i ? 203 : read ? 0 : 163), "row ink");
++        check(envelopeInks.at(k++) == 0, "subject ink");
++        if (const auto* s = sender(UINT8(first + i))) {
++            check(envelopeInks.at(k++) == 0, "sender ink");
++            const auto& a = archivePrints.at(p++);
++            check(a.x == x + 176 && a.y == textY && a.s == s, "sender print");
++        }
++        check(envelopeInks.at(k++) == 0, "date ink");
++        const auto& a = archivePrints.at(p++);
++        const UINT32 date = dates[(first + i + readPhase) % 11];
++        check(a.x == x + 539 && a.y == textY &&
++              a.s == L"D " + std::to_wstring(INT32(date) / 1440), "date print");
++        if (i == 0 || i == n - 1) {
++            record32(UINT32(icon.x)); record32(UINT32(clip.y));
++            record32(UINT32(text.x)); record32(icon.image); record32(date);
++        }
++    }
++}
++
++void envelopeMatrix()
++{
++    const INT16 widths[] = {-1, 243, 244, 245};
++    const INT32 highlights[] = {-1, 0, 8, 17};
++    for (INT16 width : widths)
++        for (int neg = 0; neg < 2; ++neg)
++            for (int phase = 0; phase < 3; ++phase)
++                for (int first = 0; first < 256; first += 18)
++                    envelopeCase(18, first, phase, width, neg ? -420 : 320,
++                                 neg ? -96 : 120, highlights[(first / 18 + phase) % 4]);
++    envelopeCase(1, 255, 2, 244, -420, -96, -1);
++}
++
++#ifdef P710_RUST_LAPTOP
++void envelopeDispatch()
++{
++    envelopeCase(1, 0, 0, 243, 320, 120, 0);
++    const UINT32 rows = envelopeRowCalls, reductions = envelopeReduceCalls;
++    struct Reset { ~Reset() { envelopeOverride = false; } } reset;
++    envelopeOverride = true;
++    envelopeCase(1, 0, 0, 243, 320, 120, 0, true);
++    check(envelopeRowCalls - rows == 1, "Rust row dispatch");
++    check(envelopeReduceCalls - reductions == 1, "Rust reduce dispatch");
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--envelope-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--envelope"))) {
++            envelopeMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " envelope checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--envelope-dispatch")) {
++            envelopeDispatch();
++            std::cout << "PASS: " << checks << " envelope dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--controls-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--controls"))) {
+             controlsMatrix();

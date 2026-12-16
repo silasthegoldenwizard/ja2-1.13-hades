@@ -1,0 +1,361 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index 0c5b366..2f61640 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -505,6 +505,12 @@ void StartTimeCompression( void )
+ 
+ 
+ // returns FALSE if time isn't currently being compressed for ANY reason (various pauses, etc.)
++#ifdef P710_RUST_EVENTS
++BOOLEAN IsTimeBeingCompressed( void )
++{
++	return ja2_event_running(gfTimeCompressionOn, giTimeCompressMode, gfGamePaused);
++}
++#else
+ BOOLEAN IsTimeBeingCompressed( void )
+ {
+ 	if( !gfTimeCompressionOn || ( giTimeCompressMode == TIME_COMPRESS_X0 ) || gfGamePaused )
+@@ -512,6 +518,7 @@ BOOLEAN IsTimeBeingCompressed( void )
+ 	else
+ 		return ( TRUE );
+ }
++#endif
+ 
+ 
+ // returns TRUE if the player currently doesn't want time to be compressing
+@@ -521,6 +528,44 @@ BOOLEAN IsTimeCompressionOn( void )
+ }
+ 
+ 
++#ifdef P710_RUST_EVENTS
++static_assert(NOT_USING_TIME_COMPRESSION == -1 && TIME_COMPRESS_X0 == 0 &&
++              TIME_COMPRESS_X1 == 1 && TIME_COMPRESS_5MINS == 2 &&
++              TIME_COMPRESS_60MINS == 4 && TIME_SUPER_COMPRESS == 5 && NUM_TIME_COMPRESS_SPEEDS == 6);
++
++enum class LevelCommand : UINT8 { Set, Increase, Decrease };
++
++static void ApplyClockLevel(LevelCommand command, UINT32 requested = 0)
++{
++	const UINT8 screen = guiCurrentScreen == GAME_SCREEN ? 1 : guiCurrentScreen == MAP_SCREEN ? 2 : 0;
++	const auto change = ja2_event_level(static_cast<UINT8>(command), screen, giTimeCompressMode, requested);
++	if (change.clear_stop) stopTimeCompressionNextHour = false;
++	if (change.permission && !AllowedToTimeCompress())
++	{
++		TellPlayerWhyHeCantCompressTime();
++		return;
++	}
++	if (!change.apply) return;
++	giTimeCompressMode = change.mode;
++	SetClockResolutionToCompressMode(giTimeCompressMode);
++}
++
++void IncreaseGameTimeCompressionRate()
++{
++	ApplyClockLevel(LevelCommand::Increase);
++}
++
++void DecreaseGameTimeCompressionRate()
++{
++	ApplyClockLevel(LevelCommand::Decrease);
++}
++
++void SetGameTimeCompressionLevel(UINT32 rate)
++{
++	Assert(rate < NUM_TIME_COMPRESS_SPEEDS);
++	ApplyClockLevel(LevelCommand::Set, rate);
++}
++#else
+ void IncreaseGameTimeCompressionRate( )
+ {
+ 	// if not already at maximum time compression rate
+@@ -612,6 +657,7 @@ void SetGameTimeCompressionLevel( UINT32 uiCompressionRate )
+ 	giTimeCompressMode = uiCompressionRate;
+ 	SetClockResolutionToCompressMode( giTimeCompressMode );
+ }
++#endif
+ 
+ 
+ void SetClockResolutionToCompressMode( INT32 iCompressMode )
+@@ -703,6 +749,28 @@ void SetGameSecondsPerSecond( UINT32 uiGameSecondsPerSecond )
+ 
+ // call this to prevent player from changing the time compression state via the interface
+ 
++#ifdef P710_RUST_EVENTS
++enum class PauseCommand : UINT8 { Lock, Unlock, Pause, Resume, Toggle };
++
++static void ApplyClockPause(PauseCommand command, UINT32 request = 0)
++{
++	const auto result = ja2_event_pause(static_cast<UINT8>(command), gfGamePaused, gfLockPauseState,
++	                                    guiLockPauseStateLastReasonId, request);
++	gfGamePaused = result.paused;
++	gfLockPauseState = result.locked;
++	guiLockPauseStateLastReasonId = result.reason;
++	if (result.dirty) fMapScreenBottomDirty = TRUE;
++	if (result.blocked)
++		ScreenMsg( FONT_ORANGE, MSG_TESTVERSION, L"Call to UnPauseGame() while Pause State is LOCKED! AM-4" );
++}
++
++void LockPauseState(UINT32 reason) { ApplyClockPause(PauseCommand::Lock, reason); }
++void UnLockPauseState() { ApplyClockPause(PauseCommand::Unlock); }
++BOOLEAN PauseStateLocked() { return gfLockPauseState; }
++void PauseGame() { ApplyClockPause(PauseCommand::Pause); }
++void UnPauseGame() { ApplyClockPause(PauseCommand::Resume); }
++void TogglePause() { ApplyClockPause(PauseCommand::Toggle); }
++#else
+ void LockPauseState( UINT32 uiUniqueReasonId )
+ {
+ 	gfLockPauseState = TRUE;
+@@ -765,6 +833,7 @@ void TogglePause()
+ 		PauseGame();
+ 	}
+ }
++#endif
+ 
+ 
+ BOOLEAN GamePaused()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 865a3cf..6811770 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -556,17 +556,24 @@ add_test(NAME events.world COMMAND p710_native_event_time_tests --world)
+ add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
+ target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ add_test(NAME events.wire COMMAND p710_native_event_time_tests --wire)
++target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z21AllowedToTimeCompressv"
++  "LINKER:--wrap=_Z31TellPlayerWhyHeCantCompressTimev"
++  "LINKER:--wrap=_Z47HandleTimeCompressWithTeamJackedInAndGearedToGov"
++  "LINKER:--wrap=_Z9ScreenMsgthPKwz")
++add_test(NAME events.control COMMAND p710_native_event_time_tests --control)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+   add_test(NAME events.world_dispatch COMMAND p710_native_event_time_tests --world-dispatch)
+   add_test(NAME events.tick_dispatch COMMAND p710_native_event_time_tests --tick-dispatch)
+   add_test(NAME events.wire_dispatch COMMAND p710_native_event_time_tests --wire-dispatch)
++  add_test(NAME events.control_dispatch COMMAND p710_native_event_time_tests --control-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 9a108db..b6126ac 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -19,6 +19,7 @@ extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
+ extern BOOLEAN gfProcessingGameEvents;
+ extern UINT32 guiGameSecondsPerRealSecond, guiEnvDay;
+ extern BOOLEAN gfTimeCompressionOn;
++extern BOOLEAN fMapScreenBottomDirty;
+ extern UINT32 guiEnvTime, guiLockPauseStateLastReasonId;
+ extern UINT8 ubAmbientLightLevel, gubEnvLightValue, gubUnusedTimePadding[20];
+ extern BOOLEAN gfTimeInterrupt, fSuperCompression, gfLockPauseState, gfResetAllPlayerKnowsEnemiesFlags;
+@@ -835,9 +836,203 @@ void wireDispatch() {
+     changeDecoding = false;
+ }
+ #endif
++unsigned asked = 0, explained = 0, started = 0, warnings = 0;
++bool allowed = false;
++extern "C" BOOLEAN __wrap__Z21AllowedToTimeCompressv() { ++asked; return allowed; }
++extern "C" void __wrap__Z31TellPlayerWhyHeCantCompressTimev() { ++explained; }
++extern "C" BOOLEAN __wrap__Z47HandleTimeCompressWithTeamJackedInAndGearedToGov() { ++started; return FALSE; }
++extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const CHAR16*, ...) { ++warnings; }
++
++void controlMatrix()
++{
++    const auto verify = [](UINT32 actual, UINT32 expected, const char* name) {
++        check(actual == expected, name);
++        record32(actual);
++    };
++    const decltype(guiCurrentScreen) screens[] = {GAME_SCREEN, MAP_SCREEN, MAINMENU_SCREEN};
++    const UINT32 rates[] = {0, 1, 300, 1800, 3600, 0};
++    const UINT32 resolutions[] = {0, 1, 5, 30, 60, 0};
++    for (const auto screen : screens)
++        for (INT32 current = -1; current <= 6; ++current)
++            for (unsigned permit = 0; permit < 2; ++permit)
++                for (INT32 cmd = 0; cmd < 8; ++cmd) {
++                    guiCurrentScreen = screen;
++                    giTimeCompressMode = current;
++                    stopTimeCompressionNextHour = true;
++                    fMapScreenBottomDirty = 0;
++                    gfTimeCompressionOn = 0;
++                    guiGameSecondsPerRealSecond = 77;
++                    gubClockResolution = 13;
++                    asked = explained = started = warnings = 0;
++                    allowed = permit != 0;
++
++                    INT32 next = current;
++                    bool possible = true, ask = false;
++                    if (cmd < 6) {
++                        next = cmd;
++                        if (screen == GAME_SCREEN) next = 1;
++                        if (screen == MAP_SCREEN && next == 1) next = 0;
++                        ask = next >= 2;
++                        SetGameTimeCompressionLevel(static_cast<UINT32>(cmd));
++                    } else {
++                        const INT32 step = cmd == 6 ? 1 : -1;
++                        possible = cmd == 6 ? current < 4 : current > 0;
++                        ask = possible;
++                        if (possible) {
++                            next += step;
++                            if (screen == MAP_SCREEN && next == 1) next += step;
++                        }
++                        if (cmd == 6) IncreaseGameTimeCompressionRate();
++                        else DecreaseGameTimeCompressionRate();
++                    }
++                    const bool denied = ask && permit == 0;
++                    const bool applied = possible && !denied;
++                    verify(giTimeCompressMode, applied ? next : current, "compression mode");
++                    verify(stopTimeCompressionNextHour, cmd != 0, "stop next hour");
++                    verify(fMapScreenBottomDirty, applied, "compression dirty");
++                    verify(gfTimeCompressionOn, applied && next > 1, "compression on");
++                    verify(guiGameSecondsPerRealSecond, applied ? rates[next] : 77u, "rate");
++                    verify(gubClockResolution, applied ? resolutions[next] : 13u, "resolution");
++                    verify(asked, ask, "asked");
++                    verify(explained, denied, "explained");
++                    verify(started, applied && next > 1, "started");
++                    verify(warnings, 0, "compression warnings");
++                }
++
++    for (const INT32 invalid : {INT32_MIN, -2, 7, INT32_MAX}) {
++        allowed = false;
++        asked = explained = started = 0;
++        giTimeCompressMode = invalid;
++        fMapScreenBottomDirty = FALSE;
++        if (invalid < 0) IncreaseGameTimeCompressionRate();
++        else DecreaseGameTimeCompressionRate();
++        verify(asked, 1, "invalid mode permission");
++        verify(explained, 1, "invalid mode denied");
++        verify(started, 0, "invalid mode inactive");
++        verify(giTimeCompressMode, invalid, "invalid mode unchanged");
++        verify(fMapScreenBottomDirty, 0, "invalid mode unchanged panel");
++    }
++    const UINT8 bytes[] = {0u, 1u, 2u, 255u};
++    for (const UINT8 paused : bytes)
++        for (const UINT8 locked : bytes)
++            for (unsigned dirty = 0; dirty < 2; ++dirty)
++                for (unsigned cmd = 0; cmd < 5; ++cmd) {
++                    gfGamePaused = paused;
++                    gfLockPauseState = locked;
++                    guiLockPauseStateLastReasonId = 0x12345678u;
++                    fMapScreenBottomDirty = dirty;
++                    warnings = 0;
++
++                    UINT8 expectedPaused = paused, expectedLocked = locked;
++                    UINT32 reason = 0x12345678u;
++                    unsigned expectedDirty = dirty, expectedWarnings = 0;
++                    switch (cmd) {
++                        case 0: expectedLocked = 1; reason = 0x87654321u; LockPauseState(reason); break;
++                        case 1: expectedLocked = 0; UnLockPauseState(); break;
++                        case 2: PauseGame(); break;
++                        case 3: UnPauseGame(); break;
++                        case 4: TogglePause(); break;
++                    }
++                    if (!paused && (cmd == 2 || cmd == 4)) {
++                        expectedPaused = 1;
++                        expectedDirty = 1;
++                    } else if (paused && (cmd == 3 || cmd == 4)) {
++                        if (locked) expectedWarnings = 1;
++                        else { expectedPaused = 0; expectedDirty = 1; }
++                    }
++                    verify(gfGamePaused, expectedPaused, "paused");
++                    verify(gfLockPauseState, expectedLocked, "pause locked");
++                    verify(guiLockPauseStateLastReasonId, reason, "pause lock reason");
++                    verify(fMapScreenBottomDirty, expectedDirty, "pause dirty");
++                    verify(warnings, expectedWarnings, "pause warnings");
++                }
++
++    for (const UINT8 on : bytes)
++        for (INT32 mode = -1; mode <= 6; ++mode)
++            for (const UINT8 paused : bytes) {
++                gfTimeCompressionOn = on;
++                giTimeCompressMode = mode;
++                gfGamePaused = paused;
++                verify(IsTimeBeingCompressed(), on != 0 && mode != 0 && paused == 0,
++                       "is time being compressed");
++            }
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventLevel) == 16 && offsetof(Ja2EventLevel, clear_stop) == 12);
++static_assert(sizeof(Ja2EventPause) == 8 && offsetof(Ja2EventPause, blocked) == 7);
++unsigned levelCalls = 0, runningCalls = 0, pauseCalls = 0;
++bool alterControls = false;
++extern "C" {
++Ja2EventLevel __real_ja2_event_level(uint8_t, uint8_t, int32_t, uint32_t);
++Ja2EventLevel __wrap_ja2_event_level(uint8_t command, uint8_t screen, int32_t current, uint32_t requested) {
++    ++levelCalls;
++    const auto plan = __real_ja2_event_level(command, screen, current, requested);
++    return alterControls ? Ja2EventLevel{3, 1, 0, 1} : plan;
++}
++Ja2EventPause __real_ja2_event_pause(uint8_t, uint8_t, uint8_t, uint32_t, uint32_t);
++Ja2EventPause __wrap_ja2_event_pause(uint8_t command, uint8_t paused, uint8_t locked, uint32_t reason, uint32_t request) {
++    ++pauseCalls;
++    const auto state = __real_ja2_event_pause(command, paused, locked, reason, request);
++    return alterControls ? Ja2EventPause{41, 5, 6, 1, 1} : state;
++}
++uint8_t __real_ja2_event_running(uint8_t, int32_t, uint8_t);
++uint8_t __wrap_ja2_event_running(uint8_t enabled, int32_t mode, uint8_t paused) {
++    ++runningCalls;
++    const uint8_t actual = __real_ja2_event_running(enabled, mode, paused);
++    return alterControls ? !actual : actual;
++}
++}
++
++void controlDispatch() {
++    alterControls = true;
++    guiCurrentScreen = MAP_SCREEN;
++    allowed = false;
++    for (unsigned command = 0; command < 3; ++command) {
++        giTimeCompressMode = command == 1 ? 4 : 0;
++        stopTimeCompressionNextHour = true;
++        if (command == 0) SetGameTimeCompressionLevel(2);
++        if (command == 1) IncreaseGameTimeCompressionRate();
++        if (command == 2) DecreaseGameTimeCompressionRate();
++        check(levelCalls == command + 1 && !asked && !explained && started == command + 1,
++              "level dispatch");
++        check(giTimeCompressMode == 3 && !stopTimeCompressionNextHour &&
++              guiGameSecondsPerRealSecond == 1800, "level publication");
++    }
++    gfGamePaused = FALSE;
++    check(!IsTimeBeingCompressed() && runningCalls == 1, "running dispatch");
++    for (unsigned command = 0; command < 5; ++command) {
++        fMapScreenBottomDirty = gfGamePaused = gfLockPauseState = FALSE;
++        guiLockPauseStateLastReasonId = 0;
++        if (command == 0) LockPauseState(23);
++        if (command == 1) UnLockPauseState();
++        if (command == 2) PauseGame();
++        if (command == 3) UnPauseGame();
++        if (command == 4) TogglePause();
++        check(pauseCalls == command + 1 && warnings == command + 1, "pause dispatch");
++        check(gfGamePaused == 5 && gfLockPauseState == 6 && fMapScreenBottomDirty &&
++              guiLockPauseStateLastReasonId == 41, "pause publication");
++    }
++    alterControls = false;
++}
++#endif
+ }
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--control") || !std::strcmp(argv[1], "--control-record"))) {
++            recording = !std::strcmp(argv[1], "--control-record");
++            controlMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " control checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--control-dispatch")) {
++            controlDispatch();
++            std::cout << "PASS: " << checks << " control dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--wire") || !std::strcmp(argv[1], "--wire-record"))) {
+             recording = !std::strcmp(argv[1], "--wire-record");
+             wireMatrix();

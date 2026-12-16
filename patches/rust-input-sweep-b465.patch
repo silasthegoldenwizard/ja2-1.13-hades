@@ -1,0 +1,510 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index d07ef4c..34a93c0 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -217,6 +217,54 @@ void unload(INT32 image) {
+     pendingUnload[index] = false;
+ }
+ #endif
++#ifdef P710_RUST_INPUT
++static_assert(MAX_GENERIC_PICS==40 && MAX_BUTTON_ICONS==40 && MAX_BUTTONS==400 && MAX_BUTTON_PICS==256);
++extern "C" {
++static Ja2SweepMatch sweepFind(UINT32 start,UINT32 mask) noexcept {
++    for (UINT32 i=start;i<ButtonList.size();++i) {
++        const auto* b=ButtonList[i];
++        if (b && (!mask || (b->uiFlags&mask))) return {i,b->uiFlags,b->ImageNum};
++    }
++    return {std::numeric_limits<UINT32>::max(),0,0};
++}
++static void sweepRetire(UINT32 id) noexcept {
++    if (id>=ButtonList.size() || id>=slots.size()) return;
++    auto* b=ButtonList[id];
++    if (!b || !(b->uiFlags&BUTTON_DELETION_PENDING)) return;
++    delete[] b->string;
++    delete b;
++    ButtonList[id]=nullptr;
++    slots[id]={};
++}
++static std::uint64_t sweepPending(UINT32 word) noexcept { return word<4 ? pictureLedger.pending[word] : 0; }
++static void sweepUnload(UINT32 image) noexcept { unload(static_cast<INT32>(image)); }
++static UINT8 sweepClosing() noexcept { return shutdownPending; }
++static UINT32 sweepCount() noexcept { return static_cast<UINT32>(ButtonPictures.size()); }
++static void sweepSkin(UINT32 id) noexcept { if (id<genericSkins.size()) releaseSkin(genericSkins[id]); }
++static void sweepIcon(UINT32 id) noexcept {
++    if (id>=genericIcons.size()) return;
++    auto& icon=genericIcons[id];
++    if (icon && DeleteVideoObject(icon)) icon=nullptr;
++}
++static UINT8 sweepRemaining() noexcept {
++    for (const auto& skin:genericSkins) for (auto image:skin.images) if (image) return 1;
++    for (auto icon:genericIcons) if (icon) return 1;
++    for (const auto& picture:ButtonPictures) if (picture.vobj) return 1;
++    return 0;
++}
++}
++void collect() {
++    const Ja2SweepHost host{sweepFind,sweepRetire,sweepPending,sweepUnload,sweepClosing,
++                            sweepCount,sweepSkin,sweepIcon,sweepRemaining};
++    const auto result=ja2_input_gui_sweep(callbackDepth,!callbackDepth && sgp::NativeMouseDispatchActive(),host);
++    if (result.status==2) {
++        ButtonPictures.clear();
++        ButtonList.clear();
++        pictureLedger={};
++        shutdownPending=false;
++    }
++}
++#else
+ void collect() {
+     if (callbackDepth || sgp::NativeMouseDispatchActive()) return;
+     for (std::size_t id = 0; id < ButtonList.size(); ++id) {
+@@ -230,16 +278,8 @@ void collect() {
+         slots[id] = {};
+         if (autoImage && image < MAX_BUTTON_PICS) unload(static_cast<INT32>(image));
+     }
+-#ifdef P710_RUST_INPUT
+-    for (UINT32 word=0;word<MAX_BUTTON_PICS/64;++word) {
+-        if (!pictureLedger.pending[word]) continue;
+-        for (UINT32 bit=0;bit<64;++bit)
+-            if (pictureLedger.pending[word]&(std::uint64_t{1}<<bit)) unload(static_cast<INT32>(word*64+bit));
+-    }
+-#else
+     for (INT32 image=0;image<static_cast<INT32>(ButtonPictures.size());++image)
+         if (pendingUnload[static_cast<std::size_t>(image)]) unload(image);
+-#endif
+     if (shutdownPending && std::none_of(ButtonList.begin(), ButtonList.end(), [](GUI_BUTTON* b) { return b != nullptr; })) {
+         for (INT32 i = 0; i < static_cast<INT32>(ButtonPictures.size()); ++i) unload(i);
+         for (auto& skin:genericSkins) releaseSkin(skin);
+@@ -253,16 +293,13 @@ void collect() {
+         if (!objectsRemain) {
+             ButtonPictures.clear();
+             ButtonList.clear();
+-#ifdef P710_RUST_INPUT
+-            pictureLedger={};
+-#else
+             owned.fill(false);
+             pendingUnload.fill(false);
+-#endif
+             shutdownPending = false;
+         }
+     }
+ }
++#endif
+ struct CallbackScope {
+     CallbackScope() { ++callbackDepth; }
+     ~CallbackScope() { --callbackDepth; collect(); }
+@@ -282,6 +319,16 @@ bool stillLive(Identity token, std::uint64_t regionGeneration) {
+     return b && sgp::NativeMouseRegionGeneration(&b->Area) == regionGeneration &&
+         slots[static_cast<std::size_t>(token.id)].regionGeneration == regionGeneration;
+ }
++#ifdef P710_RUST_INPUT
++Ja2ButtonVacancy freeButton() {
++    collect();
++    Ja2ButtonOccupancy occupied{};
++    for (std::size_t i=0;i<ButtonList.size() && i<MAX_BUTTONS;++i)
++        if (ButtonList[i]) occupied.bits[i/64]|=std::uint64_t{1}<<(i%64);
++    return ja2_input_gui_vacancy(occupied,static_cast<UINT32>(ButtonList.size()),
++                                 initialized,shutdownPending,nextGeneration);
++}
++#else
+ INT32 freeButton() {
+     collect();
+     if (!initialized || shutdownPending) return -1;
+@@ -289,6 +336,7 @@ INT32 freeButton() {
+         if (!ButtonList[static_cast<std::size_t>(i)]) return i;
+     return -1;
+ }
++#endif
+ void setOn(GUI_BUTTON* b, bool on) {
+     if (on) b->uiFlags |= BUTTON_CLICKED_ON;
+     else b->uiFlags &= ~static_cast<UINT32>(BUTTON_CLICKED_ON);
+@@ -338,8 +386,14 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+     if (!geometry(x, y, width, height) || priority < MSYS_PRIORITY_AUTO || priority > MSYS_PRIORITY_HIGHEST)
+         return -1;
+ #endif
++#ifdef P710_RUST_INPUT
++    const auto vacancy=freeButton();
++    if (!vacancy.valid) return -1;
++    const INT32 id=vacancy.index;
++#else
+     const INT32 id = freeButton();
+     if (id < 0 || nextGeneration == std::numeric_limits<std::uint64_t>::max()) return -1;
++#endif
+     GUI_BUTTON* b = new (std::nothrow) GUI_BUTTON{};
+     if (!b) return -1;
+     b->IDNum = id;
+@@ -366,7 +420,12 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+ #endif
+     auto& slot = slots[static_cast<std::size_t>(id)];
+     slot = {};
++#ifdef P710_RUST_INPUT
++    slot.generation=vacancy.generation;
++    nextGeneration=vacancy.next;
++#else
+     slot.generation = nextGeneration++;
++#endif
+     ButtonList[static_cast<std::size_t>(id)] = b;
+     MSYS_DefineRegion(&b->Area, static_cast<UINT16>(x), static_cast<UINT16>(y),
+ #ifdef P710_RUST_INPUT
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index bf6a94a..161aff5 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1086,7 +1086,8 @@ if(P710_IMAGES)
+     target_link_options(p710_native_button_image_tests PRIVATE "LINKER:--wrap=_Z17DeleteVideoObjectP12TAG_HVOBJECT")
+     set(button_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons")
+     add_test(NAME input.pictures_matrix COMMAND p710_native_button_image_tests "${button_inputs}" --pictures)
+-    set_tests_properties(ui.shared_button_images input.pictures_matrix PROPERTIES FIXTURES_REQUIRED button_inputs)
++    add_test(NAME input.sweep_matrix COMMAND p710_native_button_image_tests "${button_inputs}" --sweep)
++    set_tests_properties(ui.shared_button_images input.pictures_matrix input.sweep_matrix PROPERTIES FIXTURES_REQUIRED button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_button_image_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_button_image_tests PRIVATE P710_RUST_INPUT)
+@@ -1095,7 +1096,11 @@ if(P710_IMAGES)
+       endforeach()
+       add_test(NAME input.pictures_abi COMMAND p710_native_button_image_tests --pictures-abi)
+       add_test(NAME input.pictures_dispatch COMMAND p710_native_button_image_tests "${button_inputs}" --pictures-dispatch)
+-      set_tests_properties(input.pictures_dispatch PROPERTIES FIXTURES_REQUIRED button_inputs)
++      target_link_options(p710_native_button_image_tests PRIVATE
++        "LINKER:--wrap=ja2_input_gui_sweep" "LINKER:--wrap=ja2_input_gui_vacancy")
++      add_test(NAME input.sweep_abi COMMAND p710_native_button_image_tests --sweep-abi)
++      add_test(NAME input.sweep_dispatch COMMAND p710_native_button_image_tests "${button_inputs}" --sweep-dispatch)
++      set_tests_properties(input.pictures_dispatch input.sweep_dispatch PROPERTIES FIXTURES_REQUIRED button_inputs)
+     endif()
+     add_executable(p710_native_menu_api_tests native_menu_api_tests.cpp)
+     target_link_libraries(p710_native_menu_api_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_button_image_tests.cpp b/tests/native-core/native_button_image_tests.cpp
+index 1d15b03..1d83263 100644
+--- a/tests/native-core/native_button_image_tests.cpp
++++ b/tests/native-core/native_button_image_tests.cpp
+@@ -559,6 +559,297 @@ void picturesMatrix() {
+ #endif
+ }
+ 
++#ifdef P710_RUST_INPUT
++#if defined(__linux__) && defined(__x86_64__)
++static_assert(sizeof(Ja2ButtonOccupancy)==56 && offsetof(Ja2ButtonOccupancy,bits)==0);
++static_assert(sizeof(Ja2ButtonVacancy)==24 && offsetof(Ja2ButtonVacancy,generation)==0 &&
++              offsetof(Ja2ButtonVacancy,next)==8 && offsetof(Ja2ButtonVacancy,index)==16 &&
++              offsetof(Ja2ButtonVacancy,valid)==20);
++static_assert(sizeof(Ja2SweepMatch)==12 && offsetof(Ja2SweepMatch,index)==0 &&
++              offsetof(Ja2SweepMatch,flags)==4 && offsetof(Ja2SweepMatch,image)==8);
++static_assert(sizeof(Ja2SweepHost)==72 && offsetof(Ja2SweepHost,find)==0 &&
++              offsetof(Ja2SweepHost,retire)==8 && offsetof(Ja2SweepHost,pending)==16 &&
++              offsetof(Ja2SweepHost,unload)==24 && offsetof(Ja2SweepHost,closing)==32 &&
++              offsetof(Ja2SweepHost,count)==40 && offsetof(Ja2SweepHost,skin)==48 &&
++              offsetof(Ja2SweepHost,icon)==56 && offsetof(Ja2SweepHost,remaining)==64);
++static_assert(sizeof(Ja2SweepResult)==20 && offsetof(Ja2SweepResult,status)==0 &&
++              offsetof(Ja2SweepResult,retired)==4 && offsetof(Ja2SweepResult,automatic)==8 &&
++              offsetof(Ja2SweepResult,pending)==12 && offsetof(Ja2SweepResult,released)==16);
++
++#endif
++constexpr auto abiSweepEnd = std::numeric_limits<std::uint32_t>::max();
++constexpr auto abiSweepMax = std::numeric_limits<std::uint64_t>::max();
++struct abiSweepEvent { char op; std::uint32_t arg=0, mask=0; };
++struct abiSweepFixture {
++    std::array<abiSweepEvent,128> trace{};
++    std::vector<Ja2SweepMatch> matches;
++    std::array<std::uint64_t,4> masks{};
++    std::size_t used=0, cursor=0;
++    std::uint32_t count=0, resizeTo=abiSweepEnd;
++    std::uint8_t closing=0, remaining=0;
++    bool overflow=false, mutate=false;
++} abiSweepState;
++
++void abiSweepLog(abiSweepEvent event) noexcept {
++    auto& s=abiSweepState;
++    if (s.used<s.trace.size()) s.trace[s.used++]=event;
++    else s.overflow=true;
++}
++extern "C" {
++static Ja2SweepMatch abiSweepFind(std::uint32_t start, std::uint32_t mask) noexcept {
++    abiSweepLog({'F',start,mask});
++    auto& s=abiSweepState;
++    return s.cursor<s.matches.size() ? s.matches[s.cursor++] : Ja2SweepMatch{abiSweepEnd,0,0};
++}
++static void abiSweepRetire(std::uint32_t i) noexcept { abiSweepLog({'R',i}); }
++static std::uint64_t abiSweepPending(std::uint32_t w) noexcept {
++    abiSweepLog({'P',w});
++    return w<abiSweepState.masks.size() ? abiSweepState.masks[w] : 0;
++}
++static void abiSweepUnload(std::uint32_t i) noexcept {
++    abiSweepLog({'U',i});
++    auto& s=abiSweepState;
++    if (i==2 && s.mutate) {
++        s.masks[0]=(std::uint64_t{1}<<63)|0x86;
++        s.masks[1]|=0x10;
++    }
++    if (i==0 && s.resizeTo!=abiSweepEnd) s.count=s.resizeTo;
++}
++static std::uint8_t abiSweepClosing() noexcept { abiSweepLog({'C'}); return abiSweepState.closing; }
++static std::uint32_t abiSweepCount() noexcept { abiSweepLog({'N'}); return abiSweepState.count; }
++static void abiSweepSkin(std::uint32_t i) noexcept { abiSweepLog({'S',i}); }
++static void abiSweepIcon(std::uint32_t i) noexcept { abiSweepLog({'I',i}); }
++static std::uint8_t abiSweepRemaining() noexcept { abiSweepLog({'M'}); return abiSweepState.remaining; }
++}
++
++void abiSweepAt(std::size_t i, abiSweepEvent want) {
++    const auto& s=abiSweepState;
++    check(i<s.used,"sweep trace missing event");
++    const auto got=s.trace[i];
++    check(got.op==want.op && got.arg==want.arg && got.mask==want.mask,"sweep trace event");
++}
++template<std::size_t N>
++void abiSweepTrace(const abiSweepEvent (&want)[N]) {
++    check(abiSweepState.used==N && !abiSweepState.overflow,"sweep trace length");
++    for (std::size_t i=0;i<N;++i) abiSweepAt(i,want[i]);
++}
++void abiSweepRun(Ja2SweepHost host, std::uint32_t status, std::uint32_t retired=0,
++                 std::uint32_t automatic=0, std::uint32_t pending=0, std::uint32_t released=0,
++                 std::uint32_t depth=0, std::uint8_t dispatch=0) {
++    const auto got=ja2_input_gui_sweep(depth,dispatch,host);
++    check(got.status==status && got.retired==retired && got.automatic==automatic &&
++          got.pending==pending && got.released==released,"sweep result");
++    check(!abiSweepState.overflow,"sweep trace overflow");
++}
++void abiSweepVacancy(Ja2ButtonOccupancy bits, std::uint32_t count, std::uint8_t initialized,
++                     std::uint8_t closing, std::uint64_t generation, std::int32_t index) {
++    const auto got=ja2_input_gui_vacancy(bits,count,initialized,closing,generation);
++    const bool valid=index>=0;
++    check(got.index==index && got.valid==static_cast<std::uint32_t>(valid) &&
++          got.generation==generation && got.next==generation+(valid ? 1u : 0u),"vacancy result");
++}
++
++void sweepAbi() {
++    abiSweepVacancy({},1,0,0,7,-1);
++    abiSweepVacancy({},1,1,255,7,-1);
++    abiSweepVacancy({},1,1,0,abiSweepMax,-1);
++    abiSweepVacancy({},1,255,0,abiSweepMax-1,0);
++    abiSweepVacancy({},401,1,0,7,-1);
++    Ja2ButtonOccupancy bits{};
++    bits.bits[6]=abiSweepMax<<16;
++    for (std::int32_t i=0;i<400;++i) {
++        abiSweepVacancy(bits,400,1,0,0,i);
++        abiSweepVacancy(bits,static_cast<std::uint32_t>(i),1,0,7,-1);
++        bits.bits[i/64]|=std::uint64_t{1}<<(i%64);
++    }
++    abiSweepVacancy(bits,400,1,0,7,-1);
++    bits.bits[6]&=~(std::uint64_t{1}<<16);
++    abiSweepVacancy(bits,400,1,0,7,-1);
++
++    const Ja2SweepHost host{abiSweepFind,abiSweepRetire,abiSweepPending,abiSweepUnload,
++                             abiSweepClosing,abiSweepCount,abiSweepSkin,abiSweepIcon,abiSweepRemaining};
++    auto& s=abiSweepState;
++    s={};
++    for (auto h : std::array<Ja2SweepHost,2>{host,{}}) {
++        abiSweepRun(h,0,0,0,0,0,1,0);
++        abiSweepRun(h,0,0,0,0,0,0,255);
++    }
++    const auto missing=[&](auto member) {
++        auto h=host;
++        h.*member=nullptr;
++        abiSweepRun(h,4);
++    };
++    missing(&Ja2SweepHost::find); missing(&Ja2SweepHost::retire); missing(&Ja2SweepHost::pending);
++    missing(&Ja2SweepHost::unload); missing(&Ja2SweepHost::closing); missing(&Ja2SweepHost::count);
++    missing(&Ja2SweepHost::skin); missing(&Ja2SweepHost::icon); missing(&Ja2SweepHost::remaining);
++    check(s.used==0,"skip or missing callback invoked host");
++
++    s.matches={{0,384,17},{3,416,18},{64,288,19},{128,384,256},{398,384,255},{399,256,20}};
++    const auto last=std::uint64_t{1}<<63;
++    s.masks={last|0x24,last,last,last};
++    s.mutate=true;
++    abiSweepRun(host,1,6,2,7);
++    abiSweepTrace({{'F',0,256},{'R',0},{'U',17},{'F',1,256},{'R',3},{'F',4,256},{'R',64},
++                   {'F',65,256},{'R',128},{'F',129,256},{'R',398},{'U',255},{'F',399,256},{'R',399},
++                   {'P',0},{'U',2},{'P',0},{'U',7},{'P',0},{'U',63},
++                   {'P',1},{'U',68},{'P',1},{'U',127},{'P',2},{'U',191},{'P',3},{'U',255},{'C'}});
++
++    for (auto bad : std::array<Ja2SweepMatch,3>{{{7,256,0},{8,128,0},{400,256,0}}}) {
++        s={}; s.matches={{7,384,9},bad};
++        abiSweepRun(host,4,1,1);
++        abiSweepTrace({{'F',0,256},{'R',7},{'U',9},{'F',8,256}});
++    }
++    for (std::uint32_t i : {399u,400u}) {
++        s={}; s.closing=1; s.matches={{3,384,0},{abiSweepEnd,0,0},{i,0,0}}; s.masks[0]=32;
++        abiSweepRun(host,i==399 ? 1 : 4,1,1,1);
++        abiSweepTrace({{'F',0,256},{'R',3},{'U',0},{'F',4,256},{'P',0},{'U',5},
++                       {'P',0},{'P',1},{'P',2},{'P',3},{'C'},{'F',0,0}});
++    }
++    s={}; s.closing=1; s.count=1; s.resizeTo=257;
++    abiSweepRun(host,4,0,0,0,1);
++    abiSweepTrace({{'F',0,256},{'P',0},{'P',1},{'P',2},{'P',3},{'C'},{'F',0,0},{'N'},{'U',0},{'N'}});
++
++    for (std::uint8_t left : std::array<std::uint8_t,2>{0,255}) {
++        s={}; s.closing=255; s.count=256; s.resizeTo=2; s.remaining=left;
++        abiSweepRun(host,left ? 3 : 2,0,0,0,2);
++        const abiSweepEvent prefix[]={{'F',0,256},{'P',0},{'P',1},{'P',2},{'P',3},{'C'},
++                                      {'F',0,0},{'N'},{'U',0},{'N'},{'U',1},{'N'}};
++        std::size_t pos=0;
++        for (auto event : prefix) abiSweepAt(pos++,event);
++        for (char op : {'S','I'})
++            for (std::uint32_t i=0;i<40;++i) abiSweepAt(pos++,{op,i});
++        abiSweepAt(pos++,{'M'});
++        check(s.used==pos,"shutdown trace length");
++    }
++    s={};
++}
++
++enum class SweepChange { none, deny, relocate, wait };
++SweepChange sweepChange=SweepChange::none;
++std::array<unsigned,5> sweepStatuses{};
++unsigned sweepVacancies=0,sweepRetired=0,sweepAutomatic=0,sweepPending=0,sweepReleased=0;
++extern "C" Ja2ButtonVacancy __real_ja2_input_gui_vacancy(Ja2ButtonOccupancy,UINT32,UINT8,UINT8,std::uint64_t);
++extern "C" Ja2ButtonVacancy __wrap_ja2_input_gui_vacancy(Ja2ButtonOccupancy occupied,UINT32 count,
++        UINT8 initialized,UINT8 closing,std::uint64_t generation) {
++    auto r=__real_ja2_input_gui_vacancy(occupied,count,initialized,closing,generation);
++    ++sweepVacancies;
++    if (sweepChange==SweepChange::deny) r.valid=0;
++    if (sweepChange==SweepChange::relocate && r.valid) r.index=388;
++    return r;
++}
++extern "C" Ja2SweepResult __real_ja2_input_gui_sweep(UINT32,UINT8,Ja2SweepHost);
++extern "C" Ja2SweepResult __wrap_ja2_input_gui_sweep(UINT32 depth,UINT8 dispatch,Ja2SweepHost host) {
++    auto r=__real_ja2_input_gui_sweep(depth,dispatch,host);
++    if (r.status<sweepStatuses.size()) ++sweepStatuses[r.status];
++    sweepRetired+=r.retired;
++    sweepAutomatic+=r.automatic;
++    sweepPending+=r.pending;
++    sweepReleased+=r.released;
++    if (sweepChange==SweepChange::wait && r.status==2) r.status=3;
++    return r;
++}
++void sweepDispatch() {
++    fresh();
++    const auto image=load();
++    sweepChange=SweepChange::deny;
++    check(QuickCreateButton(image,2,2,0,31,nullptr,nullptr)==-1 && !ButtonList[0],"ignore rejected vacancy");
++    sweepChange=SweepChange::relocate;
++    const auto id=button(image,2);
++    check(id==388 && !ButtonList[0] && ButtonList[388] && ButtonList[388]->IDNum==388,
++          "install button at returned position");
++    sweepChange=SweepChange::none;
++    const auto next=button(image,3);
++    check(next==0 && sweepVacancies==3,"slot remains available after veto and redirection");
++    RemoveButton(id);
++    check(!ButtonList[388] && ButtonList[0] && sweepRetired==1,"retire redirected button");
++    sweepChange=SweepChange::wait;
++    const auto before=sweepStatuses[2];
++    ShutdownButtonSystem();
++    check(sweepStatuses[2]>before && ButtonList.size()==400 && ButtonPictures.size()==256 &&
++          !ButtonList[0] && images()==0 && sweepRetired==2 && pictureDeleted==1,
++          "hold cleared vectors while waiting for shutdown");
++    sweepChange=SweepChange::none;
++    ShutdownButtonSystem();
++    check(ButtonList.empty() && ButtonPictures.empty() && pictureDeleted==1,"commit final release");
++}
++#endif
++
++bool deferredInside=false;
++void sweepRemoveAll(GUI_BUTTON*,INT32 reason) {
++    if (reason!=MSYS_CALLBACK_REASON_LBUTTON_DWN) return;
++    for (INT32 i=0;i<400;++i) RemoveButton((i*71+399)%400);
++    for (INT32 i=255;i>=0;--i) UnloadButtonImage(i);
++    deferredInside=std::all_of(ButtonList.begin(),ButtonList.end(),[](GUI_BUTTON* b) {
++        return b && (b->uiFlags&BUTTON_DELETION_PENDING);
++    }) && images()==256 && QuickCreateButton(0,0,0,0,31,nullptr,nullptr)==-1;
++    pictureSnapshot();
++}
++void sweepClose(GUI_BUTTON*,INT32 reason) {
++    if (reason!=MSYS_CALLBACK_REASON_LBUTTON_DWN) return;
++    ShutdownButtonSystem();
++    deferredInside=ButtonList.size()==400 && ButtonList[0] &&
++        (ButtonList[0]->uiFlags&BUTTON_DELETION_PENDING) && !InitButtonSystem();
++    pictureSnapshot();
++}
++void sweepMatrix() {
++    fresh();
++    for (INT32 i=0;i<256;++i) check(load()==i,"fill picture table");
++    for (INT32 i=0;i<400;++i) {
++        const auto id=QuickCreateButton(i%256,2,2,0,31,DEFAULT_MOVE_CALLBACK,i ? nullptr : sweepRemoveAll);
++        check(id==i && ButtonList[i]->IDNum==i,"fill all slots in ascending order");
++        ButtonList[i]->ubSoundSchemeID=0;
++        if (i%4==0) ButtonList[i]->uiFlags|=BUTTON_SELFDELETE_IMAGE;
++    }
++    check(QuickCreateButton(0,2,2,0,31,nullptr,nullptr)==-1,"reject overflow");
++    pictureSnapshot();
++    MSYS_CurrentMX=3; MSYS_CurrentMY=3;
++    QuickButtonCallbackMButn(&ButtonList[0]->Area,MSYS_CALLBACK_REASON_LBUTTON_DWN);
++    check(deferredInside && images()==0 && pictureDeleted==256 && pictureAttempted==256,
++          "retire all buttons before pending releases");
++    check(std::all_of(ButtonList.begin(),ButtonList.end(),[](GUI_BUTTON* b){ return !b; }),"all slots free");
++    pictureSnapshot();
++    const auto image=load();
++    for (INT32 i=0;i<400;++i) check(button(image,2)==i,"reuse released slots");
++    for (INT32 i=0;i<400;i+=3) RemoveButton(i);
++    pictureSnapshot();
++    for (INT32 i=0;i<400;i+=3) check(button(image,2)==i,"fill first hole");
++    pictureSnapshot();
++    ShutdownButtonSystem();
++    check(ButtonList.empty() && ButtonPictures.empty() && pictureDeleted==257,"full shutdown");
++    pictureSnapshot();
++    fresh();
++    for (UINT32 extra:{0u,UINT32(BUTTON_GENERIC),UINT32(BUTTON_HOT_SPOT)}) {
++        const auto img=load();
++        const auto id=button(img,2);
++        ButtonList[id]->uiFlags|=BUTTON_SELFDELETE_IMAGE|extra;
++        RemoveButton(id);
++        check(images()==(extra==BUTTON_GENERIC ? 1u : 0u),"generic exemption for self deletion");
++        pictureSnapshot();
++        UnloadButtonImage(img);
++    }
++    const auto finalImage=load();
++    const auto id=QuickCreateButton(finalImage,2,2,0,31,DEFAULT_MOVE_CALLBACK,sweepClose);
++    check(id==0,"button for nested shutdown");
++    ButtonList[id]->ubSoundSchemeID=0;
++    pictureBlock=true;
++    deferredInside=false;
++    const auto before=pictureDeleted;
++    QuickButtonCallbackMButn(&ButtonList[id]->Area,MSYS_CALLBACK_REASON_LBUTTON_DWN);
++    check(deferredInside && !ButtonList.empty() && !ButtonList[0] && images()==1 &&
++          pictureDeleted==before && !InitButtonSystem(),"blocked deletion delays shutdown");
++    pictureSnapshot();
++    pictureBlock=false;
++    check(InitButtonSystem() && images()==0 && pictureDeleted==before+1 && ButtonList.size()==400,
++          "retry and reinitialize after release");
++    pictureSnapshot();
++#ifdef P710_RUST_INPUT
++    if (!sweepStatuses[0] || !sweepStatuses[1] || !sweepStatuses[2] || !sweepStatuses[3] || sweepStatuses[4] ||
++        sweepRetired!=938 || sweepAutomatic!=102 || sweepPending!=192 || sweepVacancies!=940 || !sweepReleased)
++        throw std::runtime_error("sweep totals "+std::to_string(sweepRetired)+" "+std::to_string(sweepAutomatic)+
++            " "+std::to_string(sweepPending)+" "+std::to_string(sweepVacancies)+" "+std::to_string(sweepReleased));
++#endif
++}
++
+ void cleanup() {
+     ShutdownButtonSystem(); MSYS_Shutdown();
+     ShutdownVideoSurfaceManager(); ShutdownVideoObjectManager(); fileman::CloseAll();
+@@ -568,6 +859,11 @@ void cleanup() {
+ int main(int argc, char** argv) {
+     try {
+ #ifdef P710_RUST_INPUT
++        if (argc==2 && !std::strcmp(argv[1],"--sweep-abi")) {
++            sweepAbi();
++            std::cout<<"PASS: "<<checks<<" sweep ABI checks\n";
++            return 0;
++        }
+         if (argc==2 && !std::strcmp(argv[1],"--pictures-abi")) {
+             picturesAbi();
+             std::cout<<"PASS: "<<checks<<" picture ABI checks\n";
+@@ -585,6 +881,21 @@ int main(int argc, char** argv) {
+         check(getVFS()->addLocation(location, mounted), "mount existing authored fixtures");
+         check(InitializeVideoObjectManager() && InitializeVideoSurfaceManager(), "resource managers");
+         if (argc==3) {
++            pictureRecord=!std::strcmp(argv[2],"--sweep-record");
++            if (pictureRecord || !std::strcmp(argv[2],"--sweep")) {
++                sweepMatrix();
++                cleanup();
++                if (!pictureRecord) std::cout<<"PASS: "<<checks<<" sweep checks digest=0x"<<std::hex<<pictureDigest<<"\n";
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[2],"--sweep-dispatch")) {
++                sweepDispatch();
++                cleanup();
++                std::cout<<"PASS: "<<checks<<" sweep dispatch checks\n";
++                return 0;
++            }
++#endif
+             pictureRecord=!std::strcmp(argv[2],"--pictures-record");
+             if (pictureRecord || !std::strcmp(argv[2],"--pictures")) {
+                 picturesMatrix();

@@ -1,0 +1,977 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 73e67de..9ab8f36 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -19,13 +19,14 @@ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
++option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+-    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT)
++    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/NativeSurface.cpp b/sgp/NativeSurface.cpp
+index 2abfc09..2833407 100644
+--- a/sgp/NativeSurface.cpp
++++ b/sgp/NativeSurface.cpp
+@@ -8,6 +8,9 @@
+ #ifdef P710_RUST_ETRLE_BLIT
+ #include "ja2_blit.h"
+ #endif
++#ifdef P710_RUST_SURFACE
++#include "NativeSurfaceOps.h"
++#endif
+ #include <array>
+ #include <algorithm>
+ #include <cstdint>
+@@ -42,6 +45,22 @@ Rect rect(const SGPRect& r) { return {r.iLeft, r.iTop, r.iRight, r.iBottom}; }
+ bool ordered(Rect r) { return r.l < r.r && r.t < r.b; }
+ Rect intersect(Rect a, Rect b)
+ { return {std::max(a.l,b.l),std::max(a.t,b.t),std::min(a.r,b.r),std::min(a.b,b.b)}; }
++#ifdef P710_RUST_SURFACE
++sgp::surface_ops::Rect rustRect(Rect r)
++{
++    return {static_cast<INT32>(r.l),static_cast<INT32>(r.t),
++            static_cast<INT32>(r.r),static_cast<INT32>(r.b)};
++}
++sgp::surface_ops::MutableSurface rustSurface(NativeSurface* s)
++{
++    return {s->bytes.data(),s->bytes.size(),s->pitch,s->width,s->height,s->depth};
++}
++sgp::surface_ops::Surface rustSurface(const NativeSurface* s,const BYTE* data)
++{
++    return {data,s->bytes.size(),s->pitch,s->width,s->height,s->depth};
++}
++bool rustAccepted(std::int32_t status) { return status == 0; }
++#endif
+ NativeSurface* valid(HVSURFACE p)
+ {
+     if (initialized && p)
+@@ -68,10 +87,15 @@ void put(NativeSurface* s, I x, I y, UINT16 color)
+ BOOLEAN fill(NativeSurface* s, Rect r, UINT16 color, bool clipped)
+ {
+     if (!s || s->locked || !ordered(r) || (s->depth==8 && color>255)) return FALSE;
++#ifdef P710_RUST_SURFACE
++    return rustAccepted(sgp::surface_ops::Fill(rustSurface(s),rustRect(r),
++        rustRect(rect(ClippingRect)),clipped,color));
++#else
+     r = intersect(r, bounds(s));
+     if (clipped) r = intersect(r, rect(ClippingRect));
+     for (I y=r.t; y<r.b; ++y) for (I x=r.l; x<r.r; ++x) put(s,x,y,color);
+     return TRUE;
++#endif
+ }
+ BOOLEAN blit(NativeSurface* d, NativeSurface* s, UINT16 index, INT32 x, INT32 y, UINT32 flags, blt_vs_fx* fx)
+ {
+@@ -115,6 +139,13 @@ BOOLEAN blit(NativeSurface* d, NativeSurface* s, UINT16 index, INT32 x, INT32 y,
+         try { snapshot = s->bytes; } catch (...) { return FALSE; }
+         source = snapshot.data();
+     }
++#ifdef P710_RUST_SURFACE
++    const UINT16* palette = s->depth==8 && d->depth==16 ? s->colors->data() : nullptr;
++    const std::size_t paletteWords = palette ? s->colors->size() : 0;
++    return rustAccepted(sgp::surface_ops::Copy(rustSurface(d),rustSurface(s,source),
++        rustRect(src),x,y,rustRect(rect(ClippingRect)),(flags&VS_BLT_CLIPPED)!=0,
++        (flags&VS_BLT_USECOLORKEY)!=0,s->key,palette,paletteWords));
++#else
+     for (I sy=visible.t; sy<visible.b; ++sy)
+         for (I sx=visible.l; sx<visible.r; ++sx)
+         {
+@@ -125,6 +156,7 @@ BOOLEAN blit(NativeSurface* d, NativeSurface* s, UINT16 index, INT32 x, INT32 y,
+                 put(d,sx+dx,sy+dy,s->depth==8 && d->depth==16 ? (*s->colors)[color] : color);
+         }
+     return TRUE;
++#endif
+ }
+ 
+ 
+@@ -459,6 +491,9 @@ static BOOLEAN bltIndexed(UINT16* destination,UINT32 pitch,HVSURFACE source,UINT
+ 
+ 
+     const auto destAddress=reinterpret_cast<std::uintptr_t>(destination);
++#ifdef P710_RUST_SURFACE
++    NativeSurface* managedDestination=nullptr;
++#endif
+     for (const auto& candidate : surfaces)
+     {
+         if (!candidate->alive || candidate->bytes.empty()) continue;
+@@ -468,8 +503,18 @@ static BOOLEAN bltIndexed(UINT16* destination,UINT32 pitch,HVSURFACE source,UINT
+             if (destAddress!=start || candidate->depth!=16 || !candidate->locked ||
+                 pitch!=candidate->pitch || I(x)+width>candidate->width || I(y)+height>candidate->height)
+                 return FALSE;
++#ifdef P710_RUST_SURFACE
++            managedDestination=candidate.get();
++            break;
++#endif
+         }
+     }
++#ifdef P710_RUST_SURFACE
++    if (managedDestination)
++        return rustAccepted(sgp::surface_ops::Indexed(rustSurface(managedDestination),
++            rustSurface(s,s->bytes.data()),rustRect(r),x,y,step,
++            s->colors->data(),s->colors->size()));
++#endif
+     auto* out=reinterpret_cast<BYTE*>(destination);
+     for (I row=0; row<height; ++row)
+         for (I col=0; col<width; ++col)
+@@ -730,7 +775,14 @@ BOOLEAN BltStretchVideoSurface(UINT32 dest, UINT32 source, INT32, INT32, UINT32
+         bytes=snapshot.data();
+     }
+ 
+-
++#ifdef P710_RUST_SURFACE
++    const UINT16* palette = s->depth==8 && d->depth==16 ? s->colors->data() : nullptr;
++    const std::size_t paletteWords = palette ? s->colors->size() : 0;
++    return rustAccepted(sgp::surface_ops::Scale(rustSurface(d),rustSurface(s,bytes),
++        rustRect(src),rustRect(dst),rustRect(rect(ClippingRect)),
++        (flags&VS_BLT_CLIPPED)!=0,(flags&VS_BLT_USECOLORKEY)!=0,s->key,
++        palette,paletteWords));
++#else
+     for (I y=visible.t; y<visible.b; ++y)
+     {
+         const I sy=src.t+static_cast<I>(std::uint64_t(y-dst.t)*std::uint64_t(src.b-src.t)/std::uint64_t(dst.b-dst.t));
+@@ -747,14 +799,17 @@ BOOLEAN BltStretchVideoSurface(UINT32 dest, UINT32 source, INT32, INT32, UINT32
+         }
+     }
+     return TRUE;
++#endif
+ }
+ namespace {
+ BOOLEAN shadowRect(UINT32 dest, INT32 x1, INT32 y1, INT32 x2, INT32 y2, const UINT16* table)
+ {
+     auto* s=find(dest);
+     if (!s || s->locked || s->depth!=16) return FALSE;
+-
+-
++#ifdef P710_RUST_SURFACE
++    return rustAccepted(sgp::surface_ops::ShadowRect(rustSurface(s),
++        {x1,y1,x2,y2},rustRect(rect(ClippingRect)),table,65536));
++#else
+     const I l=std::max<I>(x1,0), t=std::max<I>(y1,0);
+     const I r=std::min<I>(x2,I(s->width)-1), b=std::min<I>(y2,I(s->height)-1);
+     if (r<=l || b<=t) return FALSE;
+@@ -768,6 +823,7 @@ BOOLEAN shadowRect(UINT32 dest, INT32 x1, INT32 y1, INT32 x2, INT32 y2, const UI
+             put(s,x,y,table[color]);
+         }
+     return TRUE;
++#endif
+ }
+ 
+ }
+@@ -788,11 +844,14 @@ BOOLEAN ShadowVideoSurfaceImage(UINT32 dest, HVOBJECT image, INT32 x, INT32 y)
+     if (I(x)+3>std::numeric_limits<INT32>::max() || I(y)+3>std::numeric_limits<INT32>::max() ||
+         right+3>std::numeric_limits<INT32>::max() || bottom+3>std::numeric_limits<INT32>::max()) return FALSE;
+ 
+-
+-
++#ifdef P710_RUST_SURFACE
++    return rustAccepted(sgp::surface_ops::ShadowImage(rustSurface(s),x,y,
++        first.usWidth,first.usHeight,rustRect(rect(ClippingRect)),ShadeTable,65536));
++#else
+     ShadowVideoSurfaceRect(dest,x+3,static_cast<INT32>(bottom),static_cast<INT32>(right),static_cast<INT32>(bottom+3));
+     ShadowVideoSurfaceRect(dest,static_cast<INT32>(right),y+3,static_cast<INT32>(right+3),static_cast<INT32>(bottom));
+     return TRUE;
++#endif
+ }
+ 
+ namespace sgp
+diff --git a/sgp/NativeSurfaceOps.cpp b/sgp/NativeSurfaceOps.cpp
+new file mode 100644
+index 0000000..bb38860
+--- /dev/null
++++ b/sgp/NativeSurfaceOps.cpp
+@@ -0,0 +1,107 @@
++#include "NativeSurfaceOps.h"
++#include "ja2_blit.h"
++
++namespace
++{
++std::uint32_t format(std::uint8_t depth)
++{
++    if (depth == 8) return JA2_SURFACE_FORMAT_INDEXED8;
++    if (depth == 16) return JA2_SURFACE_FORMAT_RGB565;
++    return 0;
++}
++
++Ja2SurfaceLayout layout(std::size_t bytes, std::uint32_t pitch,
++                        std::uint32_t width, std::uint32_t height,
++                        std::uint8_t depth)
++{
++    return {bytes, pitch, width, height, format(depth)};
++}
++
++Ja2SurfaceRect rect(sgp::surface_ops::Rect value)
++{
++    return {value.left, value.top, value.right, value.bottom};
++}
++
++std::uint32_t options(bool clipped, bool keyed=false)
++{
++    return (clipped ? JA2_SURFACE_OPTION_CLIP : 0u) |
++           (keyed ? JA2_SURFACE_OPTION_COLOR_KEY : 0u);
++}
++}
++
++namespace sgp::surface_ops
++{
++std::int32_t Fill(MutableSurface destination, Rect area, Rect clip,
++                  bool clipped, std::uint16_t color)
++{
++    return ja2_blt_surface_fill(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        rect(area), rect(clip), options(clipped), color);
++}
++
++std::int32_t Copy(MutableSurface destination, Surface source, Rect sourceArea,
++                  std::int32_t destinationX, std::int32_t destinationY,
++                  Rect clip, bool clipped, bool keyed, std::uint16_t key,
++                  const std::uint16_t* palette, std::size_t paletteWords)
++{
++    return ja2_blt_surface_copy(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source.data,
++        layout(source.bytes, source.pitch, source.width, source.height,
++               source.depth),
++        rect(sourceArea), destinationX, destinationY, rect(clip),
++        options(clipped,keyed), key, palette, paletteWords);
++}
++
++std::int32_t Scale(MutableSurface destination, Surface source, Rect sourceArea,
++                   Rect destinationArea, Rect clip, bool clipped, bool keyed,
++                   std::uint16_t key, const std::uint16_t* palette,
++                   std::size_t paletteWords)
++{
++    return ja2_blt_surface_scale(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source.data,
++        layout(source.bytes, source.pitch, source.width, source.height,
++               source.depth),
++        rect(sourceArea), rect(destinationArea), rect(clip),
++        options(clipped,keyed), key, palette, paletteWords);
++}
++
++std::int32_t ShadowRect(MutableSurface destination, Rect area, Rect clip,
++                        const std::uint16_t* table, std::size_t tableWords)
++{
++    return ja2_blt_surface_shadow_rect(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        rect(area), rect(clip), table, tableWords);
++}
++
++std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
++                         std::int32_t y, std::uint32_t imageWidth,
++                         std::uint32_t imageHeight, Rect clip,
++                         const std::uint16_t* table, std::size_t tableWords)
++{
++    return ja2_blt_surface_shadow_image(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        x, y, imageWidth, imageHeight, rect(clip), table, tableWords);
++}
++
++std::int32_t Indexed(MutableSurface destination, Surface source,
++                     Rect sourceArea, std::int32_t destinationX,
++                     std::int32_t destinationY, std::uint32_t step,
++                     const std::uint16_t* palette, std::size_t paletteWords)
++{
++    return ja2_blt_surface_indexed(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source.data,
++        layout(source.bytes, source.pitch, source.width, source.height,
++               source.depth),
++        rect(sourceArea), destinationX, destinationY, step, palette,
++        paletteWords);
++}
++}
+diff --git a/sgp/NativeSurfaceOps.h b/sgp/NativeSurfaceOps.h
+new file mode 100644
+index 0000000..a66dbb3
+--- /dev/null
++++ b/sgp/NativeSurfaceOps.h
+@@ -0,0 +1,59 @@
++#ifndef SGP_NATIVE_SURFACE_OPS_H
++#define SGP_NATIVE_SURFACE_OPS_H
++
++#include <cstddef>
++#include <cstdint>
++
++namespace sgp::surface_ops
++{
++struct MutableSurface
++{
++    std::uint8_t* data;
++    std::size_t bytes;
++    std::uint32_t pitch;
++    std::uint32_t width;
++    std::uint32_t height;
++    std::uint8_t depth;
++};
++
++struct Surface
++{
++    const std::uint8_t* data;
++    std::size_t bytes;
++    std::uint32_t pitch;
++    std::uint32_t width;
++    std::uint32_t height;
++    std::uint8_t depth;
++};
++
++struct Rect
++{
++    std::int32_t left;
++    std::int32_t top;
++    std::int32_t right;
++    std::int32_t bottom;
++};
++
++std::int32_t Fill(MutableSurface destination, Rect area, Rect clip,
++                  bool clipped, std::uint16_t color);
++std::int32_t Copy(MutableSurface destination, Surface source, Rect sourceArea,
++                  std::int32_t destinationX, std::int32_t destinationY,
++                  Rect clip, bool clipped, bool keyed, std::uint16_t key,
++                  const std::uint16_t* palette, std::size_t paletteWords);
++std::int32_t Scale(MutableSurface destination, Surface source, Rect sourceArea,
++                   Rect destinationArea, Rect clip, bool clipped, bool keyed,
++                   std::uint16_t key, const std::uint16_t* palette,
++                   std::size_t paletteWords);
++std::int32_t ShadowRect(MutableSurface destination, Rect area, Rect clip,
++                        const std::uint16_t* table, std::size_t tableWords);
++std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
++                         std::int32_t y, std::uint32_t imageWidth,
++                         std::uint32_t imageHeight, Rect clip,
++                         const std::uint16_t* table, std::size_t tableWords);
++std::int32_t Indexed(MutableSurface destination, Surface source,
++                     Rect sourceArea, std::int32_t destinationX,
++                     std::int32_t destinationY, std::uint32_t step,
++                     const std::uint16_t* palette, std::size_t paletteWords);
++}
++
++#endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index cbbed2c..b5f1f61 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -10,6 +10,7 @@ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" O
+ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
++option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -27,20 +28,20 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT) AND NOT P710_RESOURCE_MANAGERS)
++if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE) AND NOT P710_RESOURCE_MANAGERS)
+   message(FATAL_ERROR "Rust blitters require P710_RESOURCE_MANAGERS")
+ endif()
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+-if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT)
++if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE)
+   include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+@@ -388,6 +389,12 @@ if(P710_IMAGES)
+       target_compile_definitions(p710_render PRIVATE P710_RUST_ETRLE_BLIT)
+       target_link_libraries(p710_render PUBLIC ja2_blit_ffi)
+     endif()
++    if(P710_RUST_SURFACE)
++      target_sources(p710_render PRIVATE "${P710_SOURCE_ROOT}/sgp/NativeSurfaceOps.cpp")
++      add_dependencies(p710_render p710_rust_blit_header)
++      target_compile_definitions(p710_render PRIVATE P710_RUST_SURFACE)
++      target_link_libraries(p710_render PUBLIC ja2_blit_ffi)
++    endif()
+     add_executable(p710_native_render_tests native_render_tests.cpp)
+     target_link_libraries(p710_native_render_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+@@ -410,6 +417,28 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_indexed_surface_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_indexed_surface_tests)
+     add_test(NAME rendering.native_indexed_surfaces COMMAND p710_native_indexed_surface_tests)
++    add_executable(p710_native_surface_ops_tests native_surface_ops_tests.cpp)
++    target_link_libraries(p710_native_surface_ops_tests PRIVATE p710_render p710_resources
++      p710_images p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_surface_ops_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_surface_ops_tests)
++    add_test(NAME rendering.native_surface_matrix COMMAND p710_native_surface_ops_tests)
++    if(P710_RUST_SURFACE)
++      add_dependencies(p710_native_surface_ops_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_surface_ops_tests PRIVATE P710_TEST_RUST_SURFACE)
++      target_link_libraries(p710_native_surface_ops_tests PRIVATE ja2_blit_ffi)
++      target_link_options(p710_native_surface_ops_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_surface_fill"
++        "LINKER:--wrap=ja2_blt_surface_copy"
++        "LINKER:--wrap=ja2_blt_surface_scale"
++        "LINKER:--wrap=ja2_blt_surface_shadow_rect"
++        "LINKER:--wrap=ja2_blt_surface_shadow_image"
++        "LINKER:--wrap=ja2_blt_surface_indexed")
++      add_test(NAME rendering.native_surface_rust_abi
++        COMMAND p710_native_surface_ops_tests --abi)
++      add_test(NAME rendering.native_surface_rust_dispatch
++        COMMAND p710_native_surface_ops_tests --dispatch)
++    endif()
+     add_library(p710_background OBJECT "${P710_SOURCE_ROOT}/TileEngine/native_background.cpp")
+     target_include_directories(p710_background PUBLIC "${P710_SOURCE_ROOT}/TileEngine" "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_background PUBLIC p710_render)
+diff --git a/tests/native-core/native_surface_ops_tests.cpp b/tests/native-core/native_surface_ops_tests.cpp
+new file mode 100644
+index 0000000..b7cbf68
+--- /dev/null
++++ b/tests/native-core/native_surface_ops_tests.cpp
+@@ -0,0 +1,530 @@
++#include "native_surface.h"
++#include "clip_state.h"
++#include "shading.h"
++#include "vobject_types.h"
++#ifdef P710_TEST_RUST_SURFACE
++#include "ja2_blit.h"
++#endif
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <iomanip>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#ifdef P710_TEST_RUST_SURFACE
++static_assert(sizeof(Ja2SurfaceLayout)==24);
++static_assert(offsetof(Ja2SurfaceLayout,bytes)==0);
++static_assert(offsetof(Ja2SurfaceLayout,pitch_bytes)==8);
++static_assert(offsetof(Ja2SurfaceLayout,width)==12);
++static_assert(offsetof(Ja2SurfaceLayout,height)==16);
++static_assert(offsetof(Ja2SurfaceLayout,format)==20);
++static_assert(sizeof(Ja2SurfaceRect)==16);
++static_assert(offsetof(Ja2SurfaceRect,left)==0);
++static_assert(offsetof(Ja2SurfaceRect,top)==4);
++static_assert(offsetof(Ja2SurfaceRect,right)==8);
++static_assert(offsetof(Ja2SurfaceRect,bottom)==12);
++#endif
++
++namespace
++{
++enum Operation : std::size_t { Fill,Copy,Scale,ShadowRect,ShadowImage,Indexed,OperationCount };
++#ifdef P710_TEST_RUST_SURFACE
++std::array<unsigned,OperationCount> calls{};
++int rejected=-1;
++#endif
++unsigned checks=0;
++
++void check(bool okay,const char* message)
++{ ++checks; if (!okay) throw std::runtime_error(message); }
++#ifdef P710_TEST_RUST_SURFACE
++bool reject(Operation operation)
++{ ++calls[operation]; return rejected==static_cast<int>(operation); }
++#endif
++
++UINT32 makeSurface(UINT32 width,UINT32 height,UINT8 depth)
++{
++    VSURFACE_DESC description{};
++    description.fCreateFlags=VSURFACE_CREATE_DEFAULT;
++    description.usWidth=width; description.usHeight=height; description.ubBitDepth=depth;
++    UINT32 id=0; check(AddVideoSurface(&description,&id),"create managed surface"); return id;
++}
++struct Capture { UINT32 pitch; UINT16 width,height; UINT8 depth; std::vector<BYTE> bytes; };
++std::uint64_t digest(std::uint64_t value,const BYTE* bytes,std::size_t count)
++{
++    for (std::size_t index=0;index<count;++index)
++    { value^=bytes[index]; value*=UINT64_C(1099511628211); }
++    return value;
++}
++std::uint64_t digest(std::uint64_t value,const Capture& surface)
++{ return digest(value,surface.bytes.data(),surface.bytes.size()); }
++Capture capture(UINT32 id)
++{
++    UINT16 width=0,height=0; UINT8 depth=0; UINT32 pitch=0;
++    check(GetVideoSurfaceDescription(id,&width,&height,&depth),"surface metadata");
++    BYTE* bytes=LockVideoSurface(id,&pitch); check(bytes,"surface capture lock");
++    Capture result{pitch,width,height,depth,{bytes,bytes+std::size_t(pitch)*height}};
++    UnLockVideoSurface(id); return result;
++}
++UINT16 pixel(const Capture& surface,UINT32 x,UINT32 y)
++{
++    UINT16 value=0;
++    std::memcpy(&value,surface.bytes.data()+std::size_t(y)*surface.pitch+x*2,2);
++    return value;
++}
++BYTE indexPixel(const Capture& surface,UINT32 x,UINT32 y)
++{ return surface.bytes[std::size_t(y)*surface.pitch+x]; }
++void seed16(UINT32 id,const std::vector<UINT16>& values)
++{
++    UINT16 width=0,height=0; UINT8 depth=0; UINT32 pitch=0;
++    check(GetVideoSurfaceDescription(id,&width,&height,&depth) && depth==16 &&
++          values.size()==std::size_t(width)*height,"RGB565 seed shape");
++    BYTE* bytes=LockVideoSurface(id,&pitch); check(bytes,"RGB565 seed lock");
++    for (UINT32 y=0;y<height;++y) for (UINT32 x=0;x<width;++x)
++        std::memcpy(bytes+std::size_t(y)*pitch+x*2,&values[std::size_t(y)*width+x],2);
++    UnLockVideoSurface(id);
++}
++void seed8(UINT32 id,const std::vector<BYTE>& values)
++{
++    UINT16 width=0,height=0; UINT8 depth=0; UINT32 pitch=0;
++    check(GetVideoSurfaceDescription(id,&width,&height,&depth) && depth==8 &&
++          values.size()==std::size_t(width)*height,"indexed seed shape");
++    BYTE* bytes=LockVideoSurface(id,&pitch); check(bytes,"indexed seed lock");
++    for (UINT32 y=0;y<height;++y)
++        std::memcpy(bytes+std::size_t(y)*pitch,
++                    values.data()+std::size_t(y)*width,width);
++    UnLockVideoSurface(id);
++}
++void checkPadding(const Capture& surface)
++{
++    const UINT32 active=surface.width*(surface.depth/8);
++    for (UINT32 y=0;y<surface.height;++y) for (UINT32 x=active;x<surface.pitch;++x)
++        check(surface.bytes[std::size_t(y)*surface.pitch+x]==0xa5,"padding unchanged");
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++void abiMatrix()
++{
++    constexpr std::size_t count=65536;
++    std::vector<UINT16> source(count),destination(count,0x5a5a),table(count);
++    for (std::size_t i=0;i<count;++i)
++    { source[i]=static_cast<UINT16>(i); table[i]=static_cast<UINT16>(i^0x5a5a); }
++    const Ja2SurfaceLayout layout{count*2,512,256,256,JA2_SURFACE_FORMAT_RGB565};
++    const Ja2SurfaceRect full{0,0,256,256};
++    check(ja2_blt_surface_copy(reinterpret_cast<UINT8*>(destination.data()),layout,
++        reinterpret_cast<const UINT8*>(source.data()),layout,full,0,0,full,0,0,nullptr,0)==0,
++        "ABI full RGB565 copy");
++    check(destination==source,"ABI copies all RGB565 values");
++    check(ja2_blt_surface_shadow_rect(reinterpret_cast<UINT8*>(destination.data()),layout,
++        {0,0,255,255},full,table.data(),table.size())==0,"ABI full shadow table");
++    for (std::size_t i=0;i<count;++i)
++        check(destination[i]==table[i],"ABI shades every RGB565 value");
++
++    std::array<BYTE,16> guarded{}; guarded.fill(0x5a); const auto before=guarded;
++    const Ja2SurfaceLayout small{guarded.size(),8,3,2,JA2_SURFACE_FORMAT_RGB565};
++    check(ja2_blt_surface_fill(guarded.data(),small,{0,0,3,2},{0,0,3,2},8,0)==1,
++          "ABI invalid option status");
++    check(ja2_blt_surface_fill(guarded.data(),{13,8,3,2,JA2_SURFACE_FORMAT_RGB565},
++        {0,0,3,2},{0,0,3,2},0,0)==2,"ABI invalid layout status");
++    check(ja2_blt_surface_fill(guarded.data(),{guarded.size(),8,3,2,99},
++        {0,0,3,2},{0,0,3,2},0,0)==3,"ABI unsupported format status");
++    check(ja2_blt_surface_shadow_rect(guarded.data(),small,{0,0,2,1},{0,0,3,2},
++        table.data(),table.size()-1)==4,"ABI short table status");
++    check(ja2_blt_surface_copy(guarded.data(),small,guarded.data(),small,{0,0,3,2},
++        0,0,{0,0,3,2},0,0,nullptr,0)==5,"ABI overlap status");
++    check(guarded==before,"ABI rejections are atomic");
++}
++#endif
++
++struct Fixture
++{
++    UINT32 destination=0,source=0,indexedSource=0,indexedDestination=0;
++    HVSURFACE indexedHandle=nullptr;
++    std::array<UINT16,256> palette{};
++    ETRLEObject frame{};
++    SGPVObject image{};
++};
++Fixture makeFixture()
++{
++    Fixture value;
++    value.destination=makeSurface(10,10,16); value.source=makeSurface(4,4,16);
++    value.indexedSource=makeSurface(4,4,8);
++    value.indexedDestination=makeSurface(6,5,8);
++    check(GetVideoSurface(&value.indexedHandle,value.indexedSource),"indexed handle");
++    std::array<SGPPaletteEntry,256> entries{};
++    check(SetVideoSurfacePalette(value.indexedHandle,entries.data()),"indexed palette owner");
++    for (std::size_t i=0;i<value.palette.size();++i) value.palette[i]=UINT16(0x2000+i);
++    check(SetVideoSurfacePalette16(value.indexedHandle,value.palette.data()),"indexed colors");
++    value.frame.usWidth=4; value.frame.usHeight=4;
++    value.image.usNumberOfObjects=1;
++    return value;
++}
++void seedFixture(const Fixture& value)
++{
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    std::vector<UINT16> source(16);
++    for (std::size_t i=0;i<source.size();++i) source[i]=UINT16(0x1000+i);
++    seed16(value.source,source);
++    std::vector<BYTE> indices(16);
++    for (std::size_t i=0;i<indices.size();++i) indices[i]=BYTE(i);
++    seed8(value.indexedSource,indices);
++    seed8(value.indexedDestination,std::vector<BYTE>(30,0xee));
++}
++void destroyFixture(const Fixture& value)
++{
++    check(DeleteVideoSurfaceFromIndex(value.destination),"delete destination");
++    check(DeleteVideoSurfaceFromIndex(value.source),"delete source");
++    check(DeleteVideoSurfaceFromIndex(value.indexedSource),"delete indexed source");
++    check(DeleteVideoSurfaceFromIndex(value.indexedDestination),"delete indexed destination");
++}
++
++bool invoke(Fixture& value,Operation operation)
++{
++    SGPRect clip{0,0,10,10}; SetClippingRect(&clip);
++    if (operation==Fill) return ColorFillVideoSurfaceArea(value.destination,1,1,4,3,0x1234)!=FALSE;
++    if (operation==Copy) return BltVideoSurface(value.destination,value.source,0,2,3,0,nullptr)!=FALSE;
++    if (operation==Scale)
++    {
++        SGPRect source{0,0,4,4},destination{0,0,8,8};
++        return BltStretchVideoSurface(value.destination,value.source,0,0,0,&source,&destination)!=FALSE;
++    }
++    if (operation==ShadowRect) return ShadowVideoSurfaceRect(value.destination,1,1,3,3)!=FALSE;
++    if (operation==ShadowImage) return ShadowVideoSurfaceImage(value.destination,&value.image,1,1)!=FALSE;
++    UINT32 sourcePitch=0,destinationPitch=0;
++    BYTE* source=LockVideoSurface(value.indexedSource,&sourcePitch);
++    BYTE* destination=LockVideoSurface(value.destination,&destinationPitch);
++    check(source && destination,"indexed locks");
++    const bool result=Blt8BPPDataTo16BPPBuffer(reinterpret_cast<UINT16*>(destination),
++        destinationPitch,value.indexedHandle,source,2,2)!=FALSE;
++    UnLockVideoSurface(value.destination); UnLockVideoSurface(value.indexedSource);
++    return result;
++}
++
++std::uint64_t productionMatrix(Fixture& value)
++{
++#ifdef P710_TEST_RUST_SURFACE
++    calls.fill(0); rejected=-1; seedFixture(value);
++#else
++    seedFixture(value);
++#endif
++    std::uint64_t hash=UINT64_C(1469598103934665603);
++    check(invoke(value,Fill),"production fill");
++    auto output=capture(value.destination);
++    check(pixel(output,1,1)==0x1234 && pixel(output,4,2)==0xffff,"fill pixels");
++    checkPadding(output); hash=digest(hash,output);
++
++    seed8(value.indexedDestination,std::vector<BYTE>(30,0xee));
++    SGPRect clip{1,1,5,4}; SetClippingRect(&clip);
++    check(ColorFillVideoSurfaceArea(value.indexedDestination,INT32_MIN,INT32_MIN,
++        INT32_MAX,INT32_MAX,0x7f),"extreme indexed fill");
++    auto indexedOutput=capture(value.indexedDestination);
++    check(indexPixel(indexedOutput,0,0)==0xee && indexPixel(indexedOutput,1,1)==0x7f &&
++          indexPixel(indexedOutput,4,3)==0x7f && indexPixel(indexedOutput,5,3)==0xee,
++          "indexed fill clip and extremes");
++    checkPadding(indexedOutput); const auto indexedBefore=indexedOutput.bytes;
++    check(!ColorFillVideoSurfaceArea(value.indexedDestination,0,0,6,5,256),
++          "indexed fill rejects high color");
++    check(!ColorFillVideoSurfaceArea(value.indexedDestination,4,1,2,3,7),
++          "indexed fill rejects reversed rectangle");
++    indexedOutput=capture(value.indexedDestination);
++    check(indexedOutput.bytes==indexedBefore,"rejected indexed fills are atomic");
++    hash=digest(hash,indexedOutput);
++
++    check(invoke(value,Copy),"production copy"); output=capture(value.destination);
++    check(pixel(output,2,3)==0x1000 && pixel(output,5,6)==0x100f,"copy pixels");
++    checkPadding(output); hash=digest(hash,output);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    blt_vs_fx extremeSource{}; extremeSource.SrcRect={INT32_MIN,0,4,4};
++    check(BltVideoSurface(value.destination,value.source,0,INT32_MIN,0,
++        VS_BLT_SRCSUBRECT,&extremeSource),"extreme source and destination origins cancel");
++    output=capture(value.destination);
++    check(pixel(output,0,0)==0x1000 && pixel(output,3,3)==0x100f &&
++          pixel(output,4,0)==0xffff,"extreme copy mapping");
++    checkPadding(output); hash=digest(hash,output);
++
++    const auto indexedSourceBefore=capture(value.indexedSource).bytes;
++    seed8(value.indexedDestination,std::vector<BYTE>(30,0xee));
++    check(SetVideoSurfaceTransparency(value.indexedSource,0),"indexed color key");
++    clip={0,0,3,3}; SetClippingRect(&clip);
++    check(BltVideoSurface(value.indexedDestination,value.indexedSource,0,0,0,
++        VS_BLT_USECOLORKEY|VS_BLT_CLIPPED,nullptr),"indexed keyed clipped copy");
++    indexedOutput=capture(value.indexedDestination);
++    check(indexPixel(indexedOutput,0,0)==0xee && indexPixel(indexedOutput,1,0)==1 &&
++          indexPixel(indexedOutput,2,2)==10 && indexPixel(indexedOutput,3,0)==0xee,
++          "indexed copy key and clip");
++    checkPadding(indexedOutput); hash=digest(hash,indexedOutput);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    clip={0,0,10,10}; SetClippingRect(&clip);
++    check(BltVideoSurface(value.destination,value.indexedSource,0,1,1,
++        VS_BLT_USECOLORKEY,nullptr),"indexed to RGB565 keyed copy");
++    output=capture(value.destination);
++    check(pixel(output,1,1)==0xffff && pixel(output,2,1)==value.palette[1] &&
++          pixel(output,4,4)==value.palette[15],"palette copy after key comparison");
++    checkPadding(output); hash=digest(hash,output);
++    check(capture(value.indexedSource).bytes==indexedSourceBefore,
++          "copy leaves indexed source unchanged");
++    indexedOutput=capture(value.indexedDestination); const auto wrongFormatBefore=indexedOutput.bytes;
++    check(!BltVideoSurface(value.indexedDestination,value.source,0,0,0,0,nullptr),
++          "copy rejects RGB565 to indexed");
++    check(capture(value.indexedDestination).bytes==wrongFormatBefore,
++          "unsupported copy is atomic");
++
++    const auto shiftedBefore=output.bytes;
++    check(BltVideoSurface(value.destination,value.source,0,INT32_MIN,INT32_MAX,0,nullptr),
++          "strongly shifted copy is a successful no-op");
++    output=capture(value.destination);
++    check(output.bytes==shiftedBefore,"strongly shifted copy leaves destination unchanged");
++    hash=digest(hash,output);
++
++    UINT32 aliasIds[4]{};
++    for (auto& id:aliasIds) id=makeSurface(5,2,16);
++    seed16(aliasIds[0],{1,2,3,4,5,6,7,8,9,10});
++    check(sgp::BindReservedVideoSurfaces(aliasIds),"bind alias surfaces");
++    check(BltVideoSurface(PRIMARY_SURFACE,aliasIds[0],0,1,0,0,nullptr),
++          "alias-id self copy uses snapshot");
++    auto aliasOutput=capture(aliasIds[0]);
++    check(pixel(aliasOutput,0,0)==1 && pixel(aliasOutput,1,0)==1 &&
++          pixel(aliasOutput,4,0)==4 && pixel(aliasOutput,1,1)==6 &&
++          pixel(aliasOutput,4,1)==9,"alias snapshot result");
++    checkPadding(aliasOutput); hash=digest(hash,aliasOutput);
++    check(sgp::ReleaseReservedVideoSurfaces(),"release alias surfaces");
++
++    const UINT32 colorSource=makeSurface(256,256,16);
++    const UINT32 colorDestination=makeSurface(256,256,16);
++    std::vector<UINT16> everyColor(65'536),colorSentinel(65'536,0x5a5a);
++    for (std::size_t index=0;index<everyColor.size();++index)
++        everyColor[index]=static_cast<UINT16>(index);
++    seed16(colorSource,everyColor); seed16(colorDestination,colorSentinel);
++    const auto colorSourceBefore=capture(colorSource).bytes;
++    check(BltVideoSurface(colorDestination,colorSource,0,0,0,0,nullptr),
++          "production copy of every RGB565 value");
++    auto colorOutput=capture(colorDestination);
++    for (UINT32 y=0;y<256;++y) for (UINT32 x=0;x<256;++x)
++        check(pixel(colorOutput,x,y)==UINT16(y*256+x),"complete RGB565 copy matrix");
++    checkPadding(colorOutput); hash=digest(hash,colorOutput);
++    SGPRect fullColorClip{0,0,256,256}; SetClippingRect(&fullColorClip);
++    check(ShadowVideoSurfaceRectUsingLowPercentTable(colorDestination,0,0,255,255),
++          "production intensity lookup of every RGB565 value");
++    colorOutput=capture(colorDestination);
++    for (UINT32 y=0;y<256;++y) for (UINT32 x=0;x<256;++x)
++        check(pixel(colorOutput,x,y)==IntensityTable[y*256+x],"complete intensity lookup matrix");
++    checkPadding(colorOutput); hash=digest(hash,colorOutput);
++    const auto colorSourceOutput=capture(colorSource);
++    check(colorSourceOutput.bytes==colorSourceBefore,"full color source is stable");
++    hash=digest(hash,colorSourceOutput);
++    check(DeleteVideoSurfaceFromIndex(colorSource) &&
++          DeleteVideoSurfaceFromIndex(colorDestination),"delete full color surfaces");
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(invoke(value,Scale),"production scale"); output=capture(value.destination);
++    check(pixel(output,0,0)==0x1000 && pixel(output,7,7)==0x100f,"scale pixels");
++    checkPadding(output); hash=digest(hash,output);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    SGPRect extremeScale{INT32_MIN,0,INT32_MAX,1};
++    check(BltStretchVideoSurface(value.destination,value.source,0,0,0,
++        &extremeScale,&extremeScale),"scale across both INT32 extremes");
++    output=capture(value.destination);
++    check(pixel(output,0,0)==0x1000 && pixel(output,1,0)==0x1001 &&
++          pixel(output,3,0)==0x1003 && pixel(output,4,0)==0xffff &&
++          pixel(output,0,1)==0xffff,"wide scale mapping and outside samples");
++    checkPadding(output); hash=digest(hash,output);
++
++    seed8(value.indexedDestination,std::vector<BYTE>(30,0xee));
++    SGPRect sourceRect{0,0,4,4},indexedTargetRect{1,0,5,4};
++    check(BltStretchVideoSurface(value.indexedDestination,value.indexedSource,0,0,0,
++        &sourceRect,&indexedTargetRect),"indexed to indexed scale");
++    indexedOutput=capture(value.indexedDestination);
++    check(indexPixel(indexedOutput,0,0)==0xee && indexPixel(indexedOutput,1,0)==0 &&
++          indexPixel(indexedOutput,4,3)==15,"indexed scale pixels");
++    checkPadding(indexedOutput); hash=digest(hash,indexedOutput);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(SetVideoSurfaceTransparency(value.indexedSource,5),"scaled indexed color key");
++    SGPRect scaledTarget{0,0,8,8}; clip={2,2,6,6}; SetClippingRect(&clip);
++    check(BltStretchVideoSurface(value.destination,value.indexedSource,0,0,
++        VS_BLT_USECOLORKEY|VS_BLT_CLIPPED,&sourceRect,&scaledTarget),
++        "indexed to RGB565 keyed clipped scale");
++    output=capture(value.destination);
++    check(pixel(output,2,2)==0xffff && pixel(output,4,2)==value.palette[6] &&
++          pixel(output,5,5)==value.palette[10],"scaled key and unclipped anchor");
++    check(pixel(output,1,2)==0xffff && pixel(output,6,2)==0xffff &&
++          pixel(output,4,1)==0xffff && pixel(output,4,6)==0xffff,
++          "indexed scaling preserves all four clip margins");
++    checkPadding(output); hash=digest(hash,output);
++    check(capture(value.indexedSource).bytes==indexedSourceBefore,
++          "scale leaves indexed source unchanged");
++    const auto invalidScaleBefore=output.bytes;
++    check(!BltStretchVideoSurface(value.destination,value.source,0,0,VS_BLT_FAST,
++        &sourceRect,&scaledTarget),"scale rejects unsupported flag");
++    check(capture(value.destination).bytes==invalidScaleBefore,"invalid scale is atomic");
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(invoke(value,ShadowRect),"production shadow rectangle"); output=capture(value.destination);
++    check(pixel(output,1,1)==ShadeTable[0xffff] && pixel(output,4,4)==0xffff,"shadow pixels");
++    checkPadding(output); hash=digest(hash,output);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(ShadowVideoSurfaceRectUsingLowPercentTable(value.destination,2,2,4,4),
++          "production intensity rectangle");
++    output=capture(value.destination);
++    check(pixel(output,2,2)==IntensityTable[0xffff] && pixel(output,5,5)==0xffff,
++          "intensity table selection");
++    checkPadding(output); hash=digest(hash,output);
++    const auto shadowBefore=output.bytes;
++    check(!ShadowVideoSurfaceRect(value.destination,2,2,2,4),
++          "narrow shadow rectangle rejects");
++    check(capture(value.destination).bytes==shadowBefore,"narrow rejection is atomic");
++    clip={0,0,0,0}; SetClippingRect(&clip);
++    check(ShadowVideoSurfaceRect(value.destination,1,1,3,3),
++          "empty global shadow clip succeeds");
++    output=capture(value.destination);
++    check(output.bytes==shadowBefore,"empty shadow clip leaves destination unchanged");
++    hash=digest(hash,output);
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(invoke(value,ShadowImage),"production image shadow"); output=capture(value.destination);
++    check(pixel(output,5,5)==ShadeTable[ShadeTable[0xffff]],"double shaded corner");
++    checkPadding(output); hash=digest(hash,output);
++    const auto imageShadowBefore=output.bytes;
++    check(!ShadowVideoSurfaceImage(value.destination,nullptr,1,1),"invalid image shadow rejects");
++    check(capture(value.destination).bytes==imageShadowBefore,"invalid image shadow is atomic");
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    check(invoke(value,Indexed),"production indexed copy"); output=capture(value.destination);
++    check(pixel(output,2,2)==value.palette[0] && pixel(output,5,5)==value.palette[15],
++          "indexed pixels"); checkPadding(output); hash=digest(hash,output);
++#ifdef P710_TEST_RUST_SURFACE
++    if (calls[Indexed]!=1) throw std::runtime_error("managed indexed copy missed Rust");
++#endif
++
++    seed16(value.destination,std::vector<UINT16>(100,0xffff));
++    UINT32 sourcePitch=0,destinationPitch=0;
++    BYTE* source=LockVideoSurface(value.indexedSource,&sourcePitch);
++    BYTE* destination=LockVideoSurface(value.destination,&destinationPitch);
++    check(source && destination,"indexed step-two locks");
++    const std::vector<BYTE> lockedSource(source,source+std::size_t(sourcePitch)*4);
++    SGPRect full{1,1,4,4};
++    check(Blt8BPPDataTo16BPPBufferHalfRect(reinterpret_cast<UINT16*>(destination),
++        destinationPitch,value.indexedHandle,source,sourcePitch,1,1,&full),
++        "indexed odd step-two managed copy");
++#ifdef P710_TEST_RUST_SURFACE
++    if (calls[Indexed]!=2) throw std::runtime_error("managed half copy missed Rust");
++#endif
++    const std::vector<BYTE> beforeEmpty(destination,destination+std::size_t(destinationPitch)*10);
++    SGPRect tiny{0,0,1,1};
++    check(Blt8BPPDataTo16BPPBufferHalfRect(reinterpret_cast<UINT16*>(destination),
++        destinationPitch,value.indexedHandle,source,sourcePitch,0,0,&tiny),
++        "indexed zero-result step-two succeeds");
++    check(std::memcmp(destination,beforeEmpty.data(),beforeEmpty.size())==0,
++          "indexed zero-result copy is atomic");
++    check(!Blt8BPPDataTo16BPPBuffer(reinterpret_cast<UINT16*>(destination),
++        destinationPitch,value.indexedHandle,source+1,0,0),
++        "indexed copy rejects foreign source pointer");
++    check(std::memcmp(destination,beforeEmpty.data(),beforeEmpty.size())==0,
++          "indexed pointer rejection is atomic");
++#ifdef P710_TEST_RUST_SURFACE
++    if (calls[Indexed]!=2) throw std::runtime_error("empty or invalid copy reached Rust");
++#endif
++    std::array<UINT16,16> external{};
++    check(Blt8BPPDataTo16BPPBuffer(external.data(),8,value.indexedHandle,source,0,0),
++          "external indexed destination stays in C++");
++#ifdef P710_TEST_RUST_SURFACE
++    if (calls[Indexed]!=2) throw std::runtime_error("external indexed target reached Rust");
++#endif
++    UnLockVideoSurface(value.destination); UnLockVideoSurface(value.indexedSource);
++    output=capture(value.destination);
++    check(pixel(output,1,1)==value.palette[5] && pixel(output,2,1)==0xffff &&
++          pixel(output,1,2)==0xffff,"indexed odd step-two truncation and origin");
++    checkPadding(output); hash=digest(hash,output);
++    check(capture(value.indexedSource).bytes==lockedSource,
++          "indexed operations leave source allocation unchanged");
++    check(external.front()==value.palette[0] && external.back()==value.palette[15],
++          "external indexed conversion result");
++    hash=digest(hash,reinterpret_cast<const BYTE*>(external.data()),sizeof(external));
++
++    hash=digest(hash,capture(value.source));
++    hash=digest(hash,capture(value.indexedSource));
++#ifdef P710_TEST_RUST_SURFACE
++    const std::array<unsigned,OperationCount> expected{2,6,4,5,1,2};
++    if (calls!=expected) throw std::runtime_error("unexpected production dispatch counts");
++#endif
++    return hash;
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++void dispatchMatrix(Fixture& value)
++{
++    for (std::size_t index=0;index<OperationCount;++index)
++    {
++        seedFixture(value); const auto before=capture(value.destination).bytes;
++        calls.fill(0); rejected=static_cast<int>(index);
++        check(!invoke(value,Operation(index)),"injected status reaches caller");
++        unsigned total=0; for (unsigned count:calls) total+=count;
++        check(calls[index]==1 && total==1,"no fallback after Rust rejection");
++        check(capture(value.destination).bytes==before,"rejection is atomic");
++    }
++    rejected=-1;
++}
++#endif
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++extern "C" int32_t __real_ja2_blt_surface_fill(uint8_t*,Ja2SurfaceLayout,Ja2SurfaceRect,Ja2SurfaceRect,uint32_t,uint16_t);
++extern "C" int32_t __wrap_ja2_blt_surface_fill(uint8_t* d,Ja2SurfaceLayout l,Ja2SurfaceRect r,Ja2SurfaceRect c,uint32_t o,uint16_t v)
++{ if(reject(Fill)) return 1; return __real_ja2_blt_surface_fill(d,l,r,c,o,v); }
++
++extern "C" int32_t __real_ja2_blt_surface_copy(uint8_t*,Ja2SurfaceLayout,const uint8_t*,Ja2SurfaceLayout,Ja2SurfaceRect,int32_t,int32_t,Ja2SurfaceRect,uint32_t,uint16_t,const uint16_t*,size_t);
++extern "C" int32_t __wrap_ja2_blt_surface_copy(uint8_t* d,Ja2SurfaceLayout dl,const uint8_t* s,Ja2SurfaceLayout sl,Ja2SurfaceRect r,int32_t x,int32_t y,Ja2SurfaceRect c,uint32_t o,uint16_t k,const uint16_t* p,size_t n)
++{ if(reject(Copy)) return 1; return __real_ja2_blt_surface_copy(d,dl,s,sl,r,x,y,c,o,k,p,n); }
++
++extern "C" int32_t __real_ja2_blt_surface_scale(uint8_t*,Ja2SurfaceLayout,const uint8_t*,Ja2SurfaceLayout,Ja2SurfaceRect,Ja2SurfaceRect,Ja2SurfaceRect,uint32_t,uint16_t,const uint16_t*,size_t);
++extern "C" int32_t __wrap_ja2_blt_surface_scale(uint8_t* d,Ja2SurfaceLayout dl,const uint8_t* s,Ja2SurfaceLayout sl,Ja2SurfaceRect sr,Ja2SurfaceRect dr,Ja2SurfaceRect c,uint32_t o,uint16_t k,const uint16_t* p,size_t n)
++{ if(reject(Scale)) return 1; return __real_ja2_blt_surface_scale(d,dl,s,sl,sr,dr,c,o,k,p,n); }
++
++extern "C" int32_t __real_ja2_blt_surface_shadow_rect(uint8_t*,Ja2SurfaceLayout,Ja2SurfaceRect,Ja2SurfaceRect,const uint16_t*,size_t);
++extern "C" int32_t __wrap_ja2_blt_surface_shadow_rect(uint8_t* d,Ja2SurfaceLayout l,Ja2SurfaceRect r,Ja2SurfaceRect c,const uint16_t* t,size_t n)
++{ if(reject(ShadowRect)) return 1; return __real_ja2_blt_surface_shadow_rect(d,l,r,c,t,n); }
++
++extern "C" int32_t __real_ja2_blt_surface_shadow_image(uint8_t*,Ja2SurfaceLayout,int32_t,int32_t,uint32_t,uint32_t,Ja2SurfaceRect,const uint16_t*,size_t);
++extern "C" int32_t __wrap_ja2_blt_surface_shadow_image(uint8_t* d,Ja2SurfaceLayout l,int32_t x,int32_t y,uint32_t w,uint32_t h,Ja2SurfaceRect c,const uint16_t* t,size_t n)
++{ if(reject(ShadowImage)) return 1; return __real_ja2_blt_surface_shadow_image(d,l,x,y,w,h,c,t,n); }
++
++extern "C" int32_t __real_ja2_blt_surface_indexed(uint8_t*,Ja2SurfaceLayout,const uint8_t*,Ja2SurfaceLayout,Ja2SurfaceRect,int32_t,int32_t,uint32_t,const uint16_t*,size_t);
++extern "C" int32_t __wrap_ja2_blt_surface_indexed(uint8_t* d,Ja2SurfaceLayout dl,const uint8_t* s,Ja2SurfaceLayout sl,Ja2SurfaceRect r,int32_t x,int32_t y,uint32_t step,const uint16_t* p,size_t n)
++{ if(reject(Indexed)) return 1; return __real_ja2_blt_surface_indexed(d,dl,s,sl,r,x,y,step,p,n); }
++#endif
++
++int main(int argc,char** argv)
++{
++    try
++    {
++        check(InitializeVideoSurfaceManager(),"initialize manager"); BuildShadeTable(); BuildIntensityTable();
++        Fixture value=makeFixture();
++        value.image.pETRLEObject=&value.frame;
++        const std::string mode=argc==2 ? argv[1] : "";
++        std::uint64_t hash=0;
++#ifdef P710_TEST_RUST_SURFACE
++        if (mode=="--abi") abiMatrix();
++        else if (mode=="--dispatch") dispatchMatrix(value);
++        else if (mode.empty()) hash=productionMatrix(value);
++        else throw std::runtime_error("unknown surface test mode");
++#else
++        if (!mode.empty()) throw std::runtime_error("Rust-only surface test mode in C++ build");
++        hash=productionMatrix(value);
++#endif
++        destroyFixture(value); check(ShutdownVideoSurfaceManager(),"shutdown manager");
++        if (mode=="--abi") std::cout<<"PASS: "<<checks<<" surface ABI assertions\n";
++        else if (mode=="--dispatch") std::cout<<"PASS: "<<checks<<" surface dispatch assertions\n";
++        else std::cout<<"PASS: "<<checks<<" surface matrix assertions; digest=0x"
++                      <<std::hex<<hash<<std::dec<<'\n';
++        return 0;
++    }
++    catch(const std::exception& error)
++    { std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n'; return 1; }
++}

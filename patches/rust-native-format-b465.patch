@@ -1,0 +1,697 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0c3ee0e..4f03214 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -18,13 +18,14 @@ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
++option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+-    P710_RUST_NATIVE_TEXT)
++    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -279,7 +280,8 @@ endif()
+ if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT OR
++    P710_RUST_NATIVE_FORMAT)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_text_ffi)
+ endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+diff --git a/sgp/NativeFormat.cpp b/sgp/NativeFormat.cpp
+index 832002c..8c4280c 100644
+--- a/sgp/NativeFormat.cpp
++++ b/sgp/NativeFormat.cpp
+@@ -1,8 +1,14 @@
+ #include "native_format.h"
++#include "native_format_parser.h"
++
++#ifdef P710_RUST_NATIVE_FORMAT
++#include "ja2_text.h"
++#endif
+ 
+ #ifndef _WIN32
+ #include <cerrno>
+ #include <climits>
++#include <cstdint>
+ #include <new>
+ #include <string>
+ 
+@@ -15,35 +21,34 @@ template<typename C> bool contains(const char* set, C c)
+     return false;
+ }
+ 
+-
+-
+-
+-
+ template<typename C>
+-bool hostFormat(const C* input, bool wide, std::basic_string<C>& output)
++bool translateHostFormatCpp(const C* input, std::size_t units, bool wide,
++                            std::basic_string<C>& output)
+ {
+-    for (const C* p = input; *p;)
++    const C* const end = input + units;
++    for (const C* p = input; p != end && *p;)
+     {
+         if (*p != C('%')) { output += *p++; continue; }
+         output += *p++;
+-        if (*p == C('%')) { output += *p++; continue; }
+-        while (*p && contains("-+ #0", *p)) output += *p++;
+-        if (*p == C('*')) output += *p++;
+-        else while (digit(*p)) output += *p++;
+-        if (*p == C('.'))
++        if (p != end && *p == C('%')) { output += *p++; continue; }
++        while (p != end && *p && contains("-+ #0", *p)) output += *p++;
++        if (p != end && *p == C('*')) output += *p++;
++        else while (p != end && digit(*p)) output += *p++;
++        if (p != end && *p == C('.'))
+         {
+             output += *p++;
+-            if (*p == C('*')) output += *p++;
+-            else while (digit(*p)) output += *p++;
++            if (p != end && *p == C('*')) output += *p++;
++            else while (p != end && digit(*p)) output += *p++;
+         }
+         std::basic_string<C> length;
+-        if (*p && contains("hljztL", *p))
++        if (p != end && *p && contains("hljztL", *p))
+         {
+             const C first = *p++;
+             length += first;
+-            if ((first == C('h') || first == C('l')) && *p == first) length += *p++;
++            if ((first == C('h') || first == C('l')) && p != end && *p == first)
++                length += *p++;
+         }
+-        const C conversion = *p;
++        const C conversion = p == end ? C(0) : *p;
+         if (!conversion) return false;
+         ++p;
+         if (contains("sScC", conversion))
+@@ -72,6 +77,66 @@ bool hostFormat(const C* input, bool wide, std::basic_string<C>& output)
+     return true;
+ }
+ 
++template<typename C>
++ja2::native::detail::HostFormatStatus hostFormatCpp(
++    const C* input, std::size_t units, bool wide,
++    std::basic_string<C>& output) noexcept
++{
++    if (!input) return ja2::native::detail::HostFormatStatus::invalid;
++    try
++    {
++        std::basic_string<C> translated;
++        if (!translateHostFormatCpp(input, units, wide, translated))
++            return ja2::native::detail::HostFormatStatus::invalid;
++        output.swap(translated);
++        return ja2::native::detail::HostFormatStatus::ok;
++    }
++    catch (const std::bad_alloc&)
++    {
++        return ja2::native::detail::HostFormatStatus::allocation;
++    }
++    catch (...)
++    {
++        return ja2::native::detail::HostFormatStatus::invalid;
++    }
++}
++
++#ifdef P710_RUST_NATIVE_FORMAT
++template<typename C>
++ja2::native::detail::HostFormatStatus hostFormatRust(
++    const C* input, std::size_t units, std::basic_string<C>& output) noexcept
++{
++    if (!input) return ja2::native::detail::HostFormatStatus::invalid;
++    const auto status = [](std::uint32_t value) {
++        return value == JA2_TEXT_ALLOCATION
++            ? ja2::native::detail::HostFormatStatus::allocation
++            : ja2::native::detail::HostFormatStatus::invalid;
++    };
++    const Ja2TextFormatResult query = ja2_text_host_format(
++        reinterpret_cast<const std::uint8_t*>(input), units, sizeof(C), nullptr, 0);
++    if (query.status != JA2_TEXT_OK) return status(query.status);
++    try
++    {
++        std::basic_string<C> translated(query.length, C(0));
++        const Ja2TextFormatResult written = ja2_text_host_format(
++            reinterpret_cast<const std::uint8_t*>(input), units, sizeof(C),
++            reinterpret_cast<std::uint8_t*>(translated.data()), translated.size());
++        if (written.status != JA2_TEXT_OK || written.length != query.length)
++            return status(written.status);
++        output.swap(translated);
++        return ja2::native::detail::HostFormatStatus::ok;
++    }
++    catch (const std::bad_alloc&)
++    {
++        return ja2::native::detail::HostFormatStatus::allocation;
++    }
++    catch (...)
++    {
++        return ja2::native::detail::HostFormatStatus::invalid;
++    }
++}
++#endif
++
+ template<typename C> int fail(C* destination, std::size_t capacity, int error)
+ {
+     if (destination && capacity) destination[0] = C(0);
+@@ -81,14 +146,19 @@ template<typename C> int fail(C* destination, std::size_t capacity, int error)
+ 
+ template<typename C, typename Formatter>
+ int render(C* destination, std::size_t capacity, const C* format,
+-           va_list arguments, bool wide, Formatter formatter) noexcept
++           va_list arguments, Formatter formatter) noexcept
+ {
+     if (!destination || !capacity || !format || capacity > static_cast<std::size_t>(INT_MAX))
+         return fail(destination, capacity, EINVAL);
+     try
+     {
+         std::basic_string<C> translated;
+-        if (!hostFormat(format, wide, translated)) return fail(destination, capacity, EINVAL);
++        const auto status = ja2::native::detail::HostFormat(
++            format, std::char_traits<C>::length(format), translated);
++        if (status != ja2::native::detail::HostFormatStatus::ok)
++            return fail(destination, capacity,
++                        status == ja2::native::detail::HostFormatStatus::allocation
++                            ? ENOMEM : EINVAL);
+         va_list copy;
+         va_copy(copy, arguments);
+         errno = 0;
+@@ -104,10 +174,30 @@ int render(C* destination, std::size_t capacity, const C* format,
+ }
+ }
+ 
++ja2::native::detail::HostFormatStatus ja2::native::detail::HostFormat(
++    const char* input, std::size_t units, std::string& output) noexcept
++{
++#ifdef P710_RUST_NATIVE_FORMAT
++    return hostFormatRust(input, units, output);
++#else
++    return hostFormatCpp(input, units, false, output);
++#endif
++}
++
++ja2::native::detail::HostFormatStatus ja2::native::detail::HostFormat(
++    const wchar_t* input, std::size_t units, std::wstring& output) noexcept
++{
++#ifdef P710_RUST_NATIVE_FORMAT
++    return hostFormatRust(input, units, output);
++#else
++    return hostFormatCpp(input, units, true, output);
++#endif
++}
++
+ int ja2::native::VFormatWide(wchar_t* destination, std::size_t capacity,
+                             const wchar_t* format, va_list arguments) noexcept
+ {
+-    return render(destination, capacity, format, arguments, true,
++    return render(destination, capacity, format, arguments,
+                   [](wchar_t* d, std::size_t n, const wchar_t* f, va_list a) { return std::vswprintf(d, n, f, a); });
+ }
+ int ja2::native::FormatWide(wchar_t* destination, std::size_t capacity, const wchar_t* format, ...) noexcept
+@@ -119,7 +209,7 @@ int ja2::native::FormatWide(wchar_t* destination, std::size_t capacity, const wc
+ int ja2::native::VFormatNarrow(char* destination, std::size_t capacity,
+                               const char* format, va_list arguments) noexcept
+ {
+-    return render(destination, capacity, format, arguments, false,
++    return render(destination, capacity, format, arguments,
+                   [](char* d, std::size_t n, const char* f, va_list a) { return std::vsnprintf(d, n, f, a); });
+ }
+ int ja2::native::FormatNarrow(char* destination, std::size_t capacity, const char* format, ...) noexcept
+diff --git a/sgp/native_format_parser.h b/sgp/native_format_parser.h
+new file mode 100644
+index 0000000..a369aaa
+--- /dev/null
++++ b/sgp/native_format_parser.h
+@@ -0,0 +1,15 @@
++#ifndef SGP_NATIVE_FORMAT_PARSER_H
++#define SGP_NATIVE_FORMAT_PARSER_H
++
++#include <cstddef>
++#include <string>
++
++namespace ja2::native::detail
++{
++enum class HostFormatStatus { ok, invalid, allocation };
++
++HostFormatStatus HostFormat(const char*, std::size_t, std::string&) noexcept;
++HostFormatStatus HostFormat(const wchar_t*, std::size_t, std::wstring&) noexcept;
++}
++
++#endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 06bf120..47302ca 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -17,6 +17,7 @@ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
++option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -35,7 +36,7 @@ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+-    P710_RUST_NATIVE_TEXT OR P710_STCI_DEFLATE_COMPARE)
++    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -45,7 +46,8 @@ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+   include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT OR
++    P710_RUST_NATIVE_FORMAT)
+   include("${P710_RUST_WORKSPACE}/cmake/Text.cmake")
+ endif()
+ if(P710_RUST_PALETTE)
+@@ -58,9 +60,26 @@ add_executable(p710_native_raster_tests raster_tests.cpp)
+ target_link_libraries(p710_native_raster_tests PRIVATE p710_raster)
+ add_library(p710_format STATIC "${P710_SOURCE_ROOT}/sgp/NativeFormat.cpp")
+ target_include_directories(p710_format PUBLIC "${P710_SOURCE_ROOT}/sgp")
++if(P710_RUST_NATIVE_FORMAT)
++  add_dependencies(p710_format p710_rust_text_header)
++  target_compile_definitions(p710_format PRIVATE P710_RUST_NATIVE_FORMAT)
++  target_link_libraries(p710_format PRIVATE ja2_text_ffi)
++endif()
+ add_executable(p710_native_format_tests native_format_tests.cpp)
+ target_link_libraries(p710_native_format_tests PRIVATE p710_format)
+ add_test(NAME text.native_format_contracts COMMAND p710_native_format_tests)
++add_executable(p710_native_format_parser_tests native_format_parser_tests.cpp)
++target_link_libraries(p710_native_format_parser_tests PRIVATE p710_format)
++add_test(NAME text.native_format_parser_matrix COMMAND p710_native_format_parser_tests)
++if(P710_RUST_NATIVE_FORMAT)
++  target_compile_definitions(p710_native_format_parser_tests PRIVATE
++    P710_TEST_RUST_NATIVE_FORMAT)
++  target_link_libraries(p710_native_format_parser_tests PRIVATE ja2_text_ffi)
++  target_link_options(p710_native_format_parser_tests PRIVATE
++    "LINKER:--wrap=ja2_text_host_format")
++  add_test(NAME text.native_format_rust_dispatch
++    COMMAND p710_native_format_parser_tests --dispatch)
++endif()
+ add_executable(p710_native_scalar_portability_tests native_scalar_portability_tests.cpp)
+ target_include_directories(p710_native_scalar_portability_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+ add_test(NAME engine.native_scalar_contracts COMMAND p710_native_scalar_portability_tests)
+@@ -99,10 +118,12 @@ target_link_libraries(p710_native_fileman_tests PRIVATE p710_fileman)
+ 
+ set(P710_NATIVE_TARGETS p710_raster p710_native_raster_tests
+   p710_fileman p710_native_fileman_tests p710_format p710_native_format_tests
++  p710_native_format_parser_tests
+   p710_clock p710_native_clock_tests)
+ list(APPEND P710_NATIVE_TARGETS p710_native_scalar_portability_tests)
+ list(APPEND P710_NATIVE_TARGETS p710_native_legacy_math_tests)
+-set(P710_NATIVE_EXECUTABLES p710_native_raster_tests p710_native_fileman_tests p710_native_format_tests p710_native_clock_tests)
++set(P710_NATIVE_EXECUTABLES p710_native_raster_tests p710_native_fileman_tests
++  p710_native_format_tests p710_native_format_parser_tests p710_native_clock_tests)
+ list(APPEND P710_NATIVE_EXECUTABLES p710_native_scalar_portability_tests)
+ list(APPEND P710_NATIVE_EXECUTABLES p710_native_legacy_math_tests)
+ add_library(p710_game_timer OBJECT "${P710_SOURCE_ROOT}/Utils/native_game_timer.cpp")
+diff --git a/tests/native-core/native_format_parser_tests.cpp b/tests/native-core/native_format_parser_tests.cpp
+new file mode 100644
+index 0000000..4f01f90
+--- /dev/null
++++ b/tests/native-core/native_format_parser_tests.cpp
+@@ -0,0 +1,342 @@
++#include "native_format.h"
++#include "native_format_parser.h"
++#ifdef P710_TEST_RUST_NATIVE_FORMAT
++#include "ja2_text.h"
++#endif
++#include <cerrno>
++#include <clocale>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <type_traits>
++
++namespace {
++unsigned checks = 0;
++unsigned cases = 0;
++
++void check(bool value, const char* message)
++{
++    ++checks;
++    if (!value) throw std::runtime_error(message);
++}
++
++template<typename C>
++std::basic_string<C> units(std::string_view text)
++{
++    std::basic_string<C> output;
++    output.reserve(text.size());
++    for (char raw : text)
++        output.push_back(static_cast<C>(static_cast<unsigned char>(raw)));
++    return output;
++}
++
++template<typename C>
++void mix(std::uint64_t& digest, const std::basic_string<C>& text)
++{
++    for (C value : text)
++    {
++        unsigned char bytes[sizeof(C)];
++        std::memcpy(bytes, &value, sizeof(value));
++        for (unsigned char byte : bytes)
++        {
++            digest ^= byte;
++            digest *= 1099511628211ull;
++        }
++    }
++    digest ^= 0xff;
++    digest *= 1099511628211ull;
++}
++
++template<typename C>
++void valid(std::string_view inputText, std::string_view expectedText,
++           std::uint64_t& digest)
++{
++    const auto input = units<C>(inputText);
++    auto output = units<C>("sentinel");
++    const auto status = ja2::native::detail::HostFormat(
++        input.data(), input.size(), output);
++    ++cases;
++    check(status == ja2::native::detail::HostFormatStatus::ok &&
++              output == units<C>(expectedText),
++          "valid pure format translation");
++    mix(digest, output);
++}
++
++template<typename C>
++void invalid(std::string_view inputText, std::uint64_t& digest)
++{
++    const auto input = units<C>(inputText);
++    const auto sentinel = units<C>("sentinel");
++    auto output = sentinel;
++    const auto status = ja2::native::detail::HostFormat(
++        input.data(), input.size(), output);
++    ++cases;
++    check(status == ja2::native::detail::HostFormatStatus::invalid &&
++              output == sentinel,
++          "invalid pure format is atomic");
++    mix(digest, input);
++}
++
++template<typename C>
++void grammar(bool wide, std::uint64_t& digest)
++{
++    for (char conversion : std::string("sScC"))
++    {
++        for (std::string_view length : {"", "h", "l"})
++        {
++            const bool uppercase = conversion == 'S' || conversion == 'C';
++            const bool wideArgument = length == "l" ||
++                (length.empty() && wide != uppercase);
++            std::string expected = "%";
++            if (wideArgument) expected += 'l';
++            expected += conversion == 's' || conversion == 'S' ? 's' : 'c';
++            valid<C>(std::string("%") + std::string(length) + conversion,
++                     expected, digest);
++        }
++        for (std::string_view length : {"hh", "ll", "j", "z", "t", "L"})
++            invalid<C>(std::string("%") + std::string(length) + conversion, digest);
++    }
++
++    for (char conversion : std::string("diouxX"))
++    {
++        for (std::string_view length : {"", "h", "hh", "l", "ll", "j", "z", "t"})
++        {
++            const std::string format = std::string("%") + std::string(length) + conversion;
++            valid<C>(format, format, digest);
++        }
++        invalid<C>(std::string("%L") + conversion, digest);
++    }
++
++    for (char conversion : std::string("aAeEfFgG"))
++    {
++        for (std::string_view length : {"", "l", "L"})
++        {
++            const std::string format = std::string("%") + std::string(length) + conversion;
++            valid<C>(format, format, digest);
++        }
++        for (std::string_view length : {"h", "hh", "ll", "j", "z", "t"})
++            invalid<C>(std::string("%") + std::string(length) + conversion, digest);
++    }
++
++    valid<C>("%p", "%p", digest);
++    for (std::string_view length : {"h", "hh", "l", "ll", "j", "z", "t", "L"})
++        invalid<C>(std::string("%") + std::string(length) + "p", digest);
++
++    for (std::string_view flags : {"", "-", "+", " ", "#", "0", "-+ #0", "00##--++  "})
++        for (std::string_view width : {"", "1", "007", "*"})
++            for (std::string_view precision : {"", ".", ".0", ".123", ".*"})
++            {
++                const std::string format = "%" + std::string(flags) +
++                    std::string(width) + std::string(precision) + "d";
++                valid<C>(format, format, digest);
++            }
++
++    for (std::string_view format : {
++             "%", "%-", "%+", "% ", "%#", "%0", "%12", "%*", "%.",
++             "%.12", "%.*", "%h", "%hh", "%l", "%ll", "%j", "%z", "%t",
++             "%L", "%1$s", "%*2$s", "%I64d", "%q", "%n", "%m", "%5%",
++             "%hhh", "%lll"})
++        invalid<C>(format, digest);
++
++    valid<C>("%%", "%%", digest);
++    valid<C>("%%%%", "%%%%", digest);
++    valid<C>("%%%s", wide ? "%%%ls" : "%%%s", digest);
++    valid<C>("pre %% %s %S %hS %lS %d %.2Lf end",
++             wide ? "pre %% %ls %s %s %ls %d %.2Lf end"
++                  : "pre %% %s %ls %s %ls %d %.2Lf end",
++             digest);
++}
++
++void rawUnits(std::uint64_t& digest)
++{
++    std::string narrow;
++    narrow.push_back(static_cast<char>(0x80));
++    narrow.push_back(static_cast<char>(0xff));
++    narrow.push_back(0);
++    narrow += "%n";
++    std::string narrowOutput = "sentinel";
++    check(ja2::native::detail::HostFormat(
++              narrow.data(), narrow.size(), narrowOutput) ==
++              ja2::native::detail::HostFormatStatus::ok &&
++              narrowOutput == narrow.substr(0, 2),
++          "narrow raw literals and embedded NUL");
++    ++cases;
++    mix(digest, narrowOutput);
++    for (unsigned value : {0x80u, 0xffu})
++    {
++        std::string input(1, '%');
++        input.push_back(static_cast<char>(value));
++        const std::string before = narrowOutput;
++        check(ja2::native::detail::HostFormat(
++                  input.data(), input.size(), narrowOutput) ==
++                  ja2::native::detail::HostFormatStatus::invalid &&
++                  narrowOutput == before,
++              "narrow raw conversion rejects atomically");
++        ++cases;
++        mix(digest, input);
++    }
++
++    std::wstring wide;
++    wide.push_back(static_cast<wchar_t>(0xd800));
++    wide.push_back(static_cast<wchar_t>(0x110000));
++    wide.push_back(static_cast<wchar_t>(0xffffffffu));
++    wide.push_back(0);
++    wide += L"%n";
++    std::wstring wideOutput = L"sentinel";
++    check(ja2::native::detail::HostFormat(
++              wide.data(), wide.size(), wideOutput) ==
++              ja2::native::detail::HostFormatStatus::ok &&
++              wideOutput == wide.substr(0, 3),
++          "wide raw literals and embedded NUL");
++    ++cases;
++    mix(digest, wideOutput);
++    for (std::uint32_t value : {0xd800u, 0x110000u, 0xffffffffu})
++    {
++        std::wstring input(1, L'%');
++        input.push_back(static_cast<wchar_t>(value));
++        const std::wstring before = wideOutput;
++        check(ja2::native::detail::HostFormat(
++                  input.data(), input.size(), wideOutput) ==
++                  ja2::native::detail::HostFormatStatus::invalid &&
++                  wideOutput == before,
++              "wide raw conversion rejects atomically");
++        ++cases;
++        mix(digest, input);
++    }
++}
++
++void realCalls(std::uint64_t& digest)
++{
++    wchar_t wide[128];
++    const signed char small = -7;
++    const std::size_t size = 9;
++    check(ja2::native::FormatWide(
++              wide, 128, L"%s/%S/%hhd/%zu/%.1Lf", L"wide", "byte",
++              small, size, 1.25L) == 18 &&
++              std::wstring(wide) == L"wide/byte/-7/9/1.2",
++          "real wide call keeps argument types");
++    mix(digest, std::wstring(wide));
++
++    char narrow[128];
++    check(ja2::native::FormatNarrow(
++              narrow, sizeof narrow, "%s/%S/%lld/%.*f", "byte", L"wide",
++              1234567890123LL, 2, 1.25) == 28 &&
++              std::string(narrow) == "byte/wide/1234567890123/1.25",
++          "real narrow call keeps argument types");
++    mix(digest, std::string(narrow));
++}
++
++#ifdef P710_TEST_RUST_NATIVE_FORMAT
++enum class DispatchAction { forward, synthetic, reject, allocation, inconsistent, zeroInconsistent };
++DispatchAction dispatchAction = DispatchAction::forward;
++unsigned dispatchCalls = 0;
++#endif
++}
++
++#ifdef P710_TEST_RUST_NATIVE_FORMAT
++extern "C" Ja2TextFormatResult __real_ja2_text_host_format(
++    const std::uint8_t*, std::size_t, std::size_t, std::uint8_t*, std::size_t);
++
++extern "C" Ja2TextFormatResult __wrap_ja2_text_host_format(
++    const std::uint8_t* source, std::size_t sourceUnits, std::size_t unitBytes,
++    std::uint8_t* destination, std::size_t capacityUnits)
++{
++    ++dispatchCalls;
++    if (dispatchAction == DispatchAction::reject)
++        return {JA2_TEXT_INVALID, 0};
++    if (dispatchAction == DispatchAction::allocation)
++        return {JA2_TEXT_ALLOCATION, 0};
++    if (dispatchAction == DispatchAction::zeroInconsistent)
++        return destination ? Ja2TextFormatResult{JA2_TEXT_OK, 1}
++                           : Ja2TextFormatResult{JA2_TEXT_OK, 0};
++    if (dispatchAction == DispatchAction::synthetic ||
++        dispatchAction == DispatchAction::inconsistent)
++    {
++        if (!destination) return {JA2_TEXT_OK, 1};
++        if (capacityUnits < 1) return {JA2_TEXT_CAPACITY, 1};
++        const std::uint32_t value = 'X';
++        std::memcpy(destination, &value, unitBytes);
++        return {JA2_TEXT_OK,
++                dispatchAction == DispatchAction::inconsistent ? 2u : 1u};
++    }
++    return __real_ja2_text_host_format(
++        source, sourceUnits, unitBytes, destination, capacityUnits);
++}
++
++int runDispatch()
++{
++    std::string narrow = "sentinel";
++    check(ja2::native::detail::HostFormat("%S", 2, narrow) ==
++              ja2::native::detail::HostFormatStatus::ok &&
++              narrow == "%ls" && dispatchCalls == 2,
++          "format parser forwards query and write");
++
++    dispatchAction = DispatchAction::synthetic;
++    std::wstring wide = L"sentinel";
++    check(ja2::native::detail::HostFormat(L"%s", 2, wide) ==
++              ja2::native::detail::HostFormatStatus::ok &&
++              wide == L"X" && dispatchCalls == 4,
++          "format parser consumes a synthetic wide result");
++
++    dispatchAction = DispatchAction::reject;
++    const std::string before = narrow;
++    check(ja2::native::detail::HostFormat("%d", 2, narrow) ==
++              ja2::native::detail::HostFormatStatus::invalid &&
++              narrow == before && dispatchCalls == 5,
++          "format parser rejection keeps its output");
++
++    dispatchAction = DispatchAction::allocation;
++    char destination[8] = "old";
++    errno = 0;
++    check(ja2::native::FormatNarrow(destination, sizeof destination, "%d", 7) == -1 &&
++              errno == ENOMEM && destination[0] == 0 && dispatchCalls == 6,
++          "formatter maps Rust allocation failure without using arguments");
++
++    dispatchAction = DispatchAction::inconsistent;
++    narrow = before;
++    check(ja2::native::detail::HostFormat("%d", 2, narrow) ==
++              ja2::native::detail::HostFormatStatus::invalid &&
++              narrow == before && dispatchCalls == 8,
++          "format parser rejects an inconsistent second result");
++
++    dispatchAction = DispatchAction::zeroInconsistent;
++    narrow = before;
++    check(ja2::native::detail::HostFormat("", 0, narrow) ==
++              ja2::native::detail::HostFormatStatus::invalid &&
++              narrow == before && dispatchCalls == 10,
++          "format parser verifies an empty second result");
++    std::cout << "PASS: " << checks << " native-format dispatch assertions; calls="
++              << dispatchCalls << '\n';
++    return 0;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    try
++    {
++#ifdef P710_TEST_RUST_NATIVE_FORMAT
++        if (argc == 2 && std::string(argv[1]) == "--dispatch") return runDispatch();
++#else
++        (void)argc;
++        (void)argv;
++#endif
++        check(std::setlocale(LC_ALL, "C") != nullptr, "portable C locale");
++        std::uint64_t digest = 1469598103934665603ull;
++        grammar<char>(false, digest);
++        grammar<wchar_t>(true, digest);
++        rawUnits(digest);
++        realCalls(digest);
++        std::cout << "PASS: " << checks << " native-format assertions; cases="
++                  << cases << " digest=0x" << std::hex << digest << std::dec << '\n';
++        return 0;
++    }
++    catch (const std::exception& error)
++    {
++        std::cerr << "FAIL after " << checks << ": " << error.what() << '\n';
++        return 1;
++    }
++}
+diff --git a/tests/native-core/native_format_tests.cpp b/tests/native-core/native_format_tests.cpp
+index 3d282d9..2341de9 100644
+--- a/tests/native-core/native_format_tests.cpp
++++ b/tests/native-core/native_format_tests.cpp
+@@ -1,5 +1,7 @@
+ 
+ #include "native_format.h"
++#include "native_format_parser.h"
++#include <cwchar>
+ #include "core_types.h"
+ #include <cerrno>
+ #include <clocale>
+@@ -130,9 +132,10 @@ void boundsAndErrors()
+           "null format fails safely");
+     for (const wchar_t* format : {L"%", L"%n", L"%lls", L"%Ld", L"%hs %q", L"%1$s", L"%*2$s", L"%I64d"})
+     {
+-
+-
+-        check(swprintf(wide.text, format) == -1 && errno == EINVAL && wide.text[0] == 0,
++        std::wstring parsed;
++        check(ja2::native::detail::HostFormat(format, std::wcslen(format), parsed) ==
++                  ja2::native::detail::HostFormatStatus::invalid &&
++              swprintf(wide.text, format) == -1 && errno == EINVAL && wide.text[0] == 0,
+               "unsupported format rejected before consuming arguments");
+     }
+     int written = 99;

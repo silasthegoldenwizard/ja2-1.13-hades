@@ -1,0 +1,954 @@
+diff --git a/Laptop/XML_History.cpp b/Laptop/XML_History.cpp
+index 3f8c8de..c3e4455 100644
+--- a/Laptop/XML_History.cpp
++++ b/Laptop/XML_History.cpp
+@@ -7,7 +7,7 @@
+ 	#include "Text.h"
+ 	#include "history.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlTable.h"
+ #endif
+ 
+ struct
+@@ -23,7 +23,8 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlTableState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ 	//CHAR16 gzMercNames[MAX_ENEMY_NAMES_CHARS];
+ }
+@@ -31,24 +32,14 @@ typedef mercHistoryParseData;
+ 
+ BOOLEAN MercHistory_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 mercHistoryTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "STRINGS") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "TEXT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "sHistory") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ mercHistoryStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, mercHistoryTag(name), pData->szCharData);
++	if(!pData->rustFailed && !p710::xml_table::start(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_HISTORY, name)) pData->rustFailed = TRUE;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -88,8 +79,8 @@ mercHistoryCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_table::data(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_HISTORY, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -106,23 +97,24 @@ mercHistoryEndElementHandle(void *userData, const XML_Char *name)
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, mercHistoryTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+-	{
+-		wcscpy(HistoryName[pData->curMercHistorys.uiIndex].sHistory, pData->curMercHistorys.sHistory);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	if(pData->rustFailed) return;
++	Ja2XmlTableResult result{};
++	if(!p710::xml_table::end(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_HISTORY, name, result))
+ 	{
+-		pData->curMercHistorys.uiIndex = (UINT16) atol(pData->szCharData);
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	if(result.action == JA2_XML_TABLE_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMercHistorys.sHistory, sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMercHistorys.sHistory, sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]));
+-#endif
+-		pData->curMercHistorys.sHistory[sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]) - 1] = '\0';
++		if(!p710::xml_table::validCommit(pData->rustState, result, 500,
++			sizeof(HistoryName[0].sHistory) / sizeof(HistoryName[0].sHistory[0])))
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_table::copyText(pData->rustState,
++			HistoryName[result.index].sHistory, result.units);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -230,6 +222,9 @@ BOOLEAN ReadInHistorys(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
+ 
+ 	return( TRUE );
+ }
+diff --git a/Utils/XML_SenderNameList.cpp b/Utils/XML_SenderNameList.cpp
+index 54981f6..fd9e9f2 100644
+--- a/Utils/XML_SenderNameList.cpp
++++ b/Utils/XML_SenderNameList.cpp
+@@ -5,7 +5,7 @@
+ 	#include "Interface.h"
+ 	#include "Text.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlTable.h"
+ #endif
+ 
+ struct
+@@ -21,31 +21,22 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlTableState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef senderNameListParseData;
+ 
+ BOOLEAN SenderNameList_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 senderNameListTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "SENDER_LIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "NAME") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "Name") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ senderNameListStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, senderNameListTag(name), pData->szCharData);
++	if(!pData->rustFailed && !p710::xml_table::start(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_SENDER_NAME_LIST, name)) pData->rustFailed = TRUE;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -82,8 +73,8 @@ senderNameListCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_table::data(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_SENDER_NAME_LIST, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -100,23 +91,24 @@ senderNameListEndElementHandle(void *userData, const XML_Char *name)
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, senderNameListTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+-	{
+-		wcscpy(pSenderNameList[pData->curSenderNameList.uiIndex], pData->curSenderNameList.Name);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	if(pData->rustFailed) return;
++	Ja2XmlTableResult result{};
++	if(!p710::xml_table::end(pData->rustState,
++		JA2_XML_TABLE_SCHEMA_SENDER_NAME_LIST, name, result))
+ 	{
+-		pData->curSenderNameList.uiIndex = (UINT16) atol(pData->szCharData);
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	if(result.action == JA2_XML_TABLE_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curSenderNameList.Name, sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curSenderNameList.Name, sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]));
+-#endif
+-		pData->curSenderNameList.Name[sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]) - 1] = '\0';
++		if(!p710::xml_table::validCommit(pData->rustState, result, 500,
++			MAX_SENDER_NAMES_CHARS))
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_table::copyText(pData->rustState,
++			pSenderNameList[result.index], result.units);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //we're at the end of an element that we've been reading
+@@ -216,6 +208,9 @@ BOOLEAN ReadInSenderNameList(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
+ 
+ 	return( TRUE );
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5536c7c..b7f7e4c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -311,7 +311,8 @@ if(P710_RUST_XML_TEXT)
+   target_link_options(p710_native_xml_text_tests PRIVATE
+     "LINKER:--wrap=ja2_text_xml_start"
+     "LINKER:--wrap=ja2_text_xml_data"
+-    "LINKER:--wrap=ja2_text_xml_end")
++    "LINKER:--wrap=ja2_text_xml_end"
++    "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+   "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/parity")
+@@ -324,6 +325,8 @@ add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tes
+ if(P710_RUST_XML_TEXT)
+   add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
+     --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
++  add_test(NAME text.xml_table_ffi_contract COMMAND p710_native_xml_text_tests
++    --table-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/table-abi")
+   add_test(NAME text.xml_ui_rust_dispatch COMMAND p710_native_xml_text_tests
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+   add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
+diff --git a/sgp/NativeXmlTable.h b/sgp/NativeXmlTable.h
+new file mode 100644
+index 0000000..be51a8c
+--- /dev/null
++++ b/sgp/NativeXmlTable.h
+@@ -0,0 +1,125 @@
++#ifndef P710_NATIVE_XML_TABLE_H
++#define P710_NATIVE_XML_TABLE_H
++
++#include "ja2_text.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++static_assert(sizeof(Ja2XmlTableState) == 1032 && alignof(Ja2XmlTableState) == 4);
++static_assert(offsetof(Ja2XmlTableState, stage) == 0 &&
++	offsetof(Ja2XmlTableState, current_depth) == 4 &&
++	offsetof(Ja2XmlTableState, max_read_depth) == 8 &&
++	offsetof(Ja2XmlTableState, text_length) == 12 &&
++	offsetof(Ja2XmlTableState, bytes) == 16 &&
++	offsetof(Ja2XmlTableState, index) == 516 &&
++	offsetof(Ja2XmlTableState, text_units) == 518 &&
++	offsetof(Ja2XmlTableState, text) == 520);
++static_assert(sizeof(Ja2XmlTableResult) == 20 && alignof(Ja2XmlTableResult) == 4);
++static_assert(offsetof(Ja2XmlTableResult, status) == 0 &&
++	offsetof(Ja2XmlTableResult, action) == 4 &&
++	offsetof(Ja2XmlTableResult, rejection) == 8 &&
++	offsetof(Ja2XmlTableResult, index) == 12 &&
++	offsetof(Ja2XmlTableResult, units) == 16);
++static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++
++namespace p710::xml_table
++{
++inline bool resultIsNone(const Ja2XmlTableResult &result)
++{
++	return result.status == JA2_XML_TABLE_OK &&
++		result.action == JA2_XML_TABLE_ACTION_NONE &&
++		result.rejection == JA2_XML_TABLE_REJECTION_NONE &&
++		result.index == 0 && result.units == 0;
++}
++
++inline bool validRejection(const Ja2XmlTableResult &result, std::uint16_t stateIndex)
++{
++	if(result.units != 0) return false;
++	switch(result.rejection)
++	{
++		case JA2_XML_TABLE_REJECTION_INVALID_UTF8:
++		case JA2_XML_TABLE_REJECTION_INVALID_UTF16:
++		case JA2_XML_TABLE_REJECTION_INVALID_SCALAR:
++		case JA2_XML_TABLE_REJECTION_INVALID_EXTENT:
++		case JA2_XML_TABLE_REJECTION_INVALID_TERMINATOR:
++		case JA2_XML_TABLE_REJECTION_WIRE_LIMIT:
++		case JA2_XML_TABLE_REJECTION_LENGTH_OVERFLOW:
++		case JA2_XML_TABLE_REJECTION_ALLOCATION:
++		case JA2_XML_TABLE_REJECTION_TEXT_TOO_LONG:
++			return result.index == 0;
++		case JA2_XML_TABLE_REJECTION_INDEX_OUT_OF_RANGE:
++			return result.index >= 500 && result.index == stateIndex;
++		default:
++			return false;
++	}
++}
++
++inline bool validEndResult(const Ja2XmlTableResult &result, std::uint16_t stateIndex)
++{
++	if(result.status != JA2_XML_TABLE_OK) return false;
++	if(result.action == JA2_XML_TABLE_ACTION_NONE) return
++		result.rejection == JA2_XML_TABLE_REJECTION_NONE &&
++		result.index == 0 && result.units == 0;
++	if(result.action == JA2_XML_TABLE_ACTION_COMMIT) return
++		result.rejection == JA2_XML_TABLE_REJECTION_NONE;
++	return result.action == JA2_XML_TABLE_ACTION_REJECTED &&
++		validRejection(result, stateIndex);
++}
++
++inline bool start(Ja2XmlTableState &state, std::uint32_t schema, const char *name)
++{
++	if(!name || !*name) return false;
++	return resultIsNone(ja2_text_xml_table_event(&state, schema,
++		JA2_XML_TABLE_EVENT_START, reinterpret_cast<const std::uint8_t*>(name),
++		std::strlen(name)));
++}
++
++inline bool data(Ja2XmlTableState &state, std::uint32_t schema,
++	const char *bytes, int length)
++{
++	if(length <= 0) return true;
++	if(!bytes) return false;
++	return resultIsNone(ja2_text_xml_table_event(&state, schema,
++		JA2_XML_TABLE_EVENT_DATA, reinterpret_cast<const std::uint8_t*>(bytes),
++		static_cast<std::size_t>(length)));
++}
++
++inline bool end(Ja2XmlTableState &state, std::uint32_t schema,
++	const char *name, Ja2XmlTableResult &result)
++{
++	if(!name || !*name) return false;
++	result = ja2_text_xml_table_event(&state, schema, JA2_XML_TABLE_EVENT_END,
++		reinterpret_cast<const std::uint8_t*>(name), std::strlen(name));
++	return validEndResult(result, state.index);
++}
++
++inline bool validScalar(std::uint32_t value)
++{
++	return value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff);
++}
++
++inline bool validCommit(const Ja2XmlTableState &state,
++	const Ja2XmlTableResult &result, std::size_t entries, std::size_t capacity)
++{
++	if(result.action != JA2_XML_TABLE_ACTION_COMMIT ||
++		result.index >= entries || result.index != state.index ||
++		result.units == 0 || result.units > capacity ||
++		result.units > sizeof(state.text) / sizeof(state.text[0]) ||
++		result.units != state.text_units || state.text[result.units - 1] != 0)
++		return false;
++	for(std::size_t index = 0; index + 1 < result.units; ++index)
++		if(state.text[index] == 0 || !validScalar(state.text[index])) return false;
++	return true;
++}
++
++inline void copyText(const Ja2XmlTableState &state, wchar_t *destination,
++	std::size_t units)
++{
++	for(std::size_t index = 0; index < units; ++index)
++		destination[index] = static_cast<wchar_t>(state.text[index]);
++}
++}
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index a59e343..e58ba6e 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -14,7 +14,7 @@
+ #include "email.h"
+ #include "history.h"
+ #ifdef P710_TEST_RUST_XML_TEXT
+-#include "ja2_text.h"
++#include "NativeXmlTable.h"
+ #endif
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+ #include <vfs/Core/vfs.h>
+@@ -24,6 +24,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <cwchar>
+ #include <filesystem>
+@@ -223,6 +224,13 @@ std::string senderBase(const BoundaryText& boundary)
+     xml += "</Name></NAME>"
+            "<NAME><uiIndex>16</uiIndex><Name>carried sender</Name></NAME>"
+            "<NAME><uiIndex>17</uiIndex></NAME>"
++           "<NAME><uiIndex>500</uiIndex><uiIndex>7</uiIndex><Name>double index</Name></NAME>"
++           "<NAME><uiIndex>8</uiIndex><Name>before missing index</Name></NAME>"
++           "<NAME><Name>missing index</Name></NAME>"
++           "<NAME><uiIndex>9</uiIndex><Name>first text</Name><Name>second text</Name></NAME>"
++           "<NAME><uiIndex>18</uiIndex><Name></Name></NAME>"
++           "<NAME><uiIndex> +65<![CDATA[556]]>tail</uiIndex><Name>positive</Name></NAME>"
++           "<NAME><uiIndex>-65515</uiIndex><Name>negative</Name></NAME>"
+            "<NAME><uiIndex>4<![CDATA[9]]>9</uiIndex><Name>last</Name></NAME>"
+            "</SENDER_LIST>";
+     return xml;
+@@ -253,6 +261,14 @@ std::string historyBase(const BoundaryText& boundary)
+     xml += "</sHistory></TEXT>"
+            "<TEXT><uiIndex>16</uiIndex><sHistory>carried history</sHistory></TEXT>"
+            "<TEXT><uiIndex>17</uiIndex></TEXT>"
++           "<TEXT><uiIndex>500</uiIndex><uiIndex>7</uiIndex><sHistory>double index</sHistory></TEXT>"
++           "<TEXT><uiIndex>8</uiIndex><sHistory>before missing index</sHistory></TEXT>"
++           "<TEXT><sHistory>missing index</sHistory></TEXT>"
++           "<TEXT><uiIndex>9</uiIndex><sHistory>first text</sHistory>"
++           "<sHistory>second text</sHistory></TEXT>"
++           "<TEXT><uiIndex>18</uiIndex><sHistory></sHistory></TEXT>"
++           "<TEXT><uiIndex> +65<![CDATA[556]]>tail</uiIndex><sHistory>positive</sHistory></TEXT>"
++           "<TEXT><uiIndex>-65515</uiIndex><sHistory>negative</sHistory></TEXT>"
+            "<TEXT><uiIndex>4<![CDATA[9]]>9</uiIndex><sHistory>last</sHistory></TEXT>"
+            "</STRINGS>";
+     return xml;
+@@ -260,11 +276,32 @@ std::string historyBase(const BoundaryText& boundary)
+ 
+ void prepareTables()
+ {
+-    for (const std::size_t index :
+-        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
++    for (std::size_t index = 0; index < 500; ++index)
+     {
+-        setText(pSenderNameList[index], L"sender sentinel");
+-        setText(HistoryName[index].sHistory, L"history sentinel");
++        for (std::size_t unit = 0; unit < 128; ++unit)
++        {
++            pSenderNameList[index][unit] = L'\u0400' + static_cast<wchar_t>((index + unit) % 191);
++            HistoryName[index].sHistory[unit] =
++                L'\u0800' + static_cast<wchar_t>((index * 3 + unit) % 191);
++        }
++        std::wmemcpy(pSenderNameList[index], L"sender sentinel", 15);
++        pSenderNameList[index][15] = 0;
++        std::wmemcpy(HistoryName[index].sHistory, L"history sentinel", 16);
++        HistoryName[index].sHistory[16] = 0;
++        HistoryName[index].uiIndex = UINT32_C(0x41000000) + static_cast<UINT32>(index);
++    }
++}
++
++void hashTables()
++{
++    for (std::size_t index = 0; index < 500; ++index)
++    {
++        for (std::size_t unit = 0; unit < 128; ++unit)
++        {
++            hashValue(static_cast<std::uint32_t>(pSenderNameList[index][unit]));
++            hashValue(static_cast<std::uint32_t>(HistoryName[index].sHistory[unit]));
++        }
++        hashValue(HistoryName[index].uiIndex);
+     }
+ }
+ 
+@@ -285,9 +322,20 @@ void verifySender(const BoundaryText& boundary)
+     check(std::wstring(pSenderNameList[16]) == L"carried sender" &&
+             std::wstring(pSenderNameList[17]) == L"carried sender",
+         "sender missing text field carries prior parsed value");
++    check(std::wstring(pSenderNameList[7]) == L"double index" &&
++            std::wstring(pSenderNameList[8]) == L"missing index",
++        "sender duplicate and missing indices use the last local value");
++    check(std::wstring(pSenderNameList[9]) == L"second text" &&
++            std::wstring(pSenderNameList[18]).empty(),
++        "sender duplicate and empty text fields use the last local value");
+     check(std::wstring(pSenderNameList[400]) == L"sender sentinel" &&
+             std::wstring(pSenderNameList[401]) == L"sender sentinel",
+         "sender ignored indices remain untouched");
++    check(std::wstring(pSenderNameList[19]) == L"sender sentinel" &&
++            std::wstring(pSenderNameList[20]) == L"positive" &&
++            std::wstring(pSenderNameList[21]) == L"negative" &&
++            std::wstring(pSenderNameList[22]) == L"sender sentinel",
++        "sender narrows signed index prefixes before writing adjacent rows");
+     check(std::wstring(pSenderNameList[499]) == L"last", "sender maximum table index");
+ }
+ 
+@@ -308,9 +356,20 @@ void verifyHistory(const BoundaryText& boundary)
+     check(std::wstring(HistoryName[16].sHistory) == L"carried history" &&
+             std::wstring(HistoryName[17].sHistory) == L"carried history",
+         "history missing text field carries prior parsed value");
++    check(std::wstring(HistoryName[7].sHistory) == L"double index" &&
++            std::wstring(HistoryName[8].sHistory) == L"missing index",
++        "history duplicate and missing indices use the last local value");
++    check(std::wstring(HistoryName[9].sHistory) == L"second text" &&
++            std::wstring(HistoryName[18].sHistory).empty(),
++        "history duplicate and empty text fields use the last local value");
+     check(std::wstring(HistoryName[400].sHistory) == L"history sentinel" &&
+             std::wstring(HistoryName[401].sHistory) == L"history sentinel",
+         "history ignored indices remain untouched");
++    check(std::wstring(HistoryName[19].sHistory) == L"history sentinel" &&
++            std::wstring(HistoryName[20].sHistory) == L"positive" &&
++            std::wstring(HistoryName[21].sHistory) == L"negative" &&
++            std::wstring(HistoryName[22].sHistory) == L"history sentinel",
++        "history narrows signed index prefixes before writing adjacent rows");
+     check(std::wstring(HistoryName[499].sHistory) == L"last", "history maximum table index");
+ }
+ 
+@@ -367,12 +426,7 @@ void parity(const fs::path& root)
+     verifyHistory(boundary);
+     verifyConsumers(L"History zero", 1);
+ 
+-    for (const std::size_t index :
+-        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
+-    {
+-        hash(pSenderNameList[index]);
+-        hash(HistoryName[index].sHistory);
+-    }
++    hashTables();
+ 
+     check(ReadInSenderNameList(const_cast<char*>("sender-overlay.xml"), TRUE), "load sender language overlay");
+     check(std::wstring(pSenderNameList[0]) == L"Überlagert" &&
+@@ -386,12 +440,7 @@ void parity(const fs::path& root)
+         "history overlay replaces only authored indices");
+     verifyConsumers(L"Überschrieben", 0);
+ 
+-    for (const std::size_t index :
+-        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
+-    {
+-        hash(pSenderNameList[index]);
+-        hash(HistoryName[index].sHistory);
+-    }
++    hashTables();
+     verifyParserTracking(4, 4, 0, "successful loaders release every Expat parser");
+ }
+ 
+@@ -996,6 +1045,13 @@ unsigned startOverrides = 0;
+ unsigned dataOverrides = 0;
+ unsigned endOverrides = 0;
+ 
++enum class TableDispatchMode { Forward, RedirectIndex, ChangeText, SuppressCommit, InvalidSpan };
++TableDispatchMode tableDispatchMode = TableDispatchMode::Forward;
++unsigned tableStartCalls = 0;
++unsigned tableDataCalls = 0;
++unsigned tableEndCalls = 0;
++unsigned tableOverrides = 0;
++
+ void resetDispatch(DispatchMode mode, unsigned dataCall = 2,
+     std::uint32_t endAction = JA2_XML_TEXT_ACTION_COMMIT)
+ {
+@@ -1006,15 +1062,42 @@ void resetDispatch(DispatchMode mode, unsigned dataCall = 2,
+     startOverrides = dataOverrides = endOverrides = 0;
+ }
+ 
+-void dispatchLoader(bool sender, const char* file, wchar_t* destination, const wchar_t* sentinel)
++void resetTableDispatch(TableDispatchMode mode)
++{
++    tableDispatchMode = mode;
++    tableStartCalls = tableDataCalls = tableEndCalls = tableOverrides = 0;
++}
++
++using TableRow = std::array<wchar_t, 128>;
++
++void prepareDispatchRow(wchar_t* destination, std::wstring_view text, wchar_t seed)
++{
++    check(text.size() < 128, "dispatch sentinel fits table row");
++    for (std::size_t index = 0; index < 128; ++index)
++        destination[index] = seed + static_cast<wchar_t>(index % 31);
++    std::wmemcpy(destination, text.data(), text.size());
++    destination[text.size()] = 0;
++}
++
++TableRow tableRow(const wchar_t* source)
++{
++    TableRow result{};
++    std::copy_n(source, result.size(), result.begin());
++    return result;
++}
++
++bool changedPrefixOnly(const wchar_t* actual, std::wstring_view expected,
++    const TableRow& before)
++{
++    const std::size_t units = expected.size() + 1;
++    return std::wstring_view(actual) == expected &&
++        std::equal(actual + units, actual + before.size(), before.begin() + units);
++}
++
++void hashTableRow(const wchar_t* row)
+ {
+-    setText(destination, sentinel);
+-    const BOOLEAN loaded = sender
+-        ? ReadInSenderNameList(const_cast<char*>(file), FALSE)
+-        : ReadInHistorys(const_cast<char*>(file), FALSE);
+-    check(loaded, "dispatch fixture loads through production XML parser");
+-    check(startCalls > 0 && dataCalls > 0 && endCalls > 0,
+-        "all three Rust XML transitions are called");
++    for (std::size_t index = 0; index < 128; ++index)
++        hashValue(static_cast<std::uint32_t>(row[index]));
+ }
+ 
+ void dispatch(const fs::path& root)
+@@ -1023,30 +1106,269 @@ void dispatch(const fs::path& root)
+         "<SENDER_LIST><NAME><uiIndex>20</uiIndex><Name>value</Name></NAME></SENDER_LIST>");
+     write(root / "history-dispatch.xml",
+         "<STRINGS><TEXT><uiIndex>20</uiIndex><sHistory>value</sHistory></TEXT></STRINGS>");
++    write(root / "sender-invalid-dispatch.xml",
++        "<SENDER_LIST>"
++        "<NAME><uiIndex>19</uiIndex><Name>before</Name></NAME>"
++        "<NAME><UNKNOWN></UNKNOWN><uiIndex>20</uiIndex><Name>invalid</Name></NAME>"
++        "<NAME><uiIndex>22</uiIndex><Name>after</Name></NAME>"
++        "</SENDER_LIST>");
++    write(root / "history-invalid-dispatch.xml",
++        "<STRINGS>"
++        "<TEXT><uiIndex>19</uiIndex><sHistory>before</sHistory></TEXT>"
++        "<TEXT><UNKNOWN></UNKNOWN><uiIndex>20</uiIndex><sHistory>invalid</sHistory></TEXT>"
++        "<TEXT><uiIndex>22</uiIndex><sHistory>after</sHistory></TEXT>"
++        "</STRINGS>");
++    write(root / "sender-rejected-dispatch.xml",
++        "<SENDER_LIST>"
++        "<NAME><uiIndex>500</uiIndex><Name>rejected</Name></NAME>"
++        "<NAME><uiIndex>23</uiIndex><Name>after rejection</Name></NAME>"
++        "</SENDER_LIST>");
++    write(root / "history-rejected-dispatch.xml",
++        "<STRINGS>"
++        "<TEXT><uiIndex>500</uiIndex><sHistory>rejected</sHistory></TEXT>"
++        "<TEXT><uiIndex>23</uiIndex><sHistory>after rejection</sHistory></TEXT>"
++        "</STRINGS>");
+     mount(root);
+     resetParserTracking();
+ 
+     for (const bool sender : {true, false})
+     {
+-        wchar_t* destination = sender ? pSenderNameList[20] : HistoryName[20].sHistory;
+         const char* file = sender ? "sender-dispatch.xml" : "history-dispatch.xml";
++        wchar_t* authored = sender ? pSenderNameList[20] : HistoryName[20].sHistory;
++        wchar_t* redirected = sender ? pSenderNameList[21] : HistoryName[21].sHistory;
++        for (const TableDispatchMode mode :
++            {TableDispatchMode::Forward, TableDispatchMode::RedirectIndex,
++                TableDispatchMode::ChangeText, TableDispatchMode::SuppressCommit})
++        {
++            prepareDispatchRow(authored, L"authored sentinel", L'\u0400');
++            prepareDispatchRow(redirected, L"redirect sentinel", L'\u0500');
++            const TableRow authoredBefore = tableRow(authored);
++            const TableRow redirectedBefore = tableRow(redirected);
++            if (!sender)
++            {
++                HistoryName[20].uiIndex = 0x11223344;
++                HistoryName[21].uiIndex = 0x55667788;
++            }
++            resetTableDispatch(mode);
++            const BOOLEAN loaded = sender
++                ? ReadInSenderNameList(const_cast<char*>(file), FALSE)
++                : ReadInHistorys(const_cast<char*>(file), FALSE);
++            check(loaded, "table dispatch fixture loads through production XML parser");
++            check(tableStartCalls == 4 && tableDataCalls == 2 && tableEndCalls == 4,
++                "table loader calls the Rust event ABI exactly");
++            check(tableOverrides == (mode == TableDispatchMode::Forward ? 0u : 1u),
++                "table loader receives exactly one manipulated Rust result");
++
++            if (mode == TableDispatchMode::Forward)
++                check(changedPrefixOnly(authored, L"value", authoredBefore) &&
++                        tableRow(redirected) == redirectedBefore,
++                    "table loader consumes the forwarded Rust commit");
++            else if (mode == TableDispatchMode::RedirectIndex)
++                check(tableRow(authored) == authoredBefore &&
++                        changedPrefixOnly(redirected, L"value", redirectedBefore),
++                    "table loader consumes the redirected Rust index");
++            else if (mode == TableDispatchMode::ChangeText)
++                check(changedPrefixOnly(authored, L"changed", authoredBefore) &&
++                        tableRow(redirected) == redirectedBefore,
++                    "table loader consumes changed Rust text");
++            else
++                check(tableRow(authored) == authoredBefore &&
++                        tableRow(redirected) == redirectedBefore,
++                    "table loader rejects suppressed or invalid commits without writing");
++
++            if (!sender)
++                check(HistoryName[20].uiIndex == 0x11223344 &&
++                        HistoryName[21].uiIndex == 0x55667788,
++                    "history table metadata remains outside the Rust text commit");
++            hashTableRow(authored);
++            hashTableRow(redirected);
++        }
+ 
+-        resetDispatch(DispatchMode::SuppressStart);
+-        dispatchLoader(sender, file, destination, L"start sentinel");
+-        check(std::wstring(destination) == L"start sentinel", "loader consumes Rust start state");
+-        hash(destination);
++        const char* rejectedFile = sender
++            ? "sender-rejected-dispatch.xml" : "history-rejected-dispatch.xml";
++        wchar_t* accepted = sender ? pSenderNameList[23] : HistoryName[23].sHistory;
++        wchar_t* upper = sender ? pSenderNameList[499] : HistoryName[499].sHistory;
++        prepareDispatchRow(accepted, L"accepted sentinel", L'\u0900');
++        prepareDispatchRow(upper, L"upper sentinel", L'\u0a00');
++        const TableRow acceptedInitial = tableRow(accepted);
++        const TableRow upperInitial = tableRow(upper);
++        if (!sender)
++        {
++            HistoryName[23].uiIndex = 0x12345678;
++            HistoryName[499].uiIndex = 0x87654321;
++        }
++        resetTableDispatch(TableDispatchMode::Forward);
++        const BOOLEAN rejectedLoaded = sender
++            ? ReadInSenderNameList(const_cast<char*>(rejectedFile), FALSE)
++            : ReadInHistorys(const_cast<char*>(rejectedFile), FALSE);
++        check(rejectedLoaded, "table loader continues after a semantic index rejection");
++        check(tableStartCalls == 7 && tableDataCalls == 4 && tableEndCalls == 7 &&
++                tableOverrides == 0,
++            "table loader forwards every event around a semantic index rejection");
++        check(changedPrefixOnly(accepted, L"after rejection", acceptedInitial) &&
++                tableRow(upper) == upperInitial,
++            "table loader rejects index 500 and commits its valid successor");
++        if (!sender)
++            check(HistoryName[23].uiIndex == 0x12345678 &&
++                    HistoryName[499].uiIndex == 0x87654321,
++                "history metadata remains unchanged across a semantic rejection");
++        hashTableRow(accepted);
++        hashTableRow(upper);
++
++        const char* invalidFile = sender
++            ? "sender-invalid-dispatch.xml" : "history-invalid-dispatch.xml";
++        wchar_t* before = sender ? pSenderNameList[19] : HistoryName[19].sHistory;
++        wchar_t* invalid = sender ? pSenderNameList[20] : HistoryName[20].sHistory;
++        wchar_t* after = sender ? pSenderNameList[22] : HistoryName[22].sHistory;
++        prepareDispatchRow(before, L"before sentinel", L'\u0600');
++        prepareDispatchRow(invalid, L"invalid sentinel", L'\u0700');
++        prepareDispatchRow(after, L"after sentinel", L'\u0800');
++        const TableRow beforeInitial = tableRow(before);
++        const TableRow invalidInitial = tableRow(invalid);
++        const TableRow afterInitial = tableRow(after);
++        if (!sender)
++        {
++            HistoryName[19].uiIndex = 0x11223344;
++            HistoryName[20].uiIndex = 0x55667788;
++            HistoryName[22].uiIndex = 0x99aabbcc;
++        }
++        resetTableDispatch(TableDispatchMode::InvalidSpan);
++        const BOOLEAN loaded = sender
++            ? ReadInSenderNameList(const_cast<char*>(invalidFile), FALSE)
++            : ReadInHistorys(const_cast<char*>(invalidFile), FALSE);
++        check(!loaded, "table loader reports a malformed Rust commit result");
++        check(tableStartCalls == 8 && tableDataCalls == 4 && tableEndCalls == 7 &&
++                tableOverrides == 1,
++            "table loader stops Rust events after the malformed commit result");
++        check(changedPrefixOnly(before, L"before", beforeInitial) &&
++                tableRow(invalid) == invalidInitial && tableRow(after) == afterInitial,
++            "table loader retains earlier commits and suppresses the failed row and its successor");
++        if (!sender)
++            check(HistoryName[19].uiIndex == 0x11223344 &&
++                    HistoryName[20].uiIndex == 0x55667788 &&
++                    HistoryName[22].uiIndex == 0x99aabbcc,
++                "history metadata remains unchanged across a malformed commit result");
++        hashTableRow(before);
++        hashTableRow(invalid);
++        hashTableRow(after);
++    }
++    verifyParserTracking(12, 12, 0, "table dispatch loaders release every Expat parser");
++}
+ 
+-        resetDispatch(DispatchMode::SuppressData);
+-        dispatchLoader(sender, file, destination, L"data sentinel");
+-        check(std::wstring(destination).empty(), "loader consumes Rust append length");
+-        hash(destination);
++void tableAbi()
++{
++    resetTableDispatch(TableDispatchMode::Forward);
++    Ja2XmlTableState state{};
++    const Ja2XmlTableState empty = state;
++    const auto call = [](Ja2XmlTableState* target, std::uint32_t schema,
++        std::uint32_t event, const char* text, std::size_t length) {
++        return ja2_text_xml_table_event(target, schema, event,
++            reinterpret_cast<const std::uint8_t*>(text), length);
++    };
++    const char root[] = "STRINGS";
++
++    for (const Ja2XmlTableResult result : {
++        call(nullptr, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_START,
++            root, std::strlen(root)),
++        call(&state, UINT32_MAX, JA2_XML_TABLE_EVENT_START, root, std::strlen(root)),
++        call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, UINT32_MAX, root, std::strlen(root)),
++        call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_START,
++            nullptr, 1),
++        call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_START, root, 0)})
++    {
++        check(result.status == JA2_XML_TABLE_INVALID,
++            "table ABI rejects nulls, empty extents and invalid discriminants");
++        check(std::memcmp(&state, &empty, sizeof(state)) == 0,
++            "table ABI errors preserve the state bytes");
++    }
+ 
+-        resetDispatch(DispatchMode::SuppressEnd);
+-        dispatchLoader(sender, file, destination, L"end sentinel");
+-        check(std::wstring(destination) == L"end sentinel", "loader consumes Rust end action");
+-        hash(destination);
++    const auto* overlapping = reinterpret_cast<const std::uint8_t*>(state.bytes);
++    const Ja2XmlTableResult overlap = ja2_text_xml_table_event(
++        &state, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_DATA,
++        overlapping, 1);
++    check(overlap.status == JA2_XML_TABLE_INVALID &&
++            std::memcmp(&state, &empty, sizeof(state)) == 0,
++        "table ABI rejects overlapping input atomically");
++
++    alignas(Ja2XmlTableState) std::array<std::uint8_t, sizeof(Ja2XmlTableState) + 1> storage{};
++    const Ja2XmlTableResult misaligned = call(
++        reinterpret_cast<Ja2XmlTableState*>(storage.data() + 1),
++        JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_START,
++        root, std::strlen(root));
++    check(misaligned.status == JA2_XML_TABLE_INVALID,
++        "table ABI rejects a misaligned state");
++
++    auto event = [&state, &call](std::uint32_t kind, const char* text) {
++        return call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, kind, text, std::strlen(text));
++    };
++    check(event(JA2_XML_TABLE_EVENT_START, "STRINGS").status == JA2_XML_TABLE_OK &&
++            event(JA2_XML_TABLE_EVENT_START, "TEXT").status == JA2_XML_TABLE_OK,
++        "table ABI accepts a zero-initialized state");
++    const Ja2XmlTableResult emptyCommit = event(JA2_XML_TABLE_EVENT_END, "TEXT");
++    check(emptyCommit.status == JA2_XML_TABLE_OK &&
++            emptyCommit.action == JA2_XML_TABLE_ACTION_COMMIT &&
++            emptyCommit.index == 0 && emptyCommit.units == 1 &&
++            state.text_units == 1 && state.text[0] == 0,
++        "table ABI exposes the first empty commit");
++
++    Ja2XmlTableState invalidState = state;
++    invalidState.text[0] = 'x';
++    const Ja2XmlTableState invalidBefore = invalidState;
++    const Ja2XmlTableResult invalidResult = call(&invalidState,
++        JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_START,
++        "TEXT", 4);
++    check(invalidResult.status == JA2_XML_TABLE_INVALID &&
++            std::memcmp(&invalidState, &invalidBefore, sizeof(invalidState)) == 0,
++        "table ABI validates text state before mutation");
++
++    state = {};
++    event(JA2_XML_TABLE_EVENT_START, "STRINGS");
++    event(JA2_XML_TABLE_EVENT_START, "TEXT");
++    event(JA2_XML_TABLE_EVENT_START, "uiIndex");
++    call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_DATA, "500", 3);
++    event(JA2_XML_TABLE_EVENT_END, "uiIndex");
++    const Ja2XmlTableResult rejected = event(JA2_XML_TABLE_EVENT_END, "TEXT");
++    check(rejected.status == JA2_XML_TABLE_OK &&
++            rejected.action == JA2_XML_TABLE_ACTION_REJECTED &&
++            rejected.rejection == JA2_XML_TABLE_REJECTION_INDEX_OUT_OF_RANGE &&
++            rejected.index == 500 && state.stage == JA2_XML_TEXT_STAGE_LIST,
++        "table ABI advances a rejected out-of-range row");
++    check(p710::xml_table::validEndResult(rejected, state.index),
++        "table adapter accepts a matching semantic rejection");
++    Ja2XmlTableResult badRejection = rejected;
++    badRejection.rejection = UINT32_MAX;
++    check(!p710::xml_table::validEndResult(badRejection, state.index),
++        "table adapter rejects an unknown rejection code");
++    badRejection = rejected;
++    badRejection.index = 499;
++    check(!p710::xml_table::validEndResult(badRejection, state.index),
++        "table adapter rejects an out-of-range reason with a valid index");
++    badRejection = rejected;
++    badRejection.rejection = JA2_XML_TABLE_REJECTION_INVALID_UTF8;
++    badRejection.index = 0;
++    check(p710::xml_table::validEndResult(badRejection, state.index),
++        "table adapter accepts a defined text rejection");
++    badRejection.index = 1;
++    check(!p710::xml_table::validEndResult(badRejection, state.index),
++        "table adapter rejects a text reason carrying an index");
++
++    for (const char* indexText : {
++        " \t\n\v\f\r+65537tail", "-1", "65536", "invalid", "+", "+ 7", "--1",
++        "9223372036854775807", "9223372036854775808",
++        "999999999999999999999999999999", "-9223372036854775808",
++        "-9223372036854775809", "-999999999999999999999999999999"})
++    {
++        state = {};
++        check(event(JA2_XML_TABLE_EVENT_START, "STRINGS").status == JA2_XML_TABLE_OK &&
++                event(JA2_XML_TABLE_EVENT_START, "TEXT").status == JA2_XML_TABLE_OK &&
++                event(JA2_XML_TABLE_EVENT_START, "uiIndex").status == JA2_XML_TABLE_OK &&
++                call(&state, JA2_XML_TABLE_SCHEMA_HISTORY, JA2_XML_TABLE_EVENT_DATA,
++                    indexText, std::strlen(indexText)).status == JA2_XML_TABLE_OK &&
++                event(JA2_XML_TABLE_EVENT_END, "uiIndex").status == JA2_XML_TABLE_OK,
++            "table ABI accepts an atol compatibility case");
++        check(state.index == static_cast<std::uint16_t>(std::atol(indexText)),
++            "table index conversion matches the active C++ runtime");
+     }
+-    verifyParserTracking(6, 6, 0, "dispatch loaders release every Expat parser");
+ }
+ 
+ template<typename Reset, typename Load, typename Verify, typename Observe>
+@@ -1340,6 +1662,8 @@ extern "C" void __wrap_XML_ParserFree(XML_Parser parser)
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_start(Ja2XmlTextState, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_data(Ja2XmlTextState, std::uint32_t, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_end(Ja2XmlTextState, std::uint32_t);
++extern "C" Ja2XmlTableResult __real_ja2_text_xml_table_event(
++    Ja2XmlTableState*, std::uint32_t, std::uint32_t, const std::uint8_t*, std::size_t);
+ 
+ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_start(Ja2XmlTextState state, std::uint32_t tag)
+ {
+@@ -1389,6 +1713,48 @@ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_end(Ja2XmlTextState state, std::
+     }
+     return result;
+ }
++
++extern "C" Ja2XmlTableResult __wrap_ja2_text_xml_table_event(
++    Ja2XmlTableState* state, std::uint32_t schema, std::uint32_t event,
++    const std::uint8_t* bytes, std::size_t length)
++{
++    if (event == JA2_XML_TABLE_EVENT_START) ++tableStartCalls;
++    else if (event == JA2_XML_TABLE_EVENT_DATA) ++tableDataCalls;
++    else if (event == JA2_XML_TABLE_EVENT_END) ++tableEndCalls;
++    Ja2XmlTableResult result = __real_ja2_text_xml_table_event(
++        state, schema, event, bytes, length);
++    if (tableOverrides != 0 || result.status != JA2_XML_TABLE_OK ||
++        result.action != JA2_XML_TABLE_ACTION_COMMIT ||
++        result.index != 20 ||
++        tableDispatchMode == TableDispatchMode::Forward)
++        return result;
++
++    if (tableDispatchMode == TableDispatchMode::RedirectIndex)
++    {
++        state->index = 21;
++        result.index = 21;
++    }
++    else if (tableDispatchMode == TableDispatchMode::ChangeText)
++    {
++        constexpr std::uint32_t replacement[] = {'c', 'h', 'a', 'n', 'g', 'e', 'd', 0};
++        constexpr std::uint16_t replacementUnits = 8;
++        std::copy_n(replacement, replacementUnits, state->text);
++        state->text_units = replacementUnits;
++        result.units = replacementUnits;
++    }
++    else if (tableDispatchMode == TableDispatchMode::SuppressCommit)
++    {
++        result.action = JA2_XML_TABLE_ACTION_NONE;
++        result.rejection = JA2_XML_TABLE_REJECTION_NONE;
++        result.index = result.units = 0;
++    }
++    else if (tableDispatchMode == TableDispatchMode::InvalidSpan)
++    {
++        result.units = 129;
++    }
++    ++tableOverrides;
++    return result;
++}
+ #endif
+ 
+ int main(int argc, char** argv)
+@@ -1398,6 +1764,8 @@ int main(int argc, char** argv)
+         static_assert(sizeof(wchar_t) == 4, "exercise Linux native character width");
+         static_assert(sizeof(pSenderNameList[0]) / sizeof(wchar_t) == 128,
+             "sender table width remains pinned");
++        static_assert(sizeof(HistoryName[0].sHistory) / sizeof(wchar_t) == 128,
++            "history table width remains pinned");
+         if (argc != 2 && argc != 3) throw std::runtime_error("expected mode and fixture directory");
+         const bool hasMode = argc == 3;
+         const std::string_view mode = hasMode ? argv[1] : "--parity";
+@@ -1410,6 +1778,7 @@ int main(int argc, char** argv)
+         else if (mode == "--map") mapParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
+         else if (mode == "--dispatch") dispatch(root);
++        else if (mode == "--table-abi") tableAbi();
+         else if (mode == "--ui-dispatch") uiDispatch(root);
+         else if (mode == "--map-dispatch") mapDispatch(root);
+ #endif

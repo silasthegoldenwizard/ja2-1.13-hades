@@ -1,0 +1,518 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index 75db6b9..e1030d4 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -2257,6 +2257,53 @@ void DisplayDots(UINT16 usNameX, UINT16 usNameY, UINT16 usStatX, STR16 pString)
+ }
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++static void ApplyContractButton(GUI_BUTTON* btn, INT32 reason, bool option)
++{
++	static_assert(BUTTON_ENABLED == 1 && BUTTON_CLICKED_ON == 2 && MSYS_CALLBACK_REASON_LBUTTON_DWN == 4 &&
++	              MSYS_CALLBACK_REASON_LBUTTON_UP == 8 && MSYS_CALLBACK_REASON_LOST_MOUSE == 64);
++	const auto plan = ja2_laptop_terms(btn->uiFlags, reason, option);
++	const auto invalidate = [btn] {
++		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY,
++		                 btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
++	};
++	if (plan.down) {
++		if (option) {
++			btn->uiFlags |= BUTTON_CLICKED_ON;
++			gfBuyEquipment = static_cast<UINT8>(MSYS_GetBtnUserData(btn, 0));
++		} else {
++			const auto selected = static_cast<UINT8>(MSYS_GetBtnUserData(btn, 0));
++			btn->uiFlags |= BUTTON_CLICKED_ON;
++			gubContractLength = selected;
++		}
++		DisplaySelectLights(!option, option);
++		DisplayMercChargeAmount();
++		invalidate();
++	}
++	if (plan.up) {
++		btn->uiFlags &= ~BUTTON_CLICKED_ON;
++		DisplaySelectLights(FALSE, FALSE);
++		if (plan.clock == 1) guiMercAttitudeTime = GetJA2Clock();
++		DisplayMercChargeAmount();
++		if (plan.clock == 2) guiMercAttitudeTime = GetJA2Clock();
++		invalidate();
++	}
++	if (plan.lost) {
++		btn->uiFlags &= ~BUTTON_CLICKED_ON;
++		invalidate();
++	}
++}
++
++void BtnContractLengthButtonCallback(GUI_BUTTON* btn, INT32 reason)
++{
++	ApplyContractButton(btn, reason, false);
++}
++
++void BtnBuyEquipmentButtonCallback(GUI_BUTTON* btn, INT32 reason)
++{
++	ApplyContractButton(btn, reason, true);
++}
++#else
+ void BtnContractLengthButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ {
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+@@ -2327,6 +2374,7 @@ void BtnBuyEquipmentButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
+ 	}
+ }
++#endif
+ 
+ //Transfer funds button callback
+ void BtnAuthorizeButtonCallback(GUI_BUTTON *btn,INT32 reason)
+@@ -2617,6 +2665,19 @@ void DisplaySelectLights(BOOLEAN fContractDown, BOOLEAN fBuyEquipDown)
+ {
+ #ifdef JA2UB
+ 	return;
++#else
++#ifdef P710_RUST_LAPTOP
++	static_assert(AIM_SELECT_LIGHT_ON_X == 105 && AIM_SELECT_LIGHT_OFF_X == 105 &&
++	              AIM_SELECT_LIGHT_ON_Y == 8 && AIM_SELECT_LIGHT_OFF_Y == 7 && AIM_MEMBER_BUY_EQUIPMENT_GAP == 23);
++	const auto lights = ja2_laptop_lights(AIM_MEMBER_BUY_CONTRACT_LENGTH_X, AIM_MEMBER_BUY_EQUIPMENT_X,
++	                                      AIM_MEMBER_BUY_CONTRACT_LENGTH_Y, gubContractLength,
++	                                      gfBuyEquipment, fContractDown, fBuyEquipDown);
++	for (unsigned i = 0; i < 5; ++i) {
++		const INT32 x = lights.x[i >= 3];
++		const INT32 y = lights.y[i];
++		const auto color = lights.green & (1u << i) ? FROMRGB(0, 255, 0) : FROMRGB(0, 0, 0);
++		ColorFillVideoSurfaceArea(FRAME_BUFFER, x, y, x + 8, y + 8, Get16BPPColor(color));
++	}
+ #else
+ 	UINT16 i, usPosY, usPosX;
+ 
+@@ -2670,6 +2731,7 @@ void DisplaySelectLights(BOOLEAN fContractDown, BOOLEAN fBuyEquipDown)
+ 		}
+ 		usPosY += AIM_MEMBER_BUY_EQUIPMENT_GAP;
+ 	}
++#endif
+ 	InvalidateRegion(LAPTOP_SCREEN_UL_X,LAPTOP_SCREEN_WEB_UL_Y,LAPTOP_SCREEN_LR_X,LAPTOP_SCREEN_WEB_LR_Y);
+ 
+ #endif // JA2UB
+@@ -2700,6 +2762,14 @@ UINT32 DisplayMercChargeAmount()
+ 		giContractAmount = gMercProfiles[gbCurrentSoldier].uiWeeklySalary;
+ #else
+ 		// Get the salary rate
++#ifdef P710_RUST_LAPTOP
++		static_assert(AIM_CONTRACT_LENGTH_ONE_DAY == 0 && AIM_CONTRACT_LENGTH_ONE_WEEK == 1 &&
++		              AIM_CONTRACT_LENGTH_TWO_WEEKS == 2);
++		const auto& p = gMercProfiles[gbCurrentSoldier];
++		giContractAmount = ja2_laptop_price(Ja2LaptopPrice{
++			p.uiWeeklySalary, p.uiBiWeeklySalary, p.sSalary, p.sMedicalDepositAmount, p.usOptionalGearCost,
++			gubContractLength, p.bMedicalDeposit, static_cast<UINT8>(is_client), gfBuyEquipment, 0});
++#else
+ 		if( gubContractLength == AIM_CONTRACT_LENGTH_ONE_DAY)
+ 			giContractAmount = gMercProfiles[gbCurrentSoldier].sSalary;
+ 
+@@ -2720,6 +2790,7 @@ UINT32 DisplayMercChargeAmount()
+ 		{
+ 			giContractAmount += gMercProfiles[gbCurrentSoldier].usOptionalGearCost;
+ 		}
++#endif
+ #endif
+ 	}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e29e44d..ecfbcfc 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -616,6 +616,11 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=Get16BPPColor"
++  "LINKER:--wrap=_Z11FormatMoneyB5cxx11i"
++  "LINKER:--wrap=_Z16DrawTextToScreenPKwtttihhhj"
++  "LINKER:--wrap=_Z19MSYS_GetBtnUserDataP11_GUI_BUTTONi"
++  "LINKER:--wrap=_Z22FindSoldierByProfileIDhh"
+   "LINKER:--wrap=_Z17MSYS_EnableRegionP13_MOUSE_REGION"
+   "LINKER:--wrap=_Z26MercThinksDeathRateTooHighh"
+   "LINKER:--wrap=_Z30MercThinksBadReputationTooHighh"
+@@ -651,11 +656,12 @@ add_test(NAME laptop.conf COMMAND p710_native_laptop_state_tests --conf)
+ add_test(NAME laptop.noise COMMAND p710_native_laptop_state_tests --noise)
+ add_test(NAME laptop.avail COMMAND p710_native_laptop_state_tests --avail)
+ add_test(NAME laptop.consent COMMAND p710_native_laptop_state_tests --consent)
++add_test(NAME laptop.terms COMMAND p710_native_laptop_state_tests --terms)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -668,6 +674,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.noise_dispatch COMMAND p710_native_laptop_state_tests --noise-dispatch)
+   add_test(NAME laptop.avail_dispatch COMMAND p710_native_laptop_state_tests --avail-dispatch)
+   add_test(NAME laptop.consent_dispatch COMMAND p710_native_laptop_state_tests --consent-dispatch)
++  add_test(NAME laptop.terms_dispatch COMMAND p710_native_laptop_state_tests --terms-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index b5878e8..7621f71 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,16 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Text.h"
++#include "Overhead.h"
++extern UINT8 gubContractLength;
++extern BOOLEAN gfBuyEquipment;
++extern bool is_client;
++extern INT32 giContractAmount;
++extern UINT32 DisplayMercChargeAmount();
++extern void DisplaySelectLights(BOOLEAN, BOOLEAN);
++extern void BtnContractLengthButtonCallback(GUI_BUTTON*, INT32);
++extern void BtnBuyEquipmentButtonCallback(GUI_BUTTON*, INT32);
+ #include "Dialogue Control.h"
+ extern BOOLEAN CanMercBeHired();
+ extern BOOLEAN gfIsShutUpMouseRegionActive, gfStopMercFromTalking;
+@@ -133,7 +143,7 @@ void record32(UINT32 value) {
+ using DeviceEvent = std::array<UINT32, 14>;
+ using DeviceRect = std::array<INT32, 4>;
+ 
+-DeviceEvent deviceEvents[5];
++DeviceEvent deviceEvents[16];
+ unsigned deviceUsed, deviceRandomCalls;
+ bool noiseActive;
+ UINT32 noiseSample;
+@@ -2104,6 +2114,307 @@ void consentDispatch()
+ }
+ #endif
+ 
++bool termsPresent, termsActive;
++extern "C" UINT16 __real_Get16BPPColor(UINT32);
++unsigned termsReads, termsFinds, termsFormats, termsDraws;
++INT32 termsData;
++GUI_BUTTON* termsTarget;
++
++extern "C" UINT16 __wrap_Get16BPPColor(UINT32 rgb)
++{
++    if (!termsActive) return __real_Get16BPPColor(rgb);
++    check(rgb == 0 || rgb == 0xff00u, "indicator color");
++    return rgb ? 0x07e0 : 0;
++}
++
++extern "C" SOLDIERTYPE* __wrap__Z22FindSoldierByProfileIDhh(UINT8 id, BOOLEAN player)
++{
++    check(id == 2 && player, "existing contract query");
++    ++termsFinds;
++    return termsPresent ? &Menptr[0] : nullptr;
++}
++
++extern "C" NativeUIPayload __wrap__Z19MSYS_GetBtnUserDataP11_GUI_BUTTONi(GUI_BUTTON* button, INT32 index)
++{
++    check(button == termsTarget && index == 0, "button data");
++    ++termsReads;
++    record32(button->uiFlags); record32(termsData);
++    return termsData;
++}
++
++extern "C" std::wstring __wrap__Z11FormatMoneyB5cxx11i(INT32 value)
++{
++    check(value == giContractAmount, "formatted amount");
++    ++termsFormats;
++    record32(value); record32(guiMercAttitudeTime);
++    return L"N";
++}
++
++extern "C" BOOLEAN __wrap__Z16DrawTextToScreenPKwtttihhhj(const CHAR16* text, UINT16 x, UINT16 y,
++    UINT16 width, INT32 font, UINT8 color, UINT8 background, BOOLEAN dirty, UINT32 flags)
++{
++    ++termsDraws;
++    check(std::wstring(text) == (gMercProfiles[2].bMedicalDeposit ? L"N M" : L"NM"), "deposit label");
++    record32(x); record32(y); record32(width); record32(font); record32(color);
++    record32(background); record32(dirty); record32(flags); record32(text[1]); record32(guiMercAttitudeTime);
++    return TRUE;
++}
++
++void setupTerms()
++{
++    termsActive = true;
++    static CHAR16 label[] = L"M";
++    static STR16 labels[AIM_MEMBER_WITH_MEDICAL + 1]{};
++    labels[AIM_MEMBER_WITH_MEDICAL] = label;
++    VideoConfercingText = labels;
++    gbCurrentSoldier = 2;
++    gubVideoConferencingMode = 4;
++    iScreenWidthOffset = 320;
++    iScreenHeightOffset = 120;
++    termsPresent = is_client = false;
++    termsReads = termsFinds = termsFormats = termsDraws = deviceUsed = rosterLights = 0;
++    guiMercAttitudeTime = 23;
++    guiBaseJA2Clock = 1234;
++}
++
++UINT32 priceProbe(UINT8 mode, bool already, INT32 previous, UINT8 duration, INT16 daily,
++                  UINT32 weekly, UINT32 biweekly, INT8 medical, UINT16 deposit, bool client,
++                  UINT8 buy, UINT16 extra)
++{
++    setupTerms();
++    gubVideoConferencingMode = mode;
++    termsPresent = already;
++    giContractAmount = previous;
++    gubContractLength = duration;
++    gfBuyEquipment = buy;
++    is_client = client;
++    auto& p = gMercProfiles[2];
++    p.sSalary = daily;
++    p.uiWeeklySalary = weekly;
++    p.uiBiWeeklySalary = biweekly;
++    p.bMedicalDeposit = medical;
++    p.sMedicalDepositAmount = deposit;
++    p.usOptionalGearCost = extra;
++    record32(mode); record32(already); record32(previous); record32(duration);
++    record32(daily); record32(weekly); record32(biweekly); record32(medical);
++    record32(deposit); record32(client); record32(buy); record32(extra);
++    const UINT32 amount = DisplayMercChargeAmount();
++    check(termsDraws == unsigned(mode == 4) && rosterLights == termsDraws &&
++          termsFormats == termsDraws && termsFinds == termsDraws, "price calls");
++    if (mode != 4 || already) check(giContractAmount == previous, "preserved price");
++    record32(amount); record32(giContractAmount);
++    return amount;
++}
++
++void lightsProbe(INT16 dx, INT16 dy, UINT8 duration, UINT8 buy, BOOLEAN a, BOOLEAN b)
++{
++    setupTerms();
++    iScreenWidthOffset = dx;
++    iScreenHeightOffset = dy;
++    gubContractLength = duration;
++    gfBuyEquipment = buy;
++    record32(dx); record32(dy); record32(duration); record32(buy); record32(a); record32(b);
++    DisplaySelectLights(a, b);
++    check(deviceUsed == 6 && deviceEvents[5][0] == 3, "indicator invalidation");
++    for (unsigned i = 0; i < 5; ++i)
++        check(deviceEvents[i][0] == 5 && deviceEvents[i][1] == FRAME_BUFFER, "indicator fill");
++}
++
++struct ButtonResult {
++    UINT32 flags;
++    UINT8 duration, buy;
++    UINT32 time;
++    unsigned reads, draws, invalidations;
++};
++
++ButtonResult termsButton(bool option, UINT32 flags, INT32 reason, INT32 data)
++{
++    setupTerms();
++    GUI_BUTTON button{};
++    termsData = data;
++    termsTarget = &button;
++    button.uiFlags = flags;
++    button.Area.RegionTopLeftX = 12;
++    button.Area.RegionTopLeftY = 34;
++    button.Area.RegionBottomRightX = 55;
++    button.Area.RegionBottomRightY = 67;
++    gubContractLength = 0;
++    gfBuyEquipment = TRUE;
++    auto& p = gMercProfiles[2];
++    p.sSalary = 400;
++    p.uiWeeklySalary = 2000;
++    p.uiBiWeeklySalary = 3600;
++    p.bMedicalDeposit = 1;
++    p.sMedicalDepositAmount = 800;
++    p.usOptionalGearCost = 25;
++    giContractAmount = -17;
++    record32(option); record32(flags); record32(reason); record32(data);
++    (option ? BtnBuyEquipmentButtonCallback : BtnContractLengthButtonCallback)(&button, reason);
++    termsTarget = nullptr;
++    unsigned invalidations = 0;
++    for (unsigned i = 0; i < deviceUsed; ++i) invalidations += deviceEvents[i][0] == 3;
++    check(termsDraws == termsFinds && termsDraws == termsFormats && termsDraws == rosterLights, "draw count");
++    record32(button.uiFlags); record32(gubContractLength); record32(gfBuyEquipment);
++    record32(guiMercAttitudeTime); record32(giContractAmount); record32(invalidations);
++    return {button.uiFlags, gubContractLength, gfBuyEquipment, guiMercAttitudeTime,
++            termsReads, termsDraws, invalidations};
++}
++
++void termsMatrix() {
++    const struct { UINT8 duration; UINT32 base; } durations[] = {
++        {0, 0xffff8000u}, {1, 1000000000u}, {2, 0x80000000u},
++        {3, 0u}, {255, 0u}
++    };
++    const INT8 medicalFlags[] = {0, 1, -1, -128};
++    const UINT8 buys[] = {0, 1, 2, 255};
++    const UINT16 charges[] = {0, 65535};
++    const bool states[] = {false, true};
++
++    for (const auto& entry : durations)
++        for (INT8 medical : medicalFlags)
++            for (bool client : states)
++                for (UINT8 buy : buys)
++                    for (UINT16 deposit : charges)
++                        for (UINT16 extra : charges) {
++                            UINT32 expected = entry.base;
++                            if (medical != 0 && !client) expected += UINT32{deposit};
++                            if (buy != 0) expected += UINT32{extra};
++                            check(priceProbe(UINT8{4}, false, INT32{-101}, entry.duration,
++                                             INT16{-32768}, UINT32{1000000000u},
++                                             UINT32{0x80000000u}, medical, deposit,
++                                             client, buy, extra) == expected, "price matrix");
++                        }
++
++    const UINT8 modes[] = {0, 3, 4, 5, 255};
++    const INT32 previousValues[] = {-2147483647 - 1, -123, -1, 0, 123, 2147483647};
++    for (UINT8 mode : modes)
++        for (bool already : states)
++            for (INT32 previous : previousValues) {
++                const UINT32 expected = mode != 4 ? 0u :
++                    already ? static_cast<UINT32>(previous) : 65578u;
++                check(priceProbe(mode, already, previous, UINT8{1}, INT16{-17},
++                                 UINT32{42}, UINT32{84}, INT8{-128}, UINT16{65535},
++                                 false, UINT8{2}, UINT16{1}) == expected, "price gate");
++            }
++
++    check(priceProbe(UINT8{4}, false, INT32{0}, UINT8{0}, INT16{32767}, UINT32{0},
++                     UINT32{0}, INT8{127}, UINT16{65535}, false, UINT8{255},
++                     UINT16{65535}) == 163837u, "daily positive endpoint");
++    check(priceProbe(UINT8{4}, false, INT32{0}, UINT8{0}, INT16{-1}, UINT32{0},
++                     UINT32{0}, INT8{0}, UINT16{65535}, false, UINT8{1},
++                     UINT16{1}) == 0u, "daily crosses zero");
++    check(priceProbe(UINT8{4}, false, INT32{0}, UINT8{1}, INT16{0}, UINT32{0xffffffffu},
++                     UINT32{0}, INT8{-1}, UINT16{65535}, false, UINT8{2},
++                     UINT16{65535}) == 131069u, "weekly negative bit pattern");
++    check(priceProbe(UINT8{4}, false, INT32{0}, UINT8{1}, INT16{0}, UINT32{0x7fffffffu},
++                     UINT32{0}, INT8{1}, UINT16{65535}, true, UINT8{0},
++                     UINT16{65535}) == 0x7fffffffu, "weekly signed maximum");
++    check(priceProbe(UINT8{4}, false, INT32{0}, UINT8{2}, INT16{0}, UINT32{0},
++                     UINT32{0x7fff0000u}, INT8{1}, UINT16{65535}, false, UINT8{0},
++                     UINT16{65535}) == 0x7fffffffu, "biweekly reaches signed maximum");
++
++    const struct { INT16 dx, dy; } offsets[] = {
++        {-32768, 32767}, {32767, -32768}, {-344, -152}, {-466, -175}, {0, 0}, {32760, 32761}
++    };
++    const BOOLEAN pressed[] = {0, 1};
++    for (const auto& offset : offsets)
++        for (const auto& entry : durations)
++            for (UINT8 buy : buys)
++                for (BOOLEAN pressDuration : pressed)
++                    for (BOOLEAN pressBuy : pressed)
++                        lightsProbe(offset.dx, offset.dy, entry.duration, buy,
++                                    pressDuration, pressBuy);
++
++    const UINT32 flagSets[] = {
++        0u, 1u, 2u, 3u, 0x80000102u, 0x80000101u, 0x80000103u
++    };
++    const INT32 reasons[] = {
++        0, 4, 8, 12, 64, 68, 72, 76,
++        -128, -124, -120, -116, -64, -60, -56, -52
++    };
++    const struct { INT32 input; UINT8 low; } dataCases[] = {
++        {0, 0}, {-1, 255}, {258, 2}
++    };
++    for (bool option : states)
++        for (UINT32 flags : flagSets)
++            for (INT32 reason : reasons)
++                for (const auto& data : dataCases) {
++                    const bool enabled = (flags & 1u) != 0;
++                    const bool down = enabled && (reason & 4) != 0;
++                    const bool up = enabled && (reason & 8) != 0;
++                    const bool lost = enabled && (reason & 64) != 0;
++                    const UINT32 expectedFlags = (up || lost) ? flags & ~UINT32{2} :
++                        down ? flags | UINT32{2} : flags;
++                    const unsigned draws = (down ? 1u : 0u) + (up ? 1u : 0u);
++                    const ButtonResult result = termsButton(option, flags, reason, data.input);
++                    check(result.flags == expectedFlags, "button flags");
++                    check(result.duration == (!option && down ? data.low : UINT8{0}),
++                          "button duration");
++                    check(result.buy == (option && down ? data.low : UINT8{1}), "button buy");
++                    check(result.time == (up ? 1234u : 23u), "button time");
++                    check(result.reads == (down ? 1u : 0u), "button reads");
++                    check(result.draws == draws, "button draws");
++                    check(result.invalidations == 2u * draws + (lost ? 1u : 0u),
++                          "button invalidations");
++                }
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopPrice) == 20 && sizeof(Ja2LaptopLights) == 28 && sizeof(Ja2LaptopTerms) == 4);
++extern "C" int32_t __real_ja2_laptop_price(Ja2LaptopPrice);
++extern "C" Ja2LaptopLights __real_ja2_laptop_lights(uint16_t, uint16_t, uint16_t, uint8_t, uint8_t, uint8_t, uint8_t);
++extern "C" Ja2LaptopTerms __real_ja2_laptop_terms(uint32_t, uint32_t, uint8_t);
++bool alterTerms;
++unsigned pricesSeen, lightsSeen, plansSeen;
++
++extern "C" int32_t __wrap_ja2_laptop_price(Ja2LaptopPrice p)
++{
++    if (p.reserved) throw std::runtime_error("price reserved field");
++    const auto price = __real_ja2_laptop_price(p);
++    if (!alterTerms) return price;
++    check(price != -77, "dispatch price did not change");
++    ++pricesSeen;
++    return -77;
++}
++
++extern "C" Ja2LaptopLights __wrap_ja2_laptop_lights(uint16_t left, uint16_t right, uint16_t top,
++    uint8_t duration, uint8_t buy, uint8_t a, uint8_t b)
++{
++    auto out = __real_ja2_laptop_lights(left, right, top, duration, buy, a, b);
++    if (alterTerms) {
++        ++lightsSeen;
++        out.x[1] = 900;
++        out.y[4] = 177;
++        out.green = 16;
++    }
++    return out;
++}
++
++extern "C" Ja2LaptopTerms __wrap_ja2_laptop_terms(uint32_t flags, uint32_t reason, uint8_t choice)
++{
++    auto out = __real_ja2_laptop_terms(flags, reason, choice);
++    if (!alterTerms) return out;
++    ++plansSeen;
++    check(!out.down && !out.up && !out.lost, "button dispatch inputs");
++    return {1, 0, 1, 0};
++}
++
++void termsDispatch()
++{
++    alterTerms = true;
++    check(priceProbe(4, false, 0, 2, 1, 2, 3, 0, 0, false, 0, 0) == UINT32(-77), "price ignored");
++    check(priceProbe(4, true, 28, 2, 1, 2, 3, 0, 0, false, 0, 0) == 28 && pricesSeen == 1, "price bypass");
++    lightsProbe(0, 0, 1, 0, 0, 0);
++    check(deviceEvents[4] == deviceEvent(5, FRAME_BUFFER, 900, 177, 908, 185, 0x07e0), "light ignored");
++    for (bool option : {false,true}) {
++        const auto out = termsButton(option, 1, 0, 2);
++        check(out.flags == 1 && out.reads == 1 && out.draws == 1 && out.invalidations == 3 &&
++              (option ? out.buy : out.duration) == 2 && giContractAmount == -77, "button plan ignored");
++    }
++    check(pricesSeen == 3 && lightsSeen == 3 && plansSeen == 2, "terms dispatch");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -2749,6 +3060,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " consent checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--terms-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--terms"))) {
++            termsMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " terms checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -2795,6 +3112,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " consent dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--terms-dispatch")) {
++            termsDispatch();
++            std::cout << "PASS: " << checks << " terms dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

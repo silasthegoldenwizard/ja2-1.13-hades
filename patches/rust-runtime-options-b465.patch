@@ -1,0 +1,412 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f5f1577..0ec429b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -144,6 +144,11 @@ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
++if(P710_RUST_INI)
++  add_dependencies(p710_native_runtime p710_rust_ini_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_INI)
++  target_link_libraries(p710_native_runtime PRIVATE ja2_ini_ffi)
++endif()
+ if(P710_RUST_VIEWPORT)
+   add_dependencies(p710_native_runtime p710_rust_blit_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_VIEWPORT)
+@@ -2330,6 +2335,15 @@ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+ target_link_options(p710_native_runtime_tests PRIVATE -Wl,--gc-sections)
+ target_link_libraries(p710_native_runtime_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
++add_test(NAME configuration.native_arguments COMMAND p710_native_runtime_tests --arguments)
++if(P710_RUST_INI)
++  add_dependencies(p710_native_runtime_tests p710_rust_ini_header)
++  target_compile_definitions(p710_native_runtime_tests PRIVATE P710_TEST_RUST_INI)
++  target_link_libraries(p710_native_runtime_tests PRIVATE ja2_ini_ffi)
++  target_link_options(p710_native_runtime_tests PRIVATE -Wl,--wrap=ja2_ini_command)
++  add_test(NAME configuration.arguments_ffi_contract COMMAND p710_native_runtime_tests --arguments-abi)
++  add_test(NAME configuration.arguments_rust_dispatch COMMAND p710_native_runtime_tests --arguments-dispatch)
++endif()
+ add_test(NAME video.screen_geometry COMMAND p710_native_runtime_tests --screen)
+ if(P710_RUST_VIEWPORT)
+   add_dependencies(p710_native_runtime_tests p710_rust_blit_header)
+diff --git a/platform/linux/NativeRuntime.cpp b/platform/linux/NativeRuntime.cpp
+index cd5736f..efc3c58 100644
+--- a/platform/linux/NativeRuntime.cpp
++++ b/platform/linux/NativeRuntime.cpp
+@@ -1,5 +1,8 @@
+ 
+ #include "NativeRuntime.h"
++#ifdef P710_RUST_INI
++#include "ja2_ini.h"
++#endif
+ #ifdef P710_RUST_VIEWPORT
+ #include "ja2_blit.h"
+ #endif
+@@ -193,6 +196,35 @@ p710::NativeOptions p710::ParseNativeOptions(int argc,const char* const* argv) {
+     for(int i=1;i<argc;++i) {
+         if(!argv[i]) fail("Null command-line argument");
+         std::string arg=argv[i];
++#ifdef P710_RUST_INI
++        const unsigned roots=(!out.profile.empty()?1u:0u) | (!out.temp.empty()?2u:0u) | (!out.settings.empty()?4u:0u);
++        const auto cmd=ja2_ini_command(reinterpret_cast<const uint8_t*>(arg.data()),arg.size(),roots);
++        switch(cmd.action) {
++        case JA2_CMD_HELP: out.help=true; continue;
++        case JA2_CMD_CHECK: out.checkProfile=true; continue;
++        case JA2_CMD_PROFILE:
++        case JA2_CMD_TEMP:
++        case JA2_CMD_SETTINGS:
++        case JA2_CMD_ASSETS:
++            if(++i>=argc || !argv[i] || !*argv[i]) fail("Missing root for "+arg);
++            if(cmd.duplicate) fail("Duplicate root option "+arg);
++            if(cmd.action==JA2_CMD_ASSETS) out.assets.emplace_back(argv[i]);
++            else {
++                auto& root=cmd.action==JA2_CMD_PROFILE?out.profile:cmd.action==JA2_CMD_TEMP?out.temp:out.settings;
++                root=argv[i];
++            }
++            continue;
++        case JA2_CMD_NO_SOUND: out.noSound=true; break;
++        case JA2_CMD_WINDOW: out.overrides.emplace_back("SCREEN_MODE_WINDOWED","1"); break;
++        case JA2_CMD_FULL: out.overrides.emplace_back("SCREEN_MODE_WINDOWED","0"); break;
++        case JA2_CMD_SET:
++            if(cmd.key<1 || cmd.key>2 || cmd.value<=cmd.key+1 || cmd.value>=arg.size())
++                fail("Invalid native argument offsets");
++            out.overrides.emplace_back(arg.substr(cmd.key,cmd.value-cmd.key-1),arg.substr(cmd.value));
++            break;
++        default: fail("Unknown argument (settings use --KEY=VALUE): "+arg);
++        }
++#else
+         if(arg=="--help" || arg=="-h") { out.help=true; continue; }
+         if(arg=="--check-profile") { out.checkProfile=true; continue; }
+         if(arg=="--profile" || arg=="--temp" || arg=="--settings" || arg=="--assets") {
+@@ -214,6 +246,7 @@ p710::NativeOptions p710::ParseNativeOptions(int argc,const char* const* argv) {
+             if(!start || equal==std::string::npos || equal==start || equal+1==arg.size()) fail("Unknown argument (settings use --KEY=VALUE): "+arg);
+             out.overrides.emplace_back(arg.substr(start,equal-start),arg.substr(equal+1));
+         }
++#endif
+         if(!out.gameCommandLine.empty()) out.gameCommandLine+=' ';
+         out.gameCommandLine+=arg;
+     }
+@@ -330,6 +363,18 @@ void GetRuntimeSettings() {
+     virtualPath(forcedStructure);
+     iResolution=static_cast<int>(props.getIntProperty("Ja2 Settings",L"SCREEN_RESOLUTION",-1));
+     const auto requestedMode=props.getIntProperty("Ja2 Settings",L"SCREEN_MODE_WINDOWED",1);
++#ifdef P710_RUST_INI
++    const auto mode=ja2_ini_window_mode(requestedMode);
++    if (!mode) fail("Native display mode must be windowed1 or borderless0");
++    sgp::NativePresentationOptions presentation;
++    presentation.borderless=mode==2;
++    const auto target=props.getStringProperty("Ja2 Settings",L"NATIVE_DISPLAY",L"primary").utf8();
++    const auto display=ja2_ini_display_target(reinterpret_cast<const uint8_t*>(target.data()),target.size());
++    if (display==2) presentation.display=sgp::NativeDisplayTarget::Upper;
++    else if (display!=1) fail("NATIVE_DISPLAY must be primary or upper");
++    const auto uiScale=ja2_ini_ui_scale(props.getIntProperty("Ja2 Settings",L"NATIVE_UI_SCALE",presentation.borderless?2:1));
++    if (!uiScale) fail("NATIVE_UI_SCALE must be between1 and4");
++#else
+     if (requestedMode!=0 && requestedMode!=1) fail("Native display mode must be windowed1 or borderless0");
+     sgp::NativePresentationOptions presentation;
+     presentation.borderless=requestedMode==0;
+@@ -338,6 +383,7 @@ void GetRuntimeSettings() {
+     else if (target!="primary") fail("NATIVE_DISPLAY must be primary or upper");
+     const auto uiScale=props.getIntProperty("Ja2 Settings",L"NATIVE_UI_SCALE",presentation.borderless?2:1);
+     if (uiScale<1 || uiScale>4) fail("NATIVE_UI_SCALE must be between1 and4");
++#endif
+     int width=0,height=0;
+     if (presentation.borderless) {
+         SDL_Rect bounds{};
+diff --git a/tests/native-core/native_runtime_tests.cpp b/tests/native-core/native_runtime_tests.cpp
+index ebf9b3b..71fa7c1 100644
+--- a/tests/native-core/native_runtime_tests.cpp
++++ b/tests/native-core/native_runtime_tests.cpp
+@@ -424,11 +424,291 @@ uint8_t __wrap_ja2_blt_viewport_frame(uint8_t r, uint8_t q, uint8_t t, uint8_t f
+ }
+ #endif
+ 
++namespace {
++void optionsMatrix(bool record) {
++    struct Expected {
++        bool help = false, checkProfile = false, noSound = false;
++        std::string profile, temp, settings;
++        std::vector<std::string> assets;
++        std::vector<std::pair<std::string, std::string>> overrides;
++        std::string command;
++    };
++    auto flag = [](bool value) {
++        const char byte = value ? '\1' : '\0';
++        std::cout.write(&byte, 1);
++    };
++    auto u32 = [](std::size_t size) {
++        check(size <= 0xffffffffULL, "options record length exceeds u32");
++        unsigned char bytes[4];
++        unsigned long long value = size;
++        for (auto& byte : bytes) {
++            byte = static_cast<unsigned char>(value & 0xff);
++            value >>= 8;
++        }
++        std::cout.write(reinterpret_cast<const char*>(bytes), 4);
++    };
++    auto text = [&](const std::string& value) {
++        u32(value.size());
++        std::cout.write(value.data(), static_cast<std::streamsize>(value.size()));
++    };
++    auto run = [&](const std::vector<const char*>& argv, const Expected& e,
++                   const char* error = nullptr) {
++        p710::NativeOptions got;
++        bool threw = false;
++        std::string message;
++        try {
++            got = p710::ParseNativeOptions(static_cast<int>(argv.size()),
++                                           argv.empty() ? nullptr : argv.data());
++        } catch (const std::runtime_error& ex) {
++            threw = true;
++            message = ex.what();
++        }
++        if (record) flag(!threw);
++        check(threw == (error != nullptr), "options runtime_error status");
++        if (threw) {
++            if (record) text(message);
++            check(error && message == error, "options runtime_error message");
++            return;
++        }
++        std::vector<std::string> assets;
++        for (const auto& path : got.assets) assets.push_back(path.native());
++        if (record) {
++            flag(got.help); flag(got.checkProfile); flag(got.noSound);
++            text(got.profile.native()); text(got.temp.native()); text(got.settings.native());
++            u32(assets.size());
++            for (const auto& path : assets) text(path);
++            u32(got.overrides.size());
++            for (const auto& kv : got.overrides) { text(kv.first); text(kv.second); }
++            text(got.gameCommandLine);
++        }
++        check(got.help == e.help, "options help");
++        check(got.checkProfile == e.checkProfile, "options check-profile");
++        check(got.noSound == e.noSound, "options no-sound");
++        check(got.profile.native() == e.profile, "options profile bytes");
++        check(got.temp.native() == e.temp, "options temp bytes");
++        check(got.settings.native() == e.settings, "options settings bytes");
++        check(assets == e.assets, "options ordered asset bytes");
++        check(got.overrides == e.overrides, "options ordered overrides");
++        check(got.gameCommandLine == e.command, "options command-line bytes");
++    };
++
++    run({}, {});
++    run({"--help"}, {});
++    run({nullptr, "-h"}, {true, false, false, {}, {}, {}, {}, {}, {}});
++    run({"p", "--help", nullptr}, {}, "Null command-line argument");
++    struct Root { const char* arg; const char* missing; const char* duplicate; };
++    const Root roots[] = {
++        {"--profile", "Missing root for --profile", "Duplicate root option --profile"},
++        {"--temp", "Missing root for --temp", "Duplicate root option --temp"},
++        {"--settings", "Missing root for --settings", "Duplicate root option --settings"},
++        {"--assets", "Missing root for --assets", nullptr}
++    };
++    for (const auto& r : roots) {
++        run({"p", r.arg}, {}, r.missing);
++        run({"p", r.arg, nullptr}, {}, r.missing);
++        run({"p", r.arg, ""}, {}, r.missing);
++        run({"p", r.arg, "x", r.arg}, {}, r.missing);
++        run({"p", r.arg, "x", r.arg, nullptr}, {}, r.missing);
++        run({"p", r.arg, "x", r.arg, ""}, {}, r.missing);
++        if (r.duplicate) run({"p", r.arg, "x", r.arg, "x", "--assets"}, {}, r.duplicate);
++    }
++    run({"p", "--profile", "--help", "--temp", "/NOSOUND", "--settings", "--profile",
++         "--assets", "--check-profile", "--assets", "--assets"},
++        {false, false, false, "--help", "/NOSOUND", "--profile",
++         {"--check-profile", "--assets"}, {}, ""});
++
++    const std::string raw = "r//\xff\x80/";
++    const std::string value = " \t" + std::string(120, 'q') + "\n\xfe ";
++    const std::string token = "--\xfd:" + value;
++    run({"p", "/WINDOW", "--profile", raw.c_str(), "--help", "--temp", raw.c_str(),
++         "--settings", raw.c_str(), token.c_str(), "--assets", raw.c_str(),
++         "--assets", raw.c_str(), "--check-profile", "/FULLSCREEN"},
++        {true, true, false, raw, raw, raw, {raw, raw},
++         {{"SCREEN_MODE_WINDOWED", "1"}, {"\xfd", value}, {"SCREEN_MODE_WINDOWED", "0"}},
++         "/WINDOW --\xfd:" + value + " /FULLSCREEN"});
++
++    const char* invalid[] = {"", "K=v", "--", "--=x:y", "-:x=y", "/:x=y", "--K=",
++                             "/K:", "--Profile", "/nosound", "/window", "--assets="};
++    for (const char* arg : invalid) {
++        const std::string error = std::string("Unknown argument (settings use --KEY=VALUE): ") + arg;
++        run({"p", arg}, {}, error.c_str());
++    }
++
++    struct Piece {
++        const char *arg, *command, *key, *value;
++        bool help = false, checkProfile = false, noSound = false;
++    };
++    const Piece pieces[] = {
++        {"--help", "", nullptr, nullptr, true}, {"-h", "", nullptr, nullptr, true},
++        {"--check-profile", "", nullptr, nullptr, false, true},
++        {"/NOSOUND", "/NOSOUND", nullptr, nullptr, false, false, true},
++        {"/WINDOW", "/WINDOW", "SCREEN_MODE_WINDOWED", "1"},
++        {"/FULLSCREEN", "/FULLSCREEN", "SCREEN_MODE_WINDOWED", "0"},
++        {"--K=a:b", "--K=a:b", "K", "a:b"}, {"-K:a=b", "-K:a=b", "K", "a=b"},
++        {"/K::", "/K::", "K", ":"}, {"--K==", "--K==", "K", "="},
++        {"---k=v:", "---k=v:", "-k", "v:"}, {"//K=v=", "//K=v=", "/K", "v="},
++        {"--PROFILE=x", "--PROFILE=x", "PROFILE", "x"},
++        {"/Window=0", "/Window=0", "Window", "0"}
++    };
++    for (const auto& a : pieces) for (const auto& b : pieces) {
++        Expected e{a.help || b.help, a.checkProfile || b.checkProfile, a.noSound || b.noSound,
++                   {}, {}, {}, {}, {}, a.command};
++        if (a.key) e.overrides.emplace_back(a.key, a.value);
++        if (b.key) e.overrides.emplace_back(b.key, b.value);
++        if (*a.command && *b.command) e.command += ' ';
++        e.command += b.command;
++        run({"p", a.arg, b.arg}, e);
++    }
++}
++}
++
++#ifdef P710_TEST_RUST_INI
++#include "ja2_ini.h"
++#include <cstddef>
++#include <cstdint>
++#include <initializer_list>
++#include <limits>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++namespace {
++using Bytes = const std::uint8_t*;
++using Calls = std::vector<std::pair<std::string, std::uint32_t>>;
++Calls* commandCalls = nullptr;
++Bytes argumentBytes(std::string_view s) { return reinterpret_cast<Bytes>(s.data()); }
++}
++
++extern "C" Ja2IniCommand __real_ja2_ini_command(Bytes, std::size_t, std::uint32_t);
++extern "C" Ja2IniCommand __wrap_ja2_ini_command(Bytes arg, std::size_t length, std::uint32_t roots) {
++    if (commandCalls && arg) {
++        const std::string_view s(reinterpret_cast<const char*>(arg), length);
++        commandCalls->emplace_back(std::string(s), roots);
++        if (s == "--help") return {0, 0, 2, 0};
++        if (s == "--promote") return {0, 0, 1, 0};
++        if (s == "--root") return {0, 0, 3, 0};
++        if (s == "--reject") return {0, 0, 3, 1};
++        if (s == "--old=KEY:VALUE") return {1, 10, 10, 0};
++        if (s == "--oversize") return {2, SIZE_MAX, 10, 0};
++        if (s == "--underflow") return {2, 1, 10, 0};
++    }
++    return __real_ja2_ini_command(arg, length, roots);
++}
++
++namespace {
++void optionsAbi() {
++    static_assert(sizeof(Ja2IniCommand) == 24 && alignof(Ja2IniCommand) == 8);
++    static_assert(offsetof(Ja2IniCommand, key) == 0 && offsetof(Ja2IniCommand, value) == 8);
++    static_assert(offsetof(Ja2IniCommand, action) == 16 && offsetof(Ja2IniCommand, duplicate) == 20);
++    const auto result = [](Ja2IniCommand c, std::uint32_t a, std::size_t k = 0,
++                           std::size_t v = 0, std::uint32_t d = 0) {
++        check(c.action == a && c.key == k && c.value == v && c.duplicate == d, "command ABI result");
++    };
++    const auto cmd = [&](std::string_view s, std::uint32_t a, std::size_t k = 0, std::size_t v = 0) {
++        result(ja2_ini_command(argumentBytes(s), s.size(), 0), a, k, v);
++    };
++    cmd("--help", 1); cmd("-h", 1); cmd("--check-profile", 2);
++    cmd("--profile", 3); cmd("--temp", 4); cmd("--settings", 5); cmd("--assets", 6);
++    cmd("/NOSOUND", 7); cmd("/WINDOW", 8); cmd("/FULLSCREEN", 9);
++    cmd("--A=B:C", 10, 2, 4); cmd("-A:B=C", 10, 1, 3); cmd("/A=B", 10, 1, 3);
++    cmd("---x=y", 10, 2, 5); cmd("--help=x", 10, 2, 7);
++    cmd(std::string_view("\x2d\xff=\xfe", 4), 10, 1, 3);
++    for (const char* s : {"", "-", "--", "/", "A=B", "--=x", "--x:", "--x", "--HELP",
++                          "-H", "/nosound", "/WINDOWED", "--Profile"}) cmd(s, 11);
++    cmd(std::string_view("--help\0", 7), 0);
++    cmd(std::string_view("-A=\0B", 5), 0);
++    constexpr std::uint8_t raw[] = {'-', 'A', '=', 'B', 'C'};
++    result(ja2_ini_command(raw, 4, 0), 10, 1, 3);
++    for (std::uint32_t mask = 0; mask < 8; ++mask) {
++        result(ja2_ini_command(argumentBytes("--profile"), 9, mask), 3, 0, 0, mask & 1);
++        result(ja2_ini_command(argumentBytes("--temp"), 6, mask), 4, 0, 0, (mask >> 1) & 1);
++        result(ja2_ini_command(argumentBytes("--settings"), 10, mask), 5, 0, 0, (mask >> 2) & 1);
++        result(ja2_ini_command(argumentBytes("--assets"), 8, mask), 6);
++    }
++    for (unsigned bit = 3; bit < 32; ++bit) {
++        result(ja2_ini_command(argumentBytes("--profile"), 9, std::uint32_t{1} << bit), 0);
++        result(ja2_ini_command(argumentBytes("--help"), 6, (std::uint32_t{1} << bit) | 7), 0);
++    }
++    result(ja2_ini_command(raw, 0, 8), 0);
++    const auto tooLong = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) + 1;
++    const auto overflow = reinterpret_cast<Bytes>(std::numeric_limits<std::uintptr_t>::max());
++    for (const auto& p : {std::pair<Bytes, std::size_t>{nullptr, 0}, {nullptr, 1},
++                          {raw, tooLong}, {overflow, 1}}) {
++        result(ja2_ini_command(p.first, p.second, 0), 0);
++        check(ja2_ini_display_target(p.first, p.second) == 0, "invalid display span");
++    }
++    const auto target = [](std::string_view s) { return ja2_ini_display_target(argumentBytes(s), s.size()); };
++    check(target("primary") == 1 && target("upper") == 2, "display targets");
++    for (std::string_view s : {"", "Primary", "UPPER", " upper", "upper ", "primar", "\xff"})
++        check(target(s) == 0, "unknown display target");
++    check(target(std::string_view("upper\0", 6)) == 0 &&
++          target(std::string_view("pri\0mary", 8)) == 0, "display NUL");
++    using I = std::numeric_limits<std::int64_t>;
++    for (std::int64_t n : {I::min(), std::int64_t{-1}, std::int64_t{0}, std::int64_t{1},
++                         std::int64_t{2}, std::int64_t{3}, std::int64_t{4}, std::int64_t{5}, I::max()}) {
++        check(ja2_ini_window_mode(n) == (n == 1 ? 1u : n == 0 ? 2u : 0u), "window mode");
++        check(ja2_ini_ui_scale(n) == (n >= 1 && n <= 4 ? static_cast<std::uint32_t>(n) : 0u), "UI scale");
++    }
++}
++
++void optionsDispatch() {
++    Calls calls;
++    struct Restore { Calls* previous; ~Restore() { commandCalls = previous; } } restore{commandCalls};
++    commandCalls = &calls;
++    const auto parse = [](std::initializer_list<const char*> args) {
++        return p710::ParseNativeOptions(static_cast<int>(args.size()), args.begin());
++    };
++    const auto flags = parse({"ja2", "--help"});
++    check(!flags.help && flags.checkProfile, "forced check flag");
++    calls.clear();
++    const auto out = parse({"ja2", "--help", "--promote", "--root", "--settings", "--assets", "a",
++                            "--temp", "t", "--old=KEY:VALUE", "/WINDOW", "--settings", "s",
++                            "/NOSOUND", "--assets", "b", "/FULLSCREEN", "-X:y=z"});
++    check(out.help && out.checkProfile && out.noSound, "dispatched flags");
++    check(out.profile == "--settings" && out.temp == "t" && out.settings == "s", "dispatched roots");
++    check(out.assets == std::vector<std::filesystem::path>{"a", "b"}, "asset order");
++    check(out.overrides == decltype(out.overrides){{"-old=KEY", "VALUE"}, {"SCREEN_MODE_WINDOWED", "1"},
++          {"SCREEN_MODE_WINDOWED", "0"}, {"X", "y=z"}}, "forced offsets and override order");
++    check(out.gameCommandLine == "--old=KEY:VALUE /WINDOW /NOSOUND /FULLSCREEN -X:y=z", "game argument order");
++    check(calls == Calls{{"--help", 0}, {"--promote", 0}, {"--root", 0}, {"--assets", 1},
++          {"--temp", 1}, {"--old=KEY:VALUE", 3}, {"/WINDOW", 3}, {"--settings", 3},
++          {"/NOSOUND", 7}, {"--assets", 7}, {"/FULLSCREEN", 7}, {"-X:y=z", 7}}, "dispatch order and masks");
++    const auto fails = [&](std::initializer_list<const char*> args, std::string_view expected) {
++        try { (void)parse(args); }
++        catch (const std::runtime_error& e) { check(e.what() == expected, "failure text and precedence"); return; }
++        check(false, "expected parser failure");
++    };
++    fails({"ja2", "--oversize"}, "Invalid native argument offsets");
++    fails({"ja2", "--underflow"}, "Invalid native argument offsets");
++    fails({"ja2", "--reject", "p"}, "Duplicate root option --reject");
++    fails({"ja2", "--reject"}, "Missing root for --reject");
++    fails({"ja2", "--reject", nullptr}, "Missing root for --reject");
++    fails({"ja2", "--reject", ""}, "Missing root for --reject");
++    fails({"ja2", "--profile", "p", "--profile", "q"}, "Duplicate root option --profile");
++    fails({"ja2", "--profile", "p", "--profile", ""}, "Missing root for --profile");
++    fails({"ja2", nullptr}, "Null command-line argument");
++}
++}
++#endif
++
+ int main(int argc,char** argv) {
+     fs::path root;
+     try {
+         if(argc!=2) throw std::runtime_error("pass a fresh generated workspace fixture directory");
+         const std::string mode(argv[1]);
++        if (mode=="--arguments-record") {
++            optionsMatrix(true);
++            return std::cout.flush() ? 0 : 1;
++        }
++        if (mode=="--arguments") optionsMatrix(false);
++#ifdef P710_TEST_RUST_INI
++        else if (mode=="--arguments-abi") optionsAbi();
++        else if (mode=="--arguments-dispatch") optionsDispatch();
++#endif
++        if (checks) {
++            std::cout<<checks<<" native argument checks passed\n";
++            return 0;
++        }
+         if (mode=="--screen-record") {
+             screenMatrix(true);
+             return std::cout.flush() ? 0 : 1;

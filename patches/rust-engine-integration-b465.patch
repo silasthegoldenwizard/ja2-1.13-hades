@@ -1,0 +1,357 @@
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -7,12 +7,28 @@
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_SANITIZERS "Instrument the isolated native tests with ASan and UBSan" OFF)
+ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" ON)
++option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
++option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
++option(P710_RUST_STCI "Decode STCI headers and validate ETRLE subimages in Rust" OFF)
++if(P710_RUST_SLF AND NOT P710_VFS)
++  message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
++endif()
+ option(P710_IMAGES "Build original STCI and scalar transparent sprite tests" ON)
++if(P710_RUST_STCI AND NOT P710_IMAGES)
++  message(FATAL_ERROR "P710_RUST_STCI requires P710_IMAGES")
++endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
++if(P710_RUST_BLIT AND NOT P710_RESOURCE_MANAGERS)
++  message(FATAL_ERROR "P710_RUST_BLIT requires P710_RESOURCE_MANAGERS")
++endif()
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_STCI)
++  set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
++    "Path to the JA2 Cargo workspace")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -62,6 +78,12 @@
+   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+   find_program(P710_7Z_EXECUTABLE NAMES 7z 7zz REQUIRED)
+   add_subdirectory("${P710_SOURCE_ROOT}/ext/VFS" "${CMAKE_CURRENT_BINARY_DIR}/vfs")
++  if(P710_RUST_SLF)
++    if(NOT BFVFS_WITH_SLF)
++      message(FATAL_ERROR "P710_RUST_SLF requires BFVFS_WITH_SLF")
++    endif()
++    include("${P710_RUST_WORKSPACE}/cmake/Slf.cmake")
++  endif()
+   add_library(p710_fileman_vfs OBJECT "${P710_SOURCE_ROOT}/sgp/FileManVFS.cpp")
+   target_include_directories(p710_fileman_vfs PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_fileman_vfs PUBLIC bfVFS)
+@@ -147,6 +169,19 @@
+   target_include_directories(p710_images BEFORE PUBLIC "${P710_ZLIB_SHIM_DIR}")
+   target_include_directories(p710_images PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_images PUBLIC ZLIB::ZLIB)
++  if(P710_RUST_STCI)
++    include("${P710_RUST_WORKSPACE}/cmake/Stci.cmake")
++    add_executable(p710_native_rust_stci_tests "${P710_RUST_WORKSPACE}/stci/dispatch.cpp")
++    target_link_libraries(p710_native_rust_stci_tests PRIVATE p710_images p710_fileman
++      p710_fileman_vfs bfVFS ja2_stci_ffi)
++    target_link_options(p710_native_rust_stci_tests PRIVATE "LINKER:--wrap=ja2_stci_decode_header"
++      "LINKER:--wrap=ja2_stci_decode_subimage" "LINKER:--wrap=inflate")
++    list(APPEND P710_NATIVE_TARGETS p710_native_rust_stci_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_stci_tests)
++    add_test(NAME stci.rust_dispatch COMMAND p710_native_rust_stci_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/images")
++    set_tests_properties(stci.rust_dispatch PROPERTIES FIXTURES_REQUIRED image_inputs)
++  endif()
+   add_executable(p710_native_image_tests image_tests.cpp)
+   target_link_libraries(p710_native_image_tests PRIVATE p710_images p710_fileman p710_fileman_vfs bfVFS)
+   list(APPEND P710_NATIVE_TARGETS p710_images p710_native_image_tests)
+@@ -250,6 +285,17 @@
+       target_link_libraries(p710_${provider}_blitters PUBLIC p710_background p710_render)
+       list(APPEND P710_NATIVE_TARGETS p710_${provider}_blitters)
+     endforeach()
++    if(P710_RUST_BLIT)
++      include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
++      target_compile_definitions(p710_raw_blitters PRIVATE P710_RUST_BLIT)
++      target_link_libraries(p710_raw_blitters PRIVATE ja2_blit_ffi)
++      p710_add_blit_comparison(p710_native_rust_blit_tests)
++      target_compile_definitions(p710_native_rust_blit_tests PRIVATE P710_TEST_RUST_DISPATCH)
++      target_link_options(p710_native_rust_blit_tests PRIVATE "LINKER:--wrap=ja2_blt16_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_blit_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_blit_tests)
++      add_test(NAME rendering.rgb565_rust_dispatch COMMAND p710_native_rust_blit_tests)
++    endif()
+     foreach(kind raw shadow effect tile)
+       add_executable(p710_native_${kind}_blitters_tests native_${kind}_blitters_tests.cpp)
+       target_link_libraries(p710_native_${kind}_blitters_tests PRIVATE
+--- a/sgp/STCI.cpp
++++ b/sgp/STCI.cpp
+@@ -7,6 +7,9 @@
+ #include "imgfmt.h"
+ #include "himage.h"
+ #include "STCI.h"
++#ifdef P710_RUST_STCI
++#include "ja2_stci.h"
++#endif
+ #ifdef _WIN32
+ #include "DEBUG.H"
+ #endif
+@@ -28,12 +31,14 @@
+ 	                          (static_cast<UINT16>(p[1]) << 8));
+ }
+ 
++#ifndef P710_RUST_STCI
+ INT16 ReadLEInt16(const UINT8* p)
+ {
+ 	const UINT16 value = ReadLE16(p);
+ 	return static_cast<INT16>(value < 0x8000 ? static_cast<INT32>(value)
+ 	                                      : static_cast<INT32>(value) - 0x10000);
+ }
++#endif
+ 
+ UINT32 ReadLE32(const UINT8* p)
+ {
+@@ -89,6 +94,15 @@
+ 	STCIData& operator=(const STCIData&) = delete;
+ };
+ 
++struct STCISections
++{
++	UINT32 palette = STCI_HEADER_SIZE;
++	UINT32 subimages = STCI_HEADER_SIZE;
++	UINT32 pixels = STCI_HEADER_SIZE;
++	UINT32 app = STCI_HEADER_SIZE;
++};
++
++#ifndef P710_RUST_STCI
+ bool ReadHeader(HWFILE file, STCIHeader& header)
+ {
+ 	UINT8 bytes[STCI_HEADER_SIZE];
+@@ -128,14 +142,6 @@
+ 	return true;
+ }
+ 
+-struct STCISections
+-{
+-	UINT32 palette = STCI_HEADER_SIZE;
+-	UINT32 subimages = STCI_HEADER_SIZE;
+-	UINT32 pixels = STCI_HEADER_SIZE;
+-	UINT32 app = STCI_HEADER_SIZE;
+-};
+-
+ 
+ bool AdvanceSection(UINT32& offset, UINT32 size, UINT32 fileSize)
+ {
+@@ -197,6 +203,40 @@
+ 	sections.app = next;
+ 	return AdvanceSection(next, h.uiAppDataSize, size);
+ }
++#endif
++
++bool ReadValidatedHeader(HWFILE file, STCIHeader& header, STCISections& sections)
++{
++#ifdef P710_RUST_STCI
++	UINT8 bytes[STCI_HEADER_SIZE];
++	Ja2StciHeader h{};
++	if (!ReadAt(file, 0, bytes, sizeof(bytes)) ||
++	    ja2_stci_decode_header(bytes, sizeof(bytes), FileGetSize(file), &h) != JA2_STCI_OK) return false;
++	header = {};
++	std::memcpy(header.cID, bytes, STCI_ID_LEN);
++	header.uiOriginalSize = h.original_size;
++	header.uiStoredSize = h.stored_size;
++	header.uiTransparentValue = h.transparent_value;
++	header.fFlags = h.flags;
++	header.usWidth = h.width;
++	header.usHeight = h.height;
++	header.ubDepth = h.depth;
++	header.uiAppDataSize = h.app_data_size;
++	if (h.flags & STCI_RGB)
++	{
++		header.RGB = {h.masks[0], h.masks[1], h.masks[2], h.masks[3],
++		              h.depths[0], h.depths[1], h.depths[2], h.depths[3]};
++	}
++	else
++	{
++		header.Indexed = {h.colours, h.subimages, h.depths[0], h.depths[1], h.depths[2], {}};
++	}
++	sections = {h.palette_offset, h.subimages_offset, h.pixels_offset, h.app_offset};
++	return true;
++#else
++	return ReadHeader(file, header) && ValidateHeader(header, FileGetSize(file), sections);
++#endif
++}
+ 
+ bool LoadPalette(HWFILE file, STCIData& data)
+ {
+@@ -214,6 +254,7 @@
+ 	return true;
+ }
+ 
++#ifndef P710_RUST_STCI
+ bool ValidateETRLE(const UINT8* pixels, UINT32 storedSize, const ETRLEObject& object, const char*& problem)
+ {
+ 	const auto invalid = [&](const char* reason) { problem = reason; return false; };
+@@ -252,6 +293,7 @@
+ 
+ 	return true;
+ }
++#endif
+ 
+ bool LoadSubimages(HWFILE file, const STCIHeader& h, const STCISections& sections, STCIData& data, const char*& problem)
+ {
+@@ -264,6 +306,20 @@
+ 		UINT8 bytes[STCI_SUBIMAGE_SIZE];
+ 		if (!ReadExact(file, bytes, sizeof(bytes))) { problem = "ETRLE descriptor read failed."; return false; }
+ 		ETRLEObject& object = data.objects[i];
++#ifdef P710_RUST_STCI
++		Ja2StciSubimage frame{};
++		switch (ja2_stci_decode_subimage(bytes, sizeof(bytes), data.pixels, h.uiStoredSize, &frame))
++		{
++			case JA2_STCI_OK: break;
++			case JA2_STCI_SPAN: problem = "ETRLE subimage span outside pixel section."; return false;
++			case JA2_STCI_MISSING_TERMINATOR: problem = "ETRLE row missing terminator."; return false;
++			case JA2_STCI_ROW_UNDERFLOW: problem = "ETRLE row underfills declared width."; return false;
++			case JA2_STCI_RUN_OVERFLOW: problem = "ETRLE run exceeds declared width."; return false;
++			case JA2_STCI_TRUNCATED_LITERAL: problem = "ETRLE literal exceeds subimage span."; return false;
++			default: problem = "Invalid ETRLE subimage or run data."; return false;
++		}
++		object = {frame.data_offset, frame.data_length, frame.offset_x, frame.offset_y, frame.height, frame.width};
++#else
+ 		object.uiDataOffset = ReadLE32(bytes);
+ 		object.uiDataLength = ReadLE32(bytes + 4);
+ 		object.sOffsetX = ReadLEInt16(bytes + 8);
+@@ -271,6 +327,7 @@
+ 		object.usHeight = ReadLE16(bytes + 12);
+ 		object.usWidth = ReadLE16(bytes + 14);
+ 		if (!ValidateETRLE(data.pixels, h.uiStoredSize, object, problem)) return false;
++#endif
+ 	}
+ 	return true;
+ }
+@@ -349,7 +406,7 @@
+ 	if (!file.value) return FALSE;
+ 	STCIHeader header;
+ 	STCISections sections;
+-	if (!ReadHeader(file.value, header) || !ValidateHeader(header, FileGetSize(file.value), sections))
++	if (!ReadValidatedHeader(file.value, header, sections))
+ 	{
+ 		STCIProblem("Invalid header or section bounds.");
+ 		return FALSE;
+@@ -436,7 +493,7 @@
+ 	if (!file.value) return FALSE;
+ 	STCIHeader header;
+ 	STCISections sections;
+-	return ReadHeader(file.value, header) && ValidateHeader(header, FileGetSize(file.value), sections) &&
++	return ReadValidatedHeader(file.value, header, sections) &&
+ 	       (header.fFlags & STCI_ETRLE_COMPRESSED) ? TRUE : FALSE;
+ }
+ catch (...)
+--- a/sgp/NativeRawBlitters.cpp
++++ b/sgp/NativeRawBlitters.cpp
+@@ -1,6 +1,9 @@
+ #include "NativeRawBlitters.h"
+ #include "vobject_blitters.h"
+ #include "native_background.h"
++#ifdef P710_RUST_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -121,7 +124,18 @@
+ }
+ 
+ BOOLEAN Blt16BPPTo16BPP(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h)
+-{ return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Plain); }
++{
++#ifdef P710_RUST_BLIT
++    // The legacy signature carries no capacities. Only registered base
++    // pointers describe two live, bounded buffers. Never retry a rejection.
++    sgp::BackgroundView dest{},source{};
++    if (sgp::BackgroundBufferView(d,&dest) && sgp::BackgroundBufferView(s,&source)) {
++        return ja2_blt16_to_16(dest.data,{dest.bytes,dp,dx,dy,dest.pitch,dest.width,dest.height},
++                              source.data,{source.bytes,sp,sx,sy,source.pitch,source.width,source.height},w,h);
++    }
++#endif
++    return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Plain);
++}
+ BOOLEAN Blt16BPPTo16BPPTrans(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h,UINT16 key)
+ { return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Key,key); }
+ BOOLEAN Blt16BPPTo16BPPTransShadow(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h,UINT16 key)
+--- a/ext/VFS/src/Ext/slf/vfs_slf_library.cpp
++++ b/ext/VFS/src/Ext/slf/vfs_slf_library.cpp
+@@ -32,6 +32,10 @@
+ 
+ #include <cstring>
+ 
++#ifdef P710_RUST_SLF
++#include "ja2_rust.h"
++#endif
++
+ namespace slf
+ {
+ 	typedef vfs::UInt32 DWORD;
+@@ -105,6 +109,14 @@
+ 		VFS_THROW_IFF(bytesRead == sizeof( slf::LIBHEADER ), L"");
+ 
+ 		const vfs::size_t archiveSize = m_libraryFile->getSize();
++#ifdef P710_RUST_SLF
++		Ja2SlfHeader decodedHeader{};
++		VFS_THROW_IFF(ja2_slf_decode_header(
++			reinterpret_cast<const uint8_t*>(&LibFileHeader), sizeof(LibFileHeader),
++			archiveSize, &decodedHeader) == JA2_SLF_OK, L"Invalid SLF header");
++		const auto directoryOffset = decodedHeader.directory_offset;
++		const auto entryCount = decodedHeader.entry_count;
++#else
+ 		VFS_THROW_IFF(LibFileHeader.iEntries >= 0 &&
+ 			static_cast<vfs::size_t>(LibFileHeader.iEntries) <=
+ 			(archiveSize - sizeof(slf::LIBHEADER)) / sizeof(slf::DIRENTRY), L"Invalid SLF directory size");
+@@ -112,6 +124,8 @@
+ 			static_cast<vfs::size_t>(LibFileHeader.iEntries) * sizeof(slf::DIRENTRY);
+ 		VFS_THROW_IFF(memchr(LibFileHeader.sLibName, 0, slf::FILENAME_SIZE), L"Unterminated SLF library name");
+ 		VFS_THROW_IFF(memchr(LibFileHeader.sPathToLibrary, 0, slf::FILENAME_SIZE), L"Unterminated SLF path");
++		const auto entryCount = static_cast<vfs::UInt32>(LibFileHeader.iEntries);
++#endif
+ 		vfs::Path oLibPath;
+ 		//if the library has a path
+ 		if( strlen( (char*)LibFileHeader.sPathToLibrary ) != 0 )
+@@ -140,19 +154,33 @@
+ 		slf::DIRENTRY DirEntry;
+ 		vfs::Path oDir, oFile;
+ 		vfs::Path oDirPath;
+-		for(vfs::UInt32 uiLoop=0; uiLoop < (vfs::UInt32)LibFileHeader.iEntries; uiLoop++ )
++		for(vfs::UInt32 uiLoop=0; uiLoop < entryCount; uiLoop++ )
+ 		{
+ 			//read in the file header
+ 			//memset(&DirEntry,0,sizeof(DirEntry));
+ 			bytesRead = m_libraryFile->read((Byte*)&DirEntry, sizeof( slf::DIRENTRY ));
+ 			VFS_THROW_IFF(bytesRead == sizeof( slf::DIRENTRY ), L"");
+ 
++#ifdef P710_RUST_SLF
++			Ja2SlfEntry decodedEntry{};
++			const auto status = ja2_slf_decode_entry(
++				reinterpret_cast<const uint8_t*>(&DirEntry), sizeof(DirEntry),
++				directoryOffset, &decodedEntry);
++			VFS_THROW_IFF(status == JA2_SLF_OK || status == JA2_SLF_INACTIVE, L"Invalid SLF entry");
++			if(status == JA2_SLF_OK)
++			{
++				const auto memberOffset = decodedEntry.offset;
++				const auto memberLength = decodedEntry.length;
++#else
+ 			if( DirEntry.ubState == slf::FILE_OK )
+ 			{
+ 				VFS_THROW_IFF(memchr(DirEntry.sFileName, 0, slf::FILENAME_SIZE), L"Unterminated SLF filename");
+ 				VFS_THROW_IFF(DirEntry.uiOffset >= sizeof(slf::LIBHEADER) &&
+ 					DirEntry.uiOffset <= directoryOffset &&
+ 					DirEntry.uiLength <= directoryOffset - DirEntry.uiOffset, L"Invalid SLF file extent");
++				const auto memberOffset = DirEntry.uiOffset;
++				const auto memberLength = DirEntry.uiLength;
++#endif
+ 				vfs::Path sPath(vfs::String::as_utf16(DirEntry.sFileName));
+ 				sPath.splitLast(oDir,oFile);
+ 				oDirPath = m_mountPoint;
+@@ -179,7 +207,7 @@
+ 				VFS_THROW_IFF(pLD->addFile(pFile), L"");
+ 
+ 				// link file data struct to file object
+-				m_fileData.insert(std::make_pair(pFile, SFileData(DirEntry.uiLength, DirEntry.uiOffset)));
++				m_fileData.insert(std::make_pair(pFile, SFileData(memberLength, memberOffset)));
+ 			} // end if
+ 		} // end for
+ 		return true;

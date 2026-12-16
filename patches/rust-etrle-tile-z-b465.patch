@@ -1,0 +1,286 @@
+diff --git a/TileEngine/NativeTileBlitters.cpp b/TileEngine/NativeTileBlitters.cpp
+index ada6b52..4874a5d 100644
+--- a/TileEngine/NativeTileBlitters.cpp
++++ b/TileEngine/NativeTileBlitters.cpp
+@@ -1,8 +1,13 @@
+ #include "NativeTileBlitters.h"
+ #include "native_background.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
++#include <cfenv>
+ #include <cstdint>
+ #include <cstring>
++#include <limits>
+ #include <vector>
+ 
+ // Translated from TileEngine/renderworld.cpp at engine
+@@ -15,7 +20,8 @@ namespace {
+ using I=std::int64_t;
+ using sgp::BackgroundView;
+ using sgp::etrle::Sprite;
+-enum class Kind { Inc, Same, Obscure, Shadow, ShadowObscure, Alpha, AlphaObscure, Zero, Inverse, Redundant };
++enum class Kind : std::uint8_t { Inc=0, Same=1, Obscure=2, Shadow=3, ShadowObscure=4,
++    Alpha=5, AlphaObscure=6, Zero, Inverse, Redundant };
+ bool overlap(const void* a,std::size_t an,const void* b,std::size_t bn)
+ {
+     if(!a || !b || !an || !bn) return false;
+@@ -126,12 +132,14 @@ BOOLEAN blit(UINT16* buffer,UINT32 pitch,UINT16* zbuffer,UINT16 depth,HVOBJECT s
+     };
+     if(aliases(source,sizeof(*source)) || aliases(source->pETRLEObject,std::size_t(source->usNumberOfObjects)*sizeof(ETRLEObject)) ||
+        aliases(d.sprite.data,d.sprite.length) || (!noZ && !onlyZ && aliases(d.palette,256*sizeof(UINT16)))) return FALSE;
++    std::size_t alphaLength=0;
+     if(alpha(kind))
+     {
+         if(!a || !a->pETRLEObject || !a->pPixData || index>=a->usNumberOfObjects || a->ubBitDepth!=8) return FALSE;
+         const auto& ao=a->pETRLEObject[index];
+         if(ao.uiDataOffset>a->uiSizePixData || ao.uiDataLength>a->uiSizePixData-ao.uiDataOffset || ao.uiDataLength<d.sprite.length) return FALSE;
+         d.alphaData=static_cast<const UINT8*>(a->pPixData)+ao.uiDataOffset;
++        alphaLength=ao.uiDataLength;
+         if(aliases(a,sizeof(*a)) || aliases(a->pETRLEObject,std::size_t(a->usNumberOfObjects)*sizeof(ETRLEObject)) ||
+            aliases(d.alphaData,ao.uiDataLength)) return FALSE;
+     }
+@@ -145,6 +153,27 @@ BOOLEAN blit(UINT16* buffer,UINT32 pitch,UINT16* zbuffer,UINT16 depth,HVOBJECT s
+ 
+         const unsigned capacity=std::max(1u,unsigned(info->ubNumberOfZChanges));
+         if(aliases(info->pbZChange,capacity)) return FALSE;
++#ifdef P710_RUST_ETRLE_BLIT
++        const bool rustClipFits=d.left>=std::numeric_limits<INT32>::min() &&
++            d.top>=std::numeric_limits<INT32>::min() &&
++            d.right<=std::numeric_limits<INT32>::max() &&
++            d.bottom<=std::numeric_limits<INT32>::max();
++        // blendWithAlpha follows the active process rounding mode; Rust models
++        // the engine's normal nearest mode exactly and leaves other modes here.
++        const bool rustAlphaRoundingFits=!alpha(kind) || std::fegetround()==FE_TONEAREST;
++        if(rustClipFits && rustAlphaRoundingFits)
++            return ja2_blt_etrle_tile_z_to_16(d.color.data,
++                {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++                d.z.data,{d.z.bytes,d.z.pitch,d.z.width,d.z.height},
++                d.sprite.data,d.sprite.length,
++                alpha(kind)?d.alphaData:nullptr,alpha(kind)?alphaLength:0,
++                d.palette,256,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++                info->pbZChange,capacity,info->ubFirstZStripWidth,info->bInitialZChange,
++                {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++                {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++                 static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
++                depth,static_cast<UINT8>(kind),d.ignore?UINT8(1):UINT8(0));
++#endif
+         const unsigned leftSkip=unsigned(d.left-d.sprite.x),first=info->ubFirstZStripWidth;
+         unsigned next=0,remaining=first;
+         UINT16 level=UINT16(unsigned(depth)+int(info->bInitialZChange)*80);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index ef7216d..13118c8 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -342,6 +342,8 @@ if(P710_IMAGES)
+       target_link_libraries(p710_shadow_blitters PUBLIC ja2_blit_ffi)
+       target_compile_definitions(p710_effect_blitters PRIVATE P710_RUST_ETRLE_BLIT)
+       target_link_libraries(p710_effect_blitters PUBLIC ja2_blit_ffi)
++      target_compile_definitions(p710_tile_blitters PRIVATE P710_RUST_ETRLE_BLIT)
++      target_link_libraries(p710_tile_blitters PUBLIC ja2_blit_ffi)
+     endif()
+     foreach(kind raw shadow effect tile)
+       add_executable(p710_native_${kind}_blitters_tests native_${kind}_blitters_tests.cpp)
+@@ -399,6 +401,18 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_transshadow_dispatch_tests)
+       add_test(NAME rendering.etrle_transshadow_rust_dispatch
+         COMMAND p710_native_rust_transshadow_dispatch_tests)
++      add_executable(p710_native_rust_tile_dispatch_tests native_tile_blitters_tests.cpp)
++      target_compile_definitions(p710_native_rust_tile_dispatch_tests PRIVATE
++        P710_TEST_RUST_TILE_DISPATCH)
++      target_link_libraries(p710_native_rust_tile_dispatch_tests PRIVATE
++        p710_tile_blitters p710_raw_blitters p710_world_blitters p710_background
++        p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
++      target_link_options(p710_native_rust_tile_dispatch_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_etrle_tile_z_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_tile_dispatch_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_tile_dispatch_tests)
++      add_test(NAME rendering.etrle_tile_rust_dispatch
++        COMMAND p710_native_rust_tile_dispatch_tests)
+     endif()
+     add_library(p710_scroll STATIC "${P710_SOURCE_ROOT}/sgp/NativeScroll.cpp")
+     target_link_libraries(p710_scroll PUBLIC p710_background)
+diff --git a/tests/native-core/native_tile_blitters_tests.cpp b/tests/native-core/native_tile_blitters_tests.cpp
+index 03c6faf..536e6df 100644
+--- a/tests/native-core/native_tile_blitters_tests.cpp
++++ b/tests/native-core/native_tile_blitters_tests.cpp
+@@ -2,11 +2,42 @@
+ #include "NativeTileBlitters.h"
+ #include "native_background.h"
+ #include "shading.h"
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++#include "ja2_blit.h"
++#endif
+ #include <array>
++#include <cfenv>
++#include <cstdint>
+ #include <cstring>
+ #include <iostream>
+ #include <stdexcept>
+ #include <vector>
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++unsigned rustTileCalls=0;
++std::array<unsigned,7> rustTilePolicies{};
++bool rustTileContract=true,rustTileRejectNext=false;
++extern "C" UINT8 __real_ja2_blt_etrle_tile_z_to_16(UINT8*,Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,
++    const UINT8*,std::size_t,const UINT8*,std::size_t,const UINT16*,std::size_t,const UINT16*,std::size_t,
++    const INT8*,std::size_t,UINT8,INT8,Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_tile_z_to_16(UINT8* destination,Ja2Rgb565Surface surface,
++    UINT8* depth,Ja2Rgb565Surface depthSurface,const UINT8* encoded,std::size_t encodedLength,
++    const UINT8* alpha,std::size_t alphaLength,const UINT16* palette,std::size_t paletteLength,
++    const UINT16* shadeTable,std::size_t shadeTableLength,const INT8* changes,std::size_t changeLength,
++    UINT8 first,INT8 initial,Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 policy,UINT8 ignore)
++{
++    ++rustTileCalls;
++    if(policy<rustTilePolicies.size())++rustTilePolicies[policy];else rustTileContract=false;
++    const bool usesAlpha=policy==5 || policy==6;
++    const bool shadow=policy>=3 && policy<=6;
++    rustTileContract=rustTileContract && destination && depth && encoded && palette && shadeTable && changes &&
++        paletteLength==256 && shadeTableLength==65536 && changeLength>0 && first<=20 && ignore<=1 &&
++        (!ignore || shadow) && (usesAlpha ? alpha && alphaLength>=encodedLength : !alpha && alphaLength==0);
++    if(rustTileRejectNext) {rustTileRejectNext=false;return 0;}
++    return __real_ja2_blt_etrle_tile_z_to_16(destination,surface,depth,depthSurface,encoded,encodedLength,
++        alpha,alphaLength,palette,paletteLength,shadeTable,shadeTableLength,changes,changeLength,first,initial,
++        frame,clip,depthValue,policy,ignore);
++}
++#endif
+ namespace {
+ unsigned checks=0;
+ void check(bool v,const char* reason) {++checks;if(!v)throw std::runtime_error(reason);}
+@@ -51,29 +82,34 @@ void run() {
+         std::memset(color,0x5a,cv.bytes);std::memset(zv.data,0xa5,zv.bytes);
+         for(unsigned y=0;y<5;++y)for(unsigned x=0;x<48;++x){write(color+y*pitch+x*2,cc);write(zv.data+y*pitch+x*2,zz);}
+     };
++    std::uint64_t digest=1469598103934665603ull;
++    auto mix=[&] {
++        for(std::size_t i=0;i<cv.bytes;++i)digest=(digest^color[i])*1099511628211ull;
++        for(std::size_t i=0;i<zv.bytes;++i)digest=(digest^zv.data[i])*1099511628211ull;
++    };
+     Fixture f;SGPRect full{0,0,48,5};
+     reset();check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&full),"increment kernel runs");
+ 
+     check(depth(1,1)==100&&depth(3,1)==100&&depth(4,1)==180&&depth(23,1)==180&&depth(24,1)==100,"exact 3/20 strip boundary depths");
+     check(pixel(1,1)==0x4001&&pixel(4,1)==0x4004&&pixel(24,1)==0x4004,"literal increment pixel values");
+-    check(depth(4,2)==180&&depth(24,2)==100,"strip state resets each row");
++    check(depth(4,2)==180&&depth(24,2)==100,"strip state resets each row");mix();
+     reset(100);check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&full),"strict increment compare");
+-    check(pixel(1,1)==0x5a5a&&pixel(4,1)==0x4004&&pixel(24,1)==0x5a5a,"JAE rejects equal unsigned depth");
++    check(pixel(1,1)==0x5a5a&&pixel(4,1)==0x4004&&pixel(24,1)==0x5a5a,"JAE rejects equal unsigned depth");mix();
+     reset(100);check(Blt8BPPDataTo16BPPBufferTransZIncClipZSameZBurnsThrough(b,pitch,z,100,&f.source,1,1,0,&full,0),"burn-through runs");
+-    check(pixel(1,1)==0x4001&&pixel(24,1)==0x4004,"burn-through JA admits equality");
++    check(pixel(1,1)==0x4001&&pixel(24,1)==0x4004,"burn-through JA admits equality");mix();
+     reset();SGPRect leftBoundary{4,1,25,2};
+     check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&leftBoundary),"clip exactly at first strip boundary");
+-    check(depth(3,1)==0&&depth(4,1)==180&&depth(23,1)==180&&depth(24,1)==100&&depth(25,1)==0,"left/right clip with boundary at 3 then20");
++    check(depth(3,1)==0&&depth(4,1)==180&&depth(23,1)==180&&depth(24,1)==100&&depth(25,1)==0,"left/right clip with boundary at 3 then20");mix();
+     reset();SGPRect inside{6,2,27,3};SetClippingRect(&inside);
+     check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,nullptr),"global clip top and inside strip");
+-    check(depth(6,2)==180&&depth(24,2)==100&&depth(26,2)==100&&depth(6,1)==0,"clipping advances Z across top and left");
++    check(depth(6,2)==180&&depth(24,2)==100&&depth(26,2)==100&&depth(6,1)==0,"clipping advances Z across top and left");mix();
+     reset();f.strip.bInitialZChange=-1;
+     check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,10,&f.source,1,1,0,&full),"wrapping increment runs");
+-    check(depth(1,1)==65466&&depth(4,1)==10&&depth(24,1)==65466,"unsigned sixteen-bit wrap around zero");f.strip.bInitialZChange=0;
++    check(depth(1,1)==65466&&depth(4,1)==10&&depth(24,1)==65466,"unsigned sixteen-bit wrap around zero");mix();f.strip.bInitialZChange=0;
+ 
+     f.replace({0x84,3,1,2,3,0},7);f.strip.ubFirstZStripWidth=3;
+     reset();check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&full),"transparent strip crossing");
+-    check(depth(4,1)==0&&depth(5,1)==180&&pixel(5,1)==0x4001,"transparent run advances strip without claiming Z");
++    check(depth(4,1)==0&&depth(5,1)==180&&pixel(5,1)==0x4001,"transparent run advances strip without claiming Z");mix();
+ 
+     f.replace({6,1,2,3,4,5,6,0,6,1,2,3,4,5,6,0},6,2);f.strip.ubFirstZStripWidth=20;
+     reset(101);check(Blt8BPPDataTo16BPPBufferTransZIncObscureClip(b,pitch,z,100,&f.source,1,1,0,&full),"obscure increment runs");
+@@ -82,25 +118,26 @@ void run() {
+         check(pixel(x,y)==(drawn?UINT16(0x4000+x):UINT16(0x5a5a)),"address-based checker color");
+         check(depth(x,y)==(drawn?100:101),"occluded checker writes depth only when selected");
+     }
++    mix();
+ 
+     f.replace({6,1,254,2,3,254,4,0},6);f.strip.ubFirstZStripWidth=3;f.strip.bInitialZChange=1;
+     BuildShadeTable();reset(0,0xffff);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncClip(b,pitch,z,100,&f.source,1,1,0,&full,0,f.palette.data(),FALSE),"shadow increment runs");
+     check(depth(1,1)==180&&depth(4,1)==188,"shadow initial eighty / subsequent eight deltas");
+-    check(pixel(2,1)==ShadeTable[0xffff]&&pixel(5,1)==ShadeTable[0xffff]&&pixel(1,1)==0x4001,"real shade lookup and palette");
++    check(pixel(2,1)==ShadeTable[0xffff]&&pixel(5,1)==ShadeTable[0xffff]&&pixel(1,1)==0x4001,"real shade lookup and palette");mix();
+     reset(0,0xffff);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncClip(b,pitch,z,100,&f.source,1,1,0,&full,0,f.palette.data(),TRUE),"ignored shadow runs");
+-    check(pixel(2,1)==0xffff&&depth(2,1)==180&&pixel(5,1)==0xffff&&depth(5,1)==188,"ignored shadow still claims depth");
++    check(pixel(2,1)==0xffff&&depth(2,1)==180&&pixel(5,1)==0xffff&&depth(5,1)==188,"ignored shadow still claims depth");mix();
+     f.strip.bInitialZChange=0;f.strip.ubFirstZStripWidth=20;
+     reset(100);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncObscureClip(b,pitch,z,100,&f.source,1,1,0,&full,0,f.palette.data(),TRUE),"nonalpha shadow obscure runs");
+-    check(pixel(1,1)==0x4001&&pixel(3,1)==0x4002&&pixel(4,1)==0x4003,"nonalpha shadow obscure equality draws all");
++    check(pixel(1,1)==0x4001&&pixel(3,1)==0x4002&&pixel(4,1)==0x4003,"nonalpha shadow obscure equality draws all");mix();
+     Fixture a(6,1);a.replace({6,0,255,128,255,0,255,0},6);
+     f.palette[1]=0xffff;f.palette[2]=0xffff;f.palette[3]=0x001f;f.palette[4]=0xf800;
+     reset(0,0);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncClipAlpha(b,pitch,z,100,&f.source,&a.source,1,1,0,&full,0,f.palette.data(),FALSE),"alpha shadow increment runs");
+     check(pixel(1,1)==0&&pixel(3,1)==0x8410&&pixel(4,1)==0x001f&&pixel(6,1)==0xf800,"literal alpha 0/128/255 RGB565 expectations");
+-    check(depth(1,1)==100&&depth(3,1)==100,"alpha zero still claims Z");
++    check(depth(1,1)==100&&depth(3,1)==100,"alpha zero still claims Z");mix();
+     reset(100,0);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncObscureClipAlpha(b,pitch,z,100,&f.source,&a.source,1,1,0,&full,0,f.palette.data(),TRUE),"alpha obscure equality runs");
+     for(unsigned x:{1u,3u,4u,6u}) {
+@@ -108,11 +145,23 @@ void run() {
+         const UINT16 expected=x==1?0:x==3?0x8410:x==4?0x001f:0xf800;
+         check(pixel(x,1)==(drawn?expected:0),"alpha obscure JAE equality checker quirk");
+     }
++    mix();
+ 
+ 
+     a.data[0]=99;reset(0,0);
+     check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncClipAlpha(b,pitch,z,100,&f.source,&a.source,1,1,0,&full,0,f.palette.data(),TRUE),"raw synchronized alpha control ignored");
+-    check(pixel(3,1)==0x8410,"raw alpha byte at color-stream offset");a.data[0]=6;
++    check(pixel(3,1)==0x8410,"raw alpha byte at color-stream offset");mix();a.data[0]=6;
++
++    const int priorRounding=std::fegetround();check(priorRounding!=-1,"rounding mode can be queried");
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++    const unsigned callsBeforeRounding=rustTileCalls;
++#endif
++    check(std::fesetround(FE_DOWNWARD)==0,"non-nearest rounding selected");reset(0,0);
++    check(Blt8BPPDataTo16BPPBufferTransZTransShadowIncClipAlpha(b,pitch,z,100,&f.source,&a.source,1,1,0,&full,0,f.palette.data(),FALSE),"alpha fallback honors process rounding");
++    check(std::fesetround(priorRounding)==0,"rounding mode restored");mix();
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++    check(rustTileCalls==callsBeforeRounding,"non-nearest alpha remains in C++");
++#endif
+ 
+     f.replace({2,0,2,0x81,2,3,4,0},5);f.source.pShadeCurrent=nullptr;
+     reset(100);
+@@ -133,6 +182,9 @@ void run() {
+     reset();const std::vector<BYTE> before(color,color+cv.bytes),beforeZ(zv.data,zv.data+zv.bytes);
+     auto unchanged=[&] {check(!std::memcmp(color,before.data(),cv.bytes)&&!std::memcmp(zv.data,beforeZ.data(),zv.bytes),"failed preflight leaves color/depth unchanged");};
+     auto inc=[&] {return Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&full);};
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++    rustTileRejectNext=true;check(!inc(),"Rust rejection is final");unchanged();
++#endif
+     f.data.back()=8;check(!inc(),"malformed ETRLE rejected before mutation");unchanged();f.data.back()=0;
+     f.object.uiDataLength--;check(!inc(),"truncated source rejected");unchanged();f.object.uiDataLength++;
+     check(!Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,1,&full),"invalid subimage rejected");unchanged();
+@@ -155,18 +207,24 @@ void run() {
+ 
+     INT8 singleFallback=0;f.strip.pbZChange=&singleFallback;
+     f.strip.ubNumberOfZChanges=0;f.strip.ubFirstZStripWidth=3;
+-    f.replace({3,1,2,3,0},3);check(inc(),"exact final strip boundary avoids unused OOB change read");
++    f.replace({3,1,2,3,0},3);check(inc(),"exact final strip boundary avoids unused OOB change read");mix();
+     reset();f.replace({24,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0},24);
+     check(!inc(),"insufficient declared change capacity rejected");unchanged();
+ 
+ 
+     f.strip.pbZChange=f.changes.data();f.strip.ubNumberOfZChanges=8;f.strip.ubFirstZStripWidth=3;f.changes[0]=2;reset();
+-    check(inc()&&depth(4,1)==180,"runtime positive noncanonical direction increments once");
+-    reset();SGPRect skip{4,1,5,2};check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&skip)&&depth(4,1)==100,"left clip switch ignores direction 2");
++    check(inc()&&depth(4,1)==180,"runtime positive noncanonical direction increments once");mix();
++    reset();SGPRect skip{4,1,5,2};check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&skip)&&depth(4,1)==100,"left clip switch ignores direction 2");mix();
+     reset();SGPRect off{99,99,100,100};f.data.back()=9;
+     check(Blt8BPPDataTo16BPPBufferTransZIncClip(b,pitch,z,100,&f.source,1,1,0,&off),"fully clipped retains early success");unchanged();f.data.back()=0;
+     for(unsigned y=0;y<5;++y)for(unsigned off=96;off<pitch;++off)
+         check(color[y*pitch+off]==0x5a&&zv.data[y*pitch+off]==0xa5,"real pitch padding preserved");
++#ifdef P710_TEST_RUST_TILE_DISPATCH
++    check(rustTileContract,"C++ passes the bounded Tile-Z ABI contract");
++    check(rustTileCalls==21,"all eligible Tile-Z calls dispatch exactly once");
++    check(rustTilePolicies==std::array<unsigned,7>{13,1,1,2,1,2,1},"all seven Tile-Z policies dispatched");
++#endif
++    std::cout<<"tile-z parity digest "<<std::hex<<digest<<std::dec<<"\n";
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     check(!inc(),"retired surface lock rejected");
+     check(ShutdownZBuffer(z)&&sgp::ReleaseReservedVideoSurfaces()&&ShutdownVideoSurfaceManager(),"actual manager cleanup");

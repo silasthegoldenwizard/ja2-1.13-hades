@@ -1,0 +1,301 @@
+diff --git a/sgp/NativeEffectBlitters.cpp b/sgp/NativeEffectBlitters.cpp
+index f30c79f..df597bd 100644
+--- a/sgp/NativeEffectBlitters.cpp
++++ b/sgp/NativeEffectBlitters.cpp
+@@ -147,11 +147,21 @@ BOOLEAN blit(UINT16* b,UINT32 pitch,UINT16* z,UINT16 depth,HVOBJECT source,INT32
+         d.top>=std::numeric_limits<INT32>::min() &&
+         d.right<=std::numeric_limits<INT32>::max() &&
+         d.bottom<=std::numeric_limits<INT32>::max();
+-    if(!z && effect==Effect::Shadow && rustClipFits) {
+-        if(aliases(d,ShadeTable,sizeof(ShadeTable)))return FALSE;
++    if((effect==Effect::Shadow || effect==Effect::Intensity) && rustClipFits) {
++        const auto* table=effect==Effect::Shadow ? ShadeTable : IntensityTable;
++        const auto tableBytes=effect==Effect::Shadow ? sizeof(ShadeTable) : sizeof(IntensityTable);
++        if(aliases(d,table,tableBytes))return FALSE;
++        if(z) return ja2_blt_etrle_table_z_to_16(d.color.data,
++            {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++            d.z.data,{d.z.bytes,d.z.pitch,d.z.width,d.z.height},
++            d.sprite.data,d.sprite.length,table,tableBytes/sizeof(UINT16),
++            {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++            {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++             static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
++            d.depth,d.writeZ ? UINT8(1) : UINT8(0));
+         return ja2_blt_etrle_shadow_to_16(d.color.data,
+             {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
+-            d.sprite.data,d.sprite.length,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++            d.sprite.data,d.sprite.length,table,tableBytes/sizeof(UINT16),
+             {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
+             {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
+              static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)});
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index a8a39d2..58cf097 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -356,7 +356,8 @@ if(P710_IMAGES)
+         p710_effect_blitters p710_raw_blitters p710_world_blitters p710_background
+         p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
+       target_link_options(p710_native_rust_effect_dispatch_tests PRIVATE
+-        "LINKER:--wrap=ja2_blt_etrle_shadow_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_shadow_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_table_z_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_effect_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
+       add_test(NAME rendering.etrle_shadow_rust_dispatch
+diff --git a/tests/native-core/native_effect_blitters_tests.cpp b/tests/native-core/native_effect_blitters_tests.cpp
+index ec9809a..38b5c40 100644
+--- a/tests/native-core/native_effect_blitters_tests.cpp
++++ b/tests/native-core/native_effect_blitters_tests.cpp
+@@ -14,7 +14,19 @@ namespace {
+ unsigned checks=0;
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+ unsigned rustShadowCalls=0;
++unsigned rustIntensityCalls=0;
++unsigned rustTableZCalls=0;
++unsigned rustShadowZCalls=0;
++unsigned rustIntensityZCalls=0;
++unsigned rustWriteZCalls=0;
++unsigned rustNoWriteZCalls=0;
+ bool rejectRustShadow=false;
++bool rejectRustTableZ=false;
++Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
++Ja2ClipRect lastTableZClip{};
++const UINT16* lastTableZTable=nullptr;
++UINT16 lastTableZDepth=0;
++UINT8 lastTableZWrite=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_shadow_to_16(UINT8*,Ja2Rgb565Surface,
+     const UINT8*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,Ja2ClipRect);
+ extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
+@@ -22,10 +34,30 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
+     const UINT16* table,std::size_t entries,Ja2EtrleFrame frame,Ja2ClipRect clip)
+ {
+     ++rustShadowCalls;
++    if(table==IntensityTable)++rustIntensityCalls;
+     if(rejectRustShadow)return 0;
+     return __real_ja2_blt_etrle_shadow_to_16(destination,surface,encoded,length,
+         table,entries,frame,clip);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_table_z_to_16(UINT8*,Ja2Rgb565Surface,
++    UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,std::size_t,
++    Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_table_z_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,UINT8* depth,Ja2Rgb565Surface depthSurface,
++    const UINT8* encoded,std::size_t length,const UINT16* table,std::size_t entries,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 writeDepth)
++{
++    ++rustTableZCalls;
++    if(table==ShadeTable)++rustShadowZCalls;
++    if(table==IntensityTable)++rustIntensityZCalls;
++    if(writeDepth==1)++rustWriteZCalls;
++    if(writeDepth==0)++rustNoWriteZCalls;
++    lastColorSurface=surface;lastDepthSurface=depthSurface;lastTableZClip=clip;
++    lastTableZTable=table;lastTableZDepth=depthValue;lastTableZWrite=writeDepth;
++    if(rejectRustTableZ)return 0;
++    return __real_ja2_blt_etrle_table_z_to_16(destination,surface,depth,depthSurface,
++        encoded,length,table,entries,frame,clip,depthValue,writeDepth);
++}
+ #endif
+ void check(bool b,const char* why) {++checks;if(!b)throw std::runtime_error(why);}
+ UINT16 read(BYTE* p,std::size_t o) {UINT16 v;std::memcpy(&v,p+o,2);return v;}
+@@ -178,6 +210,11 @@ void test() {
+     ShadeTable[0x2222]=0x1111;IntensityTable[0x2222]=0x3333;
+     ZFn shade[]{Blt8BPPDataTo16BPPBufferShadowZ,Blt8BPPDataTo16BPPBufferShadowZNB,Blt8BPPDataTo16BPPBufferIntensityZ,Blt8BPPDataTo16BPPBufferIntensityZNB};
+     ZClipFn shadec[]{Blt8BPPDataTo16BPPBufferShadowZClip,Blt8BPPDataTo16BPPBufferShadowZNBClip,Blt8BPPDataTo16BPPBufferIntensityZClip,Blt8BPPDataTo16BPPBufferIntensityZNBClip};
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto tableZBefore=rustTableZCalls,shadowZBefore=rustShadowZCalls;
++    const auto intensityZBefore=rustIntensityZCalls,writeZBefore=rustWriteZCalls;
++    const auto noWriteZBefore=rustNoWriteZCalls;
++#endif
+     for(unsigned mode=0;mode<8;++mode) {
+         reset();setz(1,0,depth);setz(2,0,depth+1);
+         check(mode<4?shade[mode](b,pitch,z,depth,&f.source,0,0,0):shadec[mode-4](b,pitch,z,depth,&f.source,0,0,0,&full),"all shadow/intensity Z exports");
+@@ -185,6 +222,75 @@ void test() {
+         check(px(3,0)==((mode%4)<2?0x1111:0x3333)&&px(4,0)==0x2222,"table mask includes index254 excludes skip");
+         check(zp(0,0)==((mode%2)==0?depth:depth-1),"table Z policy");
+     }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustTableZCalls==tableZBefore+8,"all eight table Z exports reach Rust");
++    check(rustShadowZCalls==shadowZBefore+4&&rustIntensityZCalls==intensityZBefore+4,
++          "Z dispatch selects each global table four times");
++    check(rustWriteZCalls==writeZBefore+4&&rustNoWriteZCalls==noWriteZBefore+4,
++          "Z dispatch preserves write and NB policies");
++    check(lastColorSurface.bytes==cv.bytes&&lastColorSurface.pitch==cv.pitch&&
++          lastColorSurface.width==cv.width&&lastColorSurface.height==cv.height,
++          "Z dispatch passes the complete color view");
++    check(lastDepthSurface.bytes==zv.bytes&&lastDepthSurface.pitch==zv.pitch&&
++          lastDepthSurface.width==zv.width&&lastDepthSurface.height==zv.height,
++          "Z dispatch passes the complete depth view");
++    check(lastTableZTable==IntensityTable&&lastTableZDepth==depth&&lastTableZWrite==0&&
++          lastTableZClip.left==0&&lastTableZClip.top==0&&lastTableZClip.right==6&&lastTableZClip.bottom==2,
++          "Z dispatch passes table, depth, NB and clip metadata");
++#endif
++    const auto sourceBeforeTableZ=f.bytes;
++    const UINT16 tableValues[]{ShadeTable[0x2222],IntensityTable[0x2222]};
++    for(unsigned mode=0;mode<4;++mode) {
++        reset();setz(1,0,depth);setz(2,0,depth+1);
++        std::vector<BYTE> expectedColor(color,color+cv.bytes);
++        std::vector<BYTE> expectedZ(zv.data,zv.data+zv.bytes);
++        const UINT16 expectedPixel=tableValues[mode/2];const bool writes=mode%2==0;
++        for(unsigned yy=0;yy<2;++yy)for(unsigned xx:{0u,1u,2u,3u,5u}) {
++            const auto offset=std::size_t(yy)*pitch+std::size_t(xx)*2;
++            if(read(expectedZ.data(),offset)>=depth)continue;
++            write(expectedColor.data(),offset,expectedPixel);
++            if(writes)write(expectedZ.data(),offset,depth);
++        }
++        check(shade[mode](b,pitch,z,depth,&f.source,0,0,0),
++              "full-buffer table Z comparison succeeds");
++        check(!std::memcmp(color,expectedColor.data(),cv.bytes),
++              "table Z color output matches the complete expected buffer");
++        check(!std::memcmp(zv.data,expectedZ.data(),zv.bytes),
++              "table Z depth output matches the complete expected buffer");
++    }
++    check(f.bytes==sourceBeforeTableZ&&ShadeTable[0x2222]==tableValues[0]&&
++          IntensityTable[0x2222]==tableValues[1],
++          "table Z paths preserve source and both lookup tables");
++    SGPRect zStrip{1,1,4,2};
++    reset();
++    std::vector<BYTE> expectedZClipColor(color,color+cv.bytes);
++    std::vector<BYTE> expectedZClipDepth(zv.data,zv.data+zv.bytes);
++    for(unsigned xx=1;xx<4;++xx) {
++        const auto offset=std::size_t(pitch)+std::size_t(xx)*2;
++        write(expectedZClipColor.data(),offset,tableValues[0]);
++        write(expectedZClipDepth.data(),offset,depth);
++    }
++    check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&zStrip),
++          "partial shadow Z clip succeeds");
++    check(!std::memcmp(color,expectedZClipColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedZClipDepth.data(),zv.bytes),
++          "partial shadow Z clip preserves both complete buffers");
++    reset();SetClippingRect(&zStrip);
++    expectedZClipColor.assign(color,color+cv.bytes);
++    expectedZClipDepth.assign(zv.data,zv.data+zv.bytes);
++    for(unsigned xx=1;xx<4;++xx)
++        write(expectedZClipColor.data(),std::size_t(pitch)+std::size_t(xx)*2,tableValues[1]);
++    check(Blt8BPPDataTo16BPPBufferIntensityZNBClip(b,pitch,z,depth,&f.source,0,0,0,nullptr),
++          "partial global intensity Z NB clip succeeds");
++    check(!std::memcmp(color,expectedZClipColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedZClipDepth.data(),zv.bytes),
++          "partial global intensity Z NB clip preserves both complete buffers");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(lastTableZTable==IntensityTable&&lastTableZWrite==0&&
++          lastTableZClip.left==1&&lastTableZClip.top==1&&
++          lastTableZClip.right==4&&lastTableZClip.bottom==2,
++          "partial Z dispatch passes the effective global clip");
++#endif
+     using Fn=BOOLEAN(*)(UINT16*,UINT32,HVOBJECT,INT32,INT32,UINT16);
+     using ClipFn=BOOLEAN(*)(UINT16*,UINT32,HVOBJECT,INT32,INT32,UINT16,SGPRect*);
+     Fn mask[]{Blt8BPPDataTo16BPPBufferShadow,Blt8BPPDataTo16BPPBufferIntensity,Blt8BPPDataTo16BPPBufferOutlineShadow};
+@@ -263,37 +369,105 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"Rust shadow rejection is final");
+     rejectRustShadow=false;unchanged();
+     check(rustShadowCalls==callsBeforeRejection+1,"rejected Rust shadow has no C++ retry");
++    const auto tableZCallsBeforeRejection=rustTableZCalls;rejectRustTableZ=true;
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),
++          "Rust writing Z rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferShadowZNB(b,pitch,z,depth,&f.source,0,0,0),
++          "Rust NB rejection is final");unchanged();
++    rejectRustTableZ=false;
++    check(rustTableZCalls==tableZCallsBeforeRejection+2,
++          "rejected Rust table Z calls have no C++ retry");
++#endif
++    f.bytes.back()=7;
++    check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"malformed later row");unchanged();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto tableZCallsBeforeMalformed=rustTableZCalls;
++#endif
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),
++          "malformed later row reaches table Z validation");unchanged();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustTableZCalls==tableZCallsBeforeMalformed+1,
++          "malformed table Z stream reaches Rust exactly once");
+ #endif
+-    f.bytes.back()=7;check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"malformed later row");unchanged();f.bytes.back()=0;
++    f.bytes.back()=0;
+     f.object.uiDataLength--;check(!Blt8BPPDataTo16BPPBufferMonoShadow(b,pitch,&f.source,0,0,0,1,2),"truncation before transparent fill");unchanged();f.object.uiDataLength++;
+     check(!Blt8BPPDataTo16BPPBufferTransZPixelate(b,pitch,b,depth,&f.source,0,0,0),"Z/color alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferIntensity(b,pitch,&f.source,8,0,0),"actual width not pitch padding");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,8,0,0),"Rust shadow selection keeps actual width bounds");unchanged();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto tableZCallsBeforePrevalidation=rustTableZCalls;
++#endif
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch+2,z,depth,&f.source,0,0,0),"actual pitch");unchanged();
+-    UINT16 foreign[80]{};check(!Blt8BPPDataTo16BPPBufferShadow(foreign,20,&f.source,0,0,0),"foreign destination");unchanged();
+-    auto* save=f.source.pPixData;f.source.pPixData=color;f.source.uiSizePixData=cv.bytes;
+-    check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"encoded stream alias");unchanged();f.source.pPixData=save;f.source.uiSizePixData=f.bytes.size();
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,nullptr,depth,&f.source,0,0,0),"null Z");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,b,depth,&f.source,0,0,0),"shadow Z/color alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,8,0,0),"table Z actual width");unchanged();
++    UINT16 foreign[80]{};
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,foreign,depth,&f.source,0,0,0),"foreign Z");unchanged();
++    auto* mismatched=sgp::AllocateBackgroundBuffer(pitch/2,2);
++    check(mismatched,"mismatched registered Z allocation");
++    auto* mismatchedBytes=reinterpret_cast<BYTE*>(mismatched);
++    std::memset(mismatchedBytes,0x6d,std::size_t(pitch)*2);
++    const std::vector<BYTE> mismatchedBefore(mismatchedBytes,mismatchedBytes+std::size_t(pitch)*2);
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,reinterpret_cast<UINT16*>(mismatchedBytes),depth,&f.source,0,0,0),
++          "mismatched registered Z geometry");unchanged();
++    check(!std::memcmp(mismatchedBytes,mismatchedBefore.data(),mismatchedBefore.size()),
++          "mismatched registered Z remains unchanged");
++    check(sgp::FreeBackgroundBuffer(mismatched),"free mismatched registered Z");
++    check(!Blt8BPPDataTo16BPPBufferShadow(foreign,20,&f.source,0,0,0),"foreign destination");unchanged();
++    auto* save=f.source.pPixData;f.source.pPixData=color;f.source.uiSizePixData=static_cast<UINT32>(cv.bytes);
++    check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"encoded stream alias");unchanged();f.source.pPixData=save;f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
++    f.source.pPixData=zv.data;f.source.uiSizePixData=static_cast<UINT32>(zv.bytes);
++    check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),"encoded stream aliases Z");unchanged();
++    f.source.pPixData=save;f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustTableZCalls==tableZCallsBeforePrevalidation,
++          "table Z prevalidation rejects before Rust dispatch");
++#endif
+     auto* pal=f.source.pShadeCurrent;f.source.pShadeCurrent=b;
+     check(!Blt8BPPDataTo16BPPBufferTransMirror(b,pitch,&f.source,0,0,0),"palette alias");unchanged();f.source.pShadeCurrent=pal;
+     patch.fill(47);check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"invalid bank OR rejected");unchanged();
+     patch.fill(0);patch[0]=1;f.object.sOffsetX=200;SGPRect invalid{0,0,400,4};
+     check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),0,-200,0,0,&invalid,TRUE),"unsafe original gradient corner rejected");unchanged();f.object.sOffsetX=0;
+-    SGPRect off{50,50,60,60},inverted{4,2,1,1};f.bytes.back()=7;
+-    check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&off),"fully clipped keeps no-decode early success");unchanged();f.bytes.back()=0;
+-    f.bytes.back()=7;check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();f.bytes.back()=0;
++    SGPRect off{50,50,60,60},inverted{4,2,1,1};
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto tableZCallsBeforeNoOps=rustTableZCalls;
++#endif
++    f.bytes.back()=7;
++    check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&off),"fully clipped keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&off),"fully clipped table Z keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferIntensityZNBClip(b,pitch,z,depth,&f.source,0,0,0,&inverted),"inverted table Z clip keeps no-decode early success");unchanged();
++    f.bytes.back()=0;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustTableZCalls==tableZCallsBeforeNoOps,
++          "fully clipped table Z no-ops do not reach Rust");
++#endif
+     auto* blankData=f.source.pPixData;auto* blankPalette=f.source.pShadeCurrent;
+     f.source.pPixData=nullptr;f.source.pShadeCurrent=nullptr;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto tableZCallsBeforeBlank=rustTableZCalls;
++#endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         f.object.usWidth=dimensions[0];f.object.usHeight=dimensions[1];
+         check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&full),"blank clipped mask succeeds before payload bind");unchanged();
+         check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"blank unclipped shadow remains rejected");unchanged();
++        check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&full),"blank clipped table Z succeeds before payload bind");unchanged();
++        check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),"blank unclipped table Z remains rejected");unchanged();
+         check(Blt8BPPDataTo16BPPBufferTransZClipPixelate(b,pitch,z,depth,&f.source,0,0,0,&full),"blank clipped effect succeeds before palette bind");unchanged();
+     }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustTableZCalls==tableZCallsBeforeBlank,
++          "blank table Z inputs do not reach Rust");
++#endif
+     f.object.usWidth=5;f.object.usHeight=2;f.source.pPixData=blankData;f.source.pShadeCurrent=blankPalette;
+ 
+     for(unsigned yy=0;yy<4;++yy)for(unsigned o=20;o<pitch;++o)check(color[yy*pitch+o]==0x22&&zv.data[yy*pitch+o]==0xa5,"row padding unchanged");
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+-    check(rustShadowCalls==8,"six valid, one malformed and one forced-rejection shadows reached Rust");
++    check(rustShadowCalls==10&&rustIntensityCalls==2,
++          "eight shadow and two intensity non-Z paths reached Rust");
++    check(rustTableZCalls==17&&rustShadowZCalls==10&&rustIntensityZCalls==7&&
++          rustWriteZCalls==9&&rustNoWriteZCalls==8,
++          "all valid, malformed and forced-rejection table Z paths reached Rust exactly once");
+ #endif
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"retired lock rejected");
+

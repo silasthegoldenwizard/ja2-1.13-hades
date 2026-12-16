@@ -1,0 +1,697 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index ef6bf11..d07ef4c 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -49,8 +49,14 @@ void applyGuiState(GUI_BUTTON& b, Slot& slot, Ja2InputGuiState state) {
+     slot.prepressOn=state.prepress!=0;
+ }
+ #endif
++#ifdef P710_RUST_INPUT
++static_assert(MAX_BUTTON_PICS==256 && MAX_BUTTONS==400);
++static_assert(BUTTON_HOT_SPOT==64 && BUTTON_GENERIC==32 && BUTTON_SELFDELETE_IMAGE==128);
++Ja2PictureLedger pictureLedger{};
++#else
+ std::array<bool, MAX_BUTTON_PICS> owned{};
+ std::array<bool, MAX_BUTTON_PICS> pendingUnload{};
++#endif
+ struct GenericSkin {
+ 
+     std::array<HVOBJECT,6> images{};
+@@ -123,6 +129,56 @@ bool same(Identity a, Identity b) {
+ bool imageValid(UINT32 id) {
+     return id < ButtonPictures.size() && ButtonPictures[id].vobj;
+ }
++#ifdef P710_RUST_INPUT
++Ja2PictureMask pictureMask(HVOBJECT related) {
++    Ja2PictureMask mask{};
++    for (std::size_t i=0;i<ButtonPictures.size();++i) {
++        const auto object=ButtonPictures[i].vobj;
++        if (related ? object==related : object!=nullptr)
++            mask.bits[i/64]|=std::uint64_t{1}<<(i%64);
++    }
++    return mask;
++}
++extern "C" {
++static Ja2PictureClient pictureClient(UINT32 index) noexcept {
++    const auto* b=index<ButtonList.size()?ButtonList[index]:nullptr;
++    return b ? Ja2PictureClient{b->uiFlags,b->ImageNum,1} : Ja2PictureClient{};
++}
++}
++void unload(INT32 image) {
++    if (image<0 || !imageValid(static_cast<UINT32>(image)) || ButtonPictures.size()>MAX_BUTTON_PICS) return;
++    const auto index=static_cast<std::size_t>(image);
++    const auto object=ButtonPictures[index].vobj;
++    const auto result=ja2_input_gui_picture_drop(pictureLedger,static_cast<UINT32>(image),
++        pictureMask(object),static_cast<UINT32>(ButtonList.size()),pictureClient);
++    switch (result.action) {
++        case 1:
++            pictureLedger=result.ledger;
++            return;
++        case 2:
++            break;
++        case 3:
++            ButtonPictures[static_cast<std::size_t>(result.successor)].fFlags&=~1u;
++            break;
++        case 4: {
++            if (!DeleteVideoObject(object)) return;
++            const auto word=index/64;
++            const auto bit=std::uint64_t{1}<<(index%64);
++            const auto apply=[bit,word](auto& to,const auto& from) {
++                to[word]=(to[word]&~bit)|(from[word]&bit);
++            };
++            apply(pictureLedger.owned,result.ledger.owned);
++            apply(pictureLedger.pending,result.ledger.pending);
++            ButtonPictures[index]={};
++            return;
++        }
++        default:
++            return;
++    }
++    ButtonPictures[index]={};
++    pictureLedger=result.ledger;
++}
++#else
+ bool referenced(UINT32 image) {
+     for (GUI_BUTTON* b : ButtonList)
+         if (b && !(b->uiFlags & (BUTTON_HOT_SPOT|BUTTON_GENERIC)) && b->ImageNum == image) return true;
+@@ -160,6 +216,7 @@ void unload(INT32 image) {
+     owned[index] = false;
+     pendingUnload[index] = false;
+ }
++#endif
+ void collect() {
+     if (callbackDepth || sgp::NativeMouseDispatchActive()) return;
+     for (std::size_t id = 0; id < ButtonList.size(); ++id) {
+@@ -173,8 +230,16 @@ void collect() {
+         slots[id] = {};
+         if (autoImage && image < MAX_BUTTON_PICS) unload(static_cast<INT32>(image));
+     }
++#ifdef P710_RUST_INPUT
++    for (UINT32 word=0;word<MAX_BUTTON_PICS/64;++word) {
++        if (!pictureLedger.pending[word]) continue;
++        for (UINT32 bit=0;bit<64;++bit)
++            if (pictureLedger.pending[word]&(std::uint64_t{1}<<bit)) unload(static_cast<INT32>(word*64+bit));
++    }
++#else
+     for (INT32 image=0;image<static_cast<INT32>(ButtonPictures.size());++image)
+         if (pendingUnload[static_cast<std::size_t>(image)]) unload(image);
++#endif
+     if (shutdownPending && std::none_of(ButtonList.begin(), ButtonList.end(), [](GUI_BUTTON* b) { return b != nullptr; })) {
+         for (INT32 i = 0; i < static_cast<INT32>(ButtonPictures.size()); ++i) unload(i);
+         for (auto& skin:genericSkins) releaseSkin(skin);
+@@ -188,8 +253,12 @@ void collect() {
+         if (!objectsRemain) {
+             ButtonPictures.clear();
+             ButtonList.clear();
++#ifdef P710_RUST_INPUT
++            pictureLedger={};
++#else
+             owned.fill(false);
+             pendingUnload.fill(false);
++#endif
+             shutdownPending = false;
+         }
+     }
+@@ -318,6 +387,28 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+     SpecifyButtonSoundScheme(id,BUTTON_SOUND_SCHEME_GENERIC);
+     return id;
+ }
++#ifdef P710_RUST_INPUT
++extern "C" {
++static Ja2PictureFrame pictureFrame(const void* context,UINT16 index) noexcept {
++    const auto& f=static_cast<const ETRLEObject*>(context)[index];
++    return {f.usWidth,f.usHeight,f.sOffsetX,f.sOffsetY};
++}
++}
++enum class PictureKind : UINT8 { owner, alias, borrowed };
++INT32 addImage(HVOBJECT object,PictureKind kind,INT32 gray,INT32 off,INT32 hover,INT32 on,INT32 onHover) {
++    collect();
++    if (!initialized || shutdownPending || !object || !object->pETRLEObject ||
++        object->ubBitDepth!=8 || !object->usNumberOfObjects || ButtonPictures.size()!=MAX_BUTTON_PICS) return -1;
++    const auto result=ja2_input_gui_picture_add(pictureLedger,pictureMask(nullptr),
++        {gray,off,hover,on,onHover},object->usNumberOfObjects,static_cast<UINT8>(kind),
++        object->pETRLEObject,pictureFrame);
++    if (result.slot<0) return -1;
++    ButtonPictures[static_cast<std::size_t>(result.slot)]=
++        {object,gray,off,hover,on,onHover,result.width,result.height,result.flags};
++    pictureLedger=result.ledger;
++    return result.slot;
++}
++#else
+ INT32 addImage(HVOBJECT object, bool takeOwnership, INT32 gray, INT32 off,
+                INT32 hover, INT32 on, INT32 onHover) {
+     collect();
+@@ -354,6 +445,7 @@ INT32 addImage(HVOBJECT object, bool takeOwnership, INT32 gray, INT32 off,
+     }
+     return -1;
+ }
++#endif
+ 
+ 
+ 
+@@ -668,8 +760,13 @@ BOOLEAN InitButtonSystem() {
+         return FALSE;
+     }
+     slots.fill({});
++#ifdef P710_RUST_INPUT
++    for (auto& word:pictureLedger.owned) word=0;
++    anchor = previousAnchor = {};
++#else
+     owned.fill(false);
+     anchor = previousAnchor = {};
++#endif
+     ButtonDestBuffer = FRAME_BUFFER;
+     gfRenderHilights = TRUE;
+     initialized = true;
+@@ -780,7 +877,11 @@ void SetBtnHelpEndCallback(INT32 id,MOUSE_HELPTEXT_DONE_CALLBACK callback) {
+     if(GUI_BUTTON* b=live(id)) SetRegionHelpEndCallback(&b->Area,callback);
+ }
+ INT32 UseVObjAsButtonImage(HVOBJECT object, INT32 gray, INT32 off, INT32 hover, INT32 on, INT32 onHover) {
++#ifdef P710_RUST_INPUT
++    return addImage(object,PictureKind::borrowed,gray,off,hover,on,onHover);
++#else
+     return addImage(object, false, gray, off, hover, on, onHover);
++#endif
+ }
+ INT32 UseLoadedButtonImage(INT32 image, INT32 gray, INT32 off, INT32 hover, INT32 on, INT32 onHover) {
+     collect();
+@@ -788,9 +889,13 @@ INT32 UseLoadedButtonImage(INT32 image, INT32 gray, INT32 off, INT32 hover, INT3
+     const auto index = static_cast<std::size_t>(image);
+ 
+     if (ButtonPictures[index].fFlags & 2u) return -1;
++#ifdef P710_RUST_INPUT
++    return addImage(ButtonPictures[index].vobj,PictureKind::alias,gray,off,hover,on,onHover);
++#else
+     const INT32 alias = addImage(ButtonPictures[index].vobj, false, gray, off, hover, on, onHover);
+     if (alias >= 0) ButtonPictures[static_cast<std::size_t>(alias)].fFlags = 1u;
+     return alias;
++#endif
+ }
+ UINT16 GetWidthOfButtonPic(UINT16 image, INT32 frame) {
+     if (!imageValid(image) || frame < 0 || frame >= ButtonPictures[image].vobj->usNumberOfObjects) return 0;
+@@ -807,7 +912,11 @@ INT32 LoadButtonImage(const char* filename, INT32 gray, INT32 off, INT32 hover,
+     std::memcpy(desc.ImageFile, filename, std::strlen(filename) + 1);
+     HVOBJECT object = CreateVideoObject(&desc);
+     if (!object) return -1;
++#ifdef P710_RUST_INPUT
++    const INT32 image=addImage(object,PictureKind::owner,gray,off,hover,on,onHover);
++#else
+     const INT32 image = addImage(object, true, gray, off, hover, on, onHover);
++#endif
+     if (image < 0) DeleteVideoObject(object);
+     return image;
+ }
+@@ -908,6 +1017,16 @@ void SpecifyGeneralButtonTextAttributes(INT32 id, STR16 text, INT32 font, INT16
+ }
+ BOOLEAN SpecifyButtonImage(GUI_BUTTON* candidate, UINT32 image) {
+     GUI_BUTTON* b=resolve(identity(candidate));
++#ifdef P710_RUST_INPUT
++    if (!b) return FALSE;
++    const UINT32 old=b->ImageNum;
++    const auto result=ja2_input_gui_picture_swap(b->uiFlags,old,image,imageValid(image));
++    if (!result.accepted) return FALSE;
++    b->uiFlags=result.flags;
++    b->ImageNum=result.image;
++    if (result.release) unload(static_cast<INT32>(old));
++    return TRUE;
++#else
+     if (!b || (b->uiFlags & (BUTTON_HOT_SPOT|BUTTON_GENERIC)) || !imageValid(image)) return FALSE;
+     const UINT32 old=b->ImageNum;
+     b->ImageNum=image; b->uiFlags|=BUTTON_DIRTY;
+@@ -916,6 +1035,7 @@ BOOLEAN SpecifyButtonImage(GUI_BUTTON* candidate, UINT32 image) {
+         b->uiFlags&=~static_cast<UINT32>(BUTTON_SELFDELETE_IMAGE); unload(static_cast<INT32>(old));
+     }
+     return TRUE;
++#endif
+ }
+ BOOLEAN SpecifyButtonImage(INT32 id, UINT32 image) { return SpecifyButtonImage(live(id),image); }
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 24ef48e..bf6a94a 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1083,7 +1083,20 @@ if(P710_IMAGES)
+     set_tests_properties(ui.generate_fixtures PROPERTIES FIXTURES_SETUP button_inputs)
+     add_test(NAME ui.shared_button_images COMMAND p710_native_button_image_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons")
+-    set_tests_properties(ui.shared_button_images PROPERTIES FIXTURES_REQUIRED button_inputs)
++    target_link_options(p710_native_button_image_tests PRIVATE "LINKER:--wrap=_Z17DeleteVideoObjectP12TAG_HVOBJECT")
++    set(button_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons")
++    add_test(NAME input.pictures_matrix COMMAND p710_native_button_image_tests "${button_inputs}" --pictures)
++    set_tests_properties(ui.shared_button_images input.pictures_matrix PROPERTIES FIXTURES_REQUIRED button_inputs)
++    if(P710_RUST_INPUT)
++      add_dependencies(p710_native_button_image_tests p710_rust_input_header)
++      target_compile_definitions(p710_native_button_image_tests PRIVATE P710_RUST_INPUT)
++      foreach(symbol IN ITEMS add drop swap)
++        target_link_options(p710_native_button_image_tests PRIVATE "LINKER:--wrap=ja2_input_gui_picture_${symbol}")
++      endforeach()
++      add_test(NAME input.pictures_abi COMMAND p710_native_button_image_tests --pictures-abi)
++      add_test(NAME input.pictures_dispatch COMMAND p710_native_button_image_tests "${button_inputs}" --pictures-dispatch)
++      set_tests_properties(input.pictures_dispatch PROPERTIES FIXTURES_REQUIRED button_inputs)
++    endif()
+     add_executable(p710_native_menu_api_tests native_menu_api_tests.cpp)
+     target_link_libraries(p710_native_menu_api_tests PRIVATE p710_ui p710_input p710_video
+       p710_presentation p710_render p710_resources p710_images
+diff --git a/tests/native-core/native_button_image_tests.cpp b/tests/native-core/native_button_image_tests.cpp
+index 46b6926..1d15b03 100644
+--- a/tests/native-core/native_button_image_tests.cpp
++++ b/tests/native-core/native_button_image_tests.cpp
+@@ -9,6 +9,12 @@
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+ #include <vfs/Tools/vfs_log.h>
+ #include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++#endif
+ #include <cstring>
+ #include <filesystem>
+ #include <iostream>
+@@ -175,6 +181,384 @@ void borrowedAndRawDimensions() {
+     ShutdownButtonSystem();
+     check(object->usNumberOfObjects == 5 && DeleteVideoObject(object), "borrowed object stays caller-owned after shutdown");
+ }
++#ifdef P710_RUST_INPUT
++#if defined(__linux__) && defined(__x86_64__)
++static_assert(sizeof(Ja2PictureLedger)==64 && alignof(Ja2PictureLedger)==8 &&
++    offsetof(Ja2PictureLedger,owned)==0 && offsetof(Ja2PictureLedger,pending)==32);
++static_assert(sizeof(Ja2PictureMask)==32 && alignof(Ja2PictureMask)==8 && offsetof(Ja2PictureMask,bits)==0);
++static_assert(sizeof(Ja2PictureFrame)==8 && alignof(Ja2PictureFrame)==2 &&
++    offsetof(Ja2PictureFrame,width)==0 && offsetof(Ja2PictureFrame,height)==2 &&
++    offsetof(Ja2PictureFrame,x)==4 && offsetof(Ja2PictureFrame,y)==6);
++static_assert(sizeof(Ja2InputFrames)==20 && alignof(Ja2InputFrames)==4 &&
++    offsetof(Ja2InputFrames,gray)==0 && offsetof(Ja2InputFrames,off)==4 &&
++    offsetof(Ja2InputFrames,off_hover)==8 && offsetof(Ja2InputFrames,on)==12 &&
++    offsetof(Ja2InputFrames,on_hover)==16);
++static_assert(sizeof(Ja2PictureAdded)==80 && alignof(Ja2PictureAdded)==8 &&
++    offsetof(Ja2PictureAdded,ledger)==0 && offsetof(Ja2PictureAdded,slot)==64 &&
++    offsetof(Ja2PictureAdded,width)==68 && offsetof(Ja2PictureAdded,height)==72 &&
++    offsetof(Ja2PictureAdded,flags)==76);
++static_assert(sizeof(Ja2PictureClient)==12 && alignof(Ja2PictureClient)==4 &&
++    offsetof(Ja2PictureClient,flags)==0 && offsetof(Ja2PictureClient,image)==4 &&
++    offsetof(Ja2PictureClient,present)==8);
++static_assert(sizeof(Ja2PictureDropped)==72 && alignof(Ja2PictureDropped)==8 &&
++    offsetof(Ja2PictureDropped,ledger)==0 && offsetof(Ja2PictureDropped,action)==64 &&
++    offsetof(Ja2PictureDropped,successor)==68);
++static_assert(sizeof(Ja2PictureSwap)==16 && alignof(Ja2PictureSwap)==4 &&
++    offsetof(Ja2PictureSwap,flags)==0 && offsetof(Ja2PictureSwap,image)==4 &&
++    offsetof(Ja2PictureSwap,accepted)==8 && offsetof(Ja2PictureSwap,release)==12);
++#endif
++static constexpr Ja2PictureFrame pictureFrames[]={
++    {2,3,32767,-32768},{3,20,-2,4},{8,4,5,-1},{7,6,-1,2},{10,9,-2,2},
++    {0,2,1,0},{2,0,0,1},{1,2,-1,0},{2,1,0,-1},{2,1,32766,0},{1,2,0,32766},
++    {65535,65535,-32768,-32768},{1,1,-2,0},{1,1,0,-2}};
++static Ja2PictureFrame pictureZero;
++static const void* pictureContext;
++static std::array<std::uint16_t,6> pictureTrace;
++static const Ja2PictureClient* pictureClients;
++static std::size_t pictureClientSize, pictureReads;
++static bool pictureOrder;
++extern "C" {
++static Ja2PictureFrame pictureReadFrame(const void* context,std::uint16_t i) noexcept {
++    pictureOrder &= context==pictureContext && pictureReads<pictureTrace.size();
++    if(pictureReads<pictureTrace.size()) pictureTrace[pictureReads++]=i;
++    if(i==0) return pictureZero;
++    if(i==65534) return {7,6,-1,2};
++    return i<sizeof(pictureFrames)/sizeof(*pictureFrames)?pictureFrames[i]:Ja2PictureFrame{};
++}
++static Ja2PictureClient pictureReadClient(std::uint32_t i) noexcept {
++    pictureOrder &= i==pictureReads && i<pictureClientSize;
++    ++pictureReads;
++    return i<pictureClientSize?pictureClients[i]:Ja2PictureClient{};
++}
++}
++static void pictureBit(std::uint64_t (&a)[4],unsigned i,bool set=true) {
++    const auto bit=std::uint64_t{1}<<(i%64);
++    if(set) a[i/64]|=bit; else a[i/64]&=~bit;
++}
++static bool pictureSame(const Ja2PictureLedger& a,const Ja2PictureLedger& b) {
++    return std::equal(a.owned,a.owned+4,b.owned) && std::equal(a.pending,a.pending+4,b.pending);
++}
++void picturesAbi() {
++    const Ja2PictureLedger seed={{0x5ULL,2,0x8000000000000000ULL,~0ULL},
++                                 {0x8000000000000002ULL,~0ULL,1,0x8000000000000000ULL}};
++    const Ja2PictureMask used={{3,0,0,0}}, full={{~0ULL,~0ULL,~0ULL,~0ULL}};
++    const Ja2InputFrames ordered={4,2,4,3,1}, one={-1,-1,-1,-1,1};
++    auto pictureAdd=[&](Ja2InputFrames f,std::uint16_t n,std::uint8_t k,Ja2PictureMask mask,
++                        const std::vector<std::uint16_t>& trace,int slot=-1,unsigned w=0,unsigned h=0,
++                        bool reader=true,const void* context=nullptr,Ja2PictureFrame zero=pictureFrames[0]) {
++        pictureReads=0; pictureOrder=true; pictureContext=context; pictureZero=zero;
++        const auto r=ja2_input_gui_picture_add(seed,mask,f,n,k,context,reader?pictureReadFrame:nullptr);
++        auto expected=seed;
++        if(slot>=0) pictureBit(expected.owned,slot,k==0);
++        check(pictureOrder && pictureReads==trace.size() &&
++              std::equal(trace.begin(),trace.end(),pictureTrace.begin()),"picture frame reads");
++        check(r.slot==slot && r.width==w && r.height==h && r.flags==(slot<0?0u:k) &&
++              pictureSame(r.ledger,expected),"picture add result");
++    };
++    pictureAdd(ordered,12,0,used,{4,2,4,3,1,0},2,13,24,true,&seed);
++    pictureAdd({-1,4,-1,2,1},12,1,used,{4,2,1,0},2,13,24);
++    pictureAdd(one,12,2,used,{1,0},2,1,24);
++    pictureAdd({0,-1,-1,-1,-1},1,0,used,{0,0},2,2,3,true,nullptr,{2,3,0,0});
++    pictureAdd({65534,-1,-1,-1,-1},65535,0,used,{65534,0},2,6,8);
++    pictureAdd({11,-1,-1,-1,-1},12,0,used,{11,0},2,32767,32767);
++    pictureAdd({-1,-1,-1,-1,-1},12,0,used,{});
++    for(int i:{-2,12,65536,2147483647}) pictureAdd({4,-1,i,1,-1},12,0,used,{4});
++    pictureAdd({65535,1,-1,-1,-1},65535,0,used,{});
++    for(int i=5;i<=13;++i) if(i!=11)
++        pictureAdd({4,i,1,-1,-1},14,0,used,{4,static_cast<std::uint16_t>(i)});
++    pictureAdd(one,12,0,used,{1,0},-1,0,0,true,nullptr,{0,3,0,0});
++    pictureAdd(one,12,0,used,{1,0},-1,0,0,true,nullptr,{2,0,0,0});
++    pictureAdd(ordered,0,0,used,{});
++    for(unsigned k=3;k<256;++k) pictureAdd(ordered,12,static_cast<std::uint8_t>(k),used,{});
++    pictureAdd(ordered,12,0,used,{},-1,0,0,false);
++    pictureAdd(ordered,12,0,full,{4,2,4,3,1,0});
++    auto pictureDropCall=[&](Ja2PictureLedger l,std::uint32_t i,Ja2PictureMask m,std::uint32_t n,
++                            const std::vector<Ja2PictureClient>& cs,std::size_t reads,bool reader=true) {
++        pictureReads=0; pictureOrder=true; pictureClients=cs.data(); pictureClientSize=cs.size();
++        const auto r=ja2_input_gui_picture_drop(l,i,m,n,reader?pictureReadClient:nullptr);
++        pictureClients=nullptr; pictureClientSize=0;
++        check(pictureOrder && pictureReads==reads,"picture client reads");
++        return r;
++    };
++    auto pictureDrop=[&](Ja2PictureLedger l,std::uint32_t i,Ja2PictureMask m,std::uint32_t n,
++                        const std::vector<Ja2PictureClient>& cs,std::size_t reads,
++                        unsigned action,int successor,Ja2PictureLedger expected,bool reader=true) {
++        const auto r=pictureDropCall(l,i,m,n,cs,reads,reader);
++        check(r.action==action && r.successor==successor && pictureSame(r.ledger,expected),"picture drop result");
++    };
++    Ja2PictureMask prefix{};
++    for(unsigned i=0;i<256;++i) {
++        for(std::uint8_t k=0;k<3;++k) pictureAdd(one,12,k,prefix,{1,0},i,1,24);
++        pictureBit(prefix.bits,i);
++        Ja2PictureMask single{}; pictureBit(single.bits,i);
++        auto cleared=seed; pictureBit(cleared.owned,i,false); pictureBit(cleared.pending,i,false);
++        const bool owned=(seed.owned[i/64]>>(i%64))&1;
++        pictureDrop(seed,i,single,0,{},0,owned?4:2,-1,cleared,false);
++    }
++    const Ja2PictureMask related={{0x8000000000000000ULL,1,0,0x8000000000000000ULL}};
++    constexpr std::uint32_t pictureSkip[]={BUTTON_GENERIC,BUTTON_HOT_SPOT};
++    constexpr std::uint32_t pending=BUTTON_DELETION_PENDING;
++    auto released=seed; pictureBit(released.owned,255,false); pictureBit(released.pending,255,false);
++    auto transferred=released; pictureBit(transferred.owned,63);
++    for(std::uint32_t b=1;b;b<<=1) {
++        if (b==BUTTON_HOT_SPOT || b==BUTTON_GENERIC)
++            pictureDrop(seed,255,related,1,{{b,255,1}},1,3,63,transferred);
++        else
++            pictureDrop(seed,255,related,1,{{b,255,1}},1,b==pending?1:0,-1,seed);
++    }
++    pictureDrop(seed,256,full,1,{},0,0,-1,seed);
++    pictureDrop(seed,~0u,full,1,{},0,0,-1,seed);
++    pictureDrop(seed,254,related,1,{},0,0,-1,seed);
++    pictureDrop(seed,255,related,401,{},0,0,-1,seed);
++    pictureDrop(seed,255,related,1,{},0,0,-1,seed,false);
++    auto waiting=seed; pictureBit(waiting.pending,255,false);
++    pictureDrop(waiting,255,related,5,{{0,255,0},{pictureSkip[0],255,1},{pictureSkip[1],255,1},
++                {pending,255,1},{pending,255,1}},5,1,-1,seed);
++    pictureDrop(waiting,255,related,400,{{pending,255,1},{0,254,1},{0,255,1}},3,0,-1,waiting);
++    std::vector<Ja2PictureClient> clients(400,{0,254,1}); clients.back()={pending,255,1};
++    pictureDrop(waiting,255,related,400,clients,400,1,-1,seed);
++    pictureDrop(seed,255,related,2,{{0,255,0},{0,254,1}},2,3,63,transferred);
++    auto unlinked=seed; pictureBit(unlinked.pending,64,false);
++    pictureDrop(seed,64,related,0,{},0,2,-1,unlinked,false);
++    auto pictureSwap=[](std::uint32_t f,unsigned old,unsigned image,std::uint8_t valid,
++                        std::uint32_t flags,unsigned out,unsigned accept,unsigned release) {
++        const auto r=ja2_input_gui_picture_swap(f,old,image,valid);
++        check(r.flags==flags && r.image==out && r.accepted==accept && r.release==release,"picture swap result");
++    };
++    constexpr std::uint32_t dirty=BUTTON_DIRTY,self=BUTTON_SELFDELETE_IMAGE;
++    for(std::uint32_t b=1;b;b<<=1) {
++        if(b&(pictureSkip[0]|pictureSkip[1])) pictureSwap(b,63,255,1,b,63,0,0);
++        else pictureSwap(b,63,255,1,b==self?dirty:b|dirty,255,1,b==self);
++    }
++    const auto other=~(pictureSkip[0]|pictureSkip[1]|dirty|self);
++    pictureSwap(other|self,255,63,0,other|self,255,0,0);
++    pictureSwap(other|self|pictureSkip[0]|pictureSkip[1],255,63,1,other|self|pictureSkip[0]|pictureSkip[1],255,0,0);
++    pictureSwap(other|self,255,255,1,other|self|dirty,255,1,0);
++    pictureSwap(other|self,255,63,255,other|dirty,63,1,1);
++    pictureSwap(other,255,63,1,other|dirty,63,1,0);
++}
++#endif
++
++unsigned pictureDeleted=0,pictureAttempted=0;
++bool pictureBlock=false, pictureNested=false;
++INT32 pictureChild=-1;
++extern "C" BOOLEAN __real__Z17DeleteVideoObjectP12TAG_HVOBJECT(HVOBJECT);
++extern "C" BOOLEAN __wrap__Z17DeleteVideoObjectP12TAG_HVOBJECT(HVOBJECT object) {
++    ++pictureAttempted;
++    if (pictureBlock) return FALSE;
++    if (pictureNested) {
++        pictureNested=false;
++        pictureChild=LoadButtonImage("buttons.sti",4,0,1,2,3);
++    }
++    const auto ok=__real__Z17DeleteVideoObjectP12TAG_HVOBJECT(object);
++    pictureDeleted+=ok!=0;
++    return ok;
++}
++#ifdef P710_RUST_INPUT
++enum class PictureChange { none, fail, move, hold, keep, swap };
++PictureChange pictureChange=PictureChange::none;
++unsigned adds=0,drops=0,swaps=0;
++std::array<unsigned,5> outcomes{};
++extern "C" Ja2PictureAdded __real_ja2_input_gui_picture_add(Ja2PictureLedger,Ja2PictureMask,
++    Ja2InputFrames,UINT16,UINT8,const void*,Ja2ReadFrame);
++extern "C" Ja2PictureAdded __wrap_ja2_input_gui_picture_add(Ja2PictureLedger ledger,Ja2PictureMask occupied,
++        Ja2InputFrames frames,UINT16 count,UINT8 kind,const void* context,Ja2ReadFrame read) {
++    auto result=__real_ja2_input_gui_picture_add(ledger,occupied,frames,count,kind,context,read);
++    ++adds;
++    if (pictureChange==PictureChange::fail) result.slot=-1;
++    if (pictureChange==PictureChange::move) {
++        result.slot=77;
++        result.width=19;
++        result.height=23;
++        result.ledger.owned[0]=0;
++        result.ledger.owned[1]=std::uint64_t{1}<<13;
++    }
++    return result;
++}
++extern "C" Ja2PictureDropped __real_ja2_input_gui_picture_drop(Ja2PictureLedger,UINT32,Ja2PictureMask,UINT32,Ja2ReadClient);
++extern "C" Ja2PictureDropped __wrap_ja2_input_gui_picture_drop(Ja2PictureLedger ledger,UINT32 image,
++        Ja2PictureMask related,UINT32 clients,Ja2ReadClient read) {
++    auto result=__real_ja2_input_gui_picture_drop(ledger,image,related,clients,read);
++    ++drops;
++    if (result.action<outcomes.size()) ++outcomes[result.action];
++    if (pictureChange==PictureChange::hold) result.action=0;
++    return result;
++}
++extern "C" Ja2PictureSwap __real_ja2_input_gui_picture_swap(UINT32,UINT32,UINT32,UINT8);
++extern "C" Ja2PictureSwap __wrap_ja2_input_gui_picture_swap(UINT32 flags,UINT32 old,UINT32 image,UINT8 valid) {
++    auto result=__real_ja2_input_gui_picture_swap(flags,old,image,valid);
++    ++swaps;
++    if (pictureChange==PictureChange::keep) result.accepted=0;
++    if (pictureChange==PictureChange::swap) {
++        result.flags|=BUTTON_CLICKED_ON;
++        result.image=old;
++        result.release=0;
++    }
++    return result;
++}
++void picturesDispatch() {
++    fresh();
++    pictureChange=PictureChange::fail;
++    check(LoadButtonImage("buttons.sti",4,0,1,2,3)==-1 && images()==0 && pictureDeleted==1,
++          "failed slot releases fresh object");
++    pictureChange=PictureChange::move;
++    const auto moved=load();
++    check(moved==77 && ButtonPictures[moved].MaxWidth==19 && ButtonPictures[moved].MaxHeight==23,
++          "adopt slot and computed extents");
++    pictureChange=PictureChange::hold;
++    UnloadButtonImage(moved);
++    check(images()==1 && pictureAttempted==1,"hold overrides last owner release");
++    pictureChange=PictureChange::none;
++    UnloadButtonImage(moved);
++    check(images()==0 && pictureDeleted==2 && outcomes[4]==2,"ownership ledger follows moved slot");
++    const auto old=load(),next=load();
++    const auto id=button(old,2);
++    auto* b=GetButtonPtr(id);
++    b->uiFlags|=BUTTON_SELFDELETE_IMAGE;
++    pictureChange=PictureChange::keep;
++    check(!SpecifyButtonImage(id,next) && b->ImageNum==UINT32(old),"reject image switch");
++    pictureChange=PictureChange::swap;
++    check(SpecifyButtonImage(id,next) && b->ImageNum==UINT32(old) && (b->uiFlags&BUTTON_CLICKED_ON) &&
++          !(b->uiFlags&BUTTON_SELFDELETE_IMAGE) && pictureDeleted==2,"apply changed image response");
++    pictureChange=PictureChange::none;
++    RemoveButton(id);
++    UnloadButtonImage(old);
++    UnloadButtonImage(next);
++    check(adds==4 && drops==4 && swaps==2 && pictureDeleted==4,"picture dispatch totals");
++}
++#endif
++bool pictureRecord=false;
++std::uint64_t pictureDigest=14695981039346656037ULL;
++void pictureWord(UINT32 value) {
++    pictureDigest=(pictureDigest^value)*1099511628211ULL;
++    if (pictureRecord) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++void pictureSnapshot() {
++    pictureWord(pictureAttempted);
++    pictureWord(pictureDeleted);
++    pictureWord(static_cast<UINT32>(ButtonPictures.size()));
++    for (std::size_t i=0;i<ButtonPictures.size();++i) {
++        const auto& p=ButtonPictures[i];
++        if (!p.vobj) continue;
++        std::size_t first=0;
++        while (ButtonPictures[first].vobj!=p.vobj) ++first;
++        pictureWord(static_cast<UINT32>(i)); pictureWord(static_cast<UINT32>(first));
++        pictureWord(p.Grayed); pictureWord(p.OffNormal); pictureWord(p.OffHilite);
++        pictureWord(p.OnNormal); pictureWord(p.OnHilite);
++        pictureWord(p.MaxWidth); pictureWord(p.MaxHeight); pictureWord(p.fFlags);
++    }
++    pictureWord(0xffffffffu);
++    for (auto* b:ButtonList) if (b) {
++        pictureWord(b->IDNum); pictureWord(b->ImageNum); pictureWord(b->uiFlags);
++    }
++    pictureWord(0xffffffffu);
++}
++bool pictureInside=false;
++void pictureRetire(GUI_BUTTON* b,INT32 reason) {
++    if (reason!=MSYS_CALLBACK_REASON_LBUTTON_DWN) return;
++    const auto id=b->IDNum;
++    const auto old=b->ImageNum;
++    RemoveButton(id);
++    UnloadButtonImage(static_cast<INT32>(old));
++    pictureInside=GetButtonPtr(id) && (GetButtonPtr(id)->uiFlags&BUTTON_DELETION_PENDING) &&
++                  ButtonPictures[old].vobj;
++    pictureSnapshot();
++}
++void picturesMatrix() {
++    fresh();
++    for (unsigned order=0;order<3;++order) {
++        const auto prior=pictureDeleted;
++        const INT32 root=load();
++        check(root==0,"reuse lowest picture slot");
++        for (INT32 i=1;i<256;++i) {
++            const auto alias=UseLoadedButtonImage(i-1,-1,i%5,-1,(i+2)%5,-1);
++            check(alias==i,"fill alias table");
++        }
++        check(UseLoadedButtonImage(root,0,1,2,3,4)==-1,"reject picture overflow");
++        pictureSnapshot();
++        for (INT32 q=0;q<256;++q) {
++            const INT32 i=order==0?q:order==1?255-q:(q*67+61)%256;
++            UnloadButtonImage(i);
++            check(!ButtonPictures[i].vobj && images()==std::size_t(255-q),"unlink exactly one slot");
++            check(pictureDeleted==prior+(q==255),"release shared object once");
++            if (q<4 || q%29==0 || q>=251) pictureSnapshot();
++        }
++    }
++    auto image=load();
++    const auto prior=pictureDeleted;
++    pictureBlock=true;
++    UnloadButtonImage(image);
++    pictureSnapshot();
++    check(pictureDeleted==prior && images()==1 && GetHeightOfButtonPic(pic(image),0)==6,
++          "failed disposal leaves ownership intact");
++    pictureBlock=false;
++    UnloadButtonImage(image);
++    check(pictureDeleted==prior+1 && images()==0,"retry last disposal");
++    image=load();
++    const auto pending=QuickCreateButton(image,2,2,0,31,DEFAULT_MOVE_CALLBACK,pictureRetire);
++    check(pending>=0,"button for deferred image release");
++    GetButtonPtr(pending)->ubSoundSchemeID=0;
++    MSYS_CurrentMX=3; MSYS_CurrentMY=3;
++    QuickButtonCallbackMButn(&GetButtonPtr(pending)->Area,MSYS_CALLBACK_REASON_LBUTTON_DWN);
++    check(pictureInside && !GetButtonPtr(pending) && images()==0 && pictureDeleted==prior+2,
++          "defer image disposal through click callback");
++    pictureSnapshot();
++    image=load();
++    auto* object=ButtonPictures[image].vobj;
++    const auto lent=UseVObjAsButtonImage(object,-1,0,1,2,3);
++    check(lent==1 && ButtonPictures[lent].fFlags==2,"borrow same underlying object");
++    UnloadButtonImage(image);
++    check(ButtonPictures[lent].fFlags==2 && UseLoadedButtonImage(lent,-1,0,1,2,3)==-1,
++          "borrowed flag survives ownership transfer");
++    pictureSnapshot();
++    UnloadButtonImage(lent);
++    check(pictureDeleted==prior+3,"transferred responsibility released");
++    for (unsigned mode=0;mode<32;++mode) {
++        const auto old=load(),next=load();
++        const auto id=button(old,2);
++        auto* b=GetButtonPtr(id);
++        if (mode&1) b->uiFlags|=BUTTON_SELFDELETE_IMAGE;
++        if (mode&2) b->uiFlags|=BUTTON_HOT_SPOT;
++        if (mode&4) b->uiFlags|=BUTTON_GENERIC;
++        UnMarkButtonDirty(id);
++        const auto flags=b->uiFlags;
++        const UINT32 chosen=(mode&8)?UINT32(old):(mode&16)?0xffffffffu:UINT32(next);
++        const bool ok=!(mode&6) && chosen<MAX_BUTTON_PICS;
++        const bool release=ok && chosen!=UINT32(old) && (mode&1);
++        check((SpecifyButtonImage(id,chosen)!=FALSE)==ok,"image switch acceptance");
++        check(b->ImageNum==(ok?chosen:UINT32(old)) && b->uiFlags==
++              (ok?(flags|BUTTON_DIRTY)&~(release?UINT32(BUTTON_SELFDELETE_IMAGE):0u):flags),
++              "image switch and self-deletion flag");
++        check(bool(ButtonPictures[old].vobj)!=release,"release only on accepted replacement");
++        pictureSnapshot();
++        b->uiFlags&=~UINT32(BUTTON_SELFDELETE_IMAGE|BUTTON_HOT_SPOT|BUTTON_GENERIC);
++        RemoveButton(id);
++        UnloadButtonImage(old); UnloadButtonImage(next);
++    }
++    const auto active=load();
++    const auto id=button(active,2);
++    UnloadButtonImage(active);
++    check(images()==1,"referenced image stays live");
++    RemoveButton(id);
++    check(images()==1,"active unload did not queue a release");
++    UnloadButtonImage(active);
++    pictureSnapshot();
++    const auto parent=load();
++    const auto beforeNested=pictureDeleted;
++    pictureNested=true;
++    UnloadButtonImage(parent);
++    check(pictureChild>=0 && pictureChild!=parent && images()==1 && pictureDeleted==beforeNested+1,
++          "install another image during successful disposal");
++    pictureSnapshot();
++    UnloadButtonImage(pictureChild);
++    check(pictureDeleted==beforeNested+2,"nested image keeps its own deletion responsibility");
++    check(images()==0 && pictureAttempted==pictureDeleted+1,"final picture accounting");
++#ifdef P710_RUST_INPUT
++    if (adds!=842 || drops!=842 || swaps!=32 || outcomes!=std::array<unsigned,5>{1,1,502,264,74})
++        throw std::runtime_error("picture transition totals");
++#endif
++}
++
+ void cleanup() {
+     ShutdownButtonSystem(); MSYS_Shutdown();
+     ShutdownVideoSurfaceManager(); ShutdownVideoObjectManager(); fileman::CloseAll();
+@@ -183,7 +567,14 @@ void cleanup() {
+ }
+ int main(int argc, char** argv) {
+     try {
+-        if (argc != 2) throw std::runtime_error("expected existing synthetic button fixture root");
++#ifdef P710_RUST_INPUT
++        if (argc==2 && !std::strcmp(argv[1],"--pictures-abi")) {
++            picturesAbi();
++            std::cout<<"PASS: "<<checks<<" picture ABI checks\n";
++            return 0;
++        }
++#endif
++        if (argc!=2 && argc!=3) throw std::runtime_error("expected existing synthetic button fixture root");
+         const auto root = std::filesystem::canonical(argv[1]);
+         auto directory = std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(), vfs::Path(root.u8string()));
+         check(directory->init(), "fixture directory");
+@@ -193,6 +584,24 @@ int main(int argc, char** argv) {
+         getVFS()->getProfileStack()->pushProfile(profile.release());
+         check(getVFS()->addLocation(location, mounted), "mount existing authored fixtures");
+         check(InitializeVideoObjectManager() && InitializeVideoSurfaceManager(), "resource managers");
++        if (argc==3) {
++            pictureRecord=!std::strcmp(argv[2],"--pictures-record");
++            if (pictureRecord || !std::strcmp(argv[2],"--pictures")) {
++                picturesMatrix();
++                cleanup();
++                if (!pictureRecord) std::cout<<"PASS: "<<checks<<" picture checks digest=0x"<<std::hex<<pictureDigest<<"\n";
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[2],"--pictures-dispatch")) {
++                picturesDispatch();
++                cleanup();
++                std::cout<<"PASS: "<<checks<<" picture dispatch checks\n";
++                return 0;
++            }
++#endif
++            throw std::runtime_error("unknown picture test");
++        }
+         sharingAndUnloadOrder(); invalidSelectionsAndCapacity(); borrowedAndRawDimensions(); cleanup();
+         std::cout << "PASS: " << checks << " shared button-image assertions; authored fixtures only\n";
+         return 0;

@@ -1,0 +1,417 @@
+diff --git a/sgp/FileManIO.cpp b/sgp/FileManIO.cpp
+index 4d36f28..2aef4a1 100644
+--- a/sgp/FileManIO.cpp
++++ b/sgp/FileManIO.cpp
+@@ -59,6 +59,31 @@ void failIO(const Entry& entry) noexcept
+     try { entry.file.operations->close(entry.file.context); }
+     catch (...) {}
+ }
++
++#ifdef P710_RUST_FILEMAN
++BOOLEAN runFileIo(HWFILE file, bool write, void* dest, const void* source,
++                  UINT32 bytes, UINT32* published)
++{
++    const bool hasBuffer = write ? source != nullptr : dest != nullptr;
++    const auto plan = ja2_file_begin_io(file, write, hasBuffer, bytes);
++    if (plan.action == JA2_FILE_IO_EMPTY) return TRUE;
++    if (plan.action != (write ? JA2_FILE_IO_WRITE : JA2_FILE_IO_READ)) return FALSE;
++    const Entry entry = decodeEntry(plan.entry);
++    try
++    {
++        const auto& backend = entry.file;
++        const auto actual = write ? backend.operations->write(backend.context, source, bytes)
++                                  : backend.operations->read(backend.context, dest, bytes);
++        const auto result = ja2_file_finish_io(bytes, actual);
++        if (result.status == JA2_FILE_IO_EXCESS)
++            throw std::runtime_error(write ? "FileMan write count exceeds request"
++                                           : "FileMan read count exceeds request");
++        if (published) *published = result.count;
++        return result.status == JA2_FILE_IO_EXACT;
++    }
++    catch (...) { failIO(entry); throw; }
++}
++#endif
+ }
+ 
+ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+@@ -131,31 +156,21 @@ BOOLEAN FileRead(HWFILE file, PTR dest, UINT32 bytes, UINT32* bytesRead)
+     if (bytesRead) *bytesRead = 0;
+     std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return FALSE;
+-    const auto access=ja2_file_transfer(entry.write,false,dest!=nullptr,bytes);
+-    if (access!=JA2_FILE_TRANSFER_PERFORM) return access==JA2_FILE_TRANSFER_EMPTY;
++    return runFileIo(file, false, dest, nullptr, bytes, bytesRead);
+ #else
+     const auto it = files.find(file);
+     if (it == files.end() || it->second.write || (bytes && !dest)) return FALSE;
+     if (!bytes) return TRUE;
+     const Entry entry = it->second;
+-#endif
+     try
+     {
+         const auto count = entry.file.operations->read(entry.file.context, dest, bytes);
+-#ifdef P710_RUST_FILEMAN
+-        const auto status=ja2_file_count(bytes,count);
+-        if (status==JA2_FILE_COUNT_EXCESS) throw std::runtime_error("FileMan read count exceeds request");
+-        if (bytesRead) *bytesRead=static_cast<UINT32>(count);
+-        return status==JA2_FILE_COUNT_EXACT;
+-#else
+         if (count > bytes) throw std::runtime_error("FileMan read count exceeds request");
+         if (bytesRead) *bytesRead = static_cast<UINT32>(count);
+         return count == bytes;
+-#endif
+     }
+     catch (...) { failIO(entry); throw; }
++#endif
+ }
+ 
+ BOOLEAN FileReadLine(HWFILE file, std::string* dest)
+@@ -184,31 +199,21 @@ BOOLEAN FileWrite(HWFILE file, const void* source, UINT32 bytes, UINT32* bytesWr
+     if (bytesWritten) *bytesWritten = 0;
+     std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return FALSE;
+-    const auto access=ja2_file_transfer(entry.write,true,source!=nullptr,bytes);
+-    if (access!=JA2_FILE_TRANSFER_PERFORM) return access==JA2_FILE_TRANSFER_EMPTY;
++    return runFileIo(file, true, nullptr, source, bytes, bytesWritten);
+ #else
+     const auto it = files.find(file);
+     if (it == files.end() || !it->second.write || (bytes && !source)) return FALSE;
+     if (!bytes) return TRUE;
+     const Entry entry = it->second;
+-#endif
+     try
+     {
+         const auto count = entry.file.operations->write(entry.file.context, source, bytes);
+-#ifdef P710_RUST_FILEMAN
+-        const auto status=ja2_file_count(bytes,count);
+-        if (status==JA2_FILE_COUNT_EXCESS) throw std::runtime_error("FileMan write count exceeds request");
+-        if (bytesWritten) *bytesWritten=static_cast<UINT32>(count);
+-        return status==JA2_FILE_COUNT_EXACT;
+-#else
+         if (count > bytes) throw std::runtime_error("FileMan write count exceeds request");
+         if (bytesWritten) *bytesWritten = static_cast<UINT32>(count);
+         return count == bytes;
+-#endif
+     }
+     catch (...) { failIO(entry); throw; }
++#endif
+ }
+ 
+ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 05649c7..9763f30 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -157,6 +157,7 @@ target_link_libraries(p710_native_fileman_tests PRIVATE p710_fileman)
+ add_executable(p710_native_fileman_rules_tests native_fileman_rules_tests.cpp)
+ target_include_directories(p710_native_fileman_rules_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+ target_link_libraries(p710_native_fileman_rules_tests PRIVATE Threads::Threads)
++add_test(NAME fileman.cycle COMMAND p710_native_fileman_rules_tests --cycle)
+ add_test(NAME fileman.lifetime COMMAND p710_native_fileman_rules_tests --lifetime)
+ add_test(NAME fileman.rule_matrix COMMAND p710_native_fileman_rules_tests --matrix)
+ if(P710_RUST_FILEMAN)
+@@ -165,7 +166,7 @@ if(P710_RUST_FILEMAN)
+     target_compile_definitions(${target} PRIVATE P710_RUST_FILEMAN)
+     target_link_libraries(${target} PUBLIC ja2_file_ffi)
+   endforeach()
+-  foreach(symbol IN ITEMS open transfer count seek position size eof register lookup remove contains invalidate pop)
++  foreach(symbol IN ITEMS open begin_io finish_io seek position size eof register lookup remove contains invalidate pop)
+     target_link_options(p710_native_fileman_rules_tests PRIVATE "LINKER:--wrap=ja2_file_${symbol}")
+   endforeach()
+   add_test(NAME fileman.lifetime_dispatch COMMAND p710_native_fileman_rules_tests --lifetime-dispatch)
+diff --git a/tests/native-core/native_fileman_rules_tests.cpp b/tests/native-core/native_fileman_rules_tests.cpp
+index 096a686..0b77d2d 100644
+--- a/tests/native-core/native_fileman_rules_tests.cpp
++++ b/tests/native-core/native_fileman_rules_tests.cpp
+@@ -1,4 +1,5 @@
+ #include <array>
++#include <exception>
+ #include <vector>
+ #include <limits>
+ #include <stdexcept>
+@@ -272,7 +273,193 @@ void matrix()
+ }
+ }
+ 
++namespace io_cycle {
++using U64 = std::uint64_t;
++constexpr UINT32 word = sizeof(UINT32), bytes = 2 * word;
++constexpr UINT32 seed = 0x12345678u, pattern = 0x87654321u;
++constexpr U64 size = 0x234567u;
++enum Result : UINT32 { Short, Exact, Excess, HighBits, Raised };
++enum Output : UINT32 { Alias, Separate, Absent };
++struct TransferError final : std::runtime_error {
++    TransferError() : std::runtime_error("io-cycle transfer") {}
++};
++struct CloseError {};
++
++struct State {
++    HWFILE first, peer;
++    UINT32 *buffer, *out;
++    UINT32 writing, opens, sizes, transfers, closes;
++    UINT32 deadAtClose, activeAtClose, closeThrows;
++    Result result;
++    const void* original;
++};
++State s{};
++
++void eq32(UINT32 got, UINT32 want, const char* why) {
++    record32(got);
++    check(got == want, why);
++}
++void eq64(U64 got, U64 want, const char* why) {
++    record64(got);
++    check(got == want, why);
++}
++bool failing() { return s.result == HighBits || s.result == Excess || s.result == Raised; }
++bool live(HWFILE h) {
++    return FileRead(h, nullptr, 0, nullptr) ||
++           FileWrite(h, nullptr, 0, nullptr);
++}
++HWFILE open() {
++    char name[] = "io-cycle";
++    return FileOpen(name, s.writing ? FILE_ACCESS_WRITE : FILE_ACCESS_READ,
++                    FALSE);
++}
++
++void close(void* ctx) {
++    ++s.closes;
++    if (!failing()) return;
++    // Der Aufrufer prüft die Befunde, da failIO die zweite Ausnahme verwirft.
++    const bool first = live(s.first), peer = live(s.peer);
++    s.deadAtClose = ctx == &s && !first && !peer;
++    s.activeAtClose = std::current_exception() != nullptr;
++    if (s.activeAtClose) {
++        // Erneutes Werfen ohne Ausdruck erhält dasselbe Ausnahmeobjekt.
++        try { throw; }
++        catch (const TransferError& e) { s.original = &e; }
++        catch (const std::runtime_error& e) { s.original = &e; }
++        catch (...) {}
++    }
++    ++s.closeThrows;
++    throw CloseError{};
++}
++U64 length(void* ctx) {
++    check(ctx == &s, "Kontext der Größenabfrage");
++    ++s.sizes;
++    return size;
++}
++U64 tell(void*, bool) { return 0; }
++void seek(void*, std::int64_t, fileman::Origin, bool) {}
++bool line(void*, std::string&) { return false; }
++
++std::size_t transfer(void* ctx, const void* p, UINT32 n, UINT32* dest) {
++    eq32(++s.transfers, 1, "genau ein Transferaufruf");
++    check(ctx == &s && p == s.buffer, "Kontext und Puffer des Transfers");
++    eq32(dest == nullptr, s.writing, "Transferrichtung");
++    eq32(n, bytes, "angeforderte Länge");
++    if (s.out) eq32(*s.out, 0, "Zähler vor dem Transferaufruf");
++    eq32(*s.buffer, s.out == s.buffer ? 0u : seed, "Puffer beim Eintritt");
++    if (dest) {
++        dest[0] = pattern;
++        if (s.result == Exact) dest[1] = pattern;
++    }
++
++    // Der Wiedereintritt prüft, dass die Aufrufe nicht blockieren.
++    // Ob der aktuelle Thread die rekursive Sperre hält, zeigt er nicht.
++    s.peer = open();
++    check(s.peer && s.peer != s.first, "zweite eigenständige Registrierung");
++    eq32(s.opens, 2, "beide Registrierungen beim Backend");
++    eq64(FileGetSize(s.peer), size, "Dateigröße beim Wiedereintritt");
++
++    switch (s.result) {
++        case Short:  return word;
++        case Exact:  return bytes;
++        case Excess: return (std::numeric_limits<std::size_t>::max)();
++        case HighBits: return (U64{1} << 32) + bytes;
++        case Raised: throw TransferError{};
++    }
++    return 0;
++}
++std::size_t read(void* ctx, void* p, UINT32 n) {
++    return transfer(ctx, p, n, static_cast<UINT32*>(p));
++}
++std::size_t write(void* ctx, const void* p, UINT32 n) {
++    return transfer(ctx, p, n, nullptr);
++}
++constexpr fileman::Operations ops{close, length, tell, seek, read, write, line};
++
++fileman::BackendFile backend() {
++    ++s.opens;
++    return {&s, &ops};
++}
++
++void run(UINT32 writing, Result result, Output output) {
++    record32(writing);
++    record32(result);
++    record32(output);
++    // Das erste Pufferwort ist selbst das UINT32-Objekt für die Ausgabe.
++    UINT32 data[2]{seed, seed}, separate = seed;
++    s = {};
++    s.writing = writing;
++    s.result = result;
++    s.buffer = data;
++    s.out = output == Alias ? data : output == Separate ? &separate : nullptr;
++    s.first = open();
++    check(s.first != 0, "erste Registrierung");
++    eq32(s.opens, 1, "erste Registrierung beim Backend");
++    eq64(FileGetSize(s.first), size, "Dateigröße der ersten Registrierung");
++
++    UINT32 caught = 0, ok = 0;
++    try {
++        ok = writing ? FileWrite(s.first, data, bytes, s.out) != FALSE
++                     : FileRead(s.first, reinterpret_cast<PTR>(data), bytes, s.out) != FALSE;
++    } catch (const TransferError& e) {
++        caught = 1;
++        check(result == Raised && s.original == &e &&
++              std::strcmp(e.what(), "io-cycle transfer") == 0,
++              "ursprüngliche Transferausnahme");
++    } catch (const std::runtime_error& e) {
++        caught = 2;
++        const char* expected = writing ? "FileMan write count exceeds request"
++                                       : "FileMan read count exceeds request";
++        check((result == Excess || result == HighBits) && s.original == &e && std::strcmp(e.what(), expected) == 0,
++              "ursprüngliche Ausnahme bei zu großer Anzahl");
++    } catch (...) {
++        check(false, "unerwarteter Ausnahmetyp beim Aufrufer");
++    }
++    eq32(caught, result == Raised ? 1u : failing() ? 2u : 0u,
++         "Ausnahme beim Aufrufer");
++    if (!failing()) eq32(ok, result == Exact, "Ergebnis des Transfers");
++    eq32(s.transfers, 1, "Transfer insgesamt");
++    eq32(s.sizes, 2, "beide Größenabfragen beim Backend");
++
++    const UINT32 count = result == Exact ? bytes : word;
++    const UINT32 first = !failing() && output == Alias ? count
++                       : !writing ? pattern : output == Alias ? 0u : seed;
++    eq32(data[0], first, "erstes Pufferwort nach dem Transfer");
++    eq32(data[1], !writing && result == Exact ? pattern : seed, "zweites Pufferwort");
++    eq32(separate, output != Separate ? seed : failing() ? 0u : count,
++         "getrenntes Zählerobjekt nach dem Transfer");
++
++    if (failing()) {
++        eq32(s.deadAtClose, 1, "beide Handles schon beim Schließen ungültig");
++        eq32(s.activeAtClose, 1, "ursprüngliche Ausnahme beim Schließen aktiv");
++        eq32(s.closeThrows, 1, "zweite Ausnahme beim Schließen geworfen");
++        eq32(s.closes, 1, "einmaliges Schließen nach Transferfehler");
++        eq32(live(s.first) || live(s.peer), 0, "Handles bleiben ungültig");
++        FileClose(s.first);
++        FileClose(s.peer);
++    } else {
++        eq32(s.closes, 0, "kein Schließen während des Transfers");
++        FileClose(s.first);
++        eq32(s.closes, 0, "kein Schließen solange das zweite Handle lebt");
++        eq32(live(s.first), 0, "erstes Handle geschlossen");
++        eq32(live(s.peer), 1, "zweites Handle noch gültig");
++        FileClose(s.peer);
++        eq32(live(s.peer), 0, "letztes Handle geschlossen");
++    }
++    eq32(s.closes, 1, "genau ein Backend-Schließen insgesamt");
++    s = {};
++}
++
++void matrix() {
++    for (UINT32 writing : std::array<UINT32, 2>{0, 1})
++        for (Result result : std::array<Result, 5>{Short, Exact, Excess, HighBits, Raised})
++            for (Output output : std::array<Output, 3>{Alias, Separate, Absent})
++                run(writing, result, output);
++}
++}
++
+ fileman::BackendFile fileman::OpenBackend(const fileman::OpenRequest& r) {
++    if (!std::strcmp(r.filename,"io-cycle")) return io_cycle::backend();
+     if (!std::strcmp(r.filename,"lifecycle")) return lifecycle::backend();
+     probe::hit(probe::Open);
+     probe::text(r.filename);
+@@ -453,8 +640,8 @@ void matrix() {
+ namespace probe {
+ static_assert(sizeof(Ja2FileSeek)==16 && offsetof(Ja2FileSeek,origin)==8);
+ extern "C" UINT32 __real_ja2_file_open(UINT32,U64,UINT8);
+-extern "C" UINT32 __real_ja2_file_transfer(UINT8,UINT8,UINT8,UINT32);
+-extern "C" UINT32 __real_ja2_file_count(UINT32,std::size_t);
++extern "C" Ja2FileIoPlan __real_ja2_file_begin_io(UINT32,UINT8,UINT8,UINT32);
++extern "C" Ja2FileIoResult __real_ja2_file_finish_io(UINT32,std::size_t);
+ extern "C" Ja2FileSeek __real_ja2_file_seek(UINT32,UINT8);
+ extern "C" INT32 __real_ja2_file_position(U64);
+ extern "C" UINT32 __real_ja2_file_size(U64);
+@@ -466,15 +653,20 @@ extern "C" UINT32 __wrap_ja2_file_open(UINT32 flags,U64 next,UINT8 present) {
+     ++routes[0];
+     return change && r==JA2_FILE_OPEN_NAMED_READ ? JA2_FILE_OPEN_TOPMOST_READ : r;
+ }
+-extern "C" UINT32 __wrap_ja2_file_transfer(UINT8 owner,UINT8 out,UINT8 buf,UINT32 bytes) {
+-    auto r=__real_ja2_file_transfer(owner,out,buf,bytes);
++extern "C" Ja2FileIoPlan __wrap_ja2_file_begin_io(UINT32 id,UINT8 out,UINT8 buf,UINT32 bytes) {
++    auto r=__real_ja2_file_begin_io(id,out,buf,bytes);
+     ++routes[1];
+-    return change && bytes==1 ? JA2_FILE_TRANSFER_DENIED : r;
++    if (change && bytes==1) {
++        check(r.action==(out ? JA2_FILE_IO_WRITE : JA2_FILE_IO_READ), "backend selected");
++        r.action=JA2_FILE_IO_DENIED;
++    }
++    return r;
+ }
+-extern "C" UINT32 __wrap_ja2_file_count(UINT32 bytes,std::size_t actual) {
+-    auto r=__real_ja2_file_count(bytes,actual);
++extern "C" Ja2FileIoResult __wrap_ja2_file_finish_io(UINT32 bytes,std::size_t actual) {
++    auto r=__real_ja2_file_finish_io(bytes,actual);
+     ++routes[2];
+-    return change && r==JA2_FILE_COUNT_EXACT ? JA2_FILE_COUNT_SHORT : r;
++    if (change && r.status==JA2_FILE_IO_EXACT) r={JA2_FILE_IO_SHORT,1};
++    return r;
+ }
+ extern "C" Ja2FileSeek __wrap_ja2_file_seek(UINT32 bytes,UINT8 how) {
+     auto r=__real_ja2_file_seek(bytes,how);
+@@ -504,7 +696,7 @@ void dispatch() {
+     UINT32 n=19;
+     check(!FileRead(h,bytes,1,&n) && !n && !calls[Read],"transfer decision");
+     count=2;
+-    check(!FileRead(h,bytes,2,&n) && n==2 && calls[Read]==1,"read count decision");
++    check(!FileRead(h,bytes,2,&n) && n==1 && calls[Read]==1,"read count decision");
+     check(FileSeek(h,73,FILE_SEEK_FROM_START) && offset==-18 && origin==Origin::End,"seek decision");
+     pos=1; size=17; lineOK=true;
+     check(FileGetPos(h)==8 && FileGetSize(h)==18,"position and size decisions");
+@@ -513,7 +705,7 @@ void dispatch() {
+     FileClose(h);
+     const auto writer=open(true);
+     check(!FileWrite(writer,bytes,1,&n) && !n && !calls[Write],"write transfer decision");
+-    check(!FileWrite(writer,bytes,2,&n) && n==2 && calls[Write]==1,"write count decision");
++    check(!FileWrite(writer,bytes,2,&n) && n==1 && calls[Write]==1,"write count decision");
+     FileClose(writer);
+     check(routes==std::array<unsigned,7>{2,4,2,1,1,1,2},"Rust calls");
+ }
+@@ -577,7 +769,8 @@ void dispatch() {
+     check(!FileOpen(probe::path,1,FALSE) && probe::calls[probe::Close]==1,"live context on allocation failure");
+     refuse=false; flip=true;
+     UINT32 n=7;
+-    check(!FileRead(h,nullptr,0,&n) && !n && FileWrite(h,nullptr,0,&n),"lookup direction");
++    std::string text;
++    check(!FileReadLine(h,&text) && !probe::calls[probe::Tell],"lookup direction");
+     flip=false; substitute=true;
+     FileClose(h);
+     check(alternateCloses==1,"close uses returned operations");
+@@ -591,7 +784,7 @@ void dispatch() {
+     const auto c=FileOpen(probe::path,1,FALSE);
+     fileman::CloseAll();
+     check(c==6 && alternateCloses==2 && probe::calls[probe::Close]==2,"shutdown uses returned operations");
+-    check(routed==std::array<unsigned,6>{6,5,1,2,1,2},"registry call counts");
++    check(routed==std::array<unsigned,6>{6,1,1,2,1,2},"registry call counts");
+ }
+ }
+ #endif
+@@ -599,6 +792,12 @@ void dispatch() {
+ int main(int argc,char** argv) {
+     try {
+         if(argc!=2) return 2;
++        if(!std::strcmp(argv[1],"--cycle") || !std::strcmp(argv[1],"--cycle-record")) {
++            recording=!std::strcmp(argv[1],"--cycle-record");
++            io_cycle::matrix();
++            if(!recording) std::cout<<"PASS: "<<checks<<" cycle checks digest=0x"<<std::hex<<digest<<"\n";
++            return std::cout ? 0 : 1;
++        }
+         if(!std::strcmp(argv[1],"--lifetime") || !std::strcmp(argv[1],"--lifetime-record")) {
+             recording=!std::strcmp(argv[1],"--lifetime-record");
+             lifecycle::matrix();

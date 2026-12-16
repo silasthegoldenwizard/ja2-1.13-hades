@@ -1,0 +1,639 @@
+diff --git a/Utils/Animated ProgressBar.cpp b/Utils/Animated ProgressBar.cpp
+index 5acfcab..0892d63 100644
+--- a/Utils/Animated ProgressBar.cpp	
++++ b/Utils/Animated ProgressBar.cpp	
+@@ -211,6 +211,16 @@ void DefineProgressBarPanel( UINT32 ubID, UINT8 r, UINT8 g, UINT8 b,
+ 	pCurr->usPanelTop = usTop;
+ 	pCurr->usPanelRight = usRight;
+ 	pCurr->usPanelBottom = usBottom;
++#ifdef P710_RUST_PLATFORM
++    if (std::fegetround() == FE_TONEAREST)
++    {
++        const auto shades = ja2_platform_panel_shades(r, g, b);
++        pCurr->usColor = Get16BPPColor(shades.normal);
++        pCurr->usLtColor = Get16BPPColor(shades.light);
++        pCurr->usDkColor = Get16BPPColor(shades.dark);
++        return;
++    }
++#endif
+ 	pCurr->usColor = Get16BPPColor( FROMRGB( r, g, b ) );
+ 	//Calculate the slightly lighter and darker versions of the same rgb color
+ 	pCurr->usLtColor = Get16BPPColor( FROMRGB( (UINT8)__min( 255, (UINT16)(r*1.33)),
+@@ -375,6 +385,105 @@ void SetNewLoadScreenHint()
+ 	usCurrentLoadScreenHint = sel;
+ }
+ 
++#ifdef P710_RUST_PLATFORM
++static void PaintProgress(PROGRESSBAR& bar, UINT8 previous, INT32 end, STR16 text, UINT8 offset)
++{
++    for (;;)
++    {
++        Ja2PanelInput input{};
++        input.previous = previous;
++        if (previous < PanelAction_InvalidateBar)
++        {
++            input.left = bar.usBarLeft;
++            input.top = bar.usBarTop;
++            input.right = bar.usBarRight;
++            input.bottom = bar.usBarBottom;
++            if (previous < 20)
++            {
++                input.panel_left = bar.usPanelLeft;
++                input.panel_top = bar.usPanelTop;
++                input.panel_right = bar.usPanelRight;
++                input.panel_bottom = bar.usPanelBottom;
++                input.hint = usCurrentLoadScreenHint;
++                input.panel = bar.fPanel;
++                input.title = bar.swzTitle != nullptr;
++                input.display = bar.fDisplayText;
++                input.message = text != nullptr;
++                input.restore = bar.fUseSaveBuffer;
++                input.hints = gGameExternalOptions.gfUseLoadScreenHints;
++                input.offset = offset;
++            }
++            else
++            {
++                input.end = end;
++                input.border = bar.fDrawBorder;
++                input.red = bar.ubColorFillRed;
++                input.green = bar.ubColorFillGreen;
++                input.blue = bar.ubColorFillBlue;
++            }
++        }
++
++        const auto c = ja2_platform_panel_paint(input);
++        switch (c.action)
++        {
++            case PanelAction_PanelLight:
++            case PanelAction_PanelDark:
++            case PanelAction_PanelCenter:
++                ColorFillVideoSurfaceArea(FRAME_BUFFER, c.left, c.top, c.right, c.bottom,
++                    c.action == PanelAction_PanelLight ? bar.usLtColor : c.action == PanelAction_PanelDark ? bar.usDkColor : bar.usColor);
++                break;
++            case PanelAction_InvalidatePanel:
++            case PanelAction_InvalidateBar:
++                InvalidateRegion(c.left, c.top, c.right, c.bottom);
++                break;
++            case PanelAction_Title:
++            {
++                const auto x = ja2_platform_progress_title(bar.usPanelLeft, bar.usPanelRight,
++                    StringPixLength(bar.swzTitle, bar.usTitleFont));
++                SetFont(bar.usTitleFont);
++                SetFontForeground(bar.ubTitleFontForeColor);
++                SetFontShadow(bar.ubTitleFontShadowColor);
++                SetFontBackground(0);
++                mprintf(x, c.top, bar.swzTitle);
++                break;
++            }
++            case PanelAction_Restore:
++                RestoreExternBackgroundRect(static_cast<INT16>(c.left), static_cast<INT16>(c.top),
++                    static_cast<INT16>(c.right), static_cast<INT16>(GetFontHeight(bar.usMsgFont) + c.bottom));
++                break;
++            case PanelAction_Message:
++                SetFont(bar.usMsgFont);
++                SetFontForeground(bar.ubMsgFontForeColor);
++                SetFontShadow(bar.ubMsgFontShadowColor);
++                SetFontBackground(0);
++                mprintf(c.left, c.top, text);
++                break;
++            case PanelAction_Hint:
++                ShowLoadScreenHintInLoadScreen(static_cast<UINT16>(c.top));
++                return;
++            case PanelAction_Fill:
++            case PanelAction_Border:
++            case PanelAction_Inset:
++            case PanelAction_InnerFill:
++                ColorFillVideoSurfaceArea(bar.uiFrameBuffer, c.left, c.top, c.right, c.bottom, Get16BPPColor(c.rgb));
++                break;
++            case PanelAction_Queue:
++                ExecuteBaseDirtyRectQueue();
++                break;
++            case PanelAction_End:
++                EndFrameBufferRender();
++                break;
++            case PanelAction_Refresh:
++                RefreshScreen(nullptr);
++                return;
++            case PanelAction_Stop:
++                return;
++        }
++        previous = static_cast<UINT8>(c.action);
++    }
++}
++#endif
++
+ //An important setup function.	The best explanation is through example.	The example being the loading
+ //of a file -- there are many stages of the map loading.	In JA2, the first step is to load the tileset.
+ //Because it is a large chunk of the total loading of the map, we may gauge that it takes up 30% of the
+@@ -385,7 +494,9 @@ void SetNewLoadScreenHint()
+ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16 uiRelEndPerc, STR16 str)
+ {
+ 	PROGRESSBAR *pCurr;
++#ifndef P710_RUST_PLATFORM
+ 	UINT16 usStartX, usStartY;
++#endif
+ 
+ 	Assert( ubID < MAX_PROGRESSBARS );
+ 	pCurr = pBar[ ubID ];
+@@ -409,10 +520,9 @@ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16
+ #endif
+ 
+ #ifdef P710_RUST_PLATFORM
+-    UINT8 yTextOffset = ProgressTextOffset();
++    PaintProgress(*pCurr, 0, 0, str, ProgressTextOffset());
+ #else
+ 	UINT8 yTextOffset = (UINT8)(3.0f * SCREEN_HEIGHT / 480.0f + 0.5f);
+-#endif
+ 
+ 	//Render the entire panel now, as it doesn't need update during the normal rendering
+ 	if( pCurr->fPanel )
+@@ -429,14 +539,9 @@ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16
+ 
+ 		if( pCurr->swzTitle )
+ 		{
+-#ifdef P710_RUST_PLATFORM
+-            usStartX = ja2_platform_progress_title(pCurr->usPanelLeft, pCurr->usPanelRight,
+-                StringPixLength(pCurr->swzTitle, pCurr->usTitleFont));
+-#else
+ 			usStartX = pCurr->usPanelLeft +																					// left position
+ 								(pCurr->usPanelRight - pCurr->usPanelLeft)/2 -								// + half width
+ 								StringPixLength( pCurr->swzTitle, pCurr->usTitleFont ) / 2;	// - half string width
+-#endif
+ 			usStartY = pCurr->usPanelTop + yTextOffset;
+ 			SetFont( pCurr->usTitleFont );
+ 			SetFontForeground( pCurr->ubTitleFontForeColor );
+@@ -471,6 +576,7 @@ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16
+ 	{		
+ 		ShowLoadScreenHintInLoadScreen(pCurr->usBarBottom + yTextOffset - 100);
+ 	}
++#endif
+ }
+ 
+ //This part renders the progress bar at the percentage level that you specify.	If you have set relative
+@@ -522,6 +628,9 @@ void RenderProgressBar( UINT8 ubID, UINT32 uiPercentage )
+ #ifdef P710_RUST_PLATFORM
+         }
+ #endif
++#ifdef P710_RUST_PLATFORM
++        PaintProgress(*pCurr, 20, end, nullptr, 0);
++#else
+ 		if( !pCurr->fDrawBorder )
+ 		{
+ 			ColorFillVideoSurfaceArea( pCurr->uiFrameBuffer, //FRAME_BUFFER,
+@@ -549,6 +658,7 @@ void RenderProgressBar( UINT8 ubID, UINT32 uiPercentage )
+ 		ExecuteBaseDirtyRectQueue();
+ 		EndFrameBufferRender();
+ 		RefreshScreen( NULL );
++#endif
+ 	}
+ 
+ 	// update music here
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b1e78b1..3c806c2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2391,6 +2391,9 @@ if(P710_RUST_PLATFORM)
+   foreach(op range offset title fill poll delay)
+     target_link_options(p710_native_progress_tests PRIVATE "LINKER:--wrap=ja2_platform_progress_${op}")
+   endforeach()
++  target_link_options(p710_native_progress_tests PRIVATE
++    "LINKER:--wrap=ja2_platform_panel_shades"
++    "LINKER:--wrap=ja2_platform_panel_paint")
+ endif()
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+diff --git a/tests/native-core/native_progress_tests.cpp b/tests/native-core/native_progress_tests.cpp
+index c12da6f..638890e 100644
+--- a/tests/native-core/native_progress_tests.cpp
++++ b/tests/native-core/native_progress_tests.cpp
+@@ -161,9 +161,12 @@ BOOLEAN BlitBufferToBuffer(UINT32 src, UINT32 dst, UINT16 x, UINT16 y, UINT16 w,
+ void ScreenMsg(UINT16, UINT8, const CHAR16*, ...) { unexpected('s', "ScreenMsg"); }
+ BOOLEAN UsingFoodSystem() { unexpected('o', "UsingFoodSystem"); }
+ bool UsingNewCTHSystem() { unexpected('n', "UsingNewCTHSystem"); }
+-UINT16 DisplayWrappedString(UINT16, UINT16, UINT16, UINT8, INT32, UINT8,
+-                           STR16, UINT8, BOOLEAN, UINT32) {
+-    unexpected('w', "DisplayWrappedString");
++UINT16 DisplayWrappedString(UINT16 x, UINT16 y, UINT16 w, UINT8 gap, INT32 font, UINT8 fg,
++                            STR16 text, UINT8 bg, BOOLEAN dirty, UINT32 flags) {
++    check(text == zLoadScreenHint[1].szName);
++    trace.events += 'w';
++    args(x, y, w, gap, font, fg, bg, dirty, flags);
++    return 0;
+ }
+ UINT32 NewRandom(UINT32 n) { check(n == 1); trace.events += 'r'; return 0; }
+ UINT32 GetRndNum(UINT32 n) { check(n == 1); trace.events += 'g'; return 0; }
+@@ -393,6 +396,89 @@ static void matrix() {
+     matrixRemove(2);
+ }
+ 
++static void panelMatrix() {
++    check(std::fesetround(FE_TONEAREST) == 0);
++    SCREEN_HEIGHT = 720;
++    guiBaseJA2Clock = 0;
++    for (const auto* p : pBar) check(p == nullptr);
++    ResetLoadScreenHint();
++    gGameExternalOptions.gfUseLoadScreenHints = FALSE;
++
++    const UINT16 geo[][4] = {
++        {10, 20, 110, 30},
++        {110, 30, 10, 20},
++        {10, 65535, 110, 65535}
++    };
++    CHAR16 title[] = L"Titel", msg[] = L"Msg";
++    const auto count = [](char event) {
++        unsigned n = 0;
++        for (char e : trace.events) n += e == event;
++        return n;
++    };
++
++    for (const auto& g : geo) {
++        for (unsigned mask = 0; mask < 128; ++mask) {
++            // Panel, Titel, Anzeige, Text, Restore, Hinweis, Rahmen.
++            const auto bit = [mask](unsigned i) { return (mask & (1u << i)) != 0; };
++            const bool panel = bit(0), titled = bit(1), display = bit(2);
++            const bool text = bit(3), restore = bit(4), hint = bit(5), border = bit(6);
++            const UINT8 r = bit(0) ? 255 : 0;
++            const UINT8 green = bit(3) ? 192 : 44;
++            const UINT8 b = bit(6) ? 224 : 55;
++
++            trace = {};
++            CreateProgressBar(3, g[0], g[1], g[2], g[3]);
++            check(pBar[3] != nullptr);
++            if (panel) DefineProgressBarPanel(3, b, r, green, g[0], g[1], g[2], g[3]);
++            if (titled) SetProgressBarTitle(3, title, 123, 4, 5);
++            SetProgressBarMsgAttributes(3, 200, 6, 7);
++            SetProgressBarRenderBuffer(3, 123);
++            SetProgressBarTextDisplayFlag(3, display, restore, FALSE);
++            SetProgressBarUseBorder(3, border);
++            SetProgressBarColor(3, r, green, b);
++            if (hint) {
++                gGameExternalOptions.gfUseLoadScreenHints = TRUE;
++                num_found_loadscreenhints = 1;
++                zLoadScreenHint[1].usFlags = LOADSCREEN_LORE;
++                zLoadScreenHint[1].fAlreadyShown = FALSE;
++                SetNewLoadScreenHint();
++            }
++
++            matrixBar(3); matrixOutput();
++            trace = {};
++            trace.width = 36;
++            trace.height = 8;
++            SetRelativeStartAndEndPercentage(3, 0, 100, text ? msg : nullptr);
++            const bool printMsg = display && text;
++            check(trace.fills.size() == (panel ? 3u : 0u));
++            check(trace.prints.size() == unsigned(panel && titled) + unsigned(printMsg));
++            check(count('G') == unsigned(printMsg && restore));
++            check(count('w') == unsigned(hint));
++            check(count('I') == unsigned(panel) && count('E') == 0);
++            matrixBar(3);
++            matrixOutput();
++
++            trace = {};
++            RenderProgressBar(3, 50);
++            const unsigned fills = border ? 3u : 1u;
++            check(trace.fills.size() == fills && count('R') == fills);
++            check(trace.prints.empty() && count('G') == 0 && count('w') == 0);
++            check(count('I') == 1 && count('Q') == 1 &&
++                  count('E') == 1 && count('U') == 1 && trace.polls == 0);
++            matrixBar(3);
++            matrixOutput();
++
++            ResetLoadScreenHint();
++            gGameExternalOptions.gfUseLoadScreenHints = FALSE;
++            matrixRemove(3);
++        }
++    }
++
++    for (const auto* p : pBar) check(p == nullptr);
++    check(std::fegetround() == FE_TONEAREST);
++    check(SCREEN_HEIGHT == 720 && guiBaseJA2Clock == 0);
++}
++
+ #ifdef P710_RUST_PLATFORM
+ static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+ static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+@@ -753,15 +839,321 @@ static void dispatch() {
+ }
+ #endif
+ 
++#ifdef P710_RUST_PLATFORM
++static void panelAbi()
++{
++    static_assert(sizeof(Ja2PanelShades) == 12 && alignof(Ja2PanelShades) == 4);
++    static_assert(offsetof(Ja2PanelShades, normal) == 0);
++    static_assert(offsetof(Ja2PanelShades, light) == 4);
++    static_assert(offsetof(Ja2PanelShades, dark) == 8);
++
++    static_assert(sizeof(Ja2PanelInput) == 36 && alignof(Ja2PanelInput) == 4);
++    static_assert(offsetof(Ja2PanelInput, end) == 0);
++    static_assert(offsetof(Ja2PanelInput, left) == 4);
++    static_assert(offsetof(Ja2PanelInput, top) == 6);
++    static_assert(offsetof(Ja2PanelInput, right) == 8);
++    static_assert(offsetof(Ja2PanelInput, bottom) == 10);
++    static_assert(offsetof(Ja2PanelInput, panel_left) == 12);
++    static_assert(offsetof(Ja2PanelInput, panel_top) == 14);
++    static_assert(offsetof(Ja2PanelInput, panel_right) == 16);
++    static_assert(offsetof(Ja2PanelInput, panel_bottom) == 18);
++    static_assert(offsetof(Ja2PanelInput, hint) == 20);
++    static_assert(offsetof(Ja2PanelInput, previous) == 22);
++    static_assert(offsetof(Ja2PanelInput, panel) == 23);
++    static_assert(offsetof(Ja2PanelInput, title) == 24);
++    static_assert(offsetof(Ja2PanelInput, display) == 25);
++    static_assert(offsetof(Ja2PanelInput, message) == 26);
++    static_assert(offsetof(Ja2PanelInput, restore) == 27);
++    static_assert(offsetof(Ja2PanelInput, hints) == 28);
++    static_assert(offsetof(Ja2PanelInput, border) == 29);
++    static_assert(offsetof(Ja2PanelInput, offset) == 30);
++    static_assert(offsetof(Ja2PanelInput, red) == 31);
++    static_assert(offsetof(Ja2PanelInput, green) == 32);
++    static_assert(offsetof(Ja2PanelInput, blue) == 33);
++    static_assert(offsetof(Ja2PanelInput, spare) == 34);
++
++    static_assert(sizeof(Ja2PanelCommand) == 24 && alignof(Ja2PanelCommand) == 4);
++    static_assert(offsetof(Ja2PanelCommand, action) == 0);
++    static_assert(offsetof(Ja2PanelCommand, left) == 4);
++    static_assert(offsetof(Ja2PanelCommand, top) == 8);
++    static_assert(offsetof(Ja2PanelCommand, right) == 12);
++    static_assert(offsetof(Ja2PanelCommand, bottom) == 16);
++    static_assert(offsetof(Ja2PanelCommand, rgb) == 20);
++
++    const auto rgb = [](std::uint32_t r, std::uint32_t g, std::uint32_t b) {
++        return r + 256u * g + 65536u * b;
++    };
++
++    struct Expected { unsigned action; int left, top, right, bottom; unsigned rgb; };
++    struct Fixture {
++        Ja2PanelInput input;
++        Expected panel[9];
++        Expected fill[8];
++    };
++
++    // Nur Titel und Hinweis laufen als UINT16 um. Die Wiederherstellung nutzt INT16.
++    const Fixture fixtures[] = {
++        {
++            {-37, 31, 19, 84, 57, 101, 149, 243, 228, 1,
++             0, 0, 0, 0, 0, 0, 0, 0, 7, 11, 91, 203, 0},
++            {
++                {},
++                {1, 101, 149, 243, 228, 0},
++                {2, 102, 150, 243, 228, 0},
++                {3, 102, 150, 242, 227, 0},
++                {4, 101, 149, 243, 228, 0},
++                {5, 0, 156, 0, 0, 0},
++                {6, 31, 57, 53, 7, 0},
++                {7, 31, 64, 0, 0, 0},
++                {8, 0, 65500, 0, 0, 0}
++            },
++            {
++                {21, 31, 19, -37, 57, 0},
++                {22, 31, 19, 84, 57, 0x00a0a0a0u},
++                {23, 33, 21, 82, 55, 0},
++                {24, 33, 21, -37, 55, 0x00189b48u},
++                {25, 31, 19, 84, 57, 0},
++                {26, 0, 0, 0, 0, 0},
++                {27, 0, 0, 0, 0, 0},
++                {28, 0, 0, 0, 0, 0}
++            }
++        },
++        {
++            {-1, 65535, 65534, 0, 65535, 65535, 65534, 0, 0, 1,
++             0, 0, 0, 0, 0, 0, 0, 0, 255, 254, 1, 128, 0},
++            {
++                {},
++                {1, 65535, 65534, 0, 0, 0},
++                {2, 65536, 65535, 0, 0, 0},
++                {3, 65536, 65535, -1, -1, 0},
++                {4, 65535, 65534, 0, 0, 0},
++                {5, 0, 253, 0, 0, 0},
++                {6, -1, -1, 1, 255, 0},
++                {7, 65535, 65790, 0, 0, 0},
++                {8, 0, 154, 0, 0, 0}
++            },
++            {
++                {21, 65535, 65534, -1, 65535, 0},
++                {22, 65535, 65534, 0, 65535, 0x00a0a0a0u},
++                {23, 65537, 65536, -2, 65533, 0},
++                {24, 65537, 65536, -1, 65533, 0x00189b48u},
++                {25, 65535, 65534, 0, 65535, 0},
++                {26, 0, 0, 0, 0, 0},
++                {27, 0, 0, 0, 0, 0},
++                {28, 0, 0, 0, 0, 0}
++            }
++        },
++        {
++            {65535, 32769, 0, 32760, 1, 9, 65000, 12, 14, 1,
++             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 37, 0},
++            {
++                {},
++                {1, 9, 65000, 12, 14, 0},
++                {2, 10, 65001, 12, 14, 0},
++                {3, 10, 65001, 11, 13, 0},
++                {4, 9, 65000, 12, 14, 0},
++                {5, 0, 65000, 0, 0, 0},
++                {6, -32767, 1, -9, 0, 0},
++                {7, 32769, 1, 0, 0, 0},
++                {8, 0, 65437, 0, 0, 0}
++            },
++            {
++                {21, 32769, 0, 65535, 1, 0},
++                {22, 32769, 0, 32760, 1, 0x00a0a0a0u},
++                {23, 32771, 2, 32758, -1, 0},
++                {24, 32771, 2, 65535, -1, 0x00189b48u},
++                {25, 32769, 0, 32760, 1, 0},
++                {26, 0, 0, 0, 0, 0}, {27, 0, 0, 0, 0, 0}, {28, 0, 0, 0, 0, 0}
++            }
++        }
++    };
++    for (unsigned v = 0; v <= 255; ++v) {
++        const auto light = std::min(255u, v * 133 / 100);
++        for (auto channel : {0, 1, 2}) {
++            const auto shades = ja2_platform_panel_shades(
++                channel == 0 ? v : 0, channel == 1 ? v : 0, channel == 2 ? v : 0);
++            check(shades.normal == (v << (channel * 8)));
++            check(shades.light == (light << (channel * 8)));
++            check(shades.dark == ((v * 3 / 4) << (channel * 8)));
++        }
++    }
++
++    for (const auto& fixture : fixtures) {
++        for (unsigned bits = 0; bits < 256; ++bits) {
++            Ja2PanelInput s = fixture.input;
++            s.panel = bits & 1;
++            s.title = bits & 2;
++            s.display = bits & 4;
++            s.message = bits & 8;
++            s.restore = bits & 16;
++            s.hints = bits & 32;
++            s.hint = bits & 64 ? 65535 : 0;
++            s.border = bits & 128;
++            s.spare = bits * 257;
++            const unsigned hint = s.hints && s.hint ? 8 : 0;
++            const unsigned text = s.display && s.message ? (s.restore ? 6 : 7) : hint;
++            const unsigned next[] = {
++                s.panel ? 1u : text, 2, 3, 4, s.title ? 5u : text, text, 7, hint,
++                0,0,0,0,0,0,0,0,0,0,0,0,
++                s.border ? 22u : 21u, 25, 23, 24, 25, 26, 27, 28
++            };
++            for (unsigned prev = 0; prev < 256; ++prev) {
++                s.previous = prev;
++                const auto cmd = ja2_platform_panel_paint(s);
++                const auto index = prev < 28 ? next[prev] : 0;
++                auto expect = index < 9 ? fixture.panel[index] : fixture.fill[index - 21];
++                if (index == 21) expect.rgb = rgb(s.red, s.green, s.blue);
++                check(cmd.action == expect.action && cmd.rgb == expect.rgb &&
++                      cmd.left == expect.left && cmd.top == expect.top &&
++                      cmd.right == expect.right && cmd.bottom == expect.bottom);
++            }
++        }
++    }
++}
++
++extern "C" Ja2PanelShades __real_ja2_platform_panel_shades(UINT8, UINT8, UINT8);
++extern "C" Ja2PanelCommand __real_ja2_platform_panel_paint(Ja2PanelInput);
++
++namespace PanelProbe {
++static_assert(sizeof(Ja2PanelInput) == 36 && sizeof(Ja2PanelCommand) == 24);
++enum class Mode { Off, Observe, Tint, Text, Shift, Swap, Stop };
++static Mode mode = Mode::Off;
++static unsigned shadeCount, paintCount;
++static UINT32 shadeInput;
++static constexpr Ja2PanelShades tint{0x3050d0u, 0xa0e060u, 0x701020u};
++
++static constexpr UINT32 rgb(unsigned r, unsigned g, unsigned b) {
++    return r | (g << 8) | (b << 16);
++}
++static constexpr UINT16 pixel(UINT32 v) {
++    return static_cast<UINT16>(((v & 0xf8u) << 8) |
++                              ((v & 0xfc00u) >> 5) | ((v & 0xf80000u) >> 19));
++}
++static void begin(Mode m) {
++    trace = {};
++    trace.nextClock = guiBaseJA2Clock; // Auch ein Poll lässt die Uhr unverändert.
++    shadeCount = paintCount = 0;
++    shadeInput = 0;
++    mode = m;
++}
++static void fill(unsigned n, INT32 l, INT32 t, INT32 r, INT32 b, UINT32 color) {
++    check(n < trace.fills.size());
++    const auto& f = trace.fills[n];
++    check(f.x1 == l && f.y1 == t && f.x2 == r && f.y2 == b && f.color == pixel(color));
++}
++static void panel(const Ja2PanelShades& s) {
++    check(pBar[3]->usLtColor == pixel(s.light) && pBar[3]->usDkColor == pixel(s.dark) &&
++          pBar[3]->usColor == pixel(s.normal));
++    check(trace.fills.size() == 3);
++    fill(0, 1, 2, 130, 80, s.light);
++    fill(1, 2, 3, 130, 80, s.dark);
++    fill(2, 2, 3, 129, 79, s.normal);
++}
++struct Cleanup {
++    decltype(gGameExternalOptions.gfUseLoadScreenHints) hints;
++    ~Cleanup() {
++        mode = Mode::Off;
++        if (pBar[3]) RemoveProgressBar(3);
++        gGameExternalOptions.gfUseLoadScreenHints = hints;
++        std::fesetround(FE_TONEAREST);
++    }
++};
++}
++
++extern "C" Ja2PanelShades __wrap_ja2_platform_panel_shades(UINT8 r, UINT8 g, UINT8 b) {
++    using namespace PanelProbe;
++    const auto actual = __real_ja2_platform_panel_shades(r, g, b);
++    if (mode == Mode::Off) return actual;
++    ++shadeCount;
++    shadeInput = rgb(r, g, b);
++    return mode == Mode::Tint ? tint : actual;
++}
++
++extern "C" Ja2PanelCommand __wrap_ja2_platform_panel_paint(Ja2PanelInput in) {
++    using namespace PanelProbe;
++    if (mode == Mode::Off) return __real_ja2_platform_panel_paint(in);
++    ++paintCount;
++    // Der Test vertauscht Innenfläche und Rand vor dem Füllaufruf.
++    if (mode == Mode::Swap) {
++        if (in.previous == 20) in.previous = 22;
++        else if (in.previous == 23) in.previous = 20;
++        else if (in.previous == 22) in.previous = 23;
++    }
++    auto out = __real_ja2_platform_panel_paint(in);
++    if (mode == Mode::Stop && out.action == 23) return {};
++    if (mode == Mode::Shift && out.action >= 22 && out.action <= 24) {
++        out.left += 3; out.top += 5; out.right -= 4; out.bottom += 7;
++    }
++    if (mode == Mode::Text) {
++        if (out.action == 6) { out.left = -7; out.top = 43; out.right = 51; out.bottom = 19; }
++        if (out.action == 7) out.top = 137;
++    }
++    return out;
++}
++
++static void panelDispatch() {
++    using namespace PanelProbe;
++    for (unsigned i = 0; i < 4; ++i) check(pBar[i] == nullptr);
++    {
++        const Cleanup cleanup{gGameExternalOptions.gfUseLoadScreenHints};
++        gGameExternalOptions.gfUseLoadScreenHints = FALSE;
++        check(std::fesetround(FE_TONEAREST) == 0);
++        begin(Mode::Observe);
++        CreateProgressBar(3, 10, 20, 110, 30);
++        CHAR16 msg[] = L"X";
++        for (const Mode m : {Mode::Observe, Mode::Tint}) {
++            begin(m);
++            DefineProgressBarPanel(3, 50, 80, 40, 1, 2, 130, 80);
++            check(shadeCount == 1 && shadeInput == rgb(50, 80, 40));
++            SetRelativeStartAndEndPercentage(3, 0, 100, msg);
++            panel(m == Mode::Tint ? tint : Ja2PanelShades{rgb(50,80,40), rgb(66,106,53), rgb(37,60,30)});
++        }
++        SetProgressBarTextDisplayFlag(3, TRUE, TRUE, FALSE);
++        begin(Mode::Text);
++        trace.height = 11;
++        SetRelativeStartAndEndPercentage(3, 0, 100, msg);
++        check(trace.prints.size() == 1 && trace.prints[0].x == 10 && trace.prints[0].y == 137);
++        const auto& bg = trace.lastBackground;
++        check(bg.x == -7 && bg.y == 43 && bg.w == 51 && bg.h == 30);
++        check(trace.events.find('P') != std::string::npos);
++        check(std::fesetround(FE_DOWNWARD) == 0);
++        begin(Mode::Observe);
++        DefineProgressBarPanel(3, 50, 80, 40, 1, 2, 130, 80);
++        SetRelativeStartAndEndPercentage(3, 0, 100, msg);
++        check(shadeCount == 0 && paintCount != 0);
++        panel({rgb(50,80,40), rgb(66,106,53), rgb(37,60,30)});
++        check(std::fesetround(FE_TONEAREST) == 0);
++        for (const Mode m : {Mode::Shift, Mode::Swap, Mode::Stop}) {
++            RemoveProgressBar(3);
++            begin(Mode::Observe);
++            CreateProgressBar(3, 10, 20, 110, 30);
++            SetProgressBarUseBorder(3, TRUE);
++            begin(m);
++            RenderProgressBar(3, 50);
++            const bool shift = m == Mode::Shift, swap = m == Mode::Swap, stop = m == Mode::Stop;
++            check(trace.fills.size() == (stop ? 1u : 3u));
++            fill(swap ? 1 : 0, shift ? 13 : 10, shift ? 25 : 20, shift ? 106 : 110,
++                 shift ? 37 : 30, rgb(160,160,160));
++            if (stop) { check(trace.events == "RC" || trace.events == "RCM"); continue; }
++            fill(swap ? 0 : 1, shift ? 15 : 12, shift ? 27 : 22, shift ? 104 : 108, shift ? 35 : 28, 0);
++            fill(2, shift ? 15 : 12, shift ? 27 : 22, shift ? 56 : 60, shift ? 35 : 28, rgb(72,155,24));
++            check(trace.events.compare(0, 7, "RCRCRCI") == 0 && shadeCount == 0);
++        }
++    }
++    for (unsigned i = 0; i < 4; ++i) check(pBar[i] == nullptr);
++    check(std::fegetround() == FE_TONEAREST);
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
+     if (argc != 2) return 2;
+     const std::string mode(argv[1]);
+     try {
+-        if (mode == "--matrix" || mode == "--record") matrix();
++        if (mode == "--matrix" || mode == "--record") { matrix(); panelMatrix(); }
+ #ifdef P710_RUST_PLATFORM
+-        else if (mode == "--abi") abi();
+-        else if (mode == "--dispatch") dispatch();
++        else if (mode == "--abi") { abi(); panelAbi(); }
++        else if (mode == "--dispatch") { dispatch(); panelDispatch(); }
+ #endif
+         else return 2;
+         for (auto bar : pBar) check(bar == nullptr);

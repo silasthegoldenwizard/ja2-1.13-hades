@@ -1,0 +1,366 @@
+diff --git a/Tactical/Items.cpp b/Tactical/Items.cpp
+index bc8cecf5d7b5ed5513172bb8e4f19b573814ffa9..44862fda1ec3b208dc338348c71bee86e571a7b6 100644
+--- a/Tactical/Items.cpp
++++ b/Tactical/Items.cpp
+@@ -47,6 +47,10 @@
+ 	#include "CampaignStats.h"		// added by Flugente
+ 	#include "ai.h"					// added by Flugente
+ 
++#ifdef P710_RUST_KIT
++#include "ja2_kit.h"
++#endif
++
+ #ifdef JA2UB
+ #include "Ja25_Tactical.h"
+ #endif
+@@ -7944,6 +7948,58 @@ static BOOLEAN UseKitEntryWithoutStatusDrain( OBJECTTYPE * pObj, INT32 bLoop )
+ 	return FALSE;
+ }
+ 
++static BOOLEAN UseKitEntryWithStatusDrain( OBJECTTYPE * pObj, INT32 bLoop,
++	UINT16& usPoints, UINT16 usDrainPercent, BOOLEAN fKeepEmpty )
++{
++#ifdef P710_RUST_KIT
++	Ja2KitEntryResult result{};
++	if ( ja2_kit_consume_entry( (*pObj)[bLoop]->data.objectStatus, usPoints,
++		usDrainPercent, fKeepEmpty ? 1 : 0, &result ) == JA2_KIT_OK )
++	{
++		switch ( result.action )
++		{
++		case JA2_KIT_FINISH:
++			usPoints = result.points_remaining;
++			(*pObj)[bLoop]->data.objectStatus = result.status;
++			return TRUE;
++		case JA2_KIT_KEEP_EMPTY:
++			usPoints = result.points_remaining;
++			(*pObj)[bLoop]->data.objectStatus = result.status;
++			return FALSE;
++		case JA2_KIT_REMOVE:
++			usPoints = result.points_remaining;
++			pObj->RemoveObjectAtIndex(bLoop);
++			return FALSE;
++		default:
++			Assert( FALSE );
++			break;
++		}
++	}
++	else
++	{
++		Assert( FALSE );
++	}
++#endif
++
++	const INT32 iStatusDrain = ( (UINT32)usPoints * usDrainPercent ) / 100;
++	if ( iStatusDrain < (*pObj)[bLoop]->data.objectStatus )
++	{
++		(*pObj)[bLoop]->data.objectStatus -= iStatusDrain;
++		usPoints = 0;
++		return TRUE;
++	}
++
++	const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
++		(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus - (fKeepEmpty ? 1 : 0) ),
++		usDrainPercent );
++	usPoints -= __min( usPoints, usAvailablePoints );
++	if ( fKeepEmpty )
++		(*pObj)[bLoop]->data.objectStatus = 1;
++	else
++		pObj->RemoveObjectAtIndex(bLoop);
++	return FALSE;
++}
++
+ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ {
+ 	// start consuming from the last kit in, so we end up with fewer fuller kits rather than
+@@ -7966,31 +8022,9 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 			continue;
+ 		}
+ 
+-		// SANDRO - revisited this code, make the percentstatusdrainreduction count always
+-		const INT32 iStatusDrain = ( (UINT32)usPoints * usDrainPercent ) / 100;
+-		if ( iStatusDrain < (*pObj)[bLoop]->data.objectStatus )
+-		{
+-			(*pObj)[bLoop]->data.objectStatus -= iStatusDrain;
+-			usPoints = 0;
++		if ( UseKitEntryWithStatusDrain(pObj, bLoop, usPoints, usDrainPercent,
++			ItemIsCanteen(usKitItem)) )
+ 			break;
+-		}
+-		// Flugente: we no longer destroy canteens upon emtptying them - as we can now refill them
+-		else if (ItemIsCanteen(usKitItem) == TRUE )
+-		{
+-			// consume this kit totally
+-			const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+-				(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus - 1 ), usDrainPercent );
+-			usPoints -= __min( usPoints, usAvailablePoints );
+-			(*pObj)[bLoop]->data.objectStatus = 1;
+-		}
+-		else
+-		{
+-			// consume this kit totally
+-			const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+-				(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus ), usDrainPercent );
+-			usPoints -= __min( usPoints, usAvailablePoints );
+-			pObj->RemoveObjectAtIndex(bLoop);
+-		}
+ 		/*
+ 		// SANDRO - heh, this is not very right solution.. in second case, the percentstatusdrainreduction should be taken into account too
+ 		if (Item[pObj->usItem].percentstatusdrainreduction  > 0 && ((usPoints * (100 - Item[pObj->usItem].percentstatusdrainreduction))/100) < (*pObj)[bLoop]->data.objectStatus )
+@@ -14711,21 +14745,9 @@ BOOLEAN UseTotalMedicalKitPoints( SOLDIERTYPE * pSoldier, UINT16 usPointsToConsu
+ 					continue;
+ 				}
+ 
+-				const INT32 iStatusDrain = ( (UINT32)usPointsToConsume * usDrainPercent ) / 100;
+-				if ( iStatusDrain < (*pObj)[bLoop]->data.objectStatus )
+-				{
+-					(*pObj)[bLoop]->data.objectStatus -= iStatusDrain;
+-					usPointsToConsume = 0;
++				if ( UseKitEntryWithStatusDrain(pObj, bLoop, usPointsToConsume,
++					usDrainPercent, FALSE) )
+ 					break;
+-				}
+-				else
+-				{
+-					// consume this kit totally
+-					const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+-						(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus ), usDrainPercent );
+-					usPointsToConsume -= __min( usPointsToConsume, usAvailablePoints );
+-					pObj->RemoveObjectAtIndex(bLoop);
+-				}
+ 			}
+ 			// check if pocket/hand emptied..update inventory, then update panel
+ 			if( pObj->exists() == false )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 78d80cee1c76f2f2fe49a1e13775cef39f3b67c6..bd2de329e3db85f7afbd661de45eef20a935b6b2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -9,10 +9,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_MULTIPLAYER "Build the native multiplayer client/server and RakNet" OFF)
++option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
++if(P710_RUST_KIT)
++  set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
++    "Path to the JA2 Cargo workspace")
++endif()
+ find_package(Python3 REQUIRED COMPONENTS Interpreter)
+ execute_process(COMMAND "${Python3_EXECUTABLE}" -B
+   "${CMAKE_CURRENT_SOURCE_DIR}/include_overlay.py" "${P710_ENGINE_ROOT}"
+@@ -189,6 +194,11 @@ foreach(module Editor Ja2 Laptop ModularizedTacticalAI sgp Strategic Tactical Ta
+   endif()
+   list(APPEND P710_ENGINE_TARGETS p710_engine_${module})
+ endforeach()
++if(P710_RUST_KIT)
++  include("${P710_RUST_WORKSPACE}/cmake/Kit.cmake")
++  target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_KIT)
++  target_link_libraries(p710_engine_Tactical PRIVATE ja2_kit_ffi)
++endif()
+ if(P710_MULTIPLAYER)
+
+
+@@ -221,6 +231,9 @@ set(P710_NATIVE_LINK_PROVIDERS
+   p710_sound p710_audio_decoder p710_format p710_text p710_clock p710_ini p710_memory
+   p710_game_timer p710_background p710_scroll p710_world_blitters p710_raw_blitters
+   p710_shadow_blitters p710_effect_blitters p710_tile_blitters bfVFS)
++if(P710_RUST_KIT)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_kit_ffi)
++endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+ target_link_libraries(p710_native_game PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_game PRIVATE -rdynamic)
+@@ -1271,9 +1284,23 @@ add_executable(p710_native_kit_stack_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_kit_stack_tests.cpp")
+ target_link_libraries(p710_native_kit_stack_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++if(P710_RUST_KIT)
++  target_compile_definitions(p710_native_kit_stack_tests PRIVATE P710_RUST_KIT)
++  target_link_options(p710_native_kit_stack_tests PRIVATE
++    "LINKER:--wrap=ja2_kit_consume_entry")
++endif()
+ foreach(mode direct aggregate accounting)
+   add_test(NAME inventory.original_kit_stack_${mode} COMMAND p710_native_kit_stack_tests ${mode})
+ endforeach()
++add_executable(p710_native_kit_matrix_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_kit_matrix_tests.cpp")
++target_link_libraries(p710_native_kit_matrix_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++if(P710_RUST_KIT)
++  target_compile_definitions(p710_native_kit_matrix_tests PRIVATE P710_RUST_KIT)
++  target_link_options(p710_native_kit_matrix_tests PRIVATE
++    "LINKER:--wrap=ja2_kit_consume_entry")
++endif()
+ add_test(NAME inventory.original_direct_magazine_shortcut
+   COMMAND "${Python3_EXECUTABLE}" -B
+     "${P710_ENGINE_ROOT}/tests/native-core/check_direct_magazine_shortcut.py"
+diff --git b/tests/native-core/native_kit_matrix_tests.cpp b/tests/native-core/native_kit_matrix_tests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..593d573549304fca7be868968d83684959874971
+--- /dev/null
++++ b/tests/native-core/native_kit_matrix_tests.cpp
+@@ -0,0 +1,106 @@
++#include "Overhead.h"
++#include "CampaignStats.h"
++#include "Interface.h"
++#include "Items.h"
++
++#include <iostream>
++#include <string_view>
++
++#ifdef P710_RUST_KIT
++#include "ja2_kit.h"
++
++extern "C" uint32_t __real_ja2_kit_consume_entry(int16_t, uint16_t, uint16_t, uint8_t,
++                                                   Ja2KitEntryResult*);
++unsigned rustCalls = 0;
++unsigned invalidRustResults = 0;
++extern "C" uint32_t __wrap_ja2_kit_consume_entry(int16_t status, uint16_t points,
++                                                   uint16_t drainPercent, uint8_t keepEmpty,
++                                                   Ja2KitEntryResult* out)
++{
++    ++rustCalls;
++    const uint32_t code = __real_ja2_kit_consume_entry(
++        status, points, drainPercent, keepEmpty, out);
++    if (code != JA2_KIT_OK || out == nullptr || out->action > JA2_KIT_REMOVE)
++        ++invalidRustResults;
++    return code;
++}
++#endif
++
++namespace {
++constexpr UINT16 kit = 402;
++
++bool append(OBJECTTYPE& destination, INT16 status)
++{
++    OBJECTTYPE extra;
++    extra.usItem = kit;
++    extra.ubNumberOfObjects = 1;
++    extra[0]->data.objectStatus = status;
++    return destination.ForceAddObjectsToStack(extra) == 0 && !extra.exists();
++}
++}
++
++int main(int argc, char** argv)
++{
++    if (argc == 2 && std::string_view(argv[1]) == "--backend")
++    {
++#ifdef P710_RUST_KIT
++        std::cout << "rust\n";
++#else
++        std::cout << "cpp\n";
++#endif
++        return 0;
++    }
++    if (argc != 1)
++        return 2;
++
++    SOLDIERTYPE soldier;
++    soldier.initialize();
++    soldier.bTeam = gbPlayerNum = OUR_TEAM;
++    auto& stack = soldier.inv[HANDPOS];
++    auto& stats = gCampaignStats.usConsumed;
++    Item[kit].ubWeight = 123;
++    std::cout << std::hexfloat;
++    for (int kind = 0; kind < 5; ++kind)
++    {
++        Item[kit].usItemClass = kind < 2 ? IC_MEDKIT : IC_KIT;
++        Item[kit].usItemFlag2 = kind < 2 ? ITEM_medicalkit | ITEM_medical
++            : kind == 2 ? ITEM_toolkit : kind == 3 ? ITEM_canteen : 0;
++        for (INT16 reduction : {-20, 0, 1, 20, 33, 50, 80, 99, 100, 101})
++        for (INT16 first : {1, 25, 50, 100})
++        for (INT16 tail : {0, 1, 2, 4, 8, 19, 20, 21, 50, 75, 99, 100})
++        for (UINT16 requested : {0, 1, 2, 3, 4, 5, 9, 10, 19, 20, 24, 25, 26,
++                                 30, 40, 50, 62, 75, 87, 99, 100, 125, 150, 200, 65535})
++        {
++            stack.initialize();
++            Item[kit].percentstatusdrainreduction = reduction;
++            if (!append(stack, first) || !append(stack, tail))
++                return 3;
++            fInterfacePanelDirty = 0;
++            stats[CAMPAIGN_CONSUMED_FOOD] = 0;
++            stats[CAMPAIGN_CONSUMED_MEDICAL] = 0;
++            stats[CAMPAIGN_CONSUMED_REPAIR] = 0;
++            const int result = kind == 1
++                ? UseTotalMedicalKitPoints(&soldier, requested)
++                : UseKitPoints(&stack, requested, &soldier);
++            const int count = stack.ubNumberOfObjects;
++            const int size = stack.objectStack.size();
++            if (count > 2 || size < count)
++                return 4;
++            std::cout << kind << ' ' << reduction << ' ' << first << ' ' << tail << ' '
++                << requested << ' ' << result << ' ' << stack.usItem << ' ' << count
++                << ' ' << (count > 0 ? stack[0]->data.objectStatus : -1)
++                << ' ' << (count > 1 ? stack[1]->data.objectStatus : -1)
++                << ' ' << int(fInterfacePanelDirty) << ' ' << stats[CAMPAIGN_CONSUMED_FOOD]
++                << ' ' << stats[CAMPAIGN_CONSUMED_MEDICAL] << ' '
++                << stats[CAMPAIGN_CONSUMED_REPAIR];
++            if (!append(stack, 75))
++                return 5;
++            std::cout << ' ' << size << ' ' << int(stack.ubNumberOfObjects) << ' '
++                << stack.objectStack.size() << ' ' << stack[count]->data.objectStatus << '\n';
++        }
++    }
++#ifdef P710_RUST_KIT
++    if (rustCalls == 0 || invalidRustResults != 0)
++        return 6;
++#endif
++}
+diff --git a/tests/native-core/native_kit_stack_tests.cpp b/tests/native-core/native_kit_stack_tests.cpp
+index 71236496b655b2e2d61254de48046383febe77f0..1cf295c9174fd3a0ec699ddcbc2a648a4da61165 100644
+--- a/tests/native-core/native_kit_stack_tests.cpp
++++ b/tests/native-core/native_kit_stack_tests.cpp
+@@ -8,6 +8,26 @@
+ #include <iostream>
+ #include <string_view>
+
++#ifdef P710_RUST_KIT
++#include "ja2_kit.h"
++
++extern "C" uint32_t __real_ja2_kit_consume_entry(int16_t, uint16_t, uint16_t, uint8_t,
++                                                   Ja2KitEntryResult*);
++unsigned rustCalls = 0;
++unsigned invalidRustResults = 0;
++extern "C" uint32_t __wrap_ja2_kit_consume_entry(int16_t status, uint16_t points,
++                                                   uint16_t drainPercent, uint8_t keepEmpty,
++                                                   Ja2KitEntryResult* out)
++{
++    ++rustCalls;
++    const uint32_t code = __real_ja2_kit_consume_entry(
++        status, points, drainPercent, keepEmpty, out);
++    if (code != JA2_KIT_OK || out == nullptr || out->action > JA2_KIT_REMOVE)
++        ++invalidRustResults;
++    return code;
++}
++#endif
++
+ namespace {
+ constexpr UINT16 kit = 402;
+ unsigned checks = 0;
+@@ -64,6 +84,13 @@ void checkStack(SOLDIERTYPE& soldier, bool aggregate)
+     check(append(stack, 50) && append(stack, 20) && matches(stack, {50, 20}), "initial stack");
+     consume(25, 25);
+     check(matches(stack, {50}), "the exhausted tail is physically removed");
++
++    stack.initialize();
++    check(append(stack, 50) && append(stack, 0) && append(stack, 20),
++          "stack with an empty middle entry");
++    consume(25, 25);
++    check(matches(stack, {50}), "exact tail depletion also removes an empty predecessor");
++
+     check(append(stack, 75) && matches(stack, {50, 75}), "the appended kit occupies the next slot");
+     consume(10, 10);
+     check(matches(stack, {50, 67}), "partial use drains the appended kit first");
+@@ -168,6 +195,10 @@ int main(int argc, char** argv)
+         checkAccounting(soldier);
+     else
+         return 2;
++#ifdef P710_RUST_KIT
++    check(rustCalls > 0, "Rust kit decision path was called");
++    check(invalidRustResults == 0, "Rust kit decisions were valid");
++#endif
+     std::cout << mode << ": " << checks << " kit checks, failures=" << failures << '\n';
+     return failures != 0;
+ }

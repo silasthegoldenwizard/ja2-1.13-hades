@@ -1,0 +1,408 @@
+diff --git a/Utils/NativeEncryptedText.cpp b/Utils/NativeEncryptedText.cpp
+index 73dc472..798b7d8 100644
+--- a/Utils/NativeEncryptedText.cpp
++++ b/Utils/NativeEncryptedText.cpp
+@@ -4,13 +4,27 @@
+ #include "Encrypted File.h"
+ #include "FileMan.h"
+ #include "random.h"
++#ifdef P710_RUST_ENCRYPTED_TEXT
++#include "ja2_text.h"
++#else
+ #include "../ext/VFS/ext/utfcpp/source/utf8.h"
+ #include <algorithm>
+ #include <iterator>
+ #include <string>
++#endif
++#include <cstddef>
++#include <cstdint>
+ #include <vector>
+ 
+ namespace {
++#ifdef P710_RUST_ENCRYPTED_TEXT
++static_assert(sizeof(wchar_t) == sizeof(std::uint32_t),
++              "Rust text output requires the Linux wchar_t ABI");
++static_assert(sizeof(Ja2TextDecodeResult) == 8, "unexpected Rust text result size");
++static_assert(alignof(Ja2TextDecodeResult) == 4, "unexpected Rust text result alignment");
++static_assert(offsetof(Ja2TextDecodeResult, status) == 0, "unexpected status offset");
++static_assert(offsetof(Ja2TextDecodeResult, length) == 4, "unexpected length offset");
++#endif
+ bool decode(STR16 destination, UINT32 bytes) {
+     if (!destination) return false;
+     try {
+@@ -18,6 +32,22 @@ bool decode(STR16 destination, UINT32 bytes) {
+             destination[0] = 0;
+             return false;
+         }
++#ifdef P710_RUST_ENCRYPTED_TEXT
++        const auto* input = reinterpret_cast<const std::uint8_t*>(destination);
++        const std::vector<std::uint8_t> wire(input, input + bytes);
++        const std::size_t capacity = bytes / 2;
++        std::vector<std::uint32_t> codepoints(capacity);
++        const Ja2TextDecodeResult result = ja2_text_decode_encrypted_utf16le(
++            wire.data(), wire.size(), codepoints.data(), codepoints.size());
++        if (result.status != JA2_TEXT_OK || result.length >= capacity) {
++            destination[0] = 0;
++            return false;
++        }
++        for (std::size_t index = 0; index < result.length; ++index)
++            destination[index] = static_cast<wchar_t>(codepoints[index]);
++        destination[result.length] = 0;
++        return true;
++#else
+         const auto* wire = reinterpret_cast<const unsigned char*>(destination);
+         std::vector<UINT16> units;
+         bool terminated = false;
+@@ -37,6 +67,7 @@ bool decode(STR16 destination, UINT32 bytes) {
+         std::copy(text.begin(), text.end(), destination);
+         destination[text.size()] = 0;
+         return true;
++#endif
+     } catch (...) {
+         destination[0] = 0;
+         return false;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 52cc63c..225000d 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -13,11 +13,13 @@ option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
+ option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
++option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
++if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL OR
++    P710_RUST_ENCRYPTED_TEXT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -121,6 +123,11 @@ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
++if(P710_RUST_ENCRYPTED_TEXT)
++  add_dependencies(p710_native_runtime p710_rust_text_header)
++  target_compile_definitions(p710_native_runtime PRIVATE P710_RUST_ENCRYPTED_TEXT)
++  target_link_libraries(p710_native_runtime PRIVATE ja2_text_ffi)
++endif()
+ add_library(p710_vobject_bridge STATIC "${P710_ENGINE_ROOT}/sgp/NativeVideoObjectBridge.cpp")
+ target_link_libraries(p710_vobject_bridge PRIVATE p710_engine_contract)
+ if(P710_RUST_ETRLE_BLIT)
+@@ -256,6 +263,9 @@ endif()
+ if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
+ endif()
++if(P710_RUST_ENCRYPTED_TEXT)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_text_ffi)
++endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+ target_link_libraries(p710_native_game PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_game PRIVATE -rdynamic)
+@@ -1605,8 +1615,20 @@ add_executable(p710_native_encrypted_text_tests
+   "${P710_ENGINE_ROOT}/Utils/NativeEncryptedText.cpp")
+ target_link_libraries(p710_native_encrypted_text_tests PRIVATE p710_engine_contract
+   p710_fileman p710_fileman_vfs bfVFS)
++if(P710_RUST_ENCRYPTED_TEXT)
++  add_dependencies(p710_native_encrypted_text_tests p710_rust_text_header)
++  target_compile_definitions(p710_native_encrypted_text_tests PRIVATE
++    P710_RUST_ENCRYPTED_TEXT)
++  target_link_libraries(p710_native_encrypted_text_tests PRIVATE ja2_text_ffi)
++  target_link_options(p710_native_encrypted_text_tests PRIVATE
++    "LINKER:--wrap=ja2_text_decode_encrypted_utf16le")
++endif()
+ add_test(NAME text.legacy_encrypted_utf16 COMMAND p710_native_encrypted_text_tests
+   "${CMAKE_CURRENT_BINARY_DIR}/artifacts/encrypted-text")
++if(P710_RUST_ENCRYPTED_TEXT)
++  add_test(NAME text.encrypted_utf16_rust_dispatch
++    COMMAND p710_native_encrypted_text_tests --dispatch)
++endif()
+ add_executable(p710_native_item_file_services_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_item_file_services_tests.cpp")
+ target_link_libraries(p710_native_item_file_services_tests PRIVATE p710_engine_contract
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 69a7be2..fafce27 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -12,6 +12,7 @@ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
++option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -29,7 +30,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+-    P710_STCI_DEFLATE_COMPARE)
++    P710_RUST_ENCRYPTED_TEXT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -39,6 +40,9 @@ endif()
+ if(P710_RUST_CLOCK)
+   include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
+ endif()
++if(P710_RUST_ENCRYPTED_TEXT)
++  include("${P710_RUST_WORKSPACE}/cmake/Text.cmake")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+diff --git a/tests/native-core/native_encrypted_text_tests.cpp b/tests/native-core/native_encrypted_text_tests.cpp
+index 60b403c..3861ca7 100644
+--- a/tests/native-core/native_encrypted_text_tests.cpp
++++ b/tests/native-core/native_encrypted_text_tests.cpp
+@@ -2,27 +2,44 @@
+ #include "FileManIO.h"
+ #include "FileManBackend.h"
+ #include "GameSettings.h"
++#ifdef P710_RUST_ENCRYPTED_TEXT
++#include "ja2_text.h"
++#endif
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+ #include <vfs/Tools/vfs_log.h>
+ #include <array>
++#include <cstddef>
++#include <cstdint>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
++#include <iomanip>
++#include <initializer_list>
+ #include <iostream>
+ #include <memory>
+ #include <stdexcept>
++#include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+ UINT32 randomBound = 0;
++std::uint64_t decodeDigest = UINT64_C(1469598103934665603);
++unsigned decodeCases = 0;
+ void check(bool value, const char* message) {
+     ++checks;
+     if (!value) throw std::runtime_error(message);
+ }
++void hashCodepoint(std::uint32_t value) {
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        decodeDigest ^= (value >> shift) & 0xff;
++        decodeDigest *= UINT64_C(1099511628211);
++    }
++}
+ std::vector<unsigned char> wire(std::initializer_list<UINT16> units) {
+     std::vector<unsigned char> bytes;
+     for (auto unit : units) {
+@@ -31,13 +48,44 @@ std::vector<unsigned char> wire(std::initializer_list<UINT16> units) {
+     }
+     return bytes;
+ }
++std::vector<unsigned char> encrypted(std::initializer_list<std::uint32_t> codepoints) {
++    std::vector<unsigned char> bytes;
++    const auto append = [&bytes](std::uint16_t unit) {
++        const std::uint16_t stored = unit > 33 ? static_cast<std::uint16_t>(unit + 1) : unit;
++        bytes.push_back(static_cast<unsigned char>(stored));
++        bytes.push_back(static_cast<unsigned char>(stored >> 8));
++    };
++    for (const std::uint32_t codepoint : codepoints) {
++        if (codepoint <= 0xffff) {
++            append(static_cast<std::uint16_t>(codepoint));
++        } else {
++            const std::uint32_t scalar = codepoint - 0x10000;
++            append(static_cast<std::uint16_t>(0xd800 + (scalar >> 10)));
++            append(static_cast<std::uint16_t>(0xdc00 + (scalar & 0x3ff)));
++        }
++    }
++    append(0);
++    return bytes;
++}
++std::wstring native(std::initializer_list<std::uint32_t> codepoints) {
++    std::wstring text;
++    for (const std::uint32_t codepoint : codepoints)
++        text.push_back(static_cast<wchar_t>(codepoint));
++    return text;
++}
+ void decoded(const std::vector<unsigned char>& bytes, const std::wstring& expected) {
+     const std::size_t capacity = bytes.size()/2;
+     std::vector<wchar_t> text(capacity + 2, L'#');
+     std::memcpy(text.data()+1, bytes.data(), bytes.size());
+     DecodeString(text.data()+1, static_cast<UINT32>(bytes.size()));
+-    check(std::wstring(text.data()+1) == expected, "packed UTF16LE becomes literal native text");
++    const std::wstring actual(text.data()+1);
++    check(actual == expected, "packed UTF16LE becomes literal native text");
+     check(text.front()==L'#' && text.back()==L'#', "in-place widening preserves exact-capacity guards");
++    hashCodepoint(static_cast<std::uint32_t>(actual.size()));
++    for (const wchar_t codepoint : actual)
++        hashCodepoint(static_cast<std::uint32_t>(codepoint));
++    hashCodepoint(UINT32_MAX);
++    ++decodeCases;
+ }
+ void write(const fs::path& file, const std::vector<unsigned char>& bytes) {
+     std::ofstream out(file, std::ios::binary | std::ios::trunc);
+@@ -59,13 +107,89 @@ void cleanup() {
+     vfs::Log::flushDeleteAll();
+     vfs::CVirtualFileSystem::shutdownVFS();
+ }
++
++#ifdef P710_RUST_ENCRYPTED_TEXT
++enum class RustDispatch { Forward, Success, Reject };
++RustDispatch rustDispatch = RustDispatch::Forward;
++unsigned rustDecodeCalls = 0;
++const std::uint8_t* rustInput = nullptr;
++std::size_t rustInputLength = 0;
++std::uint32_t* rustOutput = nullptr;
++std::size_t rustOutputCapacity = 0;
++
++void dispatchChecks() {
++    std::array<wchar_t, 4> text{{L'#', L'x', L'y', L'#'}};
++    const auto input = wire({0x42, 0});
++    std::memcpy(text.data() + 1, input.data(), input.size());
++    rustDispatch = RustDispatch::Success;
++    DecodeString(text.data() + 1, static_cast<UINT32>(input.size()));
++    check(rustDecodeCalls == 1, "Rust decoder receives the valid wire record");
++    check(text[1] == L'\u2603' && text[2] == 0, "successful Rust result reaches native wchar output");
++    check(text.front() == L'#' && text.back() == L'#', "successful dispatch preserves output guards");
++    check(rustInput != reinterpret_cast<const std::uint8_t*>(text.data() + 1),
++          "Rust input does not alias native wchar storage");
++    check(rustOutput != reinterpret_cast<std::uint32_t*>(text.data() + 1),
++          "Rust output does not alias native wchar storage");
++    check(rustInputLength == input.size() && rustOutputCapacity == input.size() / 2,
++          "Rust dispatch receives exact byte length and codepoint capacity");
++
++    text = {{L'#', L'x', L'y', L'#'}};
++    std::memcpy(text.data() + 1, input.data(), input.size());
++    rustDispatch = RustDispatch::Reject;
++    DecodeString(text.data() + 1, static_cast<UINT32>(input.size()));
++    check(rustDecodeCalls == 2, "Rust rejection is observed exactly once");
++    check(text[1] == 0 && text.front() == L'#' && text.back() == L'#',
++          "rejected Rust output is emptied before publication");
++
++    const unsigned callsBeforeInvalid = rustDecodeCalls;
++    DecodeString(text.data() + 1, 3);
++    DecodeString(nullptr, static_cast<UINT32>(input.size()));
++    check(rustDecodeCalls == callsBeforeInvalid,
++          "invalid native pointer and byte width are rejected before Rust dispatch");
++    check(text[1] == 0, "native preflight rejection leaves an empty result");
++}
++#endif
+ }
+ GAME_EXTERNAL_OPTIONS gGameExternalOptions;
+ UINT32 NewRandom(UINT32 limit) { randomBound=limit; return 0; }
+ UINT32 GetRndNum(UINT32 limit) { randomBound=limit; return 0; }
+ 
++#ifdef P710_RUST_ENCRYPTED_TEXT
++extern "C" Ja2TextDecodeResult __real_ja2_text_decode_encrypted_utf16le(
++    const std::uint8_t*, std::size_t, std::uint32_t*, std::size_t);
++
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_decode_encrypted_utf16le(
++    const std::uint8_t* input, std::size_t inputLength,
++    std::uint32_t* output, std::size_t outputCapacity) {
++    ++rustDecodeCalls;
++    rustInput = input;
++    rustInputLength = inputLength;
++    rustOutput = output;
++    rustOutputCapacity = outputCapacity;
++    if (rustDispatch == RustDispatch::Success) {
++        if (outputCapacity != 0)
++            output[0] = 0x2603;
++        return {JA2_TEXT_OK, 1};
++    }
++    if (rustDispatch == RustDispatch::Reject) {
++        if (outputCapacity != 0)
++            output[0] = 0x1f4a9;
++        return {JA2_TEXT_INVALID, 1};
++    }
++    return __real_ja2_text_decode_encrypted_utf16le(
++        input, inputLength, output, outputCapacity);
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++#ifdef P710_RUST_ENCRYPTED_TEXT
++        if (argc == 2 && std::string_view(argv[1]) == "--dispatch") {
++            dispatchChecks();
++            std::cout << "PASS: " << checks << " Rust encrypted-text dispatch assertions\n";
++            return 0;
++        }
++#endif
+         check(argc==2, "owned fixture directory argument");
+         static_assert(sizeof(wchar_t)==4, "exercise Linux native character width");
+ 
+@@ -75,7 +199,55 @@ int main(int argc, char** argv) {
+         decoded(wire({0,0xffff,0xffff}), L"");
+         decoded(wire({0xd801,0}), L"");
+         decoded(wire({0xdc01,0}), L"");
++        decoded(wire({0xd801,0xd801,0}), L"");
++        decoded(wire({0xdc01,0xd801,0}), L"");
++        decoded(wire({0xd801,0x42,0}), L"");
++        decoded(wire({0xe000,0}), L"");
++        decoded(wire({0x42,0xd801,0}), L"");
+         decoded(wire({0x42,0x42,0x42,0x42}), L"");
++        decoded(encrypted({0x01,0x20,0x21,0x22,0x7f,0x80,0x7ff,0x800}),
++                native({0x01,0x20,0x21,0x22,0x7f,0x80,0x7ff,0x800}));
++        decoded(encrypted({0xd7ff,0xe000,0xfffd}), native({0xd7ff,0xe000,0xfffd}));
++        decoded(encrypted({0xfdd0,0xfffe}), native({0xfdd0,0xfffe}));
++        decoded(encrypted({0x10000,0x1f600,0x10ffff}), native({0x10000,0x1f600,0x10ffff}));
++        auto terminated = encrypted({0x41,0x1f642});
++        const auto trailing = wire({0xffff,0xd801});
++        terminated.insert(terminated.end(), trailing.begin(), trailing.end());
++        decoded(terminated, native({0x41,0x1f642}));
++        std::vector<unsigned char> longWire(257 * 2, 0);
++        for (std::size_t offset = 0; offset < longWire.size(); offset += 2)
++            longWire[offset] = 0x42;
++        longWire.push_back(0);
++        longWire.push_back(0);
++        decoded(longWire, std::wstring(257, L'A'));
++        std::vector<unsigned char> bmpWire;
++        std::wstring bmpExpected;
++        for (std::uint32_t stored = 1; stored <= 0xffff; ++stored) {
++            const std::uint32_t codepoint = stored > 33 ? stored - 1 : stored;
++            if (codepoint >= 0xd800 && codepoint <= 0xdfff)
++                continue;
++            bmpWire.push_back(static_cast<unsigned char>(stored));
++            bmpWire.push_back(static_cast<unsigned char>(stored >> 8));
++            bmpExpected.push_back(static_cast<wchar_t>(codepoint));
++        }
++        bmpWire.push_back(0);
++        bmpWire.push_back(0);
++        decoded(bmpWire, bmpExpected);
++        std::vector<unsigned char> supplementaryWire;
++        std::wstring supplementaryExpected;
++        for (std::uint32_t index = 0; index < 0x400; ++index) {
++            const std::uint16_t high = static_cast<std::uint16_t>(0xd801 + index);
++            const std::uint16_t low = static_cast<std::uint16_t>(0xdc01 + ((index * 683) & 0x3ff));
++            supplementaryWire.push_back(static_cast<unsigned char>(high));
++            supplementaryWire.push_back(static_cast<unsigned char>(high >> 8));
++            supplementaryWire.push_back(static_cast<unsigned char>(low));
++            supplementaryWire.push_back(static_cast<unsigned char>(low >> 8));
++            const std::uint32_t codepoint = 0x10000 + (index << 10) + ((index * 683) & 0x3ff);
++            supplementaryExpected.push_back(static_cast<wchar_t>(codepoint));
++        }
++        supplementaryWire.push_back(0);
++        supplementaryWire.push_back(0);
++        decoded(supplementaryWire, supplementaryExpected);
+         std::array<wchar_t,4> invalid{{L'#',L'x',L'y',L'#'}};
+         DecodeString(invalid.data()+1, 3);
+         check(invalid[1]==0 && invalid[0]==L'#' && invalid[3]==L'#', "odd wire count is bounded empty text");
+@@ -109,7 +281,9 @@ int main(int argc, char** argv) {
+         check(LoadEncryptedDataFromFileRandomLine("two.edt",text.data()+1,16) && randomBound==1 && std::wstring(text.data()+1)==L"AIM", "existing last-record exclusion policy is preserved");
+         check(text.front()==L'#' && text.back()==L'#', "loader exact output guards preserved");
+         cleanup();
+-        std::cout << "PASS: " << checks << " encrypted UTF16 text/FileMan assertions\n";
++        std::cout << "PASS: " << checks << " encrypted UTF16 text/FileMan assertions; "
++                  << "decode_cases=" << decodeCases << " digest=0x" << std::hex
++                  << std::setw(16) << std::setfill('0') << decodeDigest << "\n";
+         return 0;
+     } catch (const std::exception& error) {
+         cleanup();

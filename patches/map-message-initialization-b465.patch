@@ -1,0 +1,179 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+index c6bd005..a9c3ebb 100644
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -30,6 +30,7 @@
+ #endif
+ 
+ #include <language.hpp>
++#include <cstddef>
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #include <exception>
+@@ -44,9 +45,14 @@ typedef struct
+ 	UINT32	uiPadding[ 3 ];
+ 	UINT16	usColor;
+ 	BOOLEAN fBeginningOfNewString;
+-
++	UINT8 ubPadding;
+ } StringSaveStruct;
+ 
++static_assert(sizeof(StringSaveStruct) == 28 && offsetof(StringSaveStruct, uiFont) == 0 &&
++              offsetof(StringSaveStruct, uiTimeOfLastUpdate) == 4 && offsetof(StringSaveStruct, uiFlags) == 8 &&
++              offsetof(StringSaveStruct, uiPadding) == 12 && offsetof(StringSaveStruct, usColor) == 24 &&
++              offsetof(StringSaveStruct, fBeginningOfNewString) == 26 && offsetof(StringSaveStruct, ubPadding) == 27);
++
+ 
+ // WANNE: These lines defines the message position in tactical screen.
+ #define MAX_LINE_COUNT 6
+@@ -1286,6 +1292,7 @@ void AddStringToMapScreenMessageList( STR16 pString, UINT16 usColor, UINT32 uiFo
+ 	SetString(pStringSt, pString);
+ 	SetStringColor(pStringSt, usColor);
+ 	pStringSt->uiFont = uiFont;
++	pStringSt->uiTimeOfLastUpdate = 0;
+ 	pStringSt->fBeginningOfNewString = fStartOfNewString;
+ 	pStringSt->uiFlags = ubPriority;
+ 	pStringSt->iVideoOverlay = -1;
+@@ -1546,7 +1553,7 @@ BOOLEAN SaveMapScreenMessagesToSaveGameFile( HWFILE hFile )
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32	uiCount;
+ 	UINT32	uiSizeOfString;
+-	StringSaveStruct StringSave;
++	StringSaveStruct StringSave{};
+ 
+ 
+ 	//	write to the begining of the message list
+@@ -1759,10 +1766,7 @@ BOOLEAN LoadMapScreenMessagesFromSaveGameFile(CHAR8** ppBuffer)
+ 
+ 			//Read the rest of the message information to the saved game file
+ #ifdef P710_RUST_SAVE
+-			static_assert(sizeof(StringSaveStruct) == 28 && sizeof(Ja2MessageWire) == 28);
+-			static_assert(offsetof(StringSaveStruct, uiFont) == 0 && offsetof(StringSaveStruct, uiTimeOfLastUpdate) == 4 &&
+-			              offsetof(StringSaveStruct, uiFlags) == 8 && offsetof(StringSaveStruct, usColor) == 24 &&
+-			              offsetof(StringSaveStruct, fBeginningOfNewString) == 26);
++			static_assert(sizeof(StringSaveStruct) == sizeof(Ja2MessageWire));
+ 			Ja2MessageWire wire{};
+ 			if (!LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(wire.bytes), "StringSaveStruct"))
+ 				break;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 8e34bac..fd1379a 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1030,6 +1030,7 @@ add_test(NAME save.display_matrix COMMAND p710_native_map_message_save_tests --d
+ add_test(NAME save.scroll_matrix COMMAND p710_native_map_message_save_tests --scroll)
+ add_test(NAME save.route_matrix COMMAND p710_native_map_message_save_tests --route)
+ add_test(NAME save.message_matrix COMMAND p710_native_map_message_save_tests --msg)
++add_test(NAME save.message_written COMMAND p710_native_map_message_save_tests --written)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_message_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_message_save_tests PRIVATE P710_RUST_SAVE)
+diff --git a/tests/native-core/native_map_message_save_tests.cpp b/tests/native-core/native_map_message_save_tests.cpp
+index d1c34da..e60d374 100644
+--- a/tests/native-core/native_map_message_save_tests.cpp
++++ b/tests/native-core/native_map_message_save_tests.cpp
+@@ -330,6 +330,90 @@ Bytes messageData(UINT8 gap) {
+     return b;
+ }
+ 
++void writtenMatrix() {
++    Bytes slots[256], head{4, 255, 255};
++    const auto verify = [&]() {
++        Bytes expected = head;
++        for (const auto& slot : slots)
++            expected.insert(expected.end(), slot.begin(), slot.end());
++        Bytes actual = save(19);
++        check(actual.size() == expected.size(), "exact save size");
++        for (std::size_t i = 0; i < expected.size(); ++i)
++            check(actual.at(i) == expected[i], "exact save byte");
++        if (recording)
++            std::cout.write(reinterpret_cast<const char*>(actual.data()), actual.size());
++        for (const auto byte : actual)
++            digest = (digest ^ byte) * 1099511628211ULL;
++        return actual;
++    };
++
++    for (const UINT8 gap : std::array<UINT8, 3>{0x19, 0x80, 0xff}) {
++        Bytes input = messageData(gap);
++        std::size_t pos = 3;
++        for (unsigned i = 0; i < 256; ++i) {
++            const auto start = pos;
++            const auto length = get32(input, pos);
++            pos += 4 + length;
++            if (length) {
++                put32(input, pos + 4, 0x80000000u | (UINT32(gap) << 8) | i);
++                pos += 28;
++            }
++            auto& slot = slots[i];
++            slot.assign(input.begin() + start, input.begin() + pos);
++            if (length) {
++                const auto record = 4 + length;
++                for (unsigned j = 12; j < 24; ++j) slot[record + j] = 0;
++                slot[record + 27] = 0;
++            }
++        }
++        check(pos + 1 == input.size(), "fixture accounts for all 256 slots");
++        load(input, pos);
++        verify();
++    }
++
++    const auto add = [&](const std::u16string& text, UINT16 color, UINT32 font,
++                         BOOLEAN begin, UINT8 flags) {
++        std::wstring wide(text.begin(), text.end());
++        const unsigned end = head[0];
++        AddStringToMapScreenMessageList(wide.data(), color, font, begin, flags);
++        head[0] = (end + 1) % 256;
++        if (head[0] == head[1]) head[1] = (unsigned(head[1]) + 1) % 256;
++
++        const auto encoded = wire(text);
++        auto& slot = slots[end];
++        slot.assign(4, 0);
++        put32(slot, 0, static_cast<UINT32>(encoded.size()));
++        slot.insert(slot.end(), encoded.begin(), encoded.end());
++        const auto record = slot.size();
++        slot.resize(record + 28, 0);
++        put32(slot, record, font);
++        put32(slot, record + 8, flags);
++        slot[record + 24] = color & 255;
++        slot[record + 25] = color >> 8;
++        slot[record + 26] = begin;
++    };
++
++    add(u"New \u03a9", 0x1234, 0xab1289cdu, TRUE, 0x42);
++    Bytes mixed = verify();
++    const auto length = mixed.size();
++    mixed.push_back(0xa5);
++    load(mixed, length);
++    verify();
++
++    for (unsigned i = 5; i < 254; ++i)
++        add(u"Fill", 0x2345, 1, FALSE, 0x17);
++    verify();
++    add(u"Collision", 0x3456, 1, TRUE, 0x28);
++    verify();
++    check(get32(slots[255], 0) != 0, "slot 255 is occupied before wrapping");
++    add(u"Wrap", 0x4567, 2, FALSE, 0x39);
++    verify();
++    check(get32(slots[0], 0) != 0, "slot zero is occupied after wrapping");
++    add(u"Reused \u03a9", 0x5678, 2, TRUE, 0x4a);
++    verify();
++    FreeGlobalMessageList();
++}
++
+ void messageMatrix() {
+     ringMatrix();
+     for (unsigned pass = 0; pass < 2; ++pass) {
+@@ -1467,6 +1551,14 @@ int main(int argc, char** argv) {
+         }
+ #endif
+         if (argc != 1) {
++            if (argc == 2 && (!std::strcmp(argv[1], "--written") || !std::strcmp(argv[1], "--written-record"))) {
++                recording = !std::strcmp(argv[1], "--written-record");
++                writtenMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " written checks digest=0x" << std::hex << digest << "\n";
++                ShutdownFileManager();
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--msg-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--msg"))) {
+                 messageMatrix();

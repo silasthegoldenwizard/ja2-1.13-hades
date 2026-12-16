@@ -1,0 +1,1294 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index cdd54e5..8838398 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -25,6 +25,7 @@ option(P710_RUST_SCROLL "Plan and apply native background and scroll operations
+ option(P710_RUST_VIEWPORT "Fit the game image and transform pointer coordinates in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
++option(P710_RUST_PLATFORM "Coordinate startup and shutdown of platform services in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in Rust" OFF)
+ option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+@@ -40,7 +41,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_MAP OR P710_RUST_LAPTOP OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_PLATFORM OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_MAP OR P710_RUST_LAPTOP OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -144,6 +145,12 @@ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
++if(P710_RUST_PLATFORM)
++  include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
++  add_dependencies(p710_native_runtime p710_rust_platform_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
++endif()
+ if(P710_RUST_INI)
+   add_dependencies(p710_native_runtime p710_rust_ini_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_INI)
+@@ -2331,6 +2338,26 @@ add_test(NAME movies.original_bink_native_interfaces COMMAND p710_native_movie_t
+   "${CMAKE_CURRENT_BINARY_DIR}/movie-fixtures")
+ set_tests_properties(movies.original_bink_native_interfaces PROPERTIES
+   FIXTURES_REQUIRED movie_inputs ENVIRONMENT "SDL_VIDEODRIVER=x11;SDL_AUDIODRIVER=dummy")
++add_executable(p710_native_platform_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_platform_tests.cpp")
++target_compile_features(p710_native_platform_tests PRIVATE cxx_std_17)
++target_compile_options(p710_native_platform_tests PRIVATE -Wall -Wextra -Wpedantic)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_platform_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_platform_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME platform.lifecycle COMMAND p710_native_platform_tests --matrix)
++if(P710_RUST_PLATFORM)
++  add_dependencies(p710_native_platform_tests p710_rust_platform_header)
++  target_compile_definitions(p710_native_platform_tests PRIVATE P710_RUST_PLATFORM)
++  target_link_libraries(p710_native_platform_tests PRIVATE ja2_platform_ffi)
++  target_link_options(p710_native_platform_tests PRIVATE "LINKER:--wrap=ja2_platform_step")
++  add_test(NAME platform.lifecycle_abi COMMAND p710_native_platform_tests --abi)
++  add_test(NAME platform.lifecycle_dispatch COMMAND p710_native_platform_tests --dispatch)
++endif()
++
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+ target_link_options(p710_native_runtime_tests PRIVATE -Wl,--gc-sections)
+diff --git b/platform/linux/NativePlatform.inc b/platform/linux/NativePlatform.inc
+new file mode 100644
+index 0000000..0736e28
+--- /dev/null
++++ b/platform/linux/NativePlatform.inc
+@@ -0,0 +1,422 @@
++#ifdef P710_RUST_PLATFORM
++namespace {
++PlatformAction advancePlatform(PlatformAction previous, uint8_t answer) {
++    const auto next = ja2_platform_step(static_cast<uint8_t>(previous), answer);
++    if (next == PlatformAction_Done) {
++        if (previous == PlatformAction_Game || previous == PlatformAction_StopDebug ||
++            previous == PlatformAction_CreateFrame ||
++            (previous == PlatformAction_CheckShuttingDown && answer == 1) ||
++            (previous == PlatformAction_CheckDebug && answer == 0) ||
++            (previous == PlatformAction_CheckClockExists && answer == 1))
++            return next;
++        fail("Invalid native platform transition");
++    }
++    const auto last = previous < PlatformAction_Stop ? PlatformAction_Game :
++                      previous < PlatformAction_Create ? PlatformAction_StopDebug : PlatformAction_CreateFrame;
++    if (next <= previous || next > last) fail("Invalid native platform transition");
++    return next;
++}
++
++void initializeNativeGameClock() {
++    require(InitializeJA2Clock(), "JA2 gameplay clock");
++    services.gameClock = true;
++}
++}
++
++BOOLEAN InitializeStandardGamingPlatform(void* instance, int show) {
++    const auto setExclusiveSaveDirectory = [](auto index) {
++        if (!pMessageStrings[index] || std::wcslen(pMessageStrings[index]) < 3) {
++            fail("Original language save directory is unavailable");
++        }
++        getVFS()->getVirtualLocation(vfs::Path(pMessageStrings[index] + 3), true)->setIsExclusive(true);
++    };
++
++    auto action = PlatformAction_Boot;
++    for (;;) {
++        uint8_t answer = 2;
++        switch (action) {
++        case PlatformAction_Boot:
++            break;
++        case PlatformAction_CheckArguments:
++            answer = instance || show;
++            break;
++        case PlatformAction_FailArguments:
++            fail("Native platform accepts no Windows instance/show callback");
++        case PlatformAction_Validate:
++            p710::ValidateNativeProfile(activeOptions);
++            break;
++        case PlatformAction_Configure:
++            services.vfs = true;
++            GetRuntimeSettings();
++            break;
++        case PlatformAction_Debug:
++            require(InitializeDebugManager() ? TRUE : FALSE, "debug manager");
++            services.debug = true;
++            break;
++        case PlatformAction_Memory:
++            require(InitializeMemoryManager(), "memory manager");
++            services.memory = true;
++            break;
++        case PlatformAction_File:
++            require(InitializeFileManager(nullptr), "file manager");
++            services.file = true;
++            break;
++        case PlatformAction_Objects:
++            require(InitializeVideoObjectManager(), "video object manager");
++            services.objects = true;
++            break;
++        case PlatformAction_Video:
++            require(InitializeVideoManager(nullptr, 0, nullptr), "video manager");
++            services.video = true;
++            break;
++        case PlatformAction_Input:
++            require(InitializeInputManager(), "input manager");
++            services.input = true;
++            break;
++        case PlatformAction_Vfs:
++            services.vfs = true;
++            p710::InitializeNativeVFS(activeOptions, activeConfigs);
++            break;
++        case PlatformAction_SaveDirectory:
++            setExclusiveSaveDirectory(MSG_SAVEDIRECTORY);
++            break;
++        case PlatformAction_MultiSaveDirectory:
++            setExclusiveSaveDirectory(MSG_MPSAVEDIRECTORY);
++            break;
++        case PlatformAction_CheckStructure:
++            answer = !forcedStructure.empty();
++            break;
++        case PlatformAction_LoadStructure: {
++            auto file = vfs::String::as_utf8(forcedStructure());
++            if (!LoadStructureFile(file.data())) fail("Original forced structure load failed");
++            break;
++        }
++        case PlatformAction_CheckXml:
++            answer = g_bUseXML_Strings ? 1 : 0;
++            break;
++        case PlatformAction_CheckExport:
++            answer = s_bExportStrings ? 1 : 0;
++            break;
++        case PlatformAction_Export:
++            Loc::ExportStrings();
++            break;
++        case PlatformAction_Import:
++            Loc::ImportStrings();
++            break;
++        case PlatformAction_Splash:
++            InitJA2SplashScreen();
++            break;
++        case PlatformAction_Clock:
++            require(InitializeClockManager(), "SGP clock");
++            services.clock = true;
++            break;
++        case PlatformAction_Fonts: {
++            auto* table = CreateEnglishTransTable();
++            if (!table) fail("Original font translation allocation failed");
++            const auto fontResult = InitializeFontManager(16, table);
++            DestroyNativeFontTranslationTable(table);
++            require(fontResult, "font manager");
++            services.fonts = true;
++            break;
++        }
++        case PlatformAction_CheckNoSound:
++            answer = activeOptions.noSound ? 1 : 0;
++            break;
++        case PlatformAction_DisableSound:
++            SoundEnableSound(FALSE);
++            break;
++        case PlatformAction_Sound:
++            require(InitializeSoundManager(), "sound manager");
++            services.sound = true;
++            break;
++        case PlatformAction_Music:
++            services.music = true;
++            InitializeMusicLists();
++            break;
++        case PlatformAction_GameClock:
++            initializeNativeGameClock();
++            break;
++        case PlatformAction_AttachFrame:
++            sgp::SetNativeVideoFrameService(&PumpJA2Clock);
++            break;
++        case PlatformAction_Game:
++            services.gameAttempted = true;
++            require(InitializeGame(), "genuine game initialization");
++            gfGameInitialized = TRUE;
++            break;
++        case PlatformAction_Done:
++            return TRUE;
++        default:
++            fail("Invalid native platform transition");
++        }
++        action = advancePlatform(action, answer);
++    }
++}
++
++void ShutdownStandardGamingPlatform() {
++    std::exception_ptr firstFailure;
++    const auto attempt = [&](auto operation) {
++        try {
++            operation();
++        } catch (...) {
++            if (!firstFailure) firstFailure = std::current_exception();
++        }
++    };
++    const auto stopService = [&](bool& running, auto operation) {
++        running = false;
++        attempt(operation);
++    };
++
++    auto action = PlatformAction_Stop;
++    for (;;) {
++        uint8_t answer = 2;
++        switch (action) {
++        case PlatformAction_Stop:
++            break;
++        case PlatformAction_CheckShuttingDown:
++            answer = services.shuttingDown;
++            break;
++        case PlatformAction_MarkStopped:
++            services.shuttingDown = true;
++            gfProgramIsRunning = FALSE;
++            gfApplicationActive = FALSE;
++            break;
++        case PlatformAction_ClearTimers:
++            attempt([] { ClearTimerNotifyCallbacks(); });
++            break;
++        case PlatformAction_DetachFrame:
++            sgp::SetNativeVideoFrameService(nullptr);
++            break;
++        case PlatformAction_CheckGameClock:
++            answer = services.gameClock;
++            break;
++        case PlatformAction_StopGameClock:
++            stopService(services.gameClock, [] { ShutdownJA2Clock(); });
++            break;
++        case PlatformAction_CheckStreams:
++            answer = services.sound;
++            break;
++        case PlatformAction_ServiceStreams:
++            attempt([] { SoundServiceStreams(); });
++            break;
++        case PlatformAction_CheckGame:
++            answer = gfGameInitialized ? 1 : 0;
++            break;
++        case PlatformAction_StopGame:
++            gfGameInitialized = FALSE;
++            attempt([] { ShutdownGame(); });
++            break;
++        case PlatformAction_CheckAttempt:
++            answer = services.gameAttempted;
++            break;
++        case PlatformAction_CloseLua:
++            stopService(services.gameAttempted, [] { LuaState::CLOSE_ALL(); });
++            break;
++        case PlatformAction_StopButtons:
++            attempt([] { ShutdownButtonSystem(); });
++            break;
++        case PlatformAction_StopMouse:
++            attempt([] { MSYS_Shutdown(); });
++            break;
++        case PlatformAction_CheckSound:
++            answer = services.sound;
++            break;
++        case PlatformAction_StopSound:
++            stopService(services.sound, [] { ShutdownSoundManager(); });
++            break;
++        case PlatformAction_CheckMusic:
++            answer = services.music;
++            break;
++        case PlatformAction_StopMusic:
++            stopService(services.music, [] { ShutdownMusicLists(); });
++            break;
++        case PlatformAction_CheckFonts:
++            answer = services.fonts;
++            break;
++        case PlatformAction_StopFonts:
++            stopService(services.fonts, [] { ShutdownFontManager(); });
++            break;
++        case PlatformAction_CheckClock:
++            answer = services.clock;
++            break;
++        case PlatformAction_StopClock:
++            stopService(services.clock, [] { ShutdownClockManager(); });
++            break;
++        case PlatformAction_CheckInput:
++            answer = services.input;
++            break;
++        case PlatformAction_StopInput:
++            stopService(services.input, [] { ShutdownInputManager(); });
++            break;
++        case PlatformAction_CheckVideo:
++            answer = services.video;
++            break;
++        case PlatformAction_StopVideo:
++            stopService(services.video, [] { ShutdownVideoManager(); });
++            break;
++        case PlatformAction_StopSurfaces:
++            attempt([] { ShutdownVideoSurfaceManager(); });
++            break;
++        case PlatformAction_CheckObjects:
++            answer = services.objects;
++            break;
++        case PlatformAction_StopObjects:
++            stopService(services.objects, [] { ShutdownVideoObjectManager(); });
++            break;
++        case PlatformAction_CheckFile:
++            answer = services.file;
++            break;
++        case PlatformAction_StopFile:
++            stopService(services.file, [] { ShutdownFileManager(); });
++            break;
++        case PlatformAction_CheckVfs:
++            answer = services.vfs;
++            break;
++        case PlatformAction_FlushLog:
++            stopService(services.vfs, [] { vfs::Log::flushDeleteAll(); });
++            break;
++        case PlatformAction_StopVfs:
++            attempt([] { vfs::CVirtualFileSystem::shutdownVFS(); });
++            break;
++        case PlatformAction_ClearAllocator:
++            attempt([] { vfs::ObjectAllocator::clear(); });
++            break;
++        case PlatformAction_CheckMemory:
++            answer = services.memory;
++            break;
++        case PlatformAction_StopMemory:
++            stopService(services.memory, [] { ShutdownMemoryManager(); });
++            break;
++        case PlatformAction_CheckDebug:
++            answer = services.debug;
++            break;
++        case PlatformAction_StopDebug:
++            stopService(services.debug, [] { ShutdownDebugManager(); });
++            break;
++        case PlatformAction_Done:
++            if (firstFailure) std::rethrow_exception(firstFailure);
++            return;
++        default:
++            fail("Invalid native platform transition");
++        }
++        action = advancePlatform(action, answer);
++    }
++}
++
++void CreateStandardGamingPlatform(void*) {
++    auto action = PlatformAction_Create;
++    for (;;) {
++        uint8_t answer = 2;
++        switch (action) {
++        case PlatformAction_Create:
++            break;
++        case PlatformAction_CheckClockExists:
++            answer = services.gameClock;
++            break;
++        case PlatformAction_CreateClock:
++            initializeNativeGameClock();
++            break;
++        case PlatformAction_CreateFrame:
++            sgp::SetNativeVideoFrameService(&PumpJA2Clock);
++            break;
++        case PlatformAction_Done:
++            return;
++        default:
++            fail("Invalid native platform transition");
++        }
++        action = advancePlatform(action, answer);
++    }
++}
++#else
++BOOLEAN InitializeStandardGamingPlatform(void* instance,int show) {
++    if(instance || show) fail("Native platform accepts no Windows instance/show callback");
++    p710::ValidateNativeProfile(activeOptions);
++    services.vfs=true;
++    GetRuntimeSettings();
++    require(InitializeDebugManager()?TRUE:FALSE,"debug manager"); services.debug=true;
++    require(InitializeMemoryManager(),"memory manager"); services.memory=true;
++    require(InitializeFileManager(nullptr),"file manager"); services.file=true;
++
++
++    require(InitializeVideoObjectManager(),"video object manager"); services.objects=true;
++    require(InitializeVideoManager(nullptr,0,nullptr),"video manager"); services.video=true;
++    require(InitializeInputManager(),"input manager"); services.input=true;
++    services.vfs=true;
++    p710::InitializeNativeVFS(activeOptions,activeConfigs);
++
++    for(auto index:{MSG_SAVEDIRECTORY,MSG_MPSAVEDIRECTORY}) {
++        if(!pMessageStrings[index] || std::wcslen(pMessageStrings[index])<3) fail("Original language save directory is unavailable");
++        getVFS()->getVirtualLocation(vfs::Path(pMessageStrings[index]+3),true)->setIsExclusive(true);
++    }
++    if(!forcedStructure.empty()) {
++        auto file=vfs::String::as_utf8(forcedStructure());
++        if(!LoadStructureFile(file.data())) fail("Original forced structure load failed");
++    }
++    if(g_bUseXML_Strings) { if(s_bExportStrings) Loc::ExportStrings(); Loc::ImportStrings(); }
++    InitJA2SplashScreen();
++    require(InitializeClockManager(),"SGP clock"); services.clock=true;
++    auto* table=CreateEnglishTransTable();
++    if(!table) fail("Original font translation allocation failed");
++    const auto fontResult=InitializeFontManager(16,table);
++    DestroyNativeFontTranslationTable(table);
++    require(fontResult,"font manager"); services.fonts=true;
++    if(activeOptions.noSound) SoundEnableSound(FALSE);
++    require(InitializeSoundManager(),"sound manager"); services.sound=true;
++    services.music=true;
++    InitializeMusicLists();
++    require(InitializeJA2Clock(),"JA2 gameplay clock"); services.gameClock=true;
++    sgp::SetNativeVideoFrameService(&PumpJA2Clock);
++    services.gameAttempted=true;
++
++    require(InitializeGame(),"genuine game initialization");
++    gfGameInitialized=TRUE;
++    return TRUE;
++}
++
++void ShutdownStandardGamingPlatform() {
++    if(services.shuttingDown) return;
++    services.shuttingDown=true;
++    gfProgramIsRunning=FALSE; gfApplicationActive=FALSE;
++    std::exception_ptr firstFailure;
++    auto attempt=[&](auto action) { try { action(); } catch(...) { if(!firstFailure) firstFailure=std::current_exception(); } };
++    attempt([] { ClearTimerNotifyCallbacks(); });
++    sgp::SetNativeVideoFrameService(nullptr);
++    if(services.gameClock) { services.gameClock=false; attempt([] { ShutdownJA2Clock(); }); }
++    if(services.sound) attempt([] { SoundServiceStreams(); });
++
++
++
++    if(gfGameInitialized) { gfGameInitialized=FALSE; attempt([] { ShutdownGame(); }); }
++    if(services.gameAttempted) {
++        services.gameAttempted=false;
++        attempt([] { LuaState::CLOSE_ALL(); });
++        attempt([] { ShutdownButtonSystem(); }); attempt([] { MSYS_Shutdown(); });
++    }
++    if(services.sound) { services.sound=false; attempt([] { ShutdownSoundManager(); }); }
++    if(services.music) { services.music=false; attempt([] { ShutdownMusicLists(); }); }
++    if(services.fonts) { services.fonts=false; attempt([] { ShutdownFontManager(); }); }
++    if(services.clock) { services.clock=false; attempt([] { ShutdownClockManager(); }); }
++    if(services.input) { services.input=false; attempt([] { ShutdownInputManager(); }); }
++    if(services.video) { services.video=false; attempt([] { ShutdownVideoManager(); }); }
++    attempt([] { ShutdownVideoSurfaceManager(); });
++    if(services.objects) { services.objects=false; attempt([] { ShutdownVideoObjectManager(); }); }
++    if(services.file) { services.file=false; attempt([] { ShutdownFileManager(); }); }
++    if(services.vfs) {
++        services.vfs=false;
++        attempt([] { vfs::Log::flushDeleteAll(); });
++        attempt([] { vfs::CVirtualFileSystem::shutdownVFS(); });
++        attempt([] { vfs::ObjectAllocator::clear(); });
++    }
++    if(services.memory) { services.memory=false; attempt([] { ShutdownMemoryManager(); }); }
++    if(services.debug) { services.debug=false; attempt([] { ShutdownDebugManager(); }); }
++    if(firstFailure) std::rethrow_exception(firstFailure);
++}
++void CreateStandardGamingPlatform(void*) {
++
++
++    if(!services.gameClock) {
++        require(InitializeJA2Clock(),"JA2 gameplay clock"); services.gameClock=true;
++        sgp::SetNativeVideoFrameService(&PumpJA2Clock);
++    }
++}
++#endif
+diff --git a/platform/linux/NativeRuntime.cpp b/platform/linux/NativeRuntime.cpp
+index 2b618f6..e9b2cee 100644
+--- a/platform/linux/NativeRuntime.cpp
++++ b/platform/linux/NativeRuntime.cpp
+@@ -1,5 +1,8 @@
+ 
+ #include "NativeRuntime.h"
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
+ #ifdef P710_RUST_INI
+ #include "ja2_ini.h"
+ #endif
+@@ -504,97 +507,7 @@ void GetRuntimeSettings() {
+         presentation.borderless?1:static_cast<UINT32>(uiScale),APPLICATION_NAME,presentation)) fail("Native video configuration rejected");
+ }
+ 
+-BOOLEAN InitializeStandardGamingPlatform(void* instance,int show) {
+-    if(instance || show) fail("Native platform accepts no Windows instance/show callback");
+-    p710::ValidateNativeProfile(activeOptions);
+-    services.vfs=true;
+-    GetRuntimeSettings();
+-    require(InitializeDebugManager()?TRUE:FALSE,"debug manager"); services.debug=true;
+-    require(InitializeMemoryManager(),"memory manager"); services.memory=true;
+-    require(InitializeFileManager(nullptr),"file manager"); services.file=true;
+-
+-
+-    require(InitializeVideoObjectManager(),"video object manager"); services.objects=true;
+-    require(InitializeVideoManager(nullptr,0,nullptr),"video manager"); services.video=true;
+-    require(InitializeInputManager(),"input manager"); services.input=true;
+-    services.vfs=true;
+-    p710::InitializeNativeVFS(activeOptions,activeConfigs);
+-
+-    for(auto index:{MSG_SAVEDIRECTORY,MSG_MPSAVEDIRECTORY}) {
+-        if(!pMessageStrings[index] || std::wcslen(pMessageStrings[index])<3) fail("Original language save directory is unavailable");
+-        getVFS()->getVirtualLocation(vfs::Path(pMessageStrings[index]+3),true)->setIsExclusive(true);
+-    }
+-    if(!forcedStructure.empty()) {
+-        auto file=vfs::String::as_utf8(forcedStructure());
+-        if(!LoadStructureFile(file.data())) fail("Original forced structure load failed");
+-    }
+-    if(g_bUseXML_Strings) { if(s_bExportStrings) Loc::ExportStrings(); Loc::ImportStrings(); }
+-    InitJA2SplashScreen();
+-    require(InitializeClockManager(),"SGP clock"); services.clock=true;
+-    auto* table=CreateEnglishTransTable();
+-    if(!table) fail("Original font translation allocation failed");
+-    const auto fontResult=InitializeFontManager(16,table);
+-    DestroyNativeFontTranslationTable(table);
+-    require(fontResult,"font manager"); services.fonts=true;
+-    if(activeOptions.noSound) SoundEnableSound(FALSE);
+-    require(InitializeSoundManager(),"sound manager"); services.sound=true;
+-    services.music=true;
+-    InitializeMusicLists();
+-    require(InitializeJA2Clock(),"JA2 gameplay clock"); services.gameClock=true;
+-    sgp::SetNativeVideoFrameService(&PumpJA2Clock);
+-    services.gameAttempted=true;
+-
+-    require(InitializeGame(),"genuine game initialization");
+-    gfGameInitialized=TRUE;
+-    return TRUE;
+-}
+-
+-void ShutdownStandardGamingPlatform() {
+-    if(services.shuttingDown) return;
+-    services.shuttingDown=true;
+-    gfProgramIsRunning=FALSE; gfApplicationActive=FALSE;
+-    std::exception_ptr firstFailure;
+-    auto attempt=[&](auto action) { try { action(); } catch(...) { if(!firstFailure) firstFailure=std::current_exception(); } };
+-    attempt([] { ClearTimerNotifyCallbacks(); });
+-    sgp::SetNativeVideoFrameService(nullptr);
+-    if(services.gameClock) { services.gameClock=false; attempt([] { ShutdownJA2Clock(); }); }
+-    if(services.sound) attempt([] { SoundServiceStreams(); });
+-
+-
+-
+-    if(gfGameInitialized) { gfGameInitialized=FALSE; attempt([] { ShutdownGame(); }); }
+-    if(services.gameAttempted) {
+-        services.gameAttempted=false;
+-        attempt([] { LuaState::CLOSE_ALL(); });
+-        attempt([] { ShutdownButtonSystem(); }); attempt([] { MSYS_Shutdown(); });
+-    }
+-    if(services.sound) { services.sound=false; attempt([] { ShutdownSoundManager(); }); }
+-    if(services.music) { services.music=false; attempt([] { ShutdownMusicLists(); }); }
+-    if(services.fonts) { services.fonts=false; attempt([] { ShutdownFontManager(); }); }
+-    if(services.clock) { services.clock=false; attempt([] { ShutdownClockManager(); }); }
+-    if(services.input) { services.input=false; attempt([] { ShutdownInputManager(); }); }
+-    if(services.video) { services.video=false; attempt([] { ShutdownVideoManager(); }); }
+-    attempt([] { ShutdownVideoSurfaceManager(); });
+-    if(services.objects) { services.objects=false; attempt([] { ShutdownVideoObjectManager(); }); }
+-    if(services.file) { services.file=false; attempt([] { ShutdownFileManager(); }); }
+-    if(services.vfs) {
+-        services.vfs=false;
+-        attempt([] { vfs::Log::flushDeleteAll(); });
+-        attempt([] { vfs::CVirtualFileSystem::shutdownVFS(); });
+-        attempt([] { vfs::ObjectAllocator::clear(); });
+-    }
+-    if(services.memory) { services.memory=false; attempt([] { ShutdownMemoryManager(); }); }
+-    if(services.debug) { services.debug=false; attempt([] { ShutdownDebugManager(); }); }
+-    if(firstFailure) std::rethrow_exception(firstFailure);
+-}
+-void CreateStandardGamingPlatform(void*) {
+-
+-
+-    if(!services.gameClock) {
+-        require(InitializeJA2Clock(),"JA2 gameplay clock"); services.gameClock=true;
+-        sgp::SetNativeVideoFrameService(&PumpJA2Clock);
+-    }
+-}
++#include "NativePlatform.inc"
+ void SGPExit() { ShutdownStandardGamingPlatform(); }
+ void ShutdownWithErrorBox(CHAR8* message) {
+     std::snprintf(gzErrorMsg,sizeof(gzErrorMsg),"%s",message?message:"Unknown engine error");
+diff --git b/tests/native-core/native_platform_tests.cpp b/tests/native-core/native_platform_tests.cpp
+new file mode 100644
+index 0000000..9a60850
+--- /dev/null
++++ b/tests/native-core/native_platform_tests.cpp
+@@ -0,0 +1,687 @@
++#include <cstdint>
++#include <cwchar>
++#include <exception>
++#include <functional>
++#include <initializer_list>
++#include <stdexcept>
++#include <string>
++#include <iostream>
++#include <cstdlib>
++#include <algorithm>
++#include <vector>
++
++using BOOLEAN = std::uint8_t;
++constexpr BOOLEAN TRUE = 1, FALSE = 0;
++
++void check(bool, const char*);
++BOOLEAN InitializeStandardGamingPlatform(void*, int);
++void ShutdownStandardGamingPlatform();
++void CreateStandardGamingPlatform(void*);
++
++struct Services {
++    bool debug=false, memory=false, file=false, video=false, objects=false;
++    bool input=false, vfs=false, clock=false, fonts=false, sound=false, gameClock=false;
++    bool music=false, gameAttempted=false, shuttingDown=false;
++} services;
++
++BOOLEAN gfGameInitialized = FALSE;
++BOOLEAN gfProgramIsRunning = TRUE, gfApplicationActive = TRUE;
++
++[[noreturn]] void fail(const std::string& text) { throw std::runtime_error(text); }
++
++void require(BOOLEAN result, const char* stage) {
++    if (result != TRUE) fail(std::string("Original/native initialization failed: ") + stage);
++}
++
++enum class Call : std::uint8_t {
++    ValidateNativeProfile, GetRuntimeSettings, InitializeDebugManager,
++    InitializeMemoryManager, InitializeFileManager, InitializeVideoObjectManager,
++    InitializeVideoManager, InitializeInputManager, InitializeNativeVFS,
++    SetSaveDirectoryExclusive, SetMPSaveDirectoryExclusive, LoadStructureFile,
++    ExportStrings, ImportStrings, InitJA2SplashScreen, InitializeClockManager,
++    CreateEnglishTransTable, InitializeFontManager, DestroyNativeFontTranslationTable,
++    SoundEnableSound, InitializeSoundManager, InitializeMusicLists,
++    InitializeJA2Clock, InstallNativeVideoFrameService, InitializeGame,
++    ClearTimerNotifyCallbacks, RemoveNativeVideoFrameService, ShutdownJA2Clock,
++    SoundServiceStreams, ShutdownGame, CloseAllLuaStates, ShutdownButtonSystem,
++    ShutdownMouseSystem, ShutdownSoundManager, ShutdownMusicLists, ShutdownFontManager,
++    ShutdownClockManager, ShutdownInputManager, ShutdownVideoManager,
++    ShutdownVideoSurfaceManager, ShutdownVideoObjectManager, ShutdownFileManager,
++    FlushDeleteAllVFSLogs, ShutdownVFS, ClearVFSObjectAllocator, ShutdownMemoryManager,
++    ShutdownDebugManager, Count
++};
++
++struct Event { Call call; std::uint32_t flags; };
++
++std::vector<Event> trace;
++std::function<void(Call)> hook;
++Call failAt = Call::Count;
++
++static bool* const serviceBits[] = {
++    &services.debug, &services.memory, &services.file, &services.video, &services.objects,
++    &services.input, &services.vfs, &services.clock, &services.fonts, &services.sound,
++    &services.gameClock, &services.music, &services.gameAttempted
++};
++
++std::uint32_t flags() {
++    std::uint32_t bits = 0;
++    for (unsigned i = 0; i < 13; ++i)
++        bits |= std::uint32_t{*serviceBits[i]} << i;
++    return bits | (std::uint32_t{gfGameInitialized != FALSE} << 13)
++                | (std::uint32_t{services.shuttingDown} << 14)
++                | (std::uint32_t{gfProgramIsRunning != FALSE} << 15)
++                | (std::uint32_t{gfApplicationActive != FALSE} << 16);
++}
++
++void setFlags(std::uint32_t bits) {
++    for (unsigned i = 0; i < 13; ++i)
++        *serviceBits[i] = ((bits >> i) & 1u) != 0;
++    gfGameInitialized   = (bits >> 13) & 1u;
++    services.shuttingDown = ((bits >> 14) & 1u) != 0;
++    gfProgramIsRunning  = (bits >> 15) & 1u;
++    gfApplicationActive = (bits >> 16) & 1u;
++}
++
++bool emit(Call call) {
++    trace.push_back({call, flags()});
++    if (hook) hook(call);
++    return failAt != call;
++}
++
++namespace p710 {
++struct NativeOptions { bool noSound = true; };
++struct NativeConfigs {};
++}
++
++p710::NativeOptions activeOptions;
++p710::NativeConfigs activeConfigs;
++
++struct ForcedStructure {
++    std::string text = "dummy.dat";
++    bool empty() const { return text.empty(); }
++    const std::string& operator()() const { return text; }
++} forcedStructure;
++
++bool g_bUseXML_Strings = true, s_bExportStrings = true;
++constexpr int MSG_SAVEDIRECTORY = 1, MSG_MPSAVEDIRECTORY = 2;
++static constexpr wchar_t saveText[] = L"xxxSave", mpSaveText[] = L"xxxMP";
++const wchar_t* pMessageStrings[] = {nullptr, saveText, mpSaveText};
++static std::uint16_t fontTable[256]{};
++
++void reset() {
++    trace.clear();
++    hook = nullptr;
++    failAt = Call::Count;
++    setFlags((1u << 15) | (1u << 16));
++    forcedStructure.text = "dummy.dat";
++    g_bUseXML_Strings = s_bExportStrings = true;
++    activeOptions = {};
++    activeConfigs = {};
++    pMessageStrings[0] = nullptr;
++    pMessageStrings[MSG_SAVEDIRECTORY] = saveText;
++    pMessageStrings[MSG_MPSAVEDIRECTORY] = mpSaveText;
++}
++
++namespace p710 {
++void ValidateNativeProfile(const NativeOptions& options) {
++    check(&options == &activeOptions, "Profiloptionen");
++    emit(Call::ValidateNativeProfile);
++}
++
++void InitializeNativeVFS(const NativeOptions& options, const NativeConfigs& configs) {
++    check(&options == &activeOptions, "VFS-Optionen");
++    check(&configs == &activeConfigs, "VFS-Konfiguration");
++    emit(Call::InitializeNativeVFS);
++}
++}
++
++void GetRuntimeSettings() { emit(Call::GetRuntimeSettings); }
++bool InitializeDebugManager() { return emit(Call::InitializeDebugManager); }
++BOOLEAN InitializeMemoryManager() { return emit(Call::InitializeMemoryManager); }
++BOOLEAN InitializeFileManager(void* instance) {
++    check(instance == nullptr, "Dateimanager Instanz");
++    return emit(Call::InitializeFileManager);
++}
++BOOLEAN InitializeVideoObjectManager() { return emit(Call::InitializeVideoObjectManager); }
++BOOLEAN InitializeVideoManager(void* instance, int show, void* callback) {
++    check(instance == nullptr, "Videomanager Instanz");
++    check(show == 0, "Videomanager Anzeigemodus");
++    check(callback == nullptr, "Videomanager Rückruf");
++    return emit(Call::InitializeVideoManager);
++}
++BOOLEAN InitializeInputManager() { return emit(Call::InitializeInputManager); }
++
++namespace vfs {
++struct Path {
++    const wchar_t* text;
++    explicit Path(const wchar_t* value) : text(value) {}
++};
++
++struct Location {
++    Call exclusiveCall;
++    void setIsExclusive(bool exclusive) const {
++        check(exclusive, "Speicherverzeichnis exklusiv");
++        emit(exclusiveCall);
++    }
++};
++
++struct Log { static void flushDeleteAll() { emit(Call::FlushDeleteAllVFSLogs); } };
++struct ObjectAllocator { static void clear() { emit(Call::ClearVFSObjectAllocator); } };
++struct CVirtualFileSystem {
++    const Location* getVirtualLocation(const Path& path, bool create) const {
++        static constexpr Location save{Call::SetSaveDirectoryExclusive};
++        static constexpr Location mp{Call::SetMPSaveDirectoryExclusive};
++        const auto matches = [&](int index) {
++            const auto* base = pMessageStrings[index];
++            return base && std::wcslen(base) >= 3 && path.text == base + 3;
++        };
++        check(create, "Speicherverzeichnis anlegen");
++        const bool isSave = matches(MSG_SAVEDIRECTORY);
++        const bool isMP = matches(MSG_MPSAVEDIRECTORY);
++        check(isSave != isMP, "Speicherverzeichnis Zeiger mit Versatz +3");
++        return isSave ? &save : &mp;
++    }
++
++    static void shutdownVFS() { emit(Call::ShutdownVFS); }
++};
++
++struct String {
++    static std::string as_utf8(const std::string& text) {
++        check(&text == &forcedStructure.text, "Strukturdatei UTF-8-Eingabe");
++        return text;
++    }
++};
++}
++
++vfs::CVirtualFileSystem* getVFS() {
++    static vfs::CVirtualFileSystem filesystem;
++    return &filesystem;
++}
++
++bool LoadStructureFile(char* file) {
++    check(!forcedStructure.empty() && file && file == forcedStructure.text,
++          "Strukturdatei Dateiname");
++    return emit(Call::LoadStructureFile);
++}
++
++namespace Loc {
++void ExportStrings() { emit(Call::ExportStrings); }
++void ImportStrings() { emit(Call::ImportStrings); }
++}
++
++void InitJA2SplashScreen() { emit(Call::InitJA2SplashScreen); }
++BOOLEAN InitializeClockManager() { return emit(Call::InitializeClockManager); }
++std::uint16_t* CreateEnglishTransTable() {
++    return emit(Call::CreateEnglishTransTable) ? fontTable : nullptr;
++}
++BOOLEAN InitializeFontManager(int depth, std::uint16_t* table) {
++    check(depth == 16, "Schriftmanager Farbtiefe");
++    check(table == fontTable, "Schriftmanager Übersetzungstabelle");
++    return emit(Call::InitializeFontManager);
++}
++void DestroyNativeFontTranslationTable(std::uint16_t* table) {
++    check(table == fontTable, "Freigabe Übersetzungstabelle");
++    emit(Call::DestroyNativeFontTranslationTable);
++}
++void SoundEnableSound(BOOLEAN enabled) {
++    check(activeOptions.noSound && enabled == FALSE, "Ton deaktivieren");
++    emit(Call::SoundEnableSound);
++}
++BOOLEAN InitializeSoundManager() { return emit(Call::InitializeSoundManager); }
++void InitializeMusicLists() { emit(Call::InitializeMusicLists); }
++BOOLEAN InitializeJA2Clock() { return emit(Call::InitializeJA2Clock); }
++void PumpJA2Clock() {}
++
++namespace sgp {
++void SetNativeVideoFrameService(void (*service)()) {
++    check(service == nullptr || service == &PumpJA2Clock, "Videodienst Rückruf");
++    emit(service ? Call::InstallNativeVideoFrameService : Call::RemoveNativeVideoFrameService);
++}
++}
++
++BOOLEAN InitializeGame() { return emit(Call::InitializeGame); }
++void ClearTimerNotifyCallbacks() { emit(Call::ClearTimerNotifyCallbacks); }
++void ShutdownJA2Clock() { emit(Call::ShutdownJA2Clock); }
++void SoundServiceStreams() { emit(Call::SoundServiceStreams); }
++void ShutdownGame() { emit(Call::ShutdownGame); }
++
++struct LuaState { static void CLOSE_ALL() { emit(Call::CloseAllLuaStates); } };
++
++void ShutdownButtonSystem() { emit(Call::ShutdownButtonSystem); }
++void MSYS_Shutdown() { emit(Call::ShutdownMouseSystem); }
++void ShutdownSoundManager() { emit(Call::ShutdownSoundManager); }
++void ShutdownMusicLists() { emit(Call::ShutdownMusicLists); }
++void ShutdownFontManager() { emit(Call::ShutdownFontManager); }
++void ShutdownClockManager() { emit(Call::ShutdownClockManager); }
++void ShutdownInputManager() { emit(Call::ShutdownInputManager); }
++void ShutdownVideoManager() { emit(Call::ShutdownVideoManager); }
++void ShutdownVideoSurfaceManager() { emit(Call::ShutdownVideoSurfaceManager); }
++void ShutdownVideoObjectManager() { emit(Call::ShutdownVideoObjectManager); }
++void ShutdownFileManager() { emit(Call::ShutdownFileManager); }
++void ShutdownMemoryManager() { emit(Call::ShutdownMemoryManager); }
++void ShutdownDebugManager() { emit(Call::ShutdownDebugManager); }
++
++unsigned checks = 0;
++void check(bool result, const char* message) {
++    ++checks;
++    if (!result) {
++        std::cerr << "FAIL: " << message << '\n';
++        std::exit(1);
++    }
++}
++
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++#include "../../platform/linux/NativePlatform.inc"
++
++namespace {
++namespace pm {
++using C = Call;
++using U = std::uint32_t;
++constexpr U bit(unsigned n) { return U{1} << n; }
++constexpr U busy = bit(14), live = bit(15) | bit(16), full = busy - 1;
++struct Model {
++    U f;
++    std::vector<Event> events{};
++    void add(C c, U gain = 0) { events.push_back({c, f}); f |= gain; }
++};
++struct Row { C call; U gain; };
++
++Model init(unsigned options = 14) {
++    Model m{live};
++    const auto rows = [&](std::initializer_list<Row> rs) {
++        for (const auto& r : rs) m.add(r.call, r.gain);
++    };
++    rows({{C::ValidateNativeProfile,bit(6)}, {C::GetRuntimeSettings,0},
++          {C::InitializeDebugManager,bit(0)}, {C::InitializeMemoryManager,bit(1)},
++          {C::InitializeFileManager,bit(2)}, {C::InitializeVideoObjectManager,bit(4)},
++          {C::InitializeVideoManager,bit(3)}, {C::InitializeInputManager,bit(5)},
++          {C::InitializeNativeVFS,0}, {C::SetSaveDirectoryExclusive,0},
++          {C::SetMPSaveDirectoryExclusive,0}});
++    if (!(options & 1)) m.add(C::LoadStructureFile);
++    if (options & 2) {
++        if (options & 4) m.add(C::ExportStrings);
++        m.add(C::ImportStrings);
++    }
++    rows({{C::InitJA2SplashScreen,0}, {C::InitializeClockManager,bit(7)},
++          {C::CreateEnglishTransTable,0}, {C::InitializeFontManager,0},
++          {C::DestroyNativeFontTranslationTable,bit(8)}});
++    if (options & 8) m.add(C::SoundEnableSound);
++    rows({{C::InitializeSoundManager,bit(9)|bit(11)}, {C::InitializeMusicLists,0},
++          {C::InitializeJA2Clock,bit(10)}, {C::InstallNativeVideoFrameService,bit(12)},
++          {C::InitializeGame,bit(13)}});
++    return m;
++}
++void cut(Model& m, C c, bool include) {
++    const auto it = std::find_if(m.events.begin(), m.events.end(),
++                                [=](const Event& e) { return e.call == c; });
++    check(it != m.events.end(), "Missing effect in partial startup model");
++    m.f = it->flags;
++    m.events.resize(static_cast<std::size_t>(it - m.events.begin()) + include);
++}
++void create(Model& m, bool success = true) {
++    if (m.f & bit(10)) return;
++    m.add(C::InitializeJA2Clock, success ? bit(10) : 0);
++    if (success) m.add(C::InstallNativeVideoFrameService);
++}
++enum class Stop { Normal, DetachThrows, ClearSound, Reenter };
++void stop(Model& m, Stop mode = Stop::Normal) {
++    if (m.f & busy) return;
++    m.f = (m.f & ~live) | busy;
++    m.add(C::ClearTimerNotifyCallbacks);
++    m.add(C::RemoveNativeVideoFrameService);
++    if (mode == Stop::DetachThrows) return;
++    const auto group = [&](U mask, std::initializer_list<C> calls) {
++        if (mask && !(m.f & mask)) return;
++        m.f &= ~mask;
++        for (C c : calls) m.add(c);
++    };
++    group(bit(10), {C::ShutdownJA2Clock});
++    if (m.f & bit(9)) m.add(C::SoundServiceStreams);
++    if (mode == Stop::ClearSound) m.f &= ~bit(9);
++    if (m.f & bit(13)) {
++        group(bit(13), {C::ShutdownGame});
++        if (mode == Stop::Reenter) create(m);
++    }
++    group(bit(12), {C::CloseAllLuaStates,C::ShutdownButtonSystem,C::ShutdownMouseSystem});
++    group(bit(9), {C::ShutdownSoundManager});
++    group(bit(11), {C::ShutdownMusicLists});
++    group(bit(8), {C::ShutdownFontManager});
++    group(bit(7), {C::ShutdownClockManager});
++    group(bit(5), {C::ShutdownInputManager});
++    group(bit(3), {C::ShutdownVideoManager});
++    group(0, {C::ShutdownVideoSurfaceManager});
++    group(bit(4), {C::ShutdownVideoObjectManager});
++    group(bit(2), {C::ShutdownFileManager});
++    group(bit(6), {C::FlushDeleteAllVFSLogs,C::ShutdownVFS,C::ClearVFSObjectAllocator});
++    group(bit(1), {C::ShutdownMemoryManager});
++    group(bit(0), {C::ShutdownDebugManager});
++}
++struct Exit { U kind = 0, value = 0; std::string text{}; };
++Exit error(std::string s) { return {1,0,s}; }
++Exit required(const char* stage) {
++    return error(std::string("Original/native initialization failed: ") + stage);
++}
++Exit injected(C c, bool mixed = false) {
++    const U id = static_cast<U>(c);
++    return mixed && (id & 1) ? Exit{2,1000+id} : error("hook " + std::to_string(id));
++}
++[[noreturn]] void raise(C c, bool mixed = false) {
++    const auto e = injected(c, mixed);
++    if (e.kind == 2) throw static_cast<int>(e.value);
++    throw std::runtime_error(e.text);
++}
++void le(U x, unsigned n = 4) {
++    for (unsigned i = 0; i < n; ++i, x >>= 8) {
++        const unsigned char byte = static_cast<unsigned char>(x & 255);
++        std::cout.write(reinterpret_cast<const char*>(&byte), 1);
++    }
++}
++}
++}
++
++void platformMatrix(bool record) {
++    using namespace pm;
++    enum Op : U { Init, Shutdown, Create };
++    U serial = 0;
++    const auto run = [&](Op op, const Model& m, Exit want = {},
++                         void* instance = nullptr, int show = 0) {
++        const U before = flags();
++        const auto first = trace.size();
++        Exit got;
++        try {
++            if (op == Init) got.value = InitializeStandardGamingPlatform(instance, show);
++            else if (op == Shutdown) ShutdownStandardGamingPlatform();
++            else CreateStandardGamingPlatform(instance);
++        } catch (const std::runtime_error& e) { got = error(e.what()); }
++          catch (int e) { got = {2,static_cast<U>(e)}; }
++          catch (const std::exception& e) { got = {3,0,e.what()}; }
++          catch (...) { got = {4}; }
++        const U after = flags();
++        const auto count = trace.size() - first;
++        if (record) {
++            le(serial); le(op,1); le(before); le(after); le(got.kind,1); le(got.value);
++            le(static_cast<U>(got.text.size()));
++            std::cout.write(got.text.data(), got.text.size());
++            le(static_cast<U>(count));
++            for (auto i = first; i < trace.size(); ++i) {
++                le(static_cast<U>(trace[i].call),1); le(trace[i].flags);
++            }
++        }
++        ++serial;
++        check(got.kind == want.kind && got.value == want.value && got.text == want.text, "Exit");
++        check(after == m.f, "Final flags");
++        check(count == m.events.size(), "Call count");
++        for (std::size_t i = 0; i < count; ++i) {
++            const auto& e = trace[first+i];
++            check(e.call == m.events[i].call && e.flags == m.events[i].flags, "Call snapshot");
++        }
++    };
++    const auto finish = [&](U f, Stop mode = Stop::Normal, Exit want = {}) {
++        Model m{f}; stop(m, mode); run(Shutdown, m, want);
++        run(Shutdown, Model{m.f});
++    };
++    for (unsigned o = 0; o < 16; ++o) {
++        reset();
++        if (o & 1) forcedStructure.text.clear();
++        g_bUseXML_Strings = o & 2; s_bExportStrings = o & 4; activeOptions.noSound = o & 8;
++        run(Init, init(o), {0,TRUE}); finish(full | live);
++    }
++    for (bool instance : {true,false}) {
++        reset();
++        run(Init, Model{live}, error("Native platform accepts no Windows instance/show callback"),
++            instance ? &services : nullptr, instance ? 0 : 1);
++    }
++    for (int index : {MSG_SAVEDIRECTORY,MSG_MPSAVEDIRECTORY})
++        for (const wchar_t* text : {static_cast<const wchar_t*>(nullptr), L"xx"}) {
++            reset(); pMessageStrings[index] = text;
++            auto m = init();
++            cut(m, index == MSG_SAVEDIRECTORY ? C::SetSaveDirectoryExclusive
++                                             : C::SetMPSaveDirectoryExclusive, false);
++            run(Init, m, error("Original language save directory is unavailable")); finish(m.f);
++        }
++    struct Failure { C call; const char* stage; };
++    const Failure failures[] = {
++        {C::InitializeDebugManager,"debug manager"}, {C::InitializeMemoryManager,"memory manager"},
++        {C::InitializeFileManager,"file manager"}, {C::InitializeVideoObjectManager,"video object manager"},
++        {C::InitializeVideoManager,"video manager"}, {C::InitializeInputManager,"input manager"},
++        {C::LoadStructureFile,nullptr}, {C::InitializeClockManager,"SGP clock"},
++        {C::CreateEnglishTransTable,nullptr}, {C::InitializeFontManager,"font manager"},
++        {C::InitializeSoundManager,"sound manager"}, {C::InitializeJA2Clock,"JA2 gameplay clock"},
++        {C::InitializeGame,"genuine game initialization"}
++    };
++    for (const auto& x : failures) {
++        reset(); failAt = x.call;
++        auto m = init(); cut(m, x.call, true);
++        if (x.call == C::InitializeFontManager) m.add(C::DestroyNativeFontTranslationTable);
++        const auto want = x.stage ? required(x.stage) : error(x.call == C::LoadStructureFile
++            ? "Original forced structure load failed" : "Original font translation allocation failed");
++        run(Init, m, want); finish(m.f);
++    }
++    const auto allInit = init();
++    for (const auto& e : allInit.events) {
++        reset(); const C c = e.call;
++        hook = [=](C x) { if (x == c) raise(x); };
++        auto m = allInit; cut(m, c, true); run(Init, m, injected(c));
++        hook = nullptr; finish(m.f);
++    }
++    for (U f = 0; f <= full; ++f) { reset(); setFlags(f | live); finish(f | live); }
++    reset(); setFlags(full | busy | live); finish(full | busy | live);
++    Model allStop{full | live}; stop(allStop);
++    for (const auto& e : allStop.events) {
++        reset(); setFlags(full | live); const C c = e.call;
++        hook = [=](C x) { if (x == c) raise(x, true); };
++        finish(full | live, c == C::RemoveNativeVideoFrameService ? Stop::DetachThrows
++                                                                 : Stop::Normal, injected(c,true));
++    }
++    for (bool detach : {false,true}) {
++        reset(); setFlags(full | live);
++        hook = [=](C c) { if (detach || c != C::RemoveNativeVideoFrameService) raise(c,true); };
++        const C first = detach ? C::RemoveNativeVideoFrameService : C::ClearTimerNotifyCallbacks;
++        finish(full | live, detach ? Stop::DetachThrows : Stop::Normal, injected(first,true));
++    }
++    for (bool failClock : {false,true}) {
++        reset();
++        if (failClock) {
++            failAt = C::InitializeJA2Clock;
++            Model m{live}; create(m,false);
++            for (int i = 0; i < 2; ++i) run(Create,m,required("JA2 gameplay clock"),&services);
++            failAt = C::Count;
++        }
++        Model m{live}; create(m); run(Create,m,{},&services);
++        run(Create,Model{m.f}); finish(m.f);
++    }
++    reset(); setFlags(full | live);
++    hook = [](C c) { if (c == C::SoundServiceStreams) services.sound = false; };
++    finish(full | live, Stop::ClearSound);
++    reset(); setFlags(full | live);
++    hook = [](C c) { if (c == C::ShutdownGame) {
++        ShutdownStandardGamingPlatform(); CreateStandardGamingPlatform(nullptr);
++    }};
++    finish(full | live, Stop::Reenter);
++    reset();
++    hook = [](C c) { if (c == C::GetRuntimeSettings) {
++        g_bUseXML_Strings = false; activeOptions.noSound = false;
++    }};
++    run(Init,init(4),{0,TRUE}); finish(full | live);
++    reset();
++    hook = [](C c) { if (c == C::InitializeGame) ShutdownStandardGamingPlatform(); };
++    auto m = allInit; cut(m,C::InitializeGame,true); stop(m); m.f |= bit(13);
++    run(Init,m,{0,TRUE}); finish(m.f);
++    hook = nullptr;
++}
++
++#ifdef P710_RUST_PLATFORM
++namespace {
++PlatformAction expectedPlatformAction(PlatformAction previous, uint8_t answer) {
++    const auto branch = [answer](PlatformAction onTrue, PlatformAction onFalse) {
++        if (answer > 1) return PlatformAction_Invalid;
++        return answer == 1 ? onTrue : onFalse;
++    };
++
++    switch (previous) {
++    case PlatformAction_CheckArguments:
++        return branch(PlatformAction_FailArguments, PlatformAction_Validate);
++    case PlatformAction_CheckStructure:
++        return branch(PlatformAction_LoadStructure, PlatformAction_CheckXml);
++    case PlatformAction_CheckXml:
++        return branch(PlatformAction_CheckExport, PlatformAction_Splash);
++    case PlatformAction_CheckExport:
++        return branch(PlatformAction_Export, PlatformAction_Import);
++    case PlatformAction_CheckNoSound:
++        return branch(PlatformAction_DisableSound, PlatformAction_Sound);
++    case PlatformAction_CheckShuttingDown:
++        return branch(PlatformAction_Done, PlatformAction_MarkStopped);
++    case PlatformAction_CheckGameClock:
++        return branch(PlatformAction_StopGameClock, PlatformAction_CheckStreams);
++    case PlatformAction_CheckStreams:
++        return branch(PlatformAction_ServiceStreams, PlatformAction_CheckGame);
++    case PlatformAction_CheckGame:
++        return branch(PlatformAction_StopGame, PlatformAction_CheckAttempt);
++    case PlatformAction_CheckAttempt:
++        return branch(PlatformAction_CloseLua, PlatformAction_CheckSound);
++    case PlatformAction_CheckSound:
++        return branch(PlatformAction_StopSound, PlatformAction_CheckMusic);
++    case PlatformAction_CheckMusic:
++        return branch(PlatformAction_StopMusic, PlatformAction_CheckFonts);
++    case PlatformAction_CheckFonts:
++        return branch(PlatformAction_StopFonts, PlatformAction_CheckClock);
++    case PlatformAction_CheckClock:
++        return branch(PlatformAction_StopClock, PlatformAction_CheckInput);
++    case PlatformAction_CheckInput:
++        return branch(PlatformAction_StopInput, PlatformAction_CheckVideo);
++    case PlatformAction_CheckVideo:
++        return branch(PlatformAction_StopVideo, PlatformAction_StopSurfaces);
++    case PlatformAction_CheckObjects:
++        return branch(PlatformAction_StopObjects, PlatformAction_CheckFile);
++    case PlatformAction_CheckFile:
++        return branch(PlatformAction_StopFile, PlatformAction_CheckVfs);
++    case PlatformAction_CheckVfs:
++        return branch(PlatformAction_FlushLog, PlatformAction_CheckMemory);
++    case PlatformAction_CheckMemory:
++        return branch(PlatformAction_StopMemory, PlatformAction_CheckDebug);
++    case PlatformAction_CheckDebug:
++        return branch(PlatformAction_StopDebug, PlatformAction_Done);
++    case PlatformAction_CheckClockExists:
++        return branch(PlatformAction_Done, PlatformAction_CreateClock);
++    default:
++        break;
++    }
++
++    if (answer != 2 || previous < PlatformAction_Boot ||
++        previous > PlatformAction_CreateFrame || previous == PlatformAction_FailArguments) {
++        return PlatformAction_Invalid;
++    }
++
++    switch (previous) {
++    case PlatformAction_Game:
++    case PlatformAction_StopDebug:
++    case PlatformAction_CreateFrame:
++        return PlatformAction_Done;
++    default:
++        return static_cast<PlatformAction>(previous + 1);
++    }
++}
++
++std::vector<uint8_t> sequence;
++int change = -1;
++PlatformAction replacement = PlatformAction_Invalid;
++}
++extern "C" PlatformAction __real_ja2_platform_step(uint8_t, uint8_t);
++extern "C" PlatformAction __wrap_ja2_platform_step(uint8_t previous, uint8_t answer) {
++    const auto normal = __real_ja2_platform_step(previous, answer);
++    if (normal != expectedPlatformAction(static_cast<PlatformAction>(previous), answer))
++        check(false, "Platform ABI on host path");
++    if (change >= 0) sequence.push_back(previous);
++    return change == previous ? replacement : normal;
++}
++
++void platformAbi() {
++    static_assert(sizeof(PlatformAction) == 1 && PlatformAction_Done == 0 && PlatformAction_Invalid == 255);
++    for (unsigned id = 0; id <= 255; ++id)
++        for (unsigned answer = 0; answer <= 255; ++answer) {
++            const auto observed = __real_ja2_platform_step(id, answer);
++            const auto expected = expectedPlatformAction(static_cast<PlatformAction>(id), answer);
++            check(observed == expected, "Platform ABI");
++        }
++}
++
++void platformDispatch() {
++    const auto invalid = [](auto fn, int expectedCalls) {
++        try { fn(); }
++        catch (const std::runtime_error& error) {
++            check(std::string(error.what()) == "Invalid native platform transition", "Platform failure diagnosis");
++            check(trace.empty() && sequence.size() == static_cast<size_t>(expectedCalls), "Invalid transition reached host");
++            return;
++        }
++        check(false, "Expected invalid transition");
++    };
++    for (auto action : {PlatformAction_Invalid, PlatformAction_Done, PlatformAction_Boot, PlatformAction_Stop}) {
++        reset();
++        sequence.clear();
++        change = PlatformAction_Boot;
++        replacement = action;
++        invalid([] { InitializeStandardGamingPlatform(nullptr, 0); }, 1);
++    }
++    reset();
++    sequence.clear();
++    change = PlatformAction_CheckArguments;
++    replacement = PlatformAction_FailArguments;
++    try {
++        InitializeStandardGamingPlatform(nullptr, 0);
++        check(false, "Missing platform argument dispatch");
++    } catch (const std::runtime_error& error) {
++        check(std::string(error.what()) == "Native platform accepts no Windows instance/show callback", "Argument action");
++        check(sequence == std::vector<uint8_t>{PlatformAction_Boot, PlatformAction_CheckArguments}, "Argument sequence");
++    }
++    reset();
++    sequence.clear();
++    change = PlatformAction_CheckStructure;
++    replacement = PlatformAction_CheckXml;
++    check(InitializeStandardGamingPlatform(nullptr, 0) == TRUE, "Startup dispatch");
++    check(std::none_of(trace.begin(), trace.end(), [](const Event& e) { return e.call == Call::LoadStructureFile; }),
++          "Skip structure");
++    reset();
++    sequence.clear();
++    change = PlatformAction_CheckClockExists;
++    replacement = PlatformAction_CreateClock;
++    services.gameClock = true;
++    CreateStandardGamingPlatform(nullptr);
++    check(trace.size() == 2 && trace[0].call == Call::InitializeJA2Clock &&
++          trace[1].call == Call::InstallNativeVideoFrameService, "Clock dispatch");
++    reset();
++    sequence.clear();
++    change = PlatformAction_CheckStreams;
++    replacement = PlatformAction_CheckGame;
++    services.sound = true;
++    ShutdownStandardGamingPlatform();
++    check(trace.size() == 4 && trace[2].call == Call::ShutdownSoundManager, "Stream dispatch");
++    reset();
++    sequence.clear();
++    change = PlatformAction_Create;
++    replacement = PlatformAction_CheckMemory;
++    invalid([] { CreateStandardGamingPlatform(nullptr); }, 1);
++    sequence.clear();
++    change = PlatformAction_Stop;
++    replacement = PlatformAction_Create;
++    invalid([] { ShutdownStandardGamingPlatform(); }, 1);
++    change = -1;
++}
++#endif
++
++int main(int argc, char** argv) {
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    if (mode == "--matrix" || mode == "--record") {
++        platformMatrix(mode == "--record");
++        if (mode == "--record") return std::cout.flush() ? 0 : 1;
++    }
++#ifdef P710_RUST_PLATFORM
++    else if (mode == "--abi") platformAbi();
++    else if (mode == "--dispatch") platformDispatch();
++#endif
++    else return 2;
++    std::cout << checks << " native platform checks passed\n";
++    return 0;
++}

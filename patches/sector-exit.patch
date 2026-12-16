@@ -1,0 +1,308 @@
+diff --git a/Tactical/Turn Based Input.cpp b/Tactical/Turn Based Input.cpp
+index c6611f82e805f02762feeceb6d2fb9fdb1fe0b0c..1c8b6ee9ce54ccdf99704bef52307cd0e4f12a7e 100644
+--- a/Tactical/Turn Based Input.cpp	
++++ b/Tactical/Turn Based Input.cpp	
+@@ -5006,14 +5006,18 @@ BOOLEAN HandleCheckForExitArrowsInput( BOOLEAN fAdjustConfirm )
+ 			}
+ 			else
+ 			{
++				// The exit cursor and the cached tile can both predate the click.
++				guiForceRefreshMousePositionCalculation = TRUE;
+ 				if ( !GetMouseMapPos( &usMapPos ) )
+ 				{
+ 					return( FALSE );
+ 				}
+ 
+-				// Goto next sector
+-				//SimulateMouseMovement( gusMouseXPos - 5, gusMouseYPos );
+-				InitSectorExitMenu( DIRECTION_EXITGRID, usMapPos );
++				EXITGRID ExitGrid;
++				if ( !TileIsOutOfBounds( usMapPos ) && GetExitGrid( usMapPos, &ExitGrid ) )
++				{
++					InitSectorExitMenu( DIRECTION_EXITGRID, usMapPos );
++				}
+ 			}
+ 		}
+ 		return( TRUE );
+diff --git a/TileEngine/Exit Grids.cpp b/TileEngine/Exit Grids.cpp
+index 100de7231e0c3737a43cc79e07809c0bee32d96b..56337309c18b73cd681d61486ddc443857d82c9f 100644
+--- a/TileEngine/Exit Grids.cpp	
++++ b/TileEngine/Exit Grids.cpp	
+@@ -273,6 +273,11 @@ INT32 FindGridNoFromSweetSpotCloseToExitGrid( SOLDIERTYPE *pSoldier, INT32 sSwee
+ 	EXITGRID	ExitGrid;
+ 	UINT8	ubGotoSectorX, ubGotoSectorY, ubGotoSectorZ;
+ 
++	if ( TileIsOutOfBounds( sSweetGridNo ) || !GetExitGrid( sSweetGridNo, &ExitGrid ) )
++	{
++		return( NOWHERE );
++	}
++
+ 	//Save AI pathing vars.	changing the distlimit restricts how
+ 	//far away the pathing will consider.
+ 	ubSaveNPCAPBudget = gubNPCAPBudget;
+@@ -280,12 +285,6 @@ INT32 FindGridNoFromSweetSpotCloseToExitGrid( SOLDIERTYPE *pSoldier, INT32 sSwee
+ 	gubNPCAPBudget = 0;
+ 	gubNPCDistLimit = ubRadius;
+ 
+-	// OK, Get an exit grid ( if possible )
+-	if ( !GetExitGrid( sSweetGridNo, &ExitGrid ) )
+-	{
+-		return( NOWHERE );
+-	}
+-
+ 	// Copy our dest values.....
+ 	ubGotoSectorX = ExitGrid.ubGotoSectorX;
+ 	ubGotoSectorY = ExitGrid.ubGotoSectorY;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e5a0b1f31851ced23364581abf89f702f3a47c65..471932d16bdf62ad2c27204f76284530d98b4fd1 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -734,6 +734,7 @@ target_link_options(p710_native_team_slot_consumer_tests PRIVATE
+ 	"-Wl,--wrap=_Z12DoMessageBoxhPwjjPFvhEP7SGPRecth"
+ 	"-Wl,--wrap=_Z16TriggerNPCRecordhh"
+ 	"-Wl,--wrap=_Z16HandleTacticalUIv"
++	"-Wl,--wrap=_Z18InitSectorExitMenuhi"
+ 	"-Wl,--wrap=_Z15IgniteExplosion9SoldierIDsssitahP10OBJECTTYPE"
+ 	"-Wl,--wrap=_Z38HandleLoyaltyImplicationsOfMercRetreatasss")
+ add_test(NAME tactical.original_hourly_drug_team_slots
+@@ -944,6 +945,10 @@ add_test(NAME tactical.original_sector_exit_squad_recovery
+   COMMAND p710_native_team_slot_consumer_tests sector-exit-squad-recovery)
+ add_test(NAME tactical.original_sector_exit_missing_group
+   COMMAND p710_native_team_slot_consumer_tests sector-exit-missing-group)
++add_test(NAME tactical.original_sector_exit_cursor
++  COMMAND p710_native_team_slot_consumer_tests sector-exit-cursor)
++add_test(NAME tactical.original_sector_exit_path_limits
++  COMMAND p710_native_team_slot_consumer_tests sector-exit-path-limits)
+ add_test(NAME strategic.original_radio_scan_team_slots
+   COMMAND p710_native_team_slot_consumer_tests radio-scan)
+ add_test(NAME strategic.original_strategic_disease_team_slots
+diff --git a/tests/native-core/native_team_slot_consumer_tests.cpp b/tests/native-core/native_team_slot_consumer_tests.cpp
+index c1887abe4fc4c1076fbed6216c931c802706ba14..d5b5240bca1d0ebf29accea706797e194c9bfc9e 100644
+--- a/tests/native-core/native_team_slot_consumer_tests.cpp
++++ b/tests/native-core/native_team_slot_consumer_tests.cpp
+@@ -26,7 +26,14 @@
+ #include "Game Events.h"
+ #include "GameSettings.h"
+ #include "Items.h"
++#include "Exit Grids.h"
++#include "Handle UI.h"
+ #include "Interface.h"
++#include "Interface Cursors.h"
++#include "Isometric Utils.h"
++#include "Map Information.h"
++#include "renderworld.h"
++#include "Sys Globals.h"
+ #include "interface Dialogue.h"
+ #include "insurance Contract.h"
+ #include "LaptopSave.h"
+@@ -50,6 +57,7 @@
+
+ #include <cstring>
+ #include <iostream>
++#include <vector>
+
+ extern INT8 CountMilitiaTrainersInSoldiersSector(SOLDIERTYPE* pSoldier, UINT8 ubMilitiaType);
+ extern void HandleNaturalHealing();
+@@ -141,6 +149,9 @@ extern void SurgeryBeforePatientingRequesterCallback(UINT8 exitValue);
+ extern void SetMilitiaTrainerSoldierForMessageBox(SOLDIERTYPE* soldier);
+ extern void MilitiaTrainingRejected(UINT8 militiaType);
+ extern BOOLEAN gfYesNoPromptIsForContinue;
++extern UINT32 guiCurrentUICursor;
++extern EXITGRID* ExitGridTable;
++extern UINT16 gusNumExitGrids;
+
+ static bool interceptRetreatLoyalty = false;
+ static unsigned retreatLoyaltyCalls = 0;
+@@ -175,6 +186,10 @@ static UINT8 lastNPCRecordProfile = NO_PROFILE;
+ static UINT8 lastNPCRecord = 0;
+ static bool interceptTacticalUI = false;
+ static unsigned tacticalUICalls = 0;
++static bool interceptSectorExitMenu = false;
++static unsigned sectorExitMenuCalls = 0;
++static UINT8 lastExitDirection;
++static INT32 lastExitGrid;
+
+ extern "C" void __real__Z38HandleLoyaltyImplicationsOfMercRetreatasss(
+ 	INT8 retreatCode, INT16 sectorX, INT16 sectorY, INT16 sectorZ);
+@@ -366,6 +381,19 @@ extern "C" UINT32 __wrap__Z16HandleTacticalUIv()
+ 	return __real__Z16HandleTacticalUIv();
+ }
+
++extern "C" BOOLEAN __real__Z18InitSectorExitMenuhi(UINT8 direction, INT32 grid);
++
++extern "C" BOOLEAN __wrap__Z18InitSectorExitMenuhi(UINT8 direction, INT32 grid)
++{
++	if (!interceptSectorExitMenu)
++		return __real__Z18InitSectorExitMenuhi(direction, grid);
++
++	++sectorExitMenuCalls;
++	lastExitDirection = direction;
++	lastExitGrid = grid;
++	return TRUE;
++}
++
+ namespace {
+ unsigned checks = 0;
+ const char* failure = nullptr;
+@@ -3052,6 +3080,150 @@ void runSectorExitMissingGroupScenario()
+ 	RemoveAllGroups();
+ }
+
++struct SectorExitState
++{
++	SOLDIERTYPE merc;
++	TeamSlotState slot{OUR_TEAM, 6};
++	EXITGRID exits[2];
++
++	SectorExitState()
++	{
++		merc.initialize();
++		merc.ubID = slot.slot;
++		merc.ubProfile = 1;
++		merc.bTeam = OUR_TEAM;
++		merc.bActive = merc.bInSector = TRUE;
++		merc.stats.bLife = 90;
++		merc.bAssignment = SQUAD_1;
++		merc.sGridNo = MAPROWCOLTOPOS(40, 40);
++		MercPtrs[slot.slot.i] = &merc;
++		gbPlayerNum = OUR_TEAM;
++		gusSelectedSoldier = slot.slot;
++		iCurrentTacticalSquad = SQUAD_1;
++		exits[0].iMapIndex = NOWHERE;
++		exits[1].iMapIndex = merc.sGridNo;
++		ExitGridTable = exits;
++		gusNumExitGrids = 2;
++	}
++
++	~SectorExitState()
++	{
++		ExitGridTable = nullptr;
++		gusNumExitGrids = 0;
++	}
++};
++
++void runSectorExitCursorScenario()
++{
++	SectorExitState state;
++	gCurrentUIMode = MOVE_MODE;
++	gsVIEWPORT_START_X = gsVIEWPORT_START_Y = 0;
++	gsVIEWPORT_END_X = 640;
++	gsVIEWPORT_END_Y = 360;
++	gsRenderCenterX = gsRenderCenterY = 405;
++	gViewportRegion.uiFlags |= MSYS_MOUSE_IN_AREA;
++	gViewportRegion.MouseXPos = 320;
++	gViewportRegion.MouseYPos = 170;
++	guiForceRefreshMousePositionCalculation = TRUE;
++	INT32 first = NOWHERE;
++	check(GetMouseMapPos(&first) && first == state.exits[1].iMapIndex, "the mouse starts over the exit");
++	interceptSectorExitMenu = true;
++
++	auto click = [](UINT32 cursor, BOOLEAN adjust) {
++		guiCurrentUICursor = cursor;
++		gfUIConfirmExitArrows = FALSE;
++		sectorExitMenuCalls = 0;
++		return HandleCheckForExitArrowsInput(adjust);
++	};
++	for (auto cursor : {EXIT_GRID_UICURSOR, CONFIRM_EXIT_GRID_UICURSOR})
++	{
++		for (BOOLEAN adjust : {FALSE, TRUE})
++		{
++			check(click(cursor, adjust) && sectorExitMenuCalls == 1 &&
++			      lastExitDirection == DIRECTION_EXITGRID && lastExitGrid == first,
++			      "a valid exit requests one menu for the current tile");
++
++			gViewportRegion.MouseXPos += 20;
++			gViewportRegion.MouseYPos += 10;
++			check(click(cursor, adjust) && sectorExitMenuCalls == 0,
++			      "a same-cycle exit click must not use the cached tile or fall through to movement");
++
++			++guiGameCycleCounter;
++			INT32 next = NOWHERE;
++			check(GetMouseMapPos(&next) && next == first + 1, "the mouse moved to the adjacent tile");
++			check(click(cursor, adjust) && sectorExitMenuCalls == 0,
++			      "an exit cursor over a non-exit tile must not request the menu");
++			state.exits[1].iMapIndex = next;
++			check(click(cursor, adjust) && sectorExitMenuCalls == 1 && lastExitGrid == next,
++			      "a newly available exit uses the current tile");
++			state.exits[1].iMapIndex = first;
++			gViewportRegion.MouseXPos -= 20;
++			gViewportRegion.MouseYPos -= 10;
++			++guiGameCycleCounter;
++		}
++	}
++	// On a rectangular map the mouse conversion can yield NOWHERE, also used by removed exits.
++	++guiWorldRows;
++	gsRenderCenterX = WORLD_COORD_COLS + CELL_X_SIZE / 2;
++	click(EXIT_GRID_UICURSOR, TRUE);
++	check(sectorExitMenuCalls == 0, "an off-map tile cannot match a removed exit");
++	--guiWorldRows;
++	gsRenderCenterX = 405;
++	gViewportRegion.uiFlags &= ~MSYS_MOUSE_IN_AREA;
++	check(!click(EXIT_GRID_UICURSOR, TRUE) && sectorExitMenuCalls == 0,
++	      "an absent mouse position cannot request an exit");
++	check(click(EXIT_EAST_UICURSOR, TRUE) && sectorExitMenuCalls == 1 && lastExitDirection == EAST,
++	      "a map edge exit does not require an exit grid");
++	interceptSectorExitMenu = false;
++}
++
++void runSectorExitPathLimitsScenario()
++{
++	SectorExitState state;
++	const INT32 next = state.merc.sGridNo + 1;
++	gubNPCAPBudget = 37;
++	gubNPCDistLimit = 5;
++	UINT32 travelMinutes = 41;
++	check(!OKForSectorExit(-1, next, &travelMinutes),
++	      "the selected merc cannot leave through a missing exit");
++	check(travelMinutes == 0, "the selected merc reached the exit grid travel check");
++	check(gubNPCAPBudget == 37, "a missing exit preserves the pathfinding AP budget");
++	check(gubNPCDistLimit == 5, "a missing exit preserves the pathfinding distance limit");
++
++	std::vector<MAP_ELEMENT> world(WORLD_MAX);
++	std::vector<UINT8[MAXDIR][2]> costs(WORLD_MAX);
++	std::memset(costs.data(), TRAVELCOST_FLAT, costs.size() * sizeof(costs[0]));
++	gpWorldLevelData = world.data();
++	gubWorldMovementCosts = costs.data();
++	gMapInformation.sCenterGridNo = state.merc.sGridNo;
++	gsTLX = -640;
++	gsTRX = 640;
++	gsBLY = 1200;
++	state.exits[1].iMapIndex = next;
++	const BOOLEAN ready = InitPathAI();
++	check(ready, "initialize pathfinding on a flat map");
++	if (ready)
++	{
++		UINT8 direction = 0;
++		check(FindGridNoFromSweetSpotCloseToExitGrid(&state.merc, NOWHERE, 10, &direction) == NOWHERE,
++		      "a removed exit cannot redirect to a live exit with the same destination");
++		check(FindGridNoFromSweetSpotCloseToExitGrid(&state.merc, next, 10, &direction) == next,
++		      "the adjacent exit is reachable");
++		check(OKForSectorExit(-1, next, &travelMinutes), "a reachable exit allows traversal");
++		const INT32 farther = state.merc.sGridNo + 7;
++		state.exits[1].iMapIndex = farther;
++		check(FindGridNoFromSweetSpotCloseToExitGrid(&state.merc, farther, 5, &direction) == NOWHERE,
++		      "the distant exit is outside the smaller radius");
++		check(gubNPCAPBudget == 37 && gubNPCDistLimit == 5, "an unsuccessful search restores both limits");
++		check(FindGridNoFromSweetSpotCloseToExitGrid(&state.merc, farther, 10, &direction) == farther,
++		      "the exit search can temporarily extend the distance limit");
++		check(gubNPCAPBudget == 37 && gubNPCDistLimit == 5, "a successful search restores both limits");
++		ShutDownPathAI();
++	}
++	gubWorldMovementCosts = nullptr;
++	gpWorldLevelData = nullptr;
++}
++
+ void runRadioScanScenario()
+ {
+ 	TeamSlotState empty(OUR_TEAM, 0);
+@@ -4278,6 +4450,10 @@ int main(int argc, char** argv)
+ 		runSectorExitSquadRecoveryScenario();
+ 	else if (std::strcmp(argv[1], "sector-exit-missing-group") == 0)
+ 		runSectorExitMissingGroupScenario();
++	else if (std::strcmp(argv[1], "sector-exit-cursor") == 0)
++		runSectorExitCursorScenario();
++	else if (std::strcmp(argv[1], "sector-exit-path-limits") == 0)
++		runSectorExitPathLimitsScenario();
+ 	else if (std::strcmp(argv[1], "radio-scan") == 0)
+ 		runRadioScanScenario();
+ 	else if (std::strcmp(argv[1], "strategic-disease") == 0)

@@ -1,0 +1,524 @@
+diff --git a/Strategic/Strategic Status.cpp b/Strategic/Strategic Status.cpp
+index d196b1f..667c003 100644
+--- a/Strategic/Strategic Status.cpp	
++++ b/Strategic/Strategic Status.cpp	
+@@ -299,7 +299,21 @@ void HandleEnricoEmail(void)
+ //JA25 UB	
+ #else
+ 	// if creatures have attacked a mine (doesn't care if they're still there or not at the moment)
++#ifdef P710_RUST_EVENTS
++	static_assert(SOME_PROGRESS_THRESHOLD == 20 && ABOUT_HALFWAY_THRESHOLD == 55 &&
++		NEARLY_DONE_THRESHOLD == 80 && MINOR_SETBACK_THRESHOLD == 5 && MAJOR_SETBACK_THRESHOLD == 15);
++	static_assert(ENRICO_EMAIL_SENT_SOME_PROGRESS == 1 && ENRICO_EMAIL_SENT_ABOUT_HALFWAY == 2 &&
++		ENRICO_EMAIL_SENT_NEARLY_DONE == 4 && ENRICO_EMAIL_SENT_MINOR_SETBACK == 8 &&
++		ENRICO_EMAIL_SENT_MAJOR_SETBACK == 16 && ENRICO_EMAIL_SENT_CREATURES == 32 &&
++		ENRICO_EMAIL_FLAG_SETBACK_OVER == 64 && ENRICO_EMAIL_SENT_LACK_PROGRESS1 == 128 &&
++		ENRICO_EMAIL_SENT_LACK_PROGRESS2 == 256 && ENRICO_EMAIL_SENT_LACK_PROGRESS3 == 512);
++	const BOOLEAN alert = HasAnyMineBeenAttackedByMonsters();
++	const auto notice = ja2_event_notice(ubCurrentProgress, ubHighestProgress,
++		gStrategicStatus.usEnricoEmailFlags, alert, GetWorldDay(), gStrategicStatus.usLastDayOfPlayerActivity);
++	if (notice == 1)
++#else
+ 	if (HasAnyMineBeenAttackedByMonsters() && !(gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_CREATURES))
++#endif
+ 	{
+ 		AddEmail(ENRICO_CREATURES, ENRICO_CREATURES_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_CREPITUS);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_CREATURES;
+@@ -307,21 +321,33 @@ void HandleEnricoEmail(void)
+ 	}
+ 
+ 
++#ifdef P710_RUST_EVENTS
++	if (notice == 2)
++#else
+ 	if ((ubCurrentProgress >= SOME_PROGRESS_THRESHOLD) && !(gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_SOME_PROGRESS))
++#endif
+ 	{
+ 		AddEmail(ENRICO_PROG_20, ENRICO_PROG_20_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_PROGRESS);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_SOME_PROGRESS;
+ 		return;	// avoid any setback E-mail at the same time
+ 	}
+ 
++#ifdef P710_RUST_EVENTS
++	if (notice == 3)
++#else
+ 	if ((ubCurrentProgress >= ABOUT_HALFWAY_THRESHOLD) && !(gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_ABOUT_HALFWAY))
++#endif
+ 	{
+ 		AddEmail(ENRICO_PROG_55, ENRICO_PROG_55_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_GOODWORK);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_ABOUT_HALFWAY;
+ 		return;	// avoid any setback E-mail at the same time
+ 	}
+ 
++#ifdef P710_RUST_EVENTS
++	if (notice == 4)
++#else
+ 	if ((ubCurrentProgress >= NEARLY_DONE_THRESHOLD) && !(gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_NEARLY_DONE))
++#endif
+ 	{
+ 		AddEmail(ENRICO_PROG_80, ENRICO_PROG_80_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_FINALPUSH);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_NEARLY_DONE;
+@@ -329,30 +355,54 @@ void HandleEnricoEmail(void)
+ 	}
+ 
+ 	// test for a major setback OR a second minor setback
++#ifdef P710_RUST_EVENTS
++	if (notice == 5)
++#else
+ 	if ((((ubHighestProgress - ubCurrentProgress) >= MAJOR_SETBACK_THRESHOLD) ||
+ 	 (((ubHighestProgress - ubCurrentProgress) >= MINOR_SETBACK_THRESHOLD) && (gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_FLAG_SETBACK_OVER))) &&
+ 			!(gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_MAJOR_SETBACK))
++#endif
+ 	{
+ 		AddEmail(ENRICO_SETBACK, ENRICO_SETBACK_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_BADNEWS);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_MAJOR_SETBACK;
+ 	}
+ 	else
+ 	// test for a first minor setback
++#ifdef P710_RUST_EVENTS
++	if (notice == 6)
++#else
+ 	if (((ubHighestProgress - ubCurrentProgress) >= MINOR_SETBACK_THRESHOLD) &&
+ 		!(gStrategicStatus.usEnricoEmailFlags & (ENRICO_EMAIL_SENT_MINOR_SETBACK | ENRICO_EMAIL_SENT_MAJOR_SETBACK)))
++#endif
+ 	{
+ 		AddEmail(ENRICO_SETBACK_2, ENRICO_SETBACK_2_LENGTH, MAIL_ENRICO, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_ENRICO_SETBACK);
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_SENT_MINOR_SETBACK;
+ 	}
+ 	else
+ 	// if player is back at his maximum progress after having suffered a minor setback
++#ifdef P710_RUST_EVENTS
++	if (notice == 7)
++#else
+ 	if ((ubHighestProgress == ubCurrentProgress) && (gStrategicStatus.usEnricoEmailFlags & ENRICO_EMAIL_SENT_MINOR_SETBACK))
++#endif
+ 	{
+ 		// remember that the original setback has been overcome, so another one can generate another E-mail
+ 		gStrategicStatus.usEnricoEmailFlags |= ENRICO_EMAIL_FLAG_SETBACK_OVER;
+ 	}
++#ifdef P710_RUST_EVENTS
++	else if (notice == 8)
++#else
+ 	else if ( GetWorldDay() > (UINT32) (gStrategicStatus.usLastDayOfPlayerActivity) )
++#endif
+ 	{
++#ifdef P710_RUST_EVENTS
++		const auto reminder = ja2_event_complaint(gStrategicStatus.ubNumberOfDaysOfInactivity,
++			LackOfProgressTolerance(), gStrategicStatus.usEnricoEmailFlags);
++		gStrategicStatus.ubNumberOfDaysOfInactivity = reminder.idle;
++		const INT8 bComplaint = reminder.number;
++		if (reminder.eligible)
++		{
++#else
+ 		INT8			bComplaint = 0;
+ 		UINT8			ubTolerance;
+ 
+@@ -398,6 +448,7 @@ void HandleEnricoEmail(void)
+ 					bComplaint = 3;
+ 				}
+ 			}
++#endif
+ 
+ 			if ( bComplaint != 0 )
+ 			{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 8aee05c..5174360 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -756,6 +756,11 @@ add_test(NAME events.queue COMMAND p710_native_event_time_tests --queue)
+ add_test(NAME events.overlay COMMAND p710_native_event_time_tests --overlay)
+ add_test(NAME events.speed COMMAND p710_native_event_time_tests --speed)
+ add_test(NAME events.standing COMMAND p710_native_event_time_tests --standing)
++add_test(NAME events.notice COMMAND p710_native_event_time_tests --notice)
++target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z8AddEmailiihiisht"
++  "LINKER:--wrap=_Z22AddHistoryToPlayersLoghhjss"
++  "LINKER:--wrap=_Z30DecrementTownLoyaltyEverywherej")
+ target_link_options(p710_native_event_time_tests PRIVATE
+   "LINKER:--wrap=_Z31CurrentPlayerProgressPercentagev"
+   "LINKER:--wrap=_Z31HighestPlayerProgressPercentagev"
+@@ -765,7 +770,8 @@ if(P710_RUST_EVENTS)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+       clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode player_pause pause_mask clock_rect pause_box time_request compression
+-      loss_rate reputation exceeds low_morale debt inactive activity patience carry_visits)
++      loss_rate reputation exceeds low_morale debt inactive activity patience carry_visits
++      notice complaint)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+@@ -779,6 +785,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.overlay_dispatch COMMAND p710_native_event_time_tests --overlay-dispatch)
+   add_test(NAME events.speed_dispatch COMMAND p710_native_event_time_tests --speed-dispatch)
+   add_test(NAME events.standing_dispatch COMMAND p710_native_event_time_tests --standing-dispatch)
++  add_test(NAME events.notice_dispatch COMMAND p710_native_event_time_tests --notice-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index e4e846a..2d130ec 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -4,6 +4,8 @@
+ #include "Overhead.h"
+ #include "GameSettings.h"
+ #include "Strategic Status.h"
++#include "email.h"
++#include "history.h"
+ #include "Soldier Profile.h"
+ #include "Morale.h"
+ #include <algorithm>
+@@ -2379,6 +2381,91 @@ void controlDispatch() {
+ }
+ #endif
+ }
++namespace {
++struct NoticeCase {
++    UINT8 current, highest;
++    UINT16 flags;
++    UINT8 alert;
++    UINT32 day;
++    UINT16 last;
++    UINT8 idle, difficulty, progress, visits;
++};
++struct NoticeObservation {
++    UINT16 flags;
++    UINT8 idle, visits, email, history, loyalty, sequence;
++};
++const NoticeCase* activeNotice = nullptr;
++NoticeObservation noticeResult{};
++}
++
++extern "C" {
++void __real__Z8AddEmailiihiisht(INT32, INT32, UINT8, INT32, INT32, INT16, UINT8, UINT16);
++void __wrap__Z8AddEmailiihiisht(INT32 offset, INT32 length, UINT8 sender, INT32 date,
++                                    INT32 position, INT16 destination, UINT8 type, UINT16 xml) {
++    if (!activeNotice)
++        return __real__Z8AddEmailiihiisht(offset, length, sender, date, position, destination, type, xml);
++    struct Row { INT32 offset, length; UINT16 xml; UINT8 code; };
++    static const Row rows[] = {
++        {ENRICO_CREATURES, ENRICO_CREATURES_LENGTH, XML_ENRICO_CREPITUS, 1},
++        {ENRICO_PROG_20, ENRICO_PROG_20_LENGTH, XML_ENRICO_PROGRESS, 2},
++        {ENRICO_PROG_55, ENRICO_PROG_55_LENGTH, XML_ENRICO_GOODWORK, 3},
++        {ENRICO_PROG_80, ENRICO_PROG_80_LENGTH, XML_ENRICO_FINALPUSH, 4},
++        {ENRICO_SETBACK, ENRICO_SETBACK_LENGTH, XML_ENRICO_BADNEWS, 5},
++        {ENRICO_SETBACK_2, ENRICO_SETBACK_2_LENGTH, XML_ENRICO_SETBACK, 6},
++        {LACK_PLAYER_PROGRESS_3, LACK_PLAYER_PROGRESS_3_LENGTH, XML_ENRICO_DISAPPOINTED, 13},
++        {LACK_PLAYER_PROGRESS_2, LACK_PLAYER_PROGRESS_2_LENGTH, XML_ENRICO_WORRIED, 12},
++        {LACK_PLAYER_PROGRESS_1, LACK_PLAYER_PROGRESS_1_LENGTH, XML_ENRICO_CONCERNED, 11}
++    };
++    check(!noticeResult.email && sender == MAIL_ENRICO && date == 12345 && position == -1 &&
++          destination == -1 && type == TYPE_EMAIL_EMAIL_EDT, "mail envelope");
++    for (auto row : rows)
++        if (row.offset == offset && row.length == length && row.xml == xml)
++            noticeResult.email = row.code;
++    check(noticeResult.email != 0, "mail template");
++    noticeResult.sequence = 10 * noticeResult.sequence + 1;
++}
++
++UINT32 __real__Z22AddHistoryToPlayersLoghhjss(UINT8, UINT8, UINT32, INT16, INT16);
++UINT32 __wrap__Z22AddHistoryToPlayersLoghhjss(UINT8 code, UINT8 secondary, UINT32 date, INT16 x, INT16 y) {
++    if (!activeNotice) return __real__Z22AddHistoryToPlayersLoghhjss(code, secondary, date, x, y);
++    check(code == HISTORY_ENRICO_COMPLAINED && secondary == 0 && x == -1 && y == -1 && date == 12345,
++          "history parameters");
++    ++noticeResult.history;
++    noticeResult.sequence = 10 * noticeResult.sequence + 2;
++    return 0;
++}
++
++void __real__Z30DecrementTownLoyaltyEverywherej(UINT32);
++void __wrap__Z30DecrementTownLoyaltyEverywherej(UINT32 amount) {
++    if (!activeNotice) return __real__Z30DecrementTownLoyaltyEverywherej(amount);
++    check(amount == 0, "inactivity loyalty adjustment");
++    ++noticeResult.loyalty;
++    noticeResult.sequence = 10 * noticeResult.sequence + 3;
++}
++}
++
++namespace {
++NoticeObservation runNotice(NoticeCase input) {
++    auto& state = gStrategicStatus;
++    state.usEnricoEmailFlags = input.flags;
++    state.usLastDayOfPlayerActivity = input.last;
++    state.ubNumberOfDaysOfInactivity = input.idle;
++    state.ubHighestProgress = input.progress;
++    state.ubNumNewSectorsVisitedToday = input.visits;
++    gGameOptions.ubDifficultyLevel = input.difficulty;
++    guiDay = input.day;
++    guiGameClock = 12345u * 60u;
++    noticeResult = {};
++    activeNotice = &input;
++    HandleEnricoEmail();
++    activeNotice = nullptr;
++    noticeResult.flags = state.usEnricoEmailFlags;
++    noticeResult.idle = state.ubNumberOfDaysOfInactivity;
++    noticeResult.visits = state.ubNumNewSectorsVisitedToday;
++    return noticeResult;
++}
++}
++
+ namespace {
+ bool standingQuery;
+ }
+@@ -2386,14 +2473,17 @@ bool standingQuery;
+ extern "C" {
+ UINT8 __real__Z31CurrentPlayerProgressPercentagev();
+ UINT8 __wrap__Z31CurrentPlayerProgressPercentagev() {
++    if (activeNotice) return activeNotice->current;
+     return standingQuery ? 0 : __real__Z31CurrentPlayerProgressPercentagev();
+ }
+ UINT8 __real__Z31HighestPlayerProgressPercentagev();
+ UINT8 __wrap__Z31HighestPlayerProgressPercentagev() {
++    if (activeNotice) return activeNotice->highest;
+     return standingQuery ? 0 : __real__Z31HighestPlayerProgressPercentagev();
+ }
+ BOOLEAN __real__Z32HasAnyMineBeenAttackedByMonstersv();
+ BOOLEAN __wrap__Z32HasAnyMineBeenAttackedByMonstersv() {
++    if (activeNotice) return activeNotice->alert;
+     return standingQuery ? 0 : __real__Z32HasAnyMineBeenAttackedByMonstersv();
+ }
+ }
+@@ -2747,8 +2837,243 @@ void standingDispatch()
+ }
+ #endif
+ 
++namespace {
++UINT8 expectedNoticeAction(const NoticeCase& in)
++{
++    const int drop = static_cast<int>(in.highest) - static_cast<int>(in.current);
++    if (in.alert != 0 && !(in.flags & 32u)) return 1;
++    if (in.current >= 20 && !(in.flags & 1u)) return 2;
++    if (in.current >= 55 && !(in.flags & 2u)) return 3;
++    if (in.current >= 80 && !(in.flags & 4u)) return 4;
++    if (!(in.flags & 16u) && (drop >= 15 || (drop >= 5 && (in.flags & 64u)))) return 5;
++    if (drop >= 5 && !(in.flags & 24u)) return 6;
++    if (drop == 0 && (in.flags & 8u)) return 7;
++    return in.day > in.last ? 8 : 0;
++}
++
++NoticeObservation expectedNotice(const NoticeCase& in, UINT8 action)
++{
++    NoticeObservation out{in.flags, in.idle, in.visits, 0, 0, 0, 0};
++    if (action >= 1 && action <= 6) {
++        constexpr std::array<UINT16, 6> sent{{32, 1, 2, 4, 16, 8}};
++        out.flags |= sent[action - 1u];
++        out.email = action;
++        out.sequence = 1;
++    }
++    if (action == 0 || action >= 5) {
++        out.visits = static_cast<UINT8>(std::min(4u, static_cast<unsigned>(in.visits)) / 3u);
++    }
++    if (action == 7) out.flags |= 64u;
++    if (action == 8) {
++        out.idle = static_cast<UINT8>(static_cast<unsigned>(in.idle) + 1u);
++        const unsigned tolerance = (in.difficulty == 2 ? 4u : 5u) + in.progress / 42u;
++        if (out.idle >= tolerance) {
++            out.loyalty = 1;
++            out.sequence = 3;
++            const unsigned multiple = out.idle / tolerance;
++            if (out.idle % tolerance == 0 && multiple <= 3u) {
++                for (unsigned number = multiple; number <= 3u; ++number) {
++                    const UINT32 bit = UINT32{128} << (number - 1u);
++                    if (out.flags & bit) continue;
++                    out.flags = static_cast<UINT16>(out.flags | bit);
++                    out.email = static_cast<UINT8>(10u + number);
++                    out.history = 1;
++                    out.sequence = 123;
++                    break;
++                }
++            }
++        }
++    }
++    return out;
++}
++
++void checkNotice(const NoticeObservation& actual, const NoticeObservation& expected)
++{
++    check(actual.flags == expected.flags, "notice flags");
++    check(actual.idle == expected.idle, "notice idle");
++    check(actual.visits == expected.visits, "notice visits");
++    check(actual.email == expected.email, "notice email");
++    check(actual.history == expected.history, "notice history");
++    check(actual.loyalty == expected.loyalty, "notice loyalty");
++    check(actual.sequence == expected.sequence, "notice sequence");
++}
++
++#ifdef P710_RUST_EVENTS
++struct NoticeOverride {
++    UINT8 action;
++    const Ja2Complaint* complaint;
++};
++
++struct NoticeHooks {
++    UINT32 notices = 0;
++    UINT32 complaints = 0;
++    const NoticeOverride* forced = nullptr;
++};
++
++NoticeHooks& noticeHooks()
++{
++    static NoticeHooks hooks;
++    return hooks;
++}
++
++struct ScopedNoticeOverride {
++    const NoticeOverride* previous;
++
++    explicit ScopedNoticeOverride(const NoticeOverride& forced)
++        : previous(noticeHooks().forced)
++    {
++        noticeHooks().forced = &forced;
++    }
++
++    ~ScopedNoticeOverride()
++    {
++        noticeHooks().forced = previous;
++    }
++};
++
++NoticeObservation countedNotice(NoticeCase in, UINT8 action)
++{
++    const auto& hooks = noticeHooks();
++    const UINT32 notices = hooks.notices;
++    const UINT32 complaints = hooks.complaints;
++    const NoticeObservation actual = runNotice(in);
++    if (hooks.notices != notices + 1 || hooks.complaints != complaints + (action == 8 ? 1u : 0u))
++        throw std::runtime_error("notice dispatch counts");
++    return actual;
++}
++
++void probeNotice(NoticeCase in, UINT8 action, NoticeObservation expected,
++                 const Ja2Complaint* complaint = nullptr)
++{
++    const NoticeOverride forced{action, complaint};
++    const ScopedNoticeOverride scope(forced);
++    checkNotice(countedNotice(in, action), expected);
++}
++#endif
++
++void compareNotice(NoticeCase in)
++{
++    const UINT8 action = expectedNoticeAction(in);
++#ifdef P710_RUST_EVENTS
++    const NoticeObservation actual = countedNotice(in, action);
++#else
++    const NoticeObservation actual = runNotice(in);
++#endif
++    checkNotice(actual, expectedNotice(in, action));
++    record32(UINT32{actual.flags} | (UINT32{actual.idle} << 16u) |
++             (UINT32{actual.visits} << 24u));
++    record32(UINT32{actual.email} | (UINT32{actual.history} << 8u) |
++             (UINT32{actual.loyalty} << 16u) | (UINT32{actual.sequence} << 24u));
++}
++}
++
++#ifdef P710_RUST_EVENTS
++extern "C" UINT8 __real_ja2_event_notice(UINT8, UINT8, UINT16, UINT8, UINT32, UINT16);
++extern "C" Ja2Complaint __real_ja2_event_complaint(UINT8, UINT8, UINT16);
++
++extern "C" UINT8 __wrap_ja2_event_notice(UINT8 current, UINT8 highest, UINT16 flags,
++                                       UINT8 alert, UINT32 day, UINT16 last)
++{
++    auto& hooks = noticeHooks();
++    ++hooks.notices;
++    const UINT8 actual = __real_ja2_event_notice(current, highest, flags, alert, day, last);
++    return hooks.forced ? hooks.forced->action : actual;
++}
++
++extern "C" Ja2Complaint __wrap_ja2_event_complaint(UINT8 idle, UINT8 tolerance, UINT16 flags)
++{
++    auto& hooks = noticeHooks();
++    ++hooks.complaints;
++    const Ja2Complaint actual = __real_ja2_event_complaint(idle, tolerance, flags);
++    return hooks.forced && hooks.forced->complaint ? *hooks.forced->complaint : actual;
++}
++#endif
++
++void noticeMatrix()
++{
++    constexpr std::array<UINT8, 6> currents{{19, 20, 54, 55, 79, 80}};
++    constexpr std::array<int, 6> drops{{-1, 0, 4, 5, 14, 15}};
++    constexpr std::array<UINT16, 4> upper{{0, 0x0400, 0x8000, 0xfc00}};
++    for (unsigned bits = 0; bits < 1024u; ++bits) {
++        for (UINT8 current : currents) {
++            for (int drop : drops) {
++                const auto highest = static_cast<UINT8>(static_cast<int>(current) + drop);
++                for (UINT8 alert : std::array<UINT8, 2>{{0, 255}}) {
++                    const auto flags = static_cast<UINT16>(
++                        bits | upper[(bits + current + highest + alert) % upper.size()]);
++                    compareNotice({current, highest, flags, alert, 65536u, 65535u,
++                                   4, 1, current, static_cast<UINT8>(bits)});
++                }
++            }
++        }
++    }
++
++    for (UINT8 difficulty : std::array<UINT8, 2>{{1, 2}}) {
++        for (unsigned bucket = 0; bucket < 7u; ++bucket) {
++            const unsigned first = bucket * 42u;
++            const unsigned last = std::min(255u, first + 41u);
++            for (unsigned sent = 0; sent < 8u; ++sent) {
++                for (unsigned idle = 0; idle < 256u; ++idle) {
++                    const auto flags = static_cast<UINT16>(
++                        (sent << 7u) | upper[(sent + idle) % upper.size()]);
++                    const auto progress = static_cast<UINT8>((idle & 1u) ? last : first);
++                    compareNotice({10, 10, flags, 0, 42, 41, static_cast<UINT8>(idle),
++                                   difficulty, progress, static_cast<UINT8>(idle)});
++                }
++            }
++        }
++    }
++
++    for (UINT32 day : std::array<UINT32, 5>{{65534u, 65535u, 65536u, 65537u, 0xffffffffu}}) {
++        compareNotice({10, 10, 0x4000, 0, day, 65535u, 4, 1, 0, 5});
++    }
++}
++
++#ifdef P710_RUST_EVENTS
++void noticeDispatch()
++{
++    const NoticeCase quiet{10, 10, 0x8000, 0, 42, 42, 3, 2, 0, 4};
++    probeNotice(quiet, 4, {0x8004, 3, 4, 4, 0, 0, 1});
++
++    NoticeCase alert = quiet;
++    alert.alert = 1;
++    probeNotice(alert, 0, {0x8000, 3, 1, 0, 0, 0, 0});
++
++    alert.highest = 11;
++    alert.flags = 0x8008;
++    probeNotice(alert, 7, {0x8048, 3, 1, 0, 0, 0, 0});
++
++    probeNotice(quiet, 8, {0x8080, 4, 1, 11, 1, 1, 123});
++
++    const Ja2Complaint otherNumber{2, 1, 3};
++    probeNotice(quiet, 8, {0x8200, 2, 1, 13, 1, 1, 123}, &otherNumber);
++
++    const Ja2Complaint loyaltyOnly{7, 1, 0};
++    probeNotice(quiet, 8, {0x8000, 7, 1, 0, 0, 1, 3}, &loyaltyOnly);
++
++    const Ja2Complaint ineligible{9, 0, 0};
++    probeNotice(quiet, 8, {0x8000, 9, 1, 0, 0, 0, 0}, &ineligible);
++
++    checkNotice(countedNotice(quiet, 0), {0x8000, 3, 1, 0, 0, 0, 0});
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--notice") || !std::strcmp(argv[1], "--notice-record"))) {
++            recording = !std::strcmp(argv[1], "--notice-record");
++            noticeMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " notice checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--notice-dispatch")) {
++            noticeDispatch();
++            std::cout << "PASS: " << checks << " notice dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--standing") || !std::strcmp(argv[1], "--standing-record"))) {
+             recording = !std::strcmp(argv[1], "--standing-record");
+             standingMatrix();

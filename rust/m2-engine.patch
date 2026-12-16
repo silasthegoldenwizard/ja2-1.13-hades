@@ -1,0 +1,109 @@
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -33,6 +33,10 @@
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_SANITIZERS "Instrument the isolated native tests with ASan and UBSan" OFF)
+ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" ON)
++option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
++if(P710_RUST_SLF AND NOT P710_VFS)
++  message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
++endif()
+ option(P710_IMAGES "Build original STCI and scalar transparent sprite tests" ON)
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+@@ -88,6 +92,14 @@
+   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+   find_program(P710_7Z_EXECUTABLE NAMES 7z 7zz REQUIRED)
+   add_subdirectory("${P710_SOURCE_ROOT}/ext/VFS" "${CMAKE_CURRENT_BINARY_DIR}/vfs")
++  if(P710_RUST_SLF)
++    if(NOT BFVFS_WITH_SLF)
++      message(FATAL_ERROR "P710_RUST_SLF requires BFVFS_WITH_SLF")
++    endif()
++    set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
++      "Path to the JA2 Cargo workspace")
++    include("${P710_RUST_WORKSPACE}/cmake/Slf.cmake")
++  endif()
+   add_library(p710_fileman_vfs OBJECT "${P710_SOURCE_ROOT}/sgp/FileManVFS.cpp")
+   target_include_directories(p710_fileman_vfs PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_fileman_vfs PUBLIC bfVFS)
+--- a/ext/VFS/src/Ext/slf/vfs_slf_library.cpp
++++ b/ext/VFS/src/Ext/slf/vfs_slf_library.cpp
+@@ -54,6 +54,10 @@
+ 
+ #include <cstring>
+ 
++#ifdef P710_RUST_SLF
++#include "ja2_rust.h"
++#endif
++
+ namespace slf
+ {
+ 	typedef vfs::UInt32 DWORD;
+@@ -127,6 +131,14 @@
+ 		VFS_THROW_IFF(bytesRead == sizeof( slf::LIBHEADER ), L"");
+ 
+ 		const vfs::size_t archiveSize = m_libraryFile->getSize();
++#ifdef P710_RUST_SLF
++		Ja2SlfHeader decodedHeader{};
++		VFS_THROW_IFF(ja2_slf_decode_header(
++			reinterpret_cast<const uint8_t*>(&LibFileHeader), sizeof(LibFileHeader),
++			archiveSize, &decodedHeader) == JA2_SLF_OK, L"Invalid SLF header");
++		const auto directoryOffset = decodedHeader.directory_offset;
++		const auto entryCount = decodedHeader.entry_count;
++#else
+ 		VFS_THROW_IFF(LibFileHeader.iEntries >= 0 &&
+ 			static_cast<vfs::size_t>(LibFileHeader.iEntries) <=
+ 			(archiveSize - sizeof(slf::LIBHEADER)) / sizeof(slf::DIRENTRY), L"Invalid SLF directory size");
+@@ -134,6 +146,8 @@
+ 			static_cast<vfs::size_t>(LibFileHeader.iEntries) * sizeof(slf::DIRENTRY);
+ 		VFS_THROW_IFF(memchr(LibFileHeader.sLibName, 0, slf::FILENAME_SIZE), L"Unterminated SLF library name");
+ 		VFS_THROW_IFF(memchr(LibFileHeader.sPathToLibrary, 0, slf::FILENAME_SIZE), L"Unterminated SLF path");
++		const auto entryCount = static_cast<vfs::UInt32>(LibFileHeader.iEntries);
++#endif
+ 		vfs::Path oLibPath;
+ 		//if the library has a path
+ 		if( strlen( (char*)LibFileHeader.sPathToLibrary ) != 0 )
+@@ -162,19 +176,33 @@
+ 		slf::DIRENTRY DirEntry;
+ 		vfs::Path oDir, oFile;
+ 		vfs::Path oDirPath;
+-		for(vfs::UInt32 uiLoop=0; uiLoop < (vfs::UInt32)LibFileHeader.iEntries; uiLoop++ )
++		for(vfs::UInt32 uiLoop=0; uiLoop < entryCount; uiLoop++ )
+ 		{
+ 			//read in the file header
+ 			//memset(&DirEntry,0,sizeof(DirEntry));
+ 			bytesRead = m_libraryFile->read((Byte*)&DirEntry, sizeof( slf::DIRENTRY ));
+ 			VFS_THROW_IFF(bytesRead == sizeof( slf::DIRENTRY ), L"");
+ 
++#ifdef P710_RUST_SLF
++			Ja2SlfEntry decodedEntry{};
++			const auto status = ja2_slf_decode_entry(
++				reinterpret_cast<const uint8_t*>(&DirEntry), sizeof(DirEntry),
++				directoryOffset, &decodedEntry);
++			VFS_THROW_IFF(status == JA2_SLF_OK || status == JA2_SLF_INACTIVE, L"Invalid SLF entry");
++			if(status == JA2_SLF_OK)
++			{
++				const auto memberOffset = decodedEntry.offset;
++				const auto memberLength = decodedEntry.length;
++#else
+ 			if( DirEntry.ubState == slf::FILE_OK )
+ 			{
+ 				VFS_THROW_IFF(memchr(DirEntry.sFileName, 0, slf::FILENAME_SIZE), L"Unterminated SLF filename");
+ 				VFS_THROW_IFF(DirEntry.uiOffset >= sizeof(slf::LIBHEADER) &&
+ 					DirEntry.uiOffset <= directoryOffset &&
+ 					DirEntry.uiLength <= directoryOffset - DirEntry.uiOffset, L"Invalid SLF file extent");
++				const auto memberOffset = DirEntry.uiOffset;
++				const auto memberLength = DirEntry.uiLength;
++#endif
+ 				vfs::Path sPath(vfs::String::as_utf16(DirEntry.sFileName));
+ 				sPath.splitLast(oDir,oFile);
+ 				oDirPath = m_mountPoint;
+@@ -201,7 +229,7 @@
+ 				VFS_THROW_IFF(pLD->addFile(pFile), L"");
+ 
+ 				// link file data struct to file object
+-				m_fileData.insert(std::make_pair(pFile, SFileData(DirEntry.uiLength, DirEntry.uiOffset)));
++				m_fileData.insert(std::make_pair(pFile, SFileData(memberLength, memberOffset)));
+ 			} // end if
+ 		} // end for
+ 		return true;

@@ -1,0 +1,175 @@
+diff --git a/sgp/NativeFont.cpp b/sgp/NativeFont.cpp
+index 09b850c..392d337 100644
+--- a/sgp/NativeFont.cpp
++++ b/sgp/NativeFont.cpp
+@@ -11,6 +11,7 @@
+ #include <vector>
+ #ifdef P710_RUST_FONT
+ #include "ja2_text.h"
++#include "NativeHelpBuffer.h"
+ #include <cstddef>
+ #include <type_traits>
+ static_assert(std::is_standard_layout_v<ETRLEObject> && sizeof(ETRLEObject)==16);
+@@ -169,7 +170,8 @@ bool destination(UINT32 pitch, const SGPRect& c)
+     const auto end=c.iBottom ? static_cast<std::uint64_t>(c.iBottom-1)*pitch+static_cast<std::uint64_t>(c.iRight)*2 : 0;
+     return end<=static_cast<std::uint64_t>(std::numeric_limits<std::ptrdiff_t>::max());
+ }
+-UINT32 literal(BYTE* buffer, UINT32 pitch, INT32 font, INT32 x, INT32 y, const wchar_t* text, bool mono, bool surface, const UINT16* colors=nullptr, bool allowScalable=true)
++UINT32 literal(BYTE* buffer, UINT32 pitch, INT32 font, INT32 x, INT32 y, const wchar_t* text, bool mono, bool surface, const UINT16* colors=nullptr, bool allowScalable=true,
++    [[maybe_unused]] const sgp::NativeSurfaceView* supplied=nullptr)
+ {
+     if (!text || !IsFontLoaded(font) || FontDestBPP!=16) return failure;
+     const auto handle=allowScalable ? replacement(font) : -1;
+@@ -199,7 +201,8 @@ UINT32 literal(BYTE* buffer, UINT32 pitch, INT32 font, INT32 x, INT32 y, const w
+     { if (surface && buffer) UnLockVideoSurface(FontDestBuffer); return failure; }
+ #ifdef P710_RUST_FONT
+     sgp::NativeSurfaceView view;
+-    if (count && sgp::LockedNativeSurfaceView(buffer,&view) && pitch==view.pitch &&
++    if (supplied) view=*supplied;
++    if (count && (supplied || sgp::LockedNativeSurfaceView(buffer,&view)) && view.data==buffer && pitch==view.pitch &&
+         static_cast<UINT32>(clip.iRight)<=view.width && static_cast<UINT32>(clip.iBottom)<=view.height)
+     {
+         const Ja2FontCanvas canvas{view.data,view.bytes,pitch,view.width,view.height,
+@@ -574,6 +577,22 @@ void RestoreNativeFontState(const NativeFontState& s) {
+     if (s.scalable>0 && replacement(FontDefault)==s.scalable)
+         SetNativeScalableFontColor(s.scalable,s.scalableColor);
+ }
++#ifdef P710_RUST_FONT
++bool DrawNativeHelpText(const NativeSurfaceView& view,INT32 font,INT32 x,INT32 y,const wchar_t* text)
++{
++    if (!text || !view.data || !view.width || !view.height || std::uint64_t(view.width)*2>view.pitch ||
++        std::uint64_t(view.pitch)*view.height>view.bytes || FontDestRegion.iRight<0 || FontDestRegion.iBottom<0 ||
++        static_cast<UINT32>(FontDestRegion.iRight)>view.width ||
++        static_cast<UINT32>(FontDestRegion.iBottom)>view.height) return false;
++    const auto mapped=replacement(FontDefault);
++    if (mapped<0 && (font<0 || font>=MAX_FONTS)) return false;
++    const INT32 selected=mapped>0 ? FontDefault : font;
++    wchar_t formatted[512];
++    const int count=ja2::native::FormatWide(formatted,512,L"%ls",text);
++    return count>=0 && count<512 &&
++        literal(view.data,view.pitch,selected,x,y,formatted,true,false,nullptr,true,&view)==0;
++}
++#endif
+ UINT32 DrawNativeFontText(INT32 x, INT32 y, const CHAR16* text, bool multicolor) {
+     return literal(nullptr,0,FontDefault,x,y,text,!multicolor,true);
+ }
+diff --git a/sgp/NativeHelpBuffer.h b/sgp/NativeHelpBuffer.h
+new file mode 100644
+index 0000000..505cda5
+--- /dev/null
++++ b/sgp/NativeHelpBuffer.h
+@@ -0,0 +1,7 @@
++#ifndef P710_NATIVE_HELP_BUFFER_H
++#define P710_NATIVE_HELP_BUFFER_H
++#include "native_surface.h"
++namespace sgp {
++bool DrawNativeHelpText(const NativeSurfaceView&,INT32,INT32,INT32,const wchar_t*);
++}
++#endif
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index 5d03c7b..1b6a804 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -17,6 +17,7 @@
+ #include <vector>
+ #ifdef P710_RUST_FONT
+ #include "ja2_text.h"
++#include "NativeHelpBuffer.h"
+ #include <iterator>
+ #endif
+ 
+@@ -216,8 +217,14 @@ bool drawHelp(MOUSE_REGION* region) {
+         const auto font=glyph.bold?helpBinding.bold:helpBinding.regular;
+         SetFont(font); SetFontForeground(glyph.bold?146:130);
+         wchar_t character[]={glyph.c,0};
++#ifdef P710_RUST_FONT
++        if (!sgp::DrawNativeHelpText({reinterpret_cast<BYTE*>(replacement.drawn.data()),
++                replacement.drawn.size()*sizeof(UINT16),static_cast<UINT32>(w),static_cast<UINT32>(h),temporary.pitch},
++                font,glyph.x+5,glyph.y+5,character)) return false;
++#else
+         if (mprintf_buffer(reinterpret_cast<BYTE*>(replacement.drawn.data()),temporary.pitch,
+             static_cast<UINT32>(font),glyph.x+5,glyph.y+5,L"%ls",character)==std::numeric_limits<UINT32>::max()) return false;
++#endif
+     }
+ 
+     pixels=LockVideoSurface(replacement.backing,&pitch);
+diff --git a/sgp/NativeTooltipText.cpp b/sgp/NativeTooltipText.cpp
+index 42c772d..8cc77eb 100644
+--- a/sgp/NativeTooltipText.cpp
++++ b/sgp/NativeTooltipText.cpp
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #ifdef P710_RUST_FONT
+ #include "ja2_text.h"
++#include "NativeHelpBuffer.h"
+ #include <cstdint>
+ #include <type_traits>
+ static_assert(sizeof(wchar_t)==4 && std::is_signed_v<wchar_t> && alignof(wchar_t)==alignof(std::int32_t));
+@@ -154,7 +155,12 @@ bool DrawNativeTooltipLayout(const NativeTooltipLayout& layout,BYTE* bytes,std::
+             SetFontBackground(0);SetFontShadow(141);SetFontForeground(run.bold?146:130);
+             core=GetNativeFontReplacement(bitmap);
+             if (core<0) {
++#ifdef P710_RUST_FONT
++                if (!DrawNativeHelpText({bytes,size,width,height,pitch},bitmap,static_cast<INT32>(dx),
++                    static_cast<INT32>(dy),run.text.c_str())) return false;
++#else
+                 if (mprintf_buffer(bytes,pitch,static_cast<UINT32>(bitmap),static_cast<INT32>(dx),static_cast<INT32>(dy),L"%ls",run.text.c_str())==UINT32_MAX) return false;
++#endif
+                 continue;
+             }
+         }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index eb541bb..4fb7544 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -883,6 +883,7 @@ if(P710_IMAGES)
+       target_link_libraries(p710_native_fast_help_tests PRIVATE ja2_text_ffi)
+       target_link_options(p710_native_fast_help_tests PRIVATE
+         "LINKER:--wrap=ja2_text_font_codes" "LINKER:--wrap=ja2_text_font_help"
++        "LINKER:--wrap=ja2_text_font_draw"
+         "LINKER:--wrap=ja2_text_font_panel" "LINKER:--wrap=ja2_text_font_frame" "LINKER:--wrap=ja2_text_font_restore")
+       foreach(mode abi dispatch panel_abi panel_dispatch)
+         add_test(NAME ui.font_markup_rust_${mode} COMMAND p710_native_fast_help_tests
+diff --git a/tests/native-core/native_fast_help_tests.cpp b/tests/native-core/native_fast_help_tests.cpp
+index 832aee9..f255386 100644
+--- a/tests/native-core/native_fast_help_tests.cpp
++++ b/tests/native-core/native_fast_help_tests.cpp
+@@ -210,6 +210,13 @@ void panelMatrix(UINT32 target, INT32 normal, INT32 bold) {
+ #ifdef P710_TEST_RUST_FONT
+ unsigned boxes=0,frames=0,restores=0;
+ int forcePanel=0;
++unsigned panelGlyphs=0;
++extern "C" uint32_t __real_ja2_text_font_draw(Ja2FontBitmap,Ja2FontCanvas);
++extern "C" uint32_t __wrap_ja2_text_font_draw(Ja2FontBitmap f,Ja2FontCanvas c) {
++    ++panelGlyphs;
++    if (forcePanel==5) return JA2_FONT_GLYPH_INVALID;
++    return __real_ja2_text_font_draw(f,c);
++}
+ extern "C" Ja2FontPanel __real_ja2_text_font_panel(uint32_t,uint32_t,int32_t,int32_t,int32_t,int64_t,int32_t,int32_t);
+ extern "C" Ja2FontPanel __wrap_ja2_text_font_panel(uint32_t w,uint32_t h,int32_t x,int32_t y,int32_t tw,int64_t th,int32_t a,int32_t b) {
+     ++boxes;
+@@ -238,14 +245,23 @@ void panelDispatch(UINT32 target,INT32 normal,INT32 bold) {
+     check(boxes==1 && !frames && !visible(r) && read(target).bytes==base.bytes,"bad panel");
+     forcePanel=2; RenderFastHelp();
+     check(boxes==2 && frames==1 && !visible(r) && read(target).bytes==base.bytes,"bad frame");
++    forcePanel=5; RenderFastHelp();
++    check(panelGlyphs==1 && !visible(r) && read(target).bytes==base.bytes,"glyph rejection before publication");
+     forcePanel=4; RenderFastHelp(); auto shown=read(target);
+-    check(boxes==3 && frames==2 && visible(r) && pixel(shown,0,8)==0x7391,"uses returned bounds and color");
++    check(boxes==4 && frames==3 && panelGlyphs==2 && visible(r) && pixel(shown,0,8)==0x7391,"uses returned bounds and color");
+     forcePanel=3;
+     check(!sgp::RestoreNativeFastHelpBackground() && restores==1 &&
+           read(target).bytes==shown.bytes,"rejected restore retains backing and releases lock");
+     forcePanel=0;
+     check(sgp::RestoreNativeFastHelpBackground() && restores==2 &&
+           read(target).bytes==base.bytes,"retry restores identical original");
++    sgp::NativeTooltipLayout layout;
++    check(sgp::LayoutNativeTooltipText(L"A|B",48,layout) && layout.runs.size()==2,"normal and bold spans");
++    auto image=base.bytes;
++    check(!sgp::DrawNativeTooltipLayout(layout,image.data(),image.size()-1,64,48,base.pitch,0,0) &&
++          image==base.bytes && panelGlyphs==2,"short explicit buffer");
++    check(sgp::DrawNativeTooltipLayout(layout,image.data(),image.size(),64,48,base.pitch,0,0) &&
++          image!=base.bytes && panelGlyphs==4,"both help spans reach Rust");
+     sgp::SetNativeFastHelpClockForTesting(nullptr);
+ }
+ void panelAbi() {

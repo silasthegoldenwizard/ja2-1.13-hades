@@ -1,0 +1,436 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index abdced5..3f2acc2 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9102,8 +9102,12 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 	//read in the number of email messages
+ 	if ( !LoadDataFromBuffer(&uiNumOfEmails, *ppBuffer, sizeof(UINT32), "Num of emails") )
+ 		return rejectEmailLoad();
++#ifdef P710_RUST_SAVE
++	if (!ja2_save_mail_count(giLoadBufferSize, uiNumOfEmails))
++#else
+ 	if ( giLoadBufferSize < 0 ||
+ 		uiNumOfEmails > static_cast<UINT32>(giLoadBufferSize) / 6 )
++#endif
+ 		return rejectEmailLoad();
+ 
+ 	//loop through all the emails, add each one individually
+@@ -9113,9 +9117,14 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 		//get the length of the email subject
+ 		if ( !LoadDataFromBuffer(&uiSizeOfSubject, *ppBuffer, sizeof(UINT32), "Email subject size") )
+ 			return rejectEmailLoad();
++#ifdef P710_RUST_SAVE
++		static_assert(EMAIL_SUBJECT_LENGTH == 128);
++		if (!ja2_save_mail_subject(uiSizeOfSubject))
++#else
+ 		if (uiSizeOfSubject < 2 ||
+ 			uiSizeOfSubject > EMAIL_SUBJECT_LENGTH * 2 ||
+ 			(uiSizeOfSubject % 2))
++#endif
+ 			return rejectEmailLoad();
+ 
+ #ifdef _WIN32
+@@ -9145,6 +9154,51 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 		//CHRISL: Adjust this so we can change the SavedEmailStruct without hurting savegame compatability
+ 		//get the rest of the data from the email
+ 		INT32	numBytesRead = 0, temp;
++#ifdef P710_RUST_SAVE
++		static_assert(sizeof(SavedEmailStruct) == 52 && sizeof(Ja2MailWire) == 52);
++		static_assert(offsetof(SavedEmailStruct, usOffset) == 0);
++		static_assert(offsetof(SavedEmailStruct, usLength) == 2);
++		static_assert(offsetof(SavedEmailStruct, ubSender) == 4);
++		static_assert(offsetof(SavedEmailStruct, iDate) == 8);
++		static_assert(offsetof(SavedEmailStruct, iId) == 12);
++		static_assert(offsetof(SavedEmailStruct, iFirstData) == 16);
++		static_assert(offsetof(SavedEmailStruct, uiSecondData) == 20);
++		static_assert(offsetof(SavedEmailStruct, iThirdData) == 24);
++		static_assert(offsetof(SavedEmailStruct, iFourthData) == 28);
++		static_assert(offsetof(SavedEmailStruct, uiFifthData) == 32);
++		static_assert(offsetof(SavedEmailStruct, uiSixData) == 36);
++		static_assert(offsetof(SavedEmailStruct, fRead) == 40);
++		static_assert(offsetof(SavedEmailStruct, fNew) == 41);
++		static_assert(offsetof(SavedEmailStruct, iCurrentIMPPosition) == 44);
++		static_assert(offsetof(SavedEmailStruct, iCurrentShipmentDestinationID) == 48);
++		if (guiCurrentSaveGameVersion >= BR_EMAIL_DATA_CHANGE &&
++		    ja2_save_read(reinterpret_cast<std::uintptr_t>(gpLoadBufferStart),
++		                  reinterpret_cast<std::uintptr_t>(*ppBuffer), giLoadBufferSize, sizeof(Ja2MailWire), 1))
++		{
++			Ja2MailWire wire{};
++			if (!LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(wire.bytes), "Email record"))
++				return rejectEmailLoad();
++			const auto record = ja2_save_mail_decode(wire);
++			SavedEmail.usOffset = record.offset;
++			SavedEmail.usLength = record.length;
++			SavedEmail.ubSender = record.sender;
++			SavedEmail.iDate = record.date;
++			SavedEmail.iId = record.id;
++			SavedEmail.iFirstData = record.first;
++			SavedEmail.uiSecondData = record.second;
++			SavedEmail.iThirdData = record.third;
++			SavedEmail.iFourthData = record.fourth;
++			SavedEmail.uiFifthData = record.fifth;
++			SavedEmail.uiSixData = record.sixth;
++			SavedEmail.fRead = record.read;
++			SavedEmail.fNew = record.fresh;
++			SavedEmail.iCurrentIMPPosition = record.position;
++			SavedEmail.iCurrentShipmentDestinationID = record.destination;
++			numBytesRead = sizeof(wire.bytes);
++		}
++		else
++		{
++#endif
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usOffset, sizeof(SavedEmail.usOffset), sizeof(UINT16), numBytesRead);
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usLength, sizeof(SavedEmail.usLength), sizeof(UINT16), numBytesRead);
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.ubSender, sizeof(SavedEmail.ubSender), sizeof(UINT8), numBytesRead);
+@@ -9169,6 +9223,9 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 			numBytesRead += sizeof(INT16);
+ 		}
+ 
++#ifdef P710_RUST_SAVE
++		}
++#endif
+ 		if ( gfBufferLoadFailed || numBytesRead != sizeof(SavedEmailStruct) )
+ 		{
+ 			return rejectEmailLoad();
+@@ -9212,12 +9269,19 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 			{
+ 				return rejectEmailLoad();
+ 			}
++#ifdef P710_RUST_SAVE
++			static_assert(sizeof(CHAR16) == 4);
++			const auto body = ja2_save_mail_body(giLoadBufferSize, uiBodyLen);
++			if (!body.ok) return rejectEmailLoad();
++			const size_t orderBodyBytes = body.allocation;
++#else
+ 			if ( giLoadBufferSize < 0 ||
+ 				uiBodyLen > static_cast<UINT32>(INT_MAX / sizeof(CHAR16)) ||
+ 				uiBodyLen > static_cast<UINT32>(giLoadBufferSize) / sizeof(CHAR16) )
+ 				return rejectEmailLoad();
+ 
+ 			const size_t orderBodyBytes = (static_cast<size_t>(uiBodyLen) + 1) * sizeof(CHAR16);
++#endif
+ 			pTempEmail->pOrderBody = ( STR16 ) MemAlloc( orderBodyBytes );
+ 			if( pTempEmail->pOrderBody == NULL )
+ 			{
+@@ -9227,7 +9291,11 @@ BOOLEAN LoadEmailFromSavedGame(CHAR8** ppBuffer)
+ 			memset( pTempEmail->pOrderBody, 0, orderBodyBytes );
+ 			if( uiBodyLen > 0 )
+ 			{
++#ifdef P710_RUST_SAVE
++				if (!LoadDataFromBuffer(pTempEmail->pOrderBody, *ppBuffer, static_cast<INT32>(body.bytes), "BobbyR order body"))
++#else
+ 				if( !LoadDataFromBuffer( pTempEmail->pOrderBody, *ppBuffer, ( INT32 )( uiBodyLen * sizeof( CHAR16 ) ), "BobbyR order body" ) )
++#endif
+ 				{
+ 					pTempEmail->uiOrderBodyLen = 0;
+ 					return rejectEmailLoad();
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 00698be..b1f56b2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -570,6 +570,15 @@ add_executable(p710_native_arms_dealer_save_tests
+ target_link_libraries(p710_native_arms_dealer_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_email_utf16_subject COMMAND p710_native_email_save_tests)
++add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_email_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_email_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS count subject decode body)
++    target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_mail_${symbol}")
++  endforeach()
++  add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
++endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+ add_test(NAME saves.original_map_message_utf16 COMMAND p710_native_map_message_save_tests)
+ add_test(NAME saves.original_vehicle_path_lifecycle COMMAND p710_native_vehicle_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+index 73b178a..713eebf 100644
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -10,6 +10,11 @@
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+ #include <algorithm>
++#include <array>
++#include <cstdint>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ #include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+@@ -257,14 +262,272 @@ void recordRejections() {
+     rejectRecordLifecycle(bytes, static_cast<INT32>(bytes.size()),
+                           "excessive Bobby Ray body rejects before allocation");
+ }
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void record32(UINT32 value) {
++    digest=(digest^value)*1099511628211ULL;
++    if(recording) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
+ }
+-int main() {
++
++void mailMatrix()
++{
++    constexpr std::size_t fixed = 12, fixedEnd = fixed + 52, bodyStart = fixedEnd + 4;
++    constexpr INT32 first = -0x1234567, third = -2147483647 - 1, fourth = -90210;
++    constexpr INT32 imp = -123456789, destination = -23456;
++    using Body = std::vector<UINT32>;
++
++    auto fixture = [&](UINT16 offset, UINT8 gap) {
++        Bytes b(96, 0);
++        put32(b, 0, 1);
++        put32(b, 4, 4);
++        put16(b, 8, 'A');
++        put16(b, 10, 0);
++        put16(b, fixed, offset);
++        put16(b, fixed + 2, 0xfedc);
++        b[fixed + 4] = 0xe7;
++        for (auto i : {5, 6, 7, 42, 43, 50, 51})
++            b[fixed + i] = static_cast<UINT8>(gap ^ i);
++        put32(b, fixed + 8, 0xf1234567u);
++        put32(b, fixed + 12, 3);
++        put32(b, fixed + 16, static_cast<UINT32>(first));
++        put32(b, fixed + 20, 0x87654321u);
++        put32(b, fixed + 24, static_cast<UINT32>(third));
++        put32(b, fixed + 28, static_cast<UINT32>(fourth));
++        put32(b, fixed + 32, 0xdeadbeefu);
++        put32(b, fixed + 36, 0x80000001u);
++        b[fixed + 40] = 0xfe;
++        b[fixed + 41] = 0x80;
++        put32(b, fixed + 44, static_cast<UINT32>(imp));
++        put16(b, fixed + 48, static_cast<UINT16>(destination));
++        return b;
++    };
++
++    auto writeBody = [&](Bytes& b, const Body& body) {
++        put32(b, fixedEnd, static_cast<UINT32>(body.size()));
++        for (std::size_t i = 0; i < body.size(); ++i)
++            put32(b, bodyStart + 4 * i, body[i]);
++        return bodyStart + 4 * body.size();
++    };
++
++    auto run = [&](Bytes b, std::size_t logical, UINT32 version, bool success,
++                   UINT16 offset, std::size_t end, const Body* body = nullptr) {
++        guiCurrentSaveGameVersion = version;
++        BufferBounds bounds(b, static_cast<INT32>(logical));
++        auto* base = reinterpret_cast<char*>(b.data());
++        auto* cursor = base;
++        const bool loaded = LoadEmailFromSavedGame(&cursor) != 0;
++        record32(static_cast<UINT32>(cursor - base));
++        record32(loaded);
++        record32(gfBufferLoadFailed);
++        record32(pEmailList != nullptr);
++        check(loaded == success, "load result");
++        if (!success) {
++            check(gfBufferLoadFailed, "failure flag");
++            check(pEmailList == nullptr, "failed load published mail");
++        } else {
++            check(!gfBufferLoadFailed, "unexpected failure flag");
++            check(cursor == base + end, "success cursor");
++            const auto e = pEmailList;
++            check(e != nullptr, "missing mail");
++            if (e) {
++                record32(static_cast<UINT32>(e->usOffset));
++                record32(static_cast<UINT32>(e->usLength));
++                record32(static_cast<UINT32>(e->ubSender));
++                record32(static_cast<UINT32>(e->iDate));
++                record32(static_cast<UINT32>(e->iId));
++                record32(static_cast<UINT32>(e->iFirstData));
++                record32(static_cast<UINT32>(e->uiSecondData));
++                record32(static_cast<UINT32>(e->iThirdData));
++                record32(static_cast<UINT32>(e->iFourthData));
++                record32(static_cast<UINT32>(e->uiFifthData));
++                record32(static_cast<UINT32>(e->uiSixData));
++                record32(static_cast<UINT32>(e->fRead));
++                record32(static_cast<UINT32>(e->fNew));
++                record32(static_cast<UINT32>(e->iCurrentIMPPosition));
++                record32(static_cast<UINT32>(e->iCurrentShipmentDestinationID));
++                record32(e->pOrderBody != nullptr);
++                check(e->pSubject && e->pSubject[0] == L'A' && e->pSubject[1] == 0,
++                      "subject");
++                check(!e->Next && !e->Prev, "links");
++                check(e->usOffset == offset && e->usLength == 0xfedc &&
++                      e->ubSender == 0xe7 && e->iDate == 0xf1234567u && e->iId == 3,
++                      "header fields");
++                check(e->iFirstData == first && e->uiSecondData == 0x87654321u &&
++                      e->iThirdData == third && e->iFourthData == fourth &&
++                      e->uiFifthData == 0xdeadbeefu && e->uiSixData == 0x80000001u,
++                      "data fields");
++                check(e->fRead == 0xfe && e->fNew == 0x80, "flag bytes");
++                check(e->iCurrentIMPPosition == imp &&
++                      e->iCurrentShipmentDestinationID == destination, "positions");
++                check((e->pOrderBody != nullptr) == (body != nullptr), "body presence");
++                if (body && e->pOrderBody) {
++                    record32(e->uiOrderBodyLen);
++                    for (std::size_t i = 0; i <= body->size(); ++i)
++                        record32(static_cast<UINT32>(e->pOrderBody[i]));
++                    const auto len = std::find(body->begin(), body->end(), 0u) - body->begin();
++                    check(e->uiOrderBodyLen == static_cast<UINT32>(len), "body length");
++                    for (std::size_t i = 0; i < body->size(); ++i)
++                        check(e->pOrderBody[i] == static_cast<CHAR16>((*body)[i]), "body unit");
++                    check(e->pOrderBody[body->size()] == 0, "extra body terminator");
++                }
++            }
++        }
++        if (loaded || pEmailList) ShutDownEmailList();
++        guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    };
++
++    constexpr UINT16 normal = 0x1234, order = 320;
++    const Body terminated{L'X', 0};
++    for (UINT32 version : std::array<UINT32, 3>{118, 186, 187}) {
++        for (UINT8 gap : std::array<UINT8, 2>{0x00, 0xff}) {
++            auto b = fixture(normal, gap);
++            const auto end = writeBody(b, terminated);
++            run(b, end, version, true, normal, fixedEnd);
++            put16(b, fixed, order);
++            const bool hasBody = version >= 187;
++            run(b, end, version, true, order, hasBody ? end : fixedEnd,
++                hasBody ? &terminated : nullptr);
++        }
++    }
++    for (const auto& body : std::array<Body, 3>{Body{}, Body{L'X', 0x03a9}, Body{L'X', 0, L'Y'}}) {
++        auto b = fixture(order, 0xff);
++        const auto end = writeBody(b, body);
++        run(b, end, 187, true, order, end, &body);
++    }
++    auto b = fixture(order, 0xff);
++    const auto end = writeBody(b, terminated);
++    run(b, end - 1, 187, false, order, 0);
++    put32(b, fixedEnd, 0x10000u);
++    run(b, end, 187, false, order, 0);
++    for (std::size_t n = 0; n < 52; ++n)
++        run(fixture(normal, 0xff), fixed + n, 187, false, normal, 0);
++    for (UINT32 length : std::array<UINT32, 3>{1, 3, 0x10000u}) {
++        b = fixture(normal, 0);
++        put32(b, 4, length);
++        run(b, fixedEnd, 187, false, normal, 0);
++    }
++    for (UINT32 count : std::array<UINT32, 2>{2, 0xffffffffu}) {
++        b = fixture(normal, 0);
++        put32(b, 0, count);
++        run(b, 4, 187, false, normal, 0);
++    }
++}
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2MailWire) == 52 && alignof(Ja2MailWire) == 1);
++static_assert(sizeof(Ja2MailRecord) == 48 && offsetof(Ja2MailRecord, sender) == 42);
++static_assert(sizeof(Ja2MailBody) == 12 && offsetof(Ja2MailBody, allocation) == 8);
++enum class Alter { None, Count, Subject, Decode, Body, Shorten };
++Alter alter = Alter::None;
++unsigned counts = 0, subjects = 0, decoded = 0, bodies = 0;
++extern "C" {
++uint32_t __real_ja2_save_mail_count(int32_t, uint32_t);
++uint32_t __wrap_ja2_save_mail_count(int32_t total, uint32_t count) {
++    ++counts;
++    const auto ok = __real_ja2_save_mail_count(total, count);
++    return alter == Alter::Count ? 0 : ok;
++}
++uint32_t __real_ja2_save_mail_subject(uint32_t);
++uint32_t __wrap_ja2_save_mail_subject(uint32_t bytes) {
++    ++subjects;
++    const auto ok = __real_ja2_save_mail_subject(bytes);
++    return alter == Alter::Subject ? 0 : ok;
++}
++Ja2MailRecord __real_ja2_save_mail_decode(Ja2MailWire);
++Ja2MailRecord __wrap_ja2_save_mail_decode(Ja2MailWire wire) {
++    ++decoded;
++    auto record = __real_ja2_save_mail_decode(wire);
++    if (alter == Alter::Decode) {
++        record.date = 977;
++        record.destination = -143;
++        record.read = 5;
++    }
++    return record;
++}
++Ja2MailBody __real_ja2_save_mail_body(int32_t, uint32_t);
++Ja2MailBody __wrap_ja2_save_mail_body(int32_t total, uint32_t units) {
++    ++bodies;
++    auto plan = __real_ja2_save_mail_body(total, units);
++    if (alter == Alter::Body) plan.ok = 0;
++    if (alter == Alter::Shorten) plan.bytes = 4;
++    return plan;
++}
++}
++
++void mailDispatch() {
++    check(!ja2_save_mail_count(-1, 0) && !ja2_save_mail_count(11, 2) &&
++          ja2_save_mail_count(12, 2), "count limits");
++    check(ja2_save_mail_subject(256) && !ja2_save_mail_subject(255) &&
++          !ja2_save_mail_subject(258), "subject limits");
++    const auto limit = ja2_save_mail_body(INT32_MAX, INT32_MAX/4);
++    check(limit.ok && limit.bytes == 0x7ffffffcu && limit.allocation == 0x80000000u &&
++          !ja2_save_mail_body(INT32_MAX, INT32_MAX/4+1).ok, "body limits");
++    counts = subjects = decoded = bodies = 0;
++    Bytes b(76, 0);
++    put32(b, 0, 1);
++    put32(b, 4, 4);
++    put16(b, 8, 'A');
++    put16(b, 12, BOBBYR_ORDER_CONFIRMED);
++    put32(b, 64, 2);
++    put32(b, 68, 'X');
++    put32(b, 72, 'Y');
++    const auto run = [&](Alter change, bool accepted, std::size_t offset) {
++        BufferBounds bounds(b);
++        auto* const base = reinterpret_cast<char*>(b.data());
++        auto* cursor = base;
++        alter = change;
++        const bool ok = LoadEmailFromSavedGame(&cursor);
++        check(ok == accepted && bool(gfBufferLoadFailed) != accepted, "dispatched load status");
++        check(cursor == base + offset && bool(pEmailList) == accepted, "dispatched cursor and ownership");
++        if (ok) {
++            if (change == Alter::Decode)
++                check(pEmailList->iDate == 977 && pEmailList->iCurrentShipmentDestinationID == -143 &&
++                      pEmailList->fRead == 5 && pEmailList->uiOrderBodyLen == 2, "record dispatch");
++            if (change == Alter::Shorten)
++                check(pEmailList->uiOrderBodyLen == 1 && pEmailList->pOrderBody[0] == L'X', "body bytes dispatch");
++            ShutDownEmailList();
++        }
++    };
++    run(Alter::None, true, 76);
++    run(Alter::Count, false, 4);
++    run(Alter::Subject, false, 8);
++    run(Alter::Body, false, 68);
++    run(Alter::Decode, true, 76);
++    run(Alter::Shorten, true, 72);
++    alter = Alter::None;
++    check(counts == 6 && subjects == 5 && decoded == 4 && bodies == 4, "mail dispatch counts");
++}
++#endif
++
++}
++int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+         Temporary temporary;
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++        if (argc != 1) {
++            recording = argc == 2 && !std::strcmp(argv[1], "--mail-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--mail"))) {
++                mailMatrix();
++#ifdef P710_RUST_SAVE
++                if (counts != 74 || subjects != 72 || decoded != 17 || bodies != 7)
++                    throw std::runtime_error("mail dispatch totals");
++#endif
++                if (!recording)
++                    std::cout << "PASS: " << checks << " mail checks digest=0x" << std::hex << digest << "\n";
++            }
++#ifdef P710_RUST_SAVE
++            else if (argc == 2 && !std::strcmp(argv[1], "--mail-dispatch")) {
++                mailDispatch();
++                std::cout << "PASS: " << checks << " mail dispatch checks\n";
++            }
++#endif
++            else { ShutdownFileManager(); return 2; }
++            ShutdownFileManager();
++            return std::cout ? 0 : 1;
++        }
+         roundtrip();
+         rejections();
+         recordRejections();

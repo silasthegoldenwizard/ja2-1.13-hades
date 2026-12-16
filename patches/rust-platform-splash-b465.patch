@@ -1,0 +1,1222 @@
+diff --git a/Ja2/Intro.cpp b/Ja2/Intro.cpp
+index c3f025c..2f8a78f 100644
+--- a/Ja2/Intro.cpp
++++ b/Ja2/Intro.cpp
+@@ -492,49 +492,4 @@ void SetIntroType( INT8 bIntroType )
+ }
+ 
+ 
+-void DisplaySirtechSplashScreen()
+-{
+-	// CLEAR THE FRAME BUFFER
+-	UINT32 uiDestPitchBYTES;
+-	UINT8* pDestBuf = LockVideoSurface( FRAME_BUFFER, &uiDestPitchBYTES );
+-	memset(pDestBuf, 0, SCREEN_HEIGHT * uiDestPitchBYTES );
+-	UnLockVideoSurface( FRAME_BUFFER );
+-
+-	VOBJECT_DESC VObjectDesc;
+-	memset( &VObjectDesc, 0, sizeof( VOBJECT_DESC ) );
+-	VObjectDesc.fCreateFlags=VOBJECT_CREATE_FROMFILE | VOBJECT_CREATE_FROMPNG_FALLBACK;
+-	FilenameForBPP("INTERFACE\\SirtechSplash.sti", VObjectDesc.ImageFile);
+-//	FilenameForBPP("INTERFACE\\TShold.sti", VObjectDesc.ImageFile);
+-
+-	UINT32 uiLogoID;
+-	if( !AddVideoObject(&VObjectDesc, &uiLogoID) )
+-	{
+-		FilenameForBPP("GERMAN\\SPLASH_GERMAN.sti", VObjectDesc.ImageFile);
+-		if( !AddVideoObject(&VObjectDesc, &uiLogoID) )
+-		{
+-			/*
+-			* This is the place, where most non english coders stranding.
+-			* Don't hesitate, don't give up!
+-			* I'll now tell You what You made wrong
+-			*								(2006-10-10, Sergeant_Kolja)
+-			*/
+-			#ifdef _DEBUG
+-			if( g_lang == i18n::Lang::en ) {
+-				AssertMsg( 0, String( "Wheter English nor German works. May be You built English - but have only German or other foreign Disk?" ) );
+-			} else if( g_lang == i18n::Lang::de ) {
+-				AssertMsg( 0, String( "Weder Englisch noch Deutsch geht. Deutsche Version kompiliert und mit englischer CDs gestartet? Das geht nicht!" ) );
+-			}
+-			#endif
+-			AssertMsg( 0, String( "Failed to load %s", VObjectDesc.ImageFile ) );
+-			return;
+-		}
+-	}
+-
+-	HVOBJECT hPixHandle;
+-	GetVideoObject(&hPixHandle, uiLogoID);
+-	BltVideoObject(FRAME_BUFFER, hPixHandle, 0,(SCREEN_WIDTH-640)/2, (SCREEN_HEIGHT-480)/2, VO_BLT_SRCTRANSPARENCY,NULL);
+-	DeleteVideoObjectFromIndex(uiLogoID);
+-
+-	InvalidateScreen();
+-	RefreshScreen( NULL );
+-}
++#include "NativeLogo.inc"
+diff --git a/Ja2/JA2 Splash.cpp b/Ja2/JA2 Splash.cpp
+index 7aed892..4302a2b 100644
+--- a/Ja2/JA2 Splash.cpp	
++++ b/Ja2/JA2 Splash.cpp	
+@@ -14,68 +14,4 @@ UINT32 guiSplashStartTime = 0;
+ extern HVSURFACE ghFrameBuffer;
+ 
+ //Simply create videosurface, load image, and draw it to the screen.
+-void InitJA2SplashScreen()
+-{
+-if( g_lang == i18n::Lang::en ) {
+-	ClearMainMenu();
+-
+-} else {
+-	UINT32 uiLogoID = 0;
+-	HVSURFACE hVSurface; // unused jonathanl	// lalien reenabled for international versions
+-	VSURFACE_DESC VSurfaceDesc; //unused jonathanl // lalien reenabled for international versions
+-#	ifdef JA2TESTVERSION
+-		INT32 i = 0;
+-
+-		memset( &VSurfaceDesc, 0, sizeof( VSURFACE_DESC ) );
+-		VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | VSURFACE_CREATE_FROMPNG_FALLBACK;
+-		sprintf( VSurfaceDesc.ImageFile, "LOADSCREENS\\Notification.sti" );
+-		if( !AddVideoSurface( &VSurfaceDesc, &uiLogoID ) )
+-		{
+-			//AssertMsg( 0, String( "Failed to load %s", VSurfaceDesc.ImageFile ) );
+-			return;
+-		}
+-		GetVideoSurface(&hVSurface, uiLogoID );
+-		//BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, 0, 0, 0, NULL );
+-		BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, iScreenWidthOffset, iScreenHeightOffset, 0, NULL );
+-		DeleteVideoSurfaceFromIndex( uiLogoID );
+-
+-
+-		InvalidateScreen();
+-		RefreshScreen( NULL );
+-
+-		guiSplashStartTime = GetJA2Clock();
+-		while( i < 60 * 15 )//guiSplashStartTime + 15000 > GetJA2Clock() )
+-		{
+-			//Allow the user to pick his bum.
+-			InvalidateScreen();
+-			RefreshScreen( NULL );
+-			i++;
+-		}
+-#	endif // JA2TESTVERSION
+-
+-	memset( &VSurfaceDesc, 0, sizeof( VSURFACE_DESC ) );
+-	VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | VSURFACE_CREATE_FROMPNG_FALLBACK;
+-	GetMLGFilename( VSurfaceDesc.ImageFile, MLG_SPLASH );
+-	try
+-	{
+-		if( !AddVideoSurface( &VSurfaceDesc, &uiLogoID ) )
+-		{
+-			AssertMsg( 0, String( "Failed to load %s", VSurfaceDesc.ImageFile ) );
+-			return;
+-		}
+-	}
+-	catch(std::exception &ex)
+-	{
+-		SGP_RETHROW(L"Failed loading splash screen", ex);
+-	}
+-
+-	GetVideoSurface( &hVSurface, uiLogoID );
+-	BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, iScreenWidthOffset, iScreenHeightOffset, 0, NULL );
+-	DeleteVideoSurfaceFromIndex( uiLogoID );
+-} // ENGLISH
+-
+-	InvalidateScreen();
+-	RefreshScreen( NULL );
+-
+-	guiSplashStartTime = GetJA2Clock();
+-}
++#include "NativeSplash.inc"
+diff --git b/Ja2/NativeLogo.inc b/Ja2/NativeLogo.inc
+new file mode 100644
+index 0000000..bf15d4c
+--- /dev/null
++++ b/Ja2/NativeLogo.inc
+@@ -0,0 +1,127 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(sizeof(LogoAction) == 4);
++static_assert(sizeof(Ja2LogoPlan) == 12);
++
++void DisplaySirtechSplashScreen()
++{
++    UINT32 uiDestPitchBYTES = 0;
++    UINT8* pDestBuf = LockVideoSurface(FRAME_BUFFER, &uiDestPitchBYTES);
++    memset(pDestBuf, 0, SCREEN_HEIGHT * uiDestPitchBYTES);
++    UnLockVideoSurface(FRAME_BUFFER);
++
++    VOBJECT_DESC VObjectDesc{};
++    memset(&VObjectDesc, 0, sizeof(VOBJECT_DESC));
++    VObjectDesc.fCreateFlags = VOBJECT_CREATE_FROMFILE | VOBJECT_CREATE_FROMPNG_FALLBACK;
++
++    UINT32 uiLogoID = 0;
++    HVOBJECT hPixHandle{};
++    uint8_t loaded = 0;
++    uint16_t width = 0;
++    uint16_t height = 0;
++
++    for (Ja2LogoPlan plan = ja2_platform_logo(
++             static_cast<uint32_t>(LogoAction_Begin), loaded, width, height);
++         plan.action != LogoAction_Done;
++         plan = ja2_platform_logo(
++             static_cast<uint32_t>(plan.action), loaded, width, height))
++    {
++        switch (plan.action)
++        {
++        case LogoAction_Primary:
++        case LogoAction_Fallback:
++            if (plan.action == LogoAction_Primary)
++                FilenameForBPP("INTERFACE\\SirtechSplash.sti", VObjectDesc.ImageFile);
++            else
++                FilenameForBPP("GERMAN\\SPLASH_GERMAN.sti", VObjectDesc.ImageFile);
++
++            loaded = AddVideoObject(&VObjectDesc, &uiLogoID) ? 1 : 0;
++            if (loaded)
++            {
++                GetVideoObject(&hPixHandle, uiLogoID);
++                width = SCREEN_WIDTH;
++                height = SCREEN_HEIGHT;
++            }
++            break;
++
++        case LogoAction_Draw:
++        {
++            const int x = static_cast<int>(plan.x);
++            const int y = static_cast<int>(plan.y);
++            BltVideoObject(FRAME_BUFFER, hPixHandle, 0, x, y,
++                           VO_BLT_SRCTRANSPARENCY, NULL);
++            DeleteVideoObjectFromIndex(uiLogoID);
++            InvalidateScreen();
++            RefreshScreen(NULL);
++            break;
++        }
++
++        case LogoAction_Failure:
++#ifdef _DEBUG
++            if (g_lang == i18n::Lang::en)
++            {
++                AssertMsg(0, String("Wheter English nor German works. May be You built English - but have only German or other foreign Disk?"));
++            }
++            else if (g_lang == i18n::Lang::de)
++            {
++                AssertMsg(0, String("Weder Englisch noch Deutsch geht. Deutsche Version kompiliert und mit englischer CDs gestartet? Das geht nicht!"));
++            }
++#endif
++            AssertMsg(0, String("Failed to load %s", VObjectDesc.ImageFile));
++            break;
++
++        case LogoAction_Begin:
++        case LogoAction_Done:
++            break;
++        }
++    }
++}
++#else
++void DisplaySirtechSplashScreen()
++{
++	// CLEAR THE FRAME BUFFER
++	UINT32 uiDestPitchBYTES;
++	UINT8* pDestBuf = LockVideoSurface( FRAME_BUFFER, &uiDestPitchBYTES );
++	memset(pDestBuf, 0, SCREEN_HEIGHT * uiDestPitchBYTES );
++	UnLockVideoSurface( FRAME_BUFFER );
++
++	VOBJECT_DESC VObjectDesc;
++	memset( &VObjectDesc, 0, sizeof( VOBJECT_DESC ) );
++	VObjectDesc.fCreateFlags=VOBJECT_CREATE_FROMFILE | VOBJECT_CREATE_FROMPNG_FALLBACK;
++	FilenameForBPP("INTERFACE\\SirtechSplash.sti", VObjectDesc.ImageFile);
++//	FilenameForBPP("INTERFACE\\TShold.sti", VObjectDesc.ImageFile);
++
++	UINT32 uiLogoID;
++	if( !AddVideoObject(&VObjectDesc, &uiLogoID) )
++	{
++		FilenameForBPP("GERMAN\\SPLASH_GERMAN.sti", VObjectDesc.ImageFile);
++		if( !AddVideoObject(&VObjectDesc, &uiLogoID) )
++		{
++			/*
++			* This is the place, where most non english coders stranding.
++			* Don't hesitate, don't give up!
++			* I'll now tell You what You made wrong
++			*								(2006-10-10, Sergeant_Kolja)
++			*/
++			#ifdef _DEBUG
++			if( g_lang == i18n::Lang::en ) {
++				AssertMsg( 0, String( "Wheter English nor German works. May be You built English - but have only German or other foreign Disk?" ) );
++			} else if( g_lang == i18n::Lang::de ) {
++				AssertMsg( 0, String( "Weder Englisch noch Deutsch geht. Deutsche Version kompiliert und mit englischer CDs gestartet? Das geht nicht!" ) );
++			}
++			#endif
++			AssertMsg( 0, String( "Failed to load %s", VObjectDesc.ImageFile ) );
++			return;
++		}
++	}
++
++	HVOBJECT hPixHandle;
++	GetVideoObject(&hPixHandle, uiLogoID);
++	BltVideoObject(FRAME_BUFFER, hPixHandle, 0,(SCREEN_WIDTH-640)/2, (SCREEN_HEIGHT-480)/2, VO_BLT_SRCTRANSPARENCY,NULL);
++	DeleteVideoObjectFromIndex(uiLogoID);
++
++	InvalidateScreen();
++	RefreshScreen( NULL );
++}
++#endif
+diff --git b/Ja2/NativeSplash.inc b/Ja2/NativeSplash.inc
+new file mode 100644
+index 0000000..3a15f0e
+--- /dev/null
++++ b/Ja2/NativeSplash.inc
+@@ -0,0 +1,170 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(sizeof(SplashAction) == 2);
++static_assert(sizeof(Ja2SplashPlan) == 4);
++
++void InitJA2SplashScreen()
++{
++    const uint8_t english = g_lang == i18n::Lang::en ? 1 : 0;
++#ifdef JA2TESTVERSION
++    constexpr uint8_t testing = 1;
++#else
++    constexpr uint8_t testing = 0;
++#endif
++
++    UINT32 uiLogoID = 0;
++    HVSURFACE hVSurface{};
++    VSURFACE_DESC VSurfaceDesc{};
++    uint8_t loaded = 0;
++
++    for (Ja2SplashPlan plan = ja2_platform_splash(
++             static_cast<uint16_t>(SplashAction_Begin), english, testing, loaded);
++         plan.action != SplashAction_Done;
++         plan = ja2_platform_splash(
++             static_cast<uint16_t>(plan.action), english, testing, loaded))
++    {
++        switch (plan.action)
++        {
++        case SplashAction_Clear:
++            ClearMainMenu();
++            break;
++
++        case SplashAction_Notice:
++#ifdef JA2TESTVERSION
++            memset(&VSurfaceDesc, 0, sizeof(VSURFACE_DESC));
++            VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE |
++                                        VSURFACE_SYSTEM_MEM_USAGE |
++                                        VSURFACE_CREATE_FROMPNG_FALLBACK;
++            sprintf(VSurfaceDesc.ImageFile, "LOADSCREENS\\Notification.sti");
++            loaded = AddVideoSurface(&VSurfaceDesc, &uiLogoID) ? 1 : 0;
++            if (!loaded)
++                break;
++
++            GetVideoSurface(&hVSurface, uiLogoID);
++            BltVideoSurfaceToVideoSurface(
++                ghFrameBuffer, hVSurface, 0,
++                iScreenWidthOffset, iScreenHeightOffset, 0, NULL);
++            DeleteVideoSurfaceFromIndex(uiLogoID);
++            InvalidateScreen();
++            RefreshScreen(NULL);
++            guiSplashStartTime = GetJA2Clock();
++#endif
++            break;
++
++        case SplashAction_Wait:
++#ifdef JA2TESTVERSION
++            for (uint16_t i = 0; i < plan.repeats; ++i)
++            {
++                InvalidateScreen();
++                RefreshScreen(NULL);
++            }
++#endif
++            break;
++
++        case SplashAction_Image:
++            memset(&VSurfaceDesc, 0, sizeof(VSURFACE_DESC));
++            VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE |
++                                        VSURFACE_SYSTEM_MEM_USAGE |
++                                        VSURFACE_CREATE_FROMPNG_FALLBACK;
++            GetMLGFilename(VSurfaceDesc.ImageFile, MLG_SPLASH);
++            try
++            {
++                loaded = AddVideoSurface(&VSurfaceDesc, &uiLogoID) ? 1 : 0;
++                if (!loaded)
++                {
++                    AssertMsg(0, String("Failed to load %s", VSurfaceDesc.ImageFile));
++                    break;
++                }
++            }
++            catch (std::exception &ex)
++            {
++                SGP_RETHROW(L"Failed loading splash screen", ex);
++            }
++
++            GetVideoSurface(&hVSurface, uiLogoID);
++            BltVideoSurfaceToVideoSurface(
++                ghFrameBuffer, hVSurface, 0,
++                iScreenWidthOffset, iScreenHeightOffset, 0, NULL);
++            DeleteVideoSurfaceFromIndex(uiLogoID);
++            break;
++
++        case SplashAction_Present:
++            InvalidateScreen();
++            RefreshScreen(NULL);
++            guiSplashStartTime = GetJA2Clock();
++            break;
++
++        case SplashAction_Begin:
++        case SplashAction_Done:
++            break;
++        }
++    }
++}
++#else
++void InitJA2SplashScreen()
++{
++if( g_lang == i18n::Lang::en ) {
++	ClearMainMenu();
++
++} else {
++	UINT32 uiLogoID = 0;
++	HVSURFACE hVSurface; // unused jonathanl	// lalien reenabled for international versions
++	VSURFACE_DESC VSurfaceDesc; //unused jonathanl // lalien reenabled for international versions
++#	ifdef JA2TESTVERSION
++		INT32 i = 0;
++
++		memset( &VSurfaceDesc, 0, sizeof( VSURFACE_DESC ) );
++		VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | VSURFACE_CREATE_FROMPNG_FALLBACK;
++		sprintf( VSurfaceDesc.ImageFile, "LOADSCREENS\\Notification.sti" );
++		if( !AddVideoSurface( &VSurfaceDesc, &uiLogoID ) )
++		{
++			//AssertMsg( 0, String( "Failed to load %s", VSurfaceDesc.ImageFile ) );
++			return;
++		}
++		GetVideoSurface(&hVSurface, uiLogoID );
++		//BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, 0, 0, 0, NULL );
++		BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, iScreenWidthOffset, iScreenHeightOffset, 0, NULL );
++		DeleteVideoSurfaceFromIndex( uiLogoID );
++
++
++		InvalidateScreen();
++		RefreshScreen( NULL );
++
++		guiSplashStartTime = GetJA2Clock();
++		while( i < 60 * 15 )//guiSplashStartTime + 15000 > GetJA2Clock() )
++		{
++			//Allow the user to pick his bum.
++			InvalidateScreen();
++			RefreshScreen( NULL );
++			i++;
++		}
++#	endif // JA2TESTVERSION
++
++	memset( &VSurfaceDesc, 0, sizeof( VSURFACE_DESC ) );
++	VSurfaceDesc.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | VSURFACE_CREATE_FROMPNG_FALLBACK;
++	GetMLGFilename( VSurfaceDesc.ImageFile, MLG_SPLASH );
++	try
++	{
++		if( !AddVideoSurface( &VSurfaceDesc, &uiLogoID ) )
++		{
++			AssertMsg( 0, String( "Failed to load %s", VSurfaceDesc.ImageFile ) );
++			return;
++		}
++	}
++	catch(std::exception &ex)
++	{
++		SGP_RETHROW(L"Failed loading splash screen", ex);
++	}
++
++	GetVideoSurface( &hVSurface, uiLogoID );
++	BltVideoSurfaceToVideoSurface( ghFrameBuffer, hVSurface, 0, iScreenWidthOffset, iScreenHeightOffset, 0, NULL );
++	DeleteVideoSurfaceFromIndex( uiLogoID );
++} // ENGLISH
++
++	InvalidateScreen();
++	RefreshScreen( NULL );
++
++	guiSplashStartTime = GetJA2Clock();
++}
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fdceccd..98e9a2a 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -151,7 +151,7 @@ if(P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+-  foreach(source Intro.cpp jascreens.cpp)
++  foreach(source Intro.cpp jascreens.cpp "JA2 Splash.cpp")
+     set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+     set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   endforeach()
+@@ -2363,6 +2363,10 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_widgets_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_splash_tests native_splash_tests.cpp splash ja2_platform_splash)
++if(P710_RUST_PLATFORM)
++  target_link_options(p710_native_splash_tests PRIVATE "LINKER:--wrap=ja2_platform_logo")
++endif()
+ p710_platform_matrix(p710_native_intro_tests native_intro_tests.cpp intro ja2_platform_boot)
+ if(P710_RUST_PLATFORM)
+   foreach(op frame media event)
+diff --git b/tests/native-core/native_splash_tests.cpp b/tests/native-core/native_splash_tests.cpp
+new file mode 100644
+index 0000000..2a5eceb
+--- /dev/null
++++ b/tests/native-core/native_splash_tests.cpp
+@@ -0,0 +1,754 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <cstring>
++#include <cwchar>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#undef JA2TESTVERSION
++#undef _DEBUG
++
++using UINT8 = std::uint8_t;
++using UINT16 = std::uint16_t;
++using UINT32 = std::uint32_t;
++using INT32 = std::int32_t;
++using BOOLEAN = UINT8;
++using std::memset;
++using std::sprintf;
++
++int checks = 0;
++#define CHECK(expr) do {                                                        \
++    ++checks;                                                                   \
++    if (!(expr)) {                                                              \
++        std::fprintf(stderr, "Zeile %d: %s\n", __LINE__, #expr);                  \
++        std::exit(1);                                                           \
++    }                                                                           \
++} while (false)
++
++std::vector<UINT8> record;
++enum Call : UINT8 {
++    Menu = 1, Mlg, AddS, GetS, BltS, DelS, Invalidate, Refresh, Clock,
++    Lock, Unlock, Bpp, AddO, GetO, BltO, DelO, Format, Assertion, Rethrow
++};
++
++template<class T>
++static void field(std::vector<UINT8>& out, T value)
++{
++    static_assert(sizeof(T) <= sizeof(UINT32), "Spurfeld zu breit");
++    UINT32 bits = static_cast<UINT32>(value);
++    for (std::size_t i = 0; i < sizeof(T); ++i, bits >>= 8)
++        out.push_back(static_cast<UINT8>(bits));
++}
++
++static void field(std::vector<UINT8>& out, const char* text)
++{
++    do { out.push_back(static_cast<UINT8>(*text)); } while (*text++ != '\0');
++}
++
++template<class... T>
++static void event(std::vector<UINT8>& out, Call call, T... args)
++{
++    field(out, call);
++    (field(out, args), ...);
++}
++
++namespace i18n { enum class Lang { en, de, other }; }
++using i18n::Lang;
++Lang g_lang;
++UINT16 SCREEN_WIDTH, SCREEN_HEIGHT;
++INT32 iScreenWidthOffset, iScreenHeightOffset;
++UINT32 guiSplashStartTime;
++
++struct Surface { UINT32 code; };
++struct Object { UINT32 code; };
++using HVSURFACE = Surface*;
++using HVOBJECT = Object*;
++static Surface frame{0x31}, surface{0x32};
++static Object object{0x41};
++HVSURFACE ghFrameBuffer = &frame;
++constexpr UINT32 FRAME_BUFFER = 0x51;
++constexpr UINT32 VSURFACE_CREATE_FROMFILE = 1, VSURFACE_SYSTEM_MEM_USAGE = 2;
++constexpr UINT32 VSURFACE_CREATE_FROMPNG_FALLBACK = 4;
++constexpr UINT32 VOBJECT_CREATE_FROMFILE = 8, VOBJECT_CREATE_FROMPNG_FALLBACK = 16;
++constexpr UINT32 VO_BLT_SRCTRANSPARENCY = 32, MLG_SPLASH = 0x61;
++struct VSURFACE_DESC { UINT32 fCreateFlags, spare; char ImageFile[80]; };
++struct VOBJECT_DESC { UINT32 fCreateFlags, spare; char ImageFile[80]; };
++
++constexpr char notice[] = "LOADSCREENS\\Notification.sti";
++constexpr char germanMlg[] = "MLG\\Splash_de.sti", otherMlg[] = "MLG\\Splash_other.sti";
++constexpr char primary[] = "INTERFACE\\SirtechSplash.sti";
++constexpr char fallback[] = "GERMAN\\SPLASH_GERMAN.sti";
++constexpr char failed[] = "Failed to load %s";
++constexpr char debugEn[] =
++    "Wheter English nor German works. May be You built English - but have only German or other foreign Disk?";
++constexpr char debugDe[] =
++    "Weder Englisch noch Deutsch geht. Deutsche Version kompiliert und mit englischer CDs gestartet? Das geht nicht!";
++constexpr UINT32 noticeId = 0x11223344, splashId = 0x55667788;
++constexpr UINT32 primaryId = 0x12345678, fallbackId = 0x87654321;
++constexpr UINT32 preset = 0x89abcdef, ticks[] = {0x10203040, 0x50607080};
++constexpr UINT32 pitch = 8;
++constexpr std::size_t guard = 16;
++constexpr UINT8 fill = 0xa5;
++
++enum class Result : UINT8 { no, yes, throws };
++struct Wrapped : std::runtime_error { using std::runtime_error::runtime_error; };
++static Result noticeResult, mlgResult;
++static BOOLEAN primaryOK, fallbackOK;
++static UINT32 surfaceAdds, objectAdds, clockCalls;
++static UINT32 *surfaceSlot, *objectSlot;
++static bool resizeOnGet;
++static UINT16 newWidth, newHeight;
++static std::vector<UINT8> pixels;
++static char message[160];
++
++void reset()
++{
++    record.clear();
++    pixels.clear();
++    g_lang = Lang::en;
++    SCREEN_WIDTH = 640;
++    SCREEN_HEIGHT = 480;
++    iScreenWidthOffset = -17;
++    iScreenHeightOffset = 29;
++    guiSplashStartTime = preset;
++    ghFrameBuffer = &frame;
++    noticeResult = mlgResult = Result::yes;
++    primaryOK = fallbackOK = 1;
++    surfaceAdds = objectAdds = clockCalls = 0;
++    surfaceSlot = objectSlot = nullptr;
++    resizeOnGet = false;
++    newWidth = newHeight = 0;
++    message[0] = '\0';
++}
++
++static void checkNameTail(const char (&name)[80])
++{
++    const auto* end = static_cast<const char*>(std::memchr(name, '\0', sizeof(name)));
++    CHECK(end != nullptr);
++    CHECK(std::all_of(end, name + sizeof(name), [](char c) { return c == '\0'; }));
++}
++
++void ClearMainMenu() { event(record, Menu); }
++void InvalidateScreen() { event(record, Invalidate, guiSplashStartTime); }
++void RefreshScreen(const void* rect)
++{
++    CHECK(rect == nullptr);
++    event(record, Refresh, UINT8(rect == nullptr), guiSplashStartTime);
++}
++
++UINT32 GetJA2Clock()
++{
++    CHECK(clockCalls < sizeof(ticks) / sizeof(ticks[0]));
++    const UINT32 value = ticks[clockCalls++];
++    event(record, Clock, guiSplashStartTime, value);
++    return value;
++}
++
++void GetMLGFilename(char* dest, UINT32 id)
++{
++    CHECK(id == MLG_SPLASH);
++    CHECK(std::all_of(dest, dest + 80, [](char c) { return c == '\0'; }));
++    const char* name = g_lang == Lang::de ? germanMlg : otherMlg;
++    std::strcpy(dest, name);
++    event(record, Mlg, id, name);
++}
++
++BOOLEAN AddVideoSurface(VSURFACE_DESC* desc, UINT32* out)
++{
++    CHECK(desc && out);
++    CHECK(desc->spare == 0);
++    checkNameTail(desc->ImageFile);
++    const bool isNotice = std::strcmp(desc->ImageFile, notice) == 0;
++    CHECK(surfaceAdds <= 1);
++    if (surfaceAdds++ == 0) {
++        surfaceSlot = out;
++        CHECK(*out == 0);
++    } else {
++        CHECK(!isNotice && out == surfaceSlot && *out == noticeId);
++    }
++    const auto result = isNotice ? noticeResult : mlgResult;
++    event(record, AddS, desc->fCreateFlags, static_cast<const char*>(desc->ImageFile), *out, UINT8(result));
++    if (result == Result::throws) throw std::runtime_error("Testfehler");
++    if (result == Result::no) return 0;
++    *out = isNotice ? noticeId : splashId;
++    if (isNotice) {
++        desc->spare = 0xcafe;
++        desc->ImageFile[79] = 'X';
++    }
++    return 1;
++}
++
++void GetVideoSurface(HVSURFACE* out, UINT32 id)
++{
++    CHECK(out && (id == noticeId || id == splashId));
++    event(record, GetS, id);
++    *out = &surface;
++}
++
++void BltVideoSurfaceToVideoSurface(HVSURFACE dest, HVSURFACE src, UINT16 region,
++                                  INT32 x, INT32 y, UINT32 flags, const void* rect)
++{
++    CHECK(dest == &frame && src == &surface && rect == nullptr);
++    event(record, BltS, dest->code, src->code, region, x, y, flags, UINT8(rect == nullptr));
++}
++
++void DeleteVideoSurfaceFromIndex(UINT32 id) { event(record, DelS, id); }
++
++UINT8* LockVideoSurface(UINT32 id, UINT32* outPitch)
++{
++    CHECK(outPitch);
++    CHECK(pixels.size() == 2 * guard + std::size_t(SCREEN_HEIGHT) * pitch);
++    event(record, Lock, id, pitch);
++    *outPitch = pitch;
++    return pixels.data() + guard;
++}
++
++static void checkPixels()
++{
++    CHECK(pixels.size() >= 2 * guard);
++    const auto first = pixels.begin() + guard, last = pixels.end() - guard;
++    CHECK(std::all_of(pixels.begin(), first, [](UINT8 p) { return p == fill; }));
++    CHECK(std::all_of(first, last, [](UINT8 p) { return p == 0; }));
++    CHECK(std::all_of(last, pixels.end(), [](UINT8 p) { return p == fill; }));
++}
++
++void UnLockVideoSurface(UINT32 id)
++{
++    checkPixels();
++    event(record, Unlock, id);
++}
++
++void FilenameForBPP(const char* name, char* dest)
++{
++    CHECK(std::strcmp(name, primary) == 0 || std::strcmp(name, fallback) == 0);
++    event(record, Bpp, name);
++    std::strcpy(dest, name);
++}
++
++BOOLEAN AddVideoObject(VOBJECT_DESC* desc, UINT32* out)
++{
++    CHECK(desc && out);
++    CHECK(desc->spare == 0 && objectAdds < 2);
++    const bool first = objectAdds++ == 0;
++    if (first) {
++        objectSlot = out;
++        checkNameTail(desc->ImageFile);
++    } else {
++        CHECK(out == objectSlot);
++        CHECK(std::memchr(desc->ImageFile, '\0', sizeof(desc->ImageFile)) != nullptr);
++    }
++    // Der Slotinhalt ist vor einem Erfolg nicht definiert.
++    const BOOLEAN ok = first ? primaryOK : fallbackOK;
++    event(record, AddO, desc->fCreateFlags, static_cast<const char*>(desc->ImageFile), ok);
++    if (ok) *out = first ? primaryId : fallbackId;
++    return ok;
++}
++
++void GetVideoObject(HVOBJECT* out, UINT32 id)
++{
++    CHECK(out);
++    event(record, GetO, id);
++    *out = &object;
++    if (resizeOnGet) {
++        SCREEN_WIDTH = newWidth;
++        SCREEN_HEIGHT = newHeight;
++    }
++}
++
++void BltVideoObject(UINT32 dest, HVOBJECT src, UINT16 sub, INT32 x, INT32 y,
++                    UINT32 flags, const void* rect)
++{
++    CHECK(src == &object && rect == nullptr);
++    event(record, BltO, dest, src->code, sub, x, y, flags, UINT8(rect == nullptr));
++}
++
++void DeleteVideoObjectFromIndex(UINT32 id) { event(record, DelO, id); }
++
++const char* String(const char* text)
++{
++    event(record, Format, text);
++    return text;
++}
++
++const char* String(const char* fmt, const char* arg)
++{
++    CHECK(std::strcmp(fmt, failed) == 0);
++    event(record, Format, fmt, arg);
++    const int n = std::snprintf(message, sizeof(message), fmt, arg);
++    CHECK(n >= 0 && static_cast<std::size_t>(n) < sizeof(message));
++    return message;
++}
++
++void AssertMsg(INT32 condition, const char* text)
++{
++    event(record, Assertion, condition, text);
++}
++
++[[noreturn]] void SGP_RETHROW(const wchar_t* text, const std::exception& ex)
++{
++    CHECK(std::wcscmp(text, L"Failed loading splash screen") == 0);
++    event(record, Rethrow, "Failed loading splash screen", ex.what());
++    throw Wrapped(ex.what());
++}
++
++namespace normal {
++#include "../../Ja2/NativeSplash.inc"
++#include "../../Ja2/NativeLogo.inc"
++}
++
++#define JA2TESTVERSION 1
++#define _DEBUG 1
++namespace testing {
++#include "../../Ja2/NativeSplash.inc"
++#include "../../Ja2/NativeLogo.inc"
++}
++#undef _DEBUG
++#undef JA2TESTVERSION
++
++using Trace = std::vector<UINT8>;
++static void refreshPair(Trace& want, UINT32 time)
++{
++    event(want, Invalidate, time);
++    event(want, Refresh, UINT8{1}, time);
++}
++
++static void drawnSurface(Trace& want, UINT32 id)
++{
++    event(want, GetS, id);
++    event(want, BltS, UINT32{0x31}, UINT32{0x32}, UINT16{0},
++          INT32{-17}, INT32{29}, UINT32{0}, UINT8{1});
++    event(want, DelS, id);
++}
++
++static void loadAssertion(Trace& want, const char* name)
++{
++    event(want, Format, "Failed to load %s", name);
++    const auto text = std::string("Failed to load ") + name;
++    event(want, Assertion, INT32{0}, text.c_str());
++}
++
++struct SplashCase { bool test; Lang lang; Result notice, mlg; };
++
++static void splashCase(const SplashCase& c)
++{
++    reset();
++    g_lang = c.lang;
++    noticeResult = c.notice;
++    mlgResult = c.mlg;
++    Trace want;
++    UINT32 time = preset, clocks = 0, adds = 0;
++    bool proceed = true, thrown = false;
++    if (c.lang == Lang::en) {
++        event(want, Menu);
++    } else {
++        UINT32 slot = 0;
++        if (c.test) {
++            ++adds;
++            event(want, AddS, UINT32{7}, notice, slot, UINT8(c.notice));
++            proceed = c.notice == Result::yes;
++            if (proceed) {
++                slot = noticeId;
++                drawnSurface(want, noticeId);
++                refreshPair(want, preset);
++                event(want, Clock, preset, ticks[clocks]);
++                time = ticks[clocks++];
++                for (int i = 0; i < 900; ++i) refreshPair(want, time);
++            }
++        }
++        if (proceed) {
++            ++adds;
++            const char* name = c.lang == Lang::de ? germanMlg : otherMlg;
++            event(want, Mlg, UINT32{0x61}, name);
++            event(want, AddS, UINT32{7}, name, slot, UINT8(c.mlg));
++            proceed = c.mlg == Result::yes;
++            thrown = c.mlg == Result::throws;
++            if (proceed) drawnSurface(want, splashId);
++            else if (thrown) event(want, Rethrow, "Failed loading splash screen", "Testfehler");
++            else loadAssertion(want, name);
++        }
++    }
++    if (proceed) {
++        refreshPair(want, time);
++        event(want, Clock, time, ticks[clocks]);
++        time = ticks[clocks++];
++    }
++    bool caught = false;
++    try {
++        (c.test ? testing::InitJA2SplashScreen : normal::InitJA2SplashScreen)();
++    } catch (const Wrapped& ex) {
++        CHECK(std::strcmp(ex.what(), "Testfehler") == 0);
++        caught = true;
++    } catch (...) {
++        CHECK(false);
++    }
++    CHECK(caught == thrown);
++    CHECK(record == want);
++    CHECK(guiSplashStartTime == time && clockCalls == clocks && surfaceAdds == adds);
++}
++
++struct LogoCase {
++    bool debug;
++    Lang lang;
++    UINT16 w, h;
++    BOOLEAN first, second;
++    bool resize;
++    UINT16 afterW, afterH;
++    INT32 x, y;
++};
++
++static void logoCase(const LogoCase& c)
++{
++    reset();
++    g_lang = c.lang;
++    SCREEN_WIDTH = c.w;
++    SCREEN_HEIGHT = c.h;
++    primaryOK = c.first;
++    fallbackOK = c.second;
++    resizeOnGet = c.resize;
++    newWidth = c.afterW;
++    newHeight = c.afterH;
++    pixels.assign(2 * guard + std::size_t(c.h) * pitch, fill);
++    Trace want;
++    event(want, Lock, UINT32{0x51}, UINT32{8});
++    event(want, Unlock, UINT32{0x51});
++    event(want, Bpp, primary);
++    event(want, AddO, UINT32{24}, primary, c.first);
++    if (!c.first) {
++        event(want, Bpp, fallback);
++        event(want, AddO, UINT32{24}, fallback, c.second);
++    }
++    const bool drawn = c.first || c.second;
++    if (drawn) {
++        const UINT32 id = c.first ? primaryId : fallbackId;
++        event(want, GetO, id);
++        event(want, BltO, UINT32{0x51}, UINT32{0x41}, UINT16{0},
++              c.x, c.y, UINT32{32}, UINT8{1});
++        event(want, DelO, id);
++        refreshPair(want, preset);
++    } else {
++        if (c.debug && c.lang != Lang::other) {
++            const char* text = c.lang == Lang::en ? debugEn : debugDe;
++            event(want, Format, text);
++            event(want, Assertion, INT32{0}, text);
++        }
++        loadAssertion(want, fallback);
++    }
++    (c.debug ? testing::DisplaySirtechSplashScreen : normal::DisplaySirtechSplashScreen)();
++    CHECK(record == want);
++    checkPixels();
++    CHECK(objectAdds == (c.first ? 1u : 2u));
++    CHECK(guiSplashStartTime == preset && clockCalls == 0);
++    CHECK(SCREEN_WIDTH == (drawn && c.resize ? c.afterW : c.w));
++    CHECK(SCREEN_HEIGHT == (drawn && c.resize ? c.afterH : c.h));
++}
++
++static void matrix()
++{
++    using R = Result;
++    constexpr SplashCase splashCases[] = {
++        {false, Lang::en,    R::no,  R::throws},
++        {false, Lang::de,    R::yes, R::yes},
++        {false, Lang::other, R::yes, R::yes},
++        {true,  Lang::en,    R::no,  R::throws},
++        {true,  Lang::de,    R::yes, R::yes},
++        {true,  Lang::de,    R::no,  R::yes},
++        {false, Lang::de,    R::yes, R::no},
++        {true,  Lang::de,    R::yes, R::no},
++        {false, Lang::other, R::yes, R::throws},
++        {true,  Lang::de,    R::yes, R::throws},
++    };
++    constexpr LogoCase logoCases[] = {
++        {false, Lang::en, 0, 0,         1, 0, false, 0, 0, -320, -240},
++        {false, Lang::de, 637, 477,     0, 1, false, 0, 0, -1, -1},
++        {true,  Lang::en, 800, 600,     1, 0, false, 0, 0, 80, 60},
++        {true,  Lang::de, 65535, 65535, 0, 1, false, 0, 0, 32447, 32527},
++        {false, Lang::en, 640, 3,       1, 0, true, 645, 483, 2, 1},
++        {false, Lang::en, 640, 480,     0, 0, true, 645, 483, 0, 0},
++        {true,  Lang::en, 640, 480,     0, 0, false, 0, 0, 0, 0},
++        {true,  Lang::de, 640, 480,     0, 0, false, 0, 0, 0, 0},
++        {true,  Lang::other, 640, 480,  0, 0, false, 0, 0, 0, 0},
++    };
++    Trace all;
++    const auto collect = [&] {
++        CHECK(!record.empty() && record.size() <= UINT32_MAX);
++        field(all, static_cast<UINT32>(record.size()));
++        all.insert(all.end(), record.begin(), record.end());
++        field(all, guiSplashStartTime);
++    };
++    for (const auto& c : splashCases) {
++        splashCase(c);
++        collect();
++    }
++    for (const auto& c : logoCases) {
++        logoCase(c);
++        collect();
++    }
++    reset();
++    record.swap(all);
++}
++
++#ifdef P710_RUST_PLATFORM
++namespace check_values {
++inline bool splash(uint16_t previous, uint8_t english, uint8_t testing,
++                   uint8_t loaded, Ja2SplashPlan actual)
++{
++    auto action = SplashAction_Done;
++    uint16_t repeats = 0;
++    switch (previous) {
++    case SplashAction_Begin:
++        action = english ? SplashAction_Clear
++                         : testing ? SplashAction_Notice : SplashAction_Image;
++        break;
++    case SplashAction_Clear:
++        action = SplashAction_Present;
++        break;
++    case SplashAction_Notice:
++        if (loaded) {
++            action = SplashAction_Wait;
++            repeats = 900;
++        }
++        break;
++    case SplashAction_Wait:
++        action = SplashAction_Image;
++        break;
++    case SplashAction_Image:
++        if (loaded) action = SplashAction_Present;
++        break;
++    default:
++        break;
++    }
++    return actual.action == action && actual.repeats == repeats;
++}
++
++inline bool logo(uint32_t previous, uint8_t loaded, uint16_t width,
++                 uint16_t height, Ja2LogoPlan actual)
++{
++    auto action = LogoAction_Done;
++    switch (previous) {
++    case LogoAction_Begin:
++        action = LogoAction_Primary;
++        break;
++    case LogoAction_Primary:
++        action = loaded ? LogoAction_Draw : LogoAction_Fallback;
++        break;
++    case LogoAction_Fallback:
++        action = loaded ? LogoAction_Draw : LogoAction_Failure;
++        break;
++    default:
++        break;
++    }
++
++    const auto center = [](uint16_t size, uint16_t base) -> int32_t {
++        const uint32_t s = size, b = base;
++        const bool negative = s < b;
++        const uint32_t magnitude = negative ? b - s : s - b;
++        const int32_t half = static_cast<int32_t>(magnitude / 2);
++        return negative ? -half : half;
++    };
++    const bool draw = action == LogoAction_Draw;
++    return actual.action == action &&
++           actual.x == (draw ? center(width, 640) : 0) &&
++           actual.y == (draw ? center(height, 480) : 0);
++}
++}
++
++extern "C" Ja2SplashPlan __real_ja2_platform_splash(
++    uint16_t previous, uint8_t english, uint8_t testing, uint8_t loaded);
++extern "C" Ja2LogoPlan __real_ja2_platform_logo(
++    uint32_t previous, uint8_t loaded, uint16_t width, uint16_t height);
++
++enum class PlatformMutation { none, shortWait, shiftedLogo };
++static PlatformMutation platformMutation = PlatformMutation::none;
++static unsigned platformMutationHits = 0;
++
++extern "C" Ja2SplashPlan __wrap_ja2_platform_splash(
++    uint16_t previous, uint8_t english, uint8_t testing, uint8_t loaded)
++{
++    auto plan = __real_ja2_platform_splash(previous, english, testing, loaded);
++    if (platformMutation == PlatformMutation::shortWait &&
++        previous == SplashAction_Notice && loaded != 0) {
++        CHECK(check_values::splash(previous, english, testing, loaded, plan));
++        ++platformMutationHits;
++        plan.repeats = 2;
++    }
++    return plan;
++}
++
++extern "C" Ja2LogoPlan __wrap_ja2_platform_logo(
++    uint32_t previous, uint8_t loaded, uint16_t width, uint16_t height)
++{
++    auto plan = __real_ja2_platform_logo(previous, loaded, width, height);
++    if (platformMutation == PlatformMutation::shiftedLogo &&
++        previous == LogoAction_Primary && loaded != 0) {
++        CHECK(width == 637 && height == 483);
++        CHECK(check_values::logo(previous, loaded, width, height, plan));
++        ++platformMutationHits;
++        plan.x += 23;
++        plan.y -= 19;
++    }
++    return plan;
++}
++
++static void abi()
++{
++    CHECK(platformMutation == PlatformMutation::none);
++    const auto splash = [](uint16_t p, uint8_t e, uint8_t t, uint8_t l) {
++        const auto plan = __real_ja2_platform_splash(p, e, t, l);
++        CHECK(check_values::splash(p, e, t, l, plan));
++    };
++    const auto logo = [](uint32_t p, uint8_t l, uint16_t w, uint16_t h) {
++        const auto plan = __real_ja2_platform_logo(p, l, w, h);
++        CHECK(check_values::logo(p, l, w, h, plan));
++    };
++    constexpr uint32_t terminal[] = {
++        LogoAction_Draw, LogoAction_Failure, LogoAction_Done
++    };
++
++    for (uint32_t n = 0; n < 65536u; ++n) {
++        const auto p = static_cast<uint16_t>(n);
++        const auto e = static_cast<uint8_t>(1u + n % 255u);
++        const auto t = static_cast<uint8_t>(1u + (n + 83u) % 255u);
++        const auto l = static_cast<uint8_t>(1u + (n + 171u) % 255u);
++        for (unsigned mask = 0; mask < 8; ++mask)
++            splash(p, mask & 1u ? e : uint8_t{0},
++                      mask & 2u ? t : uint8_t{0},
++                      mask & 4u ? l : uint8_t{0});
++
++        // Die ungerade Multiplikation durchläuft auch alle Höhen.
++        const auto h = static_cast<uint16_t>(40503u * n + 173u);
++        const auto flag = n & 1u ? l : uint8_t{0};
++        logo(LogoAction_Primary, 0, p, h);
++        logo(LogoAction_Primary, l, p, h);
++        logo(LogoAction_Fallback, 0, p, h);
++        logo(LogoAction_Fallback, l, p, h);
++        logo(LogoAction_Begin, flag, p, h);
++        logo(terminal[n % 3u], flag, p, h);
++        logo(n, flag, p, h);
++        logo(uint32_t{0x80000000u} | (n << 15) | (n >> 1), flag, p, h);
++    }
++
++    constexpr uint8_t flags[] = {0, 1, 2, 127, 128, 255};
++    constexpr uint16_t splashStates[] = {
++        SplashAction_Begin, SplashAction_Clear, SplashAction_Notice,
++        SplashAction_Wait, SplashAction_Image, SplashAction_Present,
++        SplashAction_Done, 7, 32767, 32768, 65535
++    };
++    for (const auto p : splashStates)
++        for (const auto e : flags)
++            for (const auto t : flags)
++                for (const auto l : flags)
++                    splash(p, e, t, l);
++
++    constexpr uint32_t logoStates[] = {
++        LogoAction_Begin, LogoAction_Primary, LogoAction_Fallback,
++        LogoAction_Draw, LogoAction_Failure, LogoAction_Done,
++        6, 65535u, 65536u, 0x7fffffffu, 0x80000000u, 0xffffffffu
++    };
++    constexpr uint16_t widths[] = {
++        0, 1, 2, 637, 638, 639, 640, 641, 642, 643,
++        32767, 32768, 32769, 65534, 65535
++    };
++    constexpr uint16_t heights[] = {
++        0, 1, 2, 477, 478, 479, 480, 481, 482, 483,
++        32767, 32768, 32769, 65534, 65535
++    };
++    for (const auto p : logoStates)
++        for (const auto l : flags)
++            for (const auto w : widths)
++                for (const auto h : heights)
++                    logo(p, l, w, h);
++}
++
++static void dispatch()
++{
++    CHECK(platformMutation == PlatformMutation::none);
++
++    const auto runSplash = [](bool mutate) {
++        reset();
++        g_lang = Lang::de;
++        Trace want;
++        event(want, AddS, UINT32{7}, notice, UINT32{0}, UINT8(Result::yes));
++        drawnSurface(want, noticeId);
++        refreshPair(want, preset);
++        event(want, Clock, preset, ticks[0]);
++        for (int i = 0; i < (mutate ? 2 : 900); ++i)
++            refreshPair(want, ticks[0]);
++        event(want, Mlg, UINT32{0x61}, germanMlg);
++        event(want, AddS, UINT32{7}, germanMlg, noticeId, UINT8(Result::yes));
++        drawnSurface(want, splashId);
++        refreshPair(want, ticks[0]);
++        event(want, Clock, ticks[0], ticks[1]);
++
++        platformMutationHits = 0;
++        if (mutate) platformMutation = PlatformMutation::shortWait;
++        testing::InitJA2SplashScreen();
++        platformMutation = PlatformMutation::none;
++
++        CHECK(platformMutationHits == (mutate ? 1u : 0u));
++        CHECK(record == want);
++        CHECK(surfaceAdds == 2 && clockCalls == 2);
++        CHECK(guiSplashStartTime == ticks[1]);
++    };
++
++    const auto runLogo = [](bool mutate) {
++        reset();
++        SCREEN_HEIGHT = 3;
++        fallbackOK = 0;
++        resizeOnGet = true;
++        newWidth = 637;
++        newHeight = 483;
++        pixels.assign(2 * guard + std::size_t(SCREEN_HEIGHT) * pitch, fill);
++
++        Trace want;
++        event(want, Lock, FRAME_BUFFER, pitch);
++        event(want, Unlock, FRAME_BUFFER);
++        event(want, Bpp, primary);
++        event(want, AddO, UINT32{24}, primary, UINT8{1});
++        event(want, GetO, primaryId);
++        event(want, BltO, FRAME_BUFFER, UINT32{0x41}, UINT16{0},
++              INT32(mutate ? 22 : -1), INT32(mutate ? -18 : 1),
++              VO_BLT_SRCTRANSPARENCY, UINT8{1});
++        event(want, DelO, primaryId);
++        refreshPair(want, preset);
++
++        platformMutationHits = 0;
++        if (mutate) platformMutation = PlatformMutation::shiftedLogo;
++        normal::DisplaySirtechSplashScreen();
++        platformMutation = PlatformMutation::none;
++
++        CHECK(platformMutationHits == (mutate ? 1u : 0u));
++        CHECK(record == want);
++        checkPixels();
++        CHECK(objectAdds == 1 && clockCalls == 0);
++        CHECK(guiSplashStartTime == preset);
++        CHECK(SCREEN_WIDTH == 637 && SCREEN_HEIGHT == 483);
++    };
++
++    runSplash(false);
++    runSplash(true);
++    runLogo(false);
++    runLogo(true);
++    platformMutationHits = 0;
++    reset();
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const bool output = std::strcmp(argv[1], "--record") == 0;
++    if (output || std::strcmp(argv[1], "--matrix") == 0) matrix();
++#ifdef P710_RUST_PLATFORM
++    else if (std::strcmp(argv[1], "--abi") == 0) abi();
++    else if (std::strcmp(argv[1], "--dispatch") == 0) dispatch();
++#endif
++    else return 2;
++    if (output) return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++    std::printf("%d native splash checks passed\n", checks);
++}

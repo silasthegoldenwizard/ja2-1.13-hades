@@ -1,0 +1,318 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index 2f61640..c13c841 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -243,11 +243,29 @@ void WarpGameTime( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 
+ void AdvanceClock( UINT8 ubWarpCode )
+ {
++#ifndef P710_RUST_EVENTS
+ 	UINT32 uiGameSecondsPerRealSecond = guiGameSecondsPerRealSecond;
++#endif
+ 
+ 	DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"AdvanceClock");
+ 
+ 
++#ifdef P710_RUST_EVENTS
++	static_assert(WARPTIME_NO_PROCESSING_OF_EVENTS == 0);
++	const auto plan = ja2_event_begin(guiGameClock, guiGameSecondsPerRealSecond, guiTimeOfLastEventQuery, ubWarpCode);
++	guiTimeOfLastEventQuery = plan.query;
++	if (plan.poll && GameEventsPending(guiGameSecondsPerRealSecond))
++		ProcessPendingGameEvents(guiGameSecondsPerRealSecond, ubWarpCode);
++	else
++		guiGameClock = plan.direct;
++	const auto result = ja2_event_commit(guiGameClock, guiPreviousGameClock,
++	                                      gfResetAllPlayerKnowsEnemiesFlags, gTacticalStatus.fEnemyInSector);
++	if (result.backwards)
++	{
++		AssertMsg( FALSE, String( "AdvanceClock: TIME FLOWING BACKWARDS!!! guiPreviousGameClock %d, now %d", guiPreviousGameClock, guiGameClock ) );
++	}
++	guiGameClock = result.clock;
++#else
+ 	// Set value, to different things if we are in combat...
+ 	if ( (gTacticalStatus.uiFlags & INCOMBAT ) )
+ 	{
+@@ -294,6 +312,7 @@ void AdvanceClock( UINT8 ubWarpCode )
+ 		// fix it if assertions are disabled
+ 		guiGameClock = guiPreviousGameClock;
+ 	}
++#endif
+ 
+ 	// store previous game clock value (for error-checking purposes only)
+ 	guiPreviousGameClock = guiGameClock;
+@@ -310,7 +329,11 @@ void AdvanceClock( UINT8 ubWarpCode )
+ 
+ 	swprintf( WORLDTIMESTR, L"%s %d, %02d:%02d", gpGameClockString[ STR_GAMECLOCK_DAY_NAME ], guiDay, guiHour, guiMin );
+ 
++#ifdef P710_RUST_EVENTS
++	if (result.clear)
++#else
+ 	if( gfResetAllPlayerKnowsEnemiesFlags && !gTacticalStatus.fEnemyInSector )
++#endif
+ 	{
+ 		ClearAnySectorsFlashingNumberOfEnemies();
+ 
+@@ -325,12 +348,16 @@ void AdvanceClock( UINT8 ubWarpCode )
+ 
+ void AdvanceToNextDay()
+ {
++#ifdef P710_RUST_EVENTS
++	WarpGameTime(ja2_event_tomorrow(guiDay, guiGameClock), WARPTIME_PROCESS_EVENTS_NORMALLY);
++#else
+ 	INT32	uiDiff;
+ 	UINT32 uiTomorrowTimeInSec;
+ 
+ 	uiTomorrowTimeInSec = (guiDay+1)*NUM_SEC_IN_DAY + 8*NUM_SEC_IN_HOUR + 15*NUM_SEC_IN_MIN;
+ 	uiDiff = uiTomorrowTimeInSec - guiGameClock;
+ 	WarpGameTime( uiDiff, WARPTIME_PROCESS_EVENTS_NORMALLY );
++#endif
+ 
+ 	ForecastDayEvents( );
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 38d761d..fb05b9f 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -599,6 +599,10 @@ add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
+ target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ add_test(NAME events.wire COMMAND p710_native_event_time_tests --wire)
+ target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z17ForecastDayEventsv"
++  "LINKER:--wrap=_Z17GameEventsPendingj"
++  "LINKER:--wrap=_Z24ProcessPendingGameEventsjh"
++  "LINKER:--wrap=_Z38ClearAnySectorsFlashingNumberOfEnemiesv"
+   "LINKER:--wrap=_Z21ExecuteStrategicEventP14STRATEGICEVENT"
+   "LINKER:--wrap=_Z21AllowedToTimeCompressv"
+   "LINKER:--wrap=_Z31TellPlayerWhyHeCantCompressTimev"
+@@ -606,11 +610,12 @@ target_link_options(p710_native_event_time_tests PRIVATE
+   "LINKER:--wrap=_Z9ScreenMsgthPKwz")
+ add_test(NAME events.control COMMAND p710_native_event_time_tests --control)
+ add_test(NAME events.route COMMAND p710_native_event_time_tests --route)
++add_test(NAME events.advance COMMAND p710_native_event_time_tests --advance)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+@@ -619,6 +624,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.wire_dispatch COMMAND p710_native_event_time_tests --wire-dispatch)
+   add_test(NAME events.control_dispatch COMMAND p710_native_event_time_tests --control-dispatch)
+   add_test(NAME events.route_dispatch COMMAND p710_native_event_time_tests --route-dispatch)
++  add_test(NAME events.advance_dispatch COMMAND p710_native_event_time_tests --advance-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 624cf23..c823448 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -1032,6 +1032,184 @@ void routeDispatch() {
+ }
+ #endif
+ 
++using AdvanceEntry = std::array<UINT32, 4>;
++struct AdvanceCase {
++    UINT32 clock, previous, day, delta, end, flags;
++    UINT8 mode, pending, reset, occupied, postReset, postOccupied;
++    bool next, clear;
++};
++constexpr UINT32 advanceRate = 37, advanceLast = 0xfeed1234u, advanceQuery = 0xabc123u;
++bool advanceActive = false;
++UINT8 advanceInject = 0;
++const AdvanceCase* advanceCurrent = nullptr;
++std::array<AdvanceEntry, 8> advanceLog{};
++std::array<UINT32, 5> advanceCounts{}, advanceExpectedCounts{};
++UINT32 advanceUsed = 0, advanceRead = 0;
++
++void advanceNote(UINT32 tag, UINT32 a, UINT32 b, UINT32 c) {
++    ++advanceCounts[tag];
++    check(advanceUsed < advanceLog.size(), "advance trace overflow");
++    advanceLog[advanceUsed++] = {tag, a, b, c};
++}
++void advanceExpect(UINT32 tag, UINT32 a, UINT32 b, UINT32 c) {
++    ++advanceExpectedCounts[tag];
++    check(advanceRead < advanceUsed, "advance missing callback");
++    const auto& got = advanceLog[advanceRead++];
++    check(got == AdvanceEntry{tag, a, b, c}, "advance callback order or arguments");
++    for (auto v : got) record32(v);
++}
++void advanceEq(UINT32 got, UINT32 want, const char* label) {
++    check(got == want, label);
++    record32(got);
++}
++
++extern "C" {
++void __real__Z17ForecastDayEventsv();
++BOOLEAN __real__Z17GameEventsPendingj(UINT32);
++void __real__Z24ProcessPendingGameEventsjh(UINT32, UINT8);
++void __real__Z38ClearAnySectorsFlashingNumberOfEnemiesv();
++
++void __wrap__Z17ForecastDayEventsv() {
++    if (!advanceActive) return __real__Z17ForecastDayEventsv();
++    advanceNote(4, guiGameClock, guiPreviousGameClock, guiGameSecondsPerRealSecond);
++}
++BOOLEAN __wrap__Z17GameEventsPendingj(UINT32 adjustment) {
++    if (!advanceActive) return __real__Z17GameEventsPendingj(adjustment);
++    advanceNote(1, adjustment, guiTimeOfLastEventQuery, guiGameSecondsPerRealSecond);
++    return advanceCurrent->pending;
++}
++void __wrap__Z24ProcessPendingGameEventsjh(UINT32 adjustment, UINT8 mode) {
++    if (!advanceActive) return __real__Z24ProcessPendingGameEventsjh(adjustment, mode);
++    advanceNote(2, adjustment, mode, guiTimeOfLastEventQuery);
++    const auto& c = *advanceCurrent;
++    guiGameClock = c.end;
++    guiPreviousGameClock = c.end - 1;
++    gfResetAllPlayerKnowsEnemiesFlags = c.postReset;
++    gTacticalStatus.fEnemyInSector = c.postOccupied;
++}
++void __wrap__Z38ClearAnySectorsFlashingNumberOfEnemiesv() {
++    if (!advanceActive) return __real__Z38ClearAnySectorsFlashingNumberOfEnemiesv();
++    advanceNote(3, gfResetAllPlayerKnowsEnemiesFlags,
++                gTacticalStatus.fEnemyInSector, guiPreviousGameClock);
++}
++}
++
++struct AdvanceRestore {
++    UINT32 clock = guiGameClock, previous = guiPreviousGameClock, rate = guiGameSecondsPerRealSecond;
++    UINT32 query = guiTimeOfLastEventQuery, day = guiDay, hour = guiHour, min = guiMin;
++    BOOLEAN reset = gfResetAllPlayerKnowsEnemiesFlags, occupied = gTacticalStatus.fEnemyInSector;
++    decltype(gTacticalStatus.uiFlags) flags = gTacticalStatus.uiFlags;
++    ~AdvanceRestore() {
++        guiGameClock = clock; guiPreviousGameClock = previous; guiGameSecondsPerRealSecond = rate;
++        guiTimeOfLastEventQuery = query; guiDay = day;
++        guiHour = hour; guiMin = min;
++        gfResetAllPlayerKnowsEnemiesFlags = reset;
++        gTacticalStatus.fEnemyInSector = occupied; gTacticalStatus.uiFlags = flags;
++    }
++};
++
++void advanceRun(const AdvanceCase& c, UINT8 inject = 0) {
++    AdvanceRestore saved;
++    guiGameClock = c.clock; guiPreviousGameClock = c.previous; guiDay = c.day;
++    guiHour = 23; guiMin = 59;
++    guiGameSecondsPerRealSecond = advanceRate; guiTimeOfLastEventQuery = advanceLast;
++    gfResetAllPlayerKnowsEnemiesFlags = c.reset;
++    gTacticalStatus.fEnemyInSector = c.occupied; gTacticalStatus.uiFlags = c.flags;
++    advanceUsed = advanceRead = 0;
++    advanceCounts = {}; advanceExpectedCounts = {};
++    advanceCurrent = &c; advanceInject = inject; advanceActive = true;
++    if (c.next) AdvanceToNextDay();
++    else WarpGameTime(c.delta, c.mode);
++    advanceActive = false; advanceInject = 0; advanceCurrent = nullptr;
++
++    const bool poll = c.mode != 0 && inject != 1, process = poll && c.pending;
++    const UINT32 query = inject == 1 ? advanceQuery : poll ? c.clock : advanceLast;
++    const UINT32 previous = c.end;
++    const UINT32 reset = process ? c.postReset : c.reset;
++    const UINT32 occupied = process ? c.postOccupied : c.occupied;
++    if (poll) advanceExpect(1, c.delta, query, c.delta);
++    if (process) advanceExpect(2, c.delta, c.mode, query);
++    if (c.clear) advanceExpect(3, reset, occupied, previous);
++    advanceExpect(4, c.end, previous, c.delta);
++    if (c.next) advanceExpect(4, c.end, previous, advanceRate);
++    advanceEq(advanceUsed, advanceRead, "advance unexpected callbacks");
++    for (UINT32 i = 1; i < advanceCounts.size(); ++i)
++        advanceEq(advanceCounts[i], advanceExpectedCounts[i], "advance callback count");
++    advanceEq(guiGameClock, c.end, "advance clock");
++    advanceEq(guiPreviousGameClock, previous, "advance previous");
++    advanceEq(guiGameSecondsPerRealSecond, advanceRate, "advance restored rate");
++    advanceEq(guiTimeOfLastEventQuery, query, "advance last query");
++    advanceEq(guiDay, c.end / 86400u, "advance day");
++    advanceEq(guiHour, c.end / 3600u % 24u, "advance hour");
++    advanceEq(guiMin, c.end / 60u % 60u, "advance minute");
++    advanceEq(gfResetAllPlayerKnowsEnemiesFlags, c.clear ? 0u : reset, "advance reset flag");
++    advanceEq(gTacticalStatus.fEnemyInSector, occupied, "advance occupied flag");
++    advanceEq(gTacticalStatus.uiFlags, c.flags, "advance tactical flags");
++}
++
++void advanceMatrix() {
++    const AdvanceCase cases[] = {
++        {86399, 86398, 0, 1, 86400, 0, 0, 1, 1, 0, 0, 0, false, true},
++        {0xfffffffeu, 0, 49710, 5, 3, INCOMBAT|TURNBASED, 0, 1, 0, 1, 0, 0, false, false},
++        {12345, 12344, 0, 77, 12422, INCOMBAT, 1, 0, 1, 1, 0, 0, false, false},
++        {13000, 12999, 0, 100, 15001, INCOMBAT|TURNBASED, 2, 1, 0, 1, 1, 0, false, true},
++        {20000, 19999, 0, 9, 20888, 0, 255, 1, 1, 0, 1, 1, false, false},
++        {185145, 185144, 4, 276555, 461700, INCOMBAT, 1, 0, 0, 0, 0, 0, true, false}
++    };
++    for (const auto& c : cases) advanceRun(c);
++    const UINT32 rates[] = {0, 1, 3599, 86400, 0x80000000u, UINT32_MAX};
++    const UINT32 flags[] = {0, INCOMBAT, INCOMBAT | TURNBASED};
++    const UINT8 modes[] = {0, 1, 2, 255};
++    for (UINT32 rate : rates) for (UINT32 status : flags) for (UINT8 mode : modes) {
++        for (UINT8 bits = 0; bits < 8; ++bits) {
++            const UINT8 pending = bits & 1, reset = (bits >> 1) & 1, occupied = bits >> 2;
++            const bool process = pending && mode;
++            const bool clear = process ? (!reset && occupied) : (reset && !occupied);
++            advanceRun({86399, 0, 0, rate, process ? 86429u : 86399u + rate, status, mode,
++                        pending, reset, occupied, UINT8(!reset), UINT8(!occupied), false, clear});
++        }
++    }
++    const UINT32 days[] = {0, 1, 49709, 49710, UINT32_MAX};
++    for (UINT32 day : days) {
++        const auto next = UINT32((std::uint64_t(day) + 1) * 86400 + 29700);
++        advanceRun({90000, 0, day, next - 90000u, next, 0, 1, 0, 0, 0, 0, 0, true, false});
++    }
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventBegin) == 12 && offsetof(Ja2EventBegin, poll) == 8);
++static_assert(sizeof(Ja2EventCommit) == 12 && offsetof(Ja2EventCommit, clear) == 8);
++extern "C" {
++Ja2EventBegin __real_ja2_event_begin(UINT32, UINT32, UINT32, UINT8);
++Ja2EventCommit __real_ja2_event_commit(UINT32, UINT32, UINT8, UINT8);
++UINT32 __real_ja2_event_tomorrow(UINT32, UINT32);
++
++Ja2EventBegin __wrap_ja2_event_begin(UINT32 clock, UINT32 rate, UINT32 last, UINT8 mode) {
++    auto r = __real_ja2_event_begin(clock, rate, last, mode);
++    if (advanceActive && advanceInject == 1) {
++        r.direct += 17; r.query = advanceQuery; r.poll = 0;
++    }
++    return r;
++}
++Ja2EventCommit __wrap_ja2_event_commit(UINT32 current, UINT32 previous, UINT8 reset, UINT8 occupied) {
++    auto r = __real_ja2_event_commit(current, previous, reset, occupied);
++    if (advanceActive && advanceInject == 2) {
++        r.clock += 2; r.backwards = 0; r.clear ^= 1u;
++    }
++    return r;
++}
++UINT32 __wrap_ja2_event_tomorrow(UINT32 day, UINT32 clock) {
++    const auto r = __real_ja2_event_tomorrow(day, clock);
++    return r + (advanceActive && advanceInject == 3 ? 41u : 0u);
++}
++}
++void advanceDispatch() {
++    advanceRun({3590, 3589, 0, 5, 3612, 0, 1, 1, 0, 0, 0, 0, false, false}, 1);
++    advanceRun({7190, 7189, 0, 9, 7201, 0, 0, 1, 1, 1, 0, 0, false, true}, 2);
++    advanceRun({185145, 185144, 4, 276596, 461741, 0, 1, 0, 0, 0, 0, 0, true, false}, 3);
++}
++#endif
++
+ void controlMatrix()
+ {
+     const auto verify = [](UINT32 actual, UINT32 expected, const char* name) {
+@@ -1221,6 +1399,20 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " route dispatch checks\n";
+             return 0;
+         }
++#endif
++        if (argc == 2 && (!std::strcmp(argv[1], "--advance") || !std::strcmp(argv[1], "--advance-record"))) {
++            recording = !std::strcmp(argv[1], "--advance-record");
++            advanceMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " advance checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--advance-dispatch")) {
++            advanceDispatch();
++            std::cout << "PASS: " << checks << " advance dispatch checks\n";
++            return 0;
++        }
+ #endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--control") || !std::strcmp(argv[1], "--control-record"))) {
+             recording = !std::strcmp(argv[1], "--control-record");

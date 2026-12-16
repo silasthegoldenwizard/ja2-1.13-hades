@@ -1,0 +1,876 @@
+diff --git a/Ja2/Fade Screen.cpp b/Ja2/Fade Screen.cpp
+index ff2efff..8839f36 100644
+--- a/Ja2/Fade Screen.cpp	
++++ b/Ja2/Fade Screen.cpp	
+@@ -69,6 +69,58 @@ void FadeOutNextFrame( )
+ }
+ 
+ 
++#ifdef P710_RUST_PLATFORM
++#include <stdexcept>
++#include "ja2_platform.h"
++
++static_assert(FADE_IN_REALFADE == 12 && FADE_OUT_REALFADE == 5);
++static_assert(sizeof(Ja2FadeRequest) == 4 && sizeof(Ja2FadeCallback) == 4);
++static_assert(sizeof(Ja2FadeSetup) == 6 && sizeof(Ja2FadeStep) == 4);
++
++static BOOLEAN StartNativeFade(UINT32 screen, bool incoming, BOOLEAN& requested, BOOLEAN& done)
++{
++    const auto plan = ja2_platform_fade_request(incoming, requested);
++    if (!plan.begin) return FALSE;
++    if (plan.kind != FADE_IN_REALFADE && plan.kind != FADE_OUT_REALFADE)
++        throw std::logic_error("Invalid fade type");
++    BeginFade(screen, plan.value, plan.kind, plan.delay);
++    requested = FALSE;
++    done = TRUE;
++    return TRUE;
++}
++
++BOOLEAN HandleBeginFadeIn(UINT32 screen)
++{
++    return StartNativeFade(screen, true, gfFadeIn, gfFadeInDone);
++}
++
++BOOLEAN HandleBeginFadeOut(UINT32 screen)
++{
++    return StartNativeFade(screen, false, gfFadeOut, gfFadeOutDone);
++}
++
++static BOOLEAN CompleteNativeFade(bool incoming, BOOLEAN& done, FADE_HOOK& hook)
++{
++    const auto plan = ja2_platform_fade_callback(incoming, done, hook != nullptr);
++    if (plan.consume) done = FALSE;
++    if (plan.invoke) {
++        if (!hook) throw std::logic_error("Missing fade callback");
++        hook();
++    }
++    if (plan.clear) hook = nullptr;
++    return plan.success;
++}
++
++BOOLEAN HandleFadeOutCallback()
++{
++    return CompleteNativeFade(false, gfFadeOutDone, gFadeOutDoneCallback);
++}
++
++BOOLEAN HandleFadeInCallback()
++{
++    return CompleteNativeFade(true, gfFadeInDone, gFadeInDoneCallback);
++}
++#else
+ BOOLEAN HandleBeginFadeIn( UINT32 uiScreenExit )
+ {
+ 	if ( gfFadeIn )
+@@ -141,6 +193,7 @@ BOOLEAN HandleFadeInCallback( )
+ 	return( FALSE );
+ }
+ 
++#endif
+ 
+ void BeginFade( UINT32 uiExitScreen, INT8 bFadeValue, INT8 bType, UINT32 uiDelay )
+ {
+@@ -158,6 +211,24 @@ void BeginFade( UINT32 uiExitScreen, INT8 bFadeValue, INT8 bType, UINT32 uiDelay
+ 	// Calculate step;
+ 	switch ( bType )
+ 	{
++#ifdef P710_RUST_PLATFORM
++            case FADE_IN_REALFADE:
++            case FADE_OUT_REALFADE:
++            {
++                const auto setup = ja2_platform_fade_setup(bType);
++                if (!setup.active) throw std::logic_error("Invalid fade setup");
++                gsFadeRealCount = setup.shown;
++                gsFadeLimit = setup.limit;
++                gFadeFunction = setup.prepare ? FadeInFrameBufferRealFade : FadeFrameBufferRealFade;
++                gfFadeInVideo = FALSE;
++                if (setup.prepare) {
++                    UpdateSaveBufferWithBackbuffer();
++                    ColorFillVideoSurfaceArea(FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT,
++                                              Get16BPPColor(FROMRGB(0, 0, 0)));
++                }
++                break;
++            }
++#else
+ 			case FADE_IN_REALFADE:
+ 
+ 				gsFadeRealCount = -1;
+@@ -182,6 +253,7 @@ void BeginFade( UINT32 uiExitScreen, INT8 bFadeValue, INT8 bType, UINT32 uiDelay
+ 				// Clear framebuffer
+ 				//ColorFillVideoSurfaceArea( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Get16BPPColor( FROMRGB( 0, 0, 0 ) ) );
+ 				break;
++#endif
+ 
+ 			case FADE_OUT_VERSION_ONE:
+ 				//gsFadeLimit = 255 / bFadeValue;
+@@ -283,7 +355,11 @@ UINT32	FadeScreenHandle( )
+ 
+ 	MusicPoll( TRUE );
+ 
++#ifdef P710_RUST_PLATFORM
++    if (ja2_platform_fade_due(uiTime, guiTime, guiFadeDelay))
++#else
+ 	if ( ( uiTime - guiTime ) > guiFadeDelay )
++#endif
+ 	{
+ 		// Fade!
+ 		if ( !gfFadeIn )
+@@ -298,6 +374,15 @@ UINT32	FadeScreenHandle( )
+ 			gFadeFunction( );
+ 		}
+ 
++#ifdef P710_RUST_PLATFORM
++        const auto step = ja2_platform_fade_step(gsFadeCount, gsFadeLimit, gbFadeType);
++        gsFadeCount = step.count;
++        if (step.finish)
++        {
++            if (step.black)
++                ColorFillVideoSurfaceArea(FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT,
++                                          Get16BPPColor(FROMRGB(0, 0, 0)));
++#else
+ 		gsFadeCount++;
+ 
+ 		if ( gsFadeCount > gsFadeLimit )
+@@ -310,6 +395,7 @@ UINT32	FadeScreenHandle( )
+ 					ColorFillVideoSurfaceArea( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Get16BPPColor( FROMRGB( 0, 0, 0 ) ) );
+ 					break;
+ 			}
++#endif
+ 
+ 			//End!
+ 			gfFadeInitialized = FALSE;
+@@ -633,7 +719,11 @@ void FadeInBackBufferSquare(	)
+ 
+ void FadeFrameBufferRealFade( )
+ {
++#ifdef P710_RUST_PLATFORM
++    if (ja2_platform_fade_shade(gsFadeRealCount, gsFadeCount, gsFadeLimit, -1))
++#else
+ 	if ( gsFadeRealCount != gsFadeCount )
++#endif
+ 	{
+ 		ShadowVideoSurfaceRectUsingLowPercentTable( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+ 
+@@ -647,14 +737,22 @@ void FadeInFrameBufferRealFade( )
+ {
+ 	INT32 cnt;
+ 
++#ifdef P710_RUST_PLATFORM
++    if (ja2_platform_fade_shade(gsFadeRealCount, gsFadeCount, gsFadeLimit, -1))
++#else
+ 	if ( gsFadeRealCount != gsFadeCount )
++#endif
+ 	{
+ 
+ 
+ 
+ 		RestoreExternBackgroundRect( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+ 
++#ifdef P710_RUST_PLATFORM
++        for (cnt = 0; ja2_platform_fade_shade(gsFadeRealCount, gsFadeCount, gsFadeLimit, cnt); ++cnt)
++#else
+ 		for ( cnt = 0; cnt < ( gsFadeLimit - gsFadeCount ); cnt++ )
++#endif
+ 		{
+ 			ShadowVideoSurfaceRectUsingLowPercentTable( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b567da8..6640c80 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -149,8 +149,8 @@ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
+ endif()
+ if(P710_RUST_INI)
+@@ -2367,6 +2367,14 @@ endfunction()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
++p710_platform_matrix(p710_native_fade_tests native_fade_tests.cpp fade ja2_platform_fade_request)
++target_sources(p710_native_fade_tests PRIVATE "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp")
++target_link_libraries(p710_native_fade_tests PRIVATE p710_engine_contract)
++if(P710_RUST_PLATFORM)
++  foreach(op callback setup due step shade)
++    target_link_options(p710_native_fade_tests PRIVATE "LINKER:--wrap=ja2_platform_fade_${op}")
++  endforeach()
++endif()
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+diff --git b/tests/native-core/native_fade_tests.cpp b/tests/native-core/native_fade_tests.cpp
+new file mode 100644
+index 0000000..b10af3f
+--- /dev/null
++++ b/tests/native-core/native_fade_tests.cpp
+@@ -0,0 +1,665 @@
++#include "sgp.h"
++#include "screenids.h"
++#include "Timer Control.h"
++#include "Sys Globals.h"
++#include "Fade Screen.h"
++#include "vobject_blitters.h"
++#include "Cursor Control.h"
++#include "Music Control.h"
++#include "Render Dirty.h"
++#include "gameloop.h"
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <functional>
++#include <string>
++#include <type_traits>
++#include <vector>
++
++UINT16 SCREEN_WIDTH = 8, SCREEN_HEIGHT = 6;
++UINT32 guiBaseJA2Clock = 0, guiExitScreen = 0, guiSAVEBUFFER = 17;
++
++extern BOOLEAN gfFadeInitialized, gfFirstTimeInFade, gfFadeInVideo;
++extern BOOLEAN gfFadeIn, gfFadeOut, gfFadeInDone, gfFadeOutDone;
++extern INT8 gbFadeValue, gbFadeType;
++extern INT16 gsFadeLimit, gsFadeCount, gsFadeRealCount;
++extern INT32 giX1, giX2, giY1, giY2;
++extern UINT32 guiTime, guiFadeDelay;
++extern FADE_FUNCTION gFadeFunction;
++extern FADE_HOOK gFadeInDoneCallback, gFadeOutDoneCallback;
++extern void FadeFrameBufferRealFade(), FadeInFrameBufferRealFade();
++extern void FadeFrameBufferSquare(), FadeFrameBufferVersionOne(), FadeFrameBufferSide();
++extern void FadeFrameBufferVersionFaster(INT8);
++extern void FadeInBackBufferVersionOne(), FadeInBackBufferSquare();
++extern BOOLEAN UpdateSaveBufferWithBackbuffer();
++extern UINT32 FadeScreenInit(), FadeScreenHandle(), FadeScreenShutdown();
++
++namespace {
++constexpr INT32 width = 8, height = 6, stride = width + 2;
++constexpr UINT32 pitch = stride * sizeof(UINT16);
++using Pixels = std::array<UINT16, stride * height>;
++Pixels frame{}, save{};
++bool frameLocked = false, saveLocked = false;
++UINT32 pending = 0;
++BOOLEAN fakeResult = TRUE;
++unsigned checks = 0;
++std::string trace;
++std::vector<std::uint8_t> record;
++std::function<void(char)> hook;
++
++void check(bool ok, const char* what) {
++    ++checks;
++    if (!ok) {
++        std::fprintf(stderr, "fade fake: %s\n", what);
++        std::exit(1);
++    }
++}
++
++template<class T> void le(T value) {
++    using U = std::make_unsigned_t<T>;
++    const U bits = static_cast<U>(value);
++    for (unsigned i = 0; i < sizeof(U); ++i)
++        record.push_back(static_cast<std::uint8_t>(bits >> (8 * i)));
++}
++
++void event(char);
++void inCallback() { event('i'); }
++void outCallback() { event('o'); }
++void replacementCallback() { event('r'); }
++void replacementFade() { event('f'); }
++
++template<class P, std::size_t N> UINT8 pointerId(P p, const P (&ids)[N]) {
++    for (std::size_t i = 0; i < N; ++i)
++        if (p == ids[i]) return static_cast<UINT8>(i);
++    check(false, "unbekannter Funktionszeiger");
++    return 0;
++}
++
++void snapshot(char tag) {
++    static const FADE_FUNCTION fades[] = {
++        nullptr, FadeInFrameBufferRealFade, FadeFrameBufferRealFade,
++        FadeFrameBufferSquare, FadeFrameBufferVersionOne, FadeFrameBufferSide,
++        reinterpret_cast<FADE_FUNCTION>(FadeFrameBufferVersionFaster),
++        FadeInBackBufferVersionOne, FadeInBackBufferSquare, replacementFade
++    };
++    static const FADE_HOOK callbacks[] = {nullptr, inCallback, outCallback, replacementCallback};
++    le(static_cast<UINT8>(tag));
++    le(SCREEN_WIDTH); le(SCREEN_HEIGHT); le(guiBaseJA2Clock); le(guiExitScreen); le(guiSAVEBUFFER);
++    le(gfFadeInitialized); le(gbFadeValue); le(gsFadeLimit); le(guiTime); le(guiFadeDelay);
++    le(gfFirstTimeInFade); le(gsFadeCount); le(gbFadeType);
++    le(giX1); le(giX2); le(giY1); le(giY2); le(gsFadeRealCount); le(gfFadeInVideo);
++    le(gfFadeIn); le(gfFadeOut); le(gfFadeOutDone); le(gfFadeInDone);
++    le(pointerId(gFadeFunction, fades));
++    le(pointerId(gFadeInDoneCallback, callbacks)); le(pointerId(gFadeOutDoneCallback, callbacks));
++    le(pending); le(static_cast<UINT8>(frameLocked)); le(static_cast<UINT8>(saveLocked));
++    le(fakeResult);
++    for (UINT16 p : frame) le(p);
++    for (UINT16 p : save) le(p);
++}
++
++void event(char tag) {
++    trace.push_back(tag);
++    try { if (hook) hook(tag); }
++    catch (...) { snapshot(tag); throw; }
++    snapshot(tag);
++}
++
++void end() { snapshot('\0'); }
++
++void reset() {
++    SCREEN_WIDTH = width; SCREEN_HEIGHT = height; guiSAVEBUFFER = 17;
++    guiBaseJA2Clock = guiExitScreen = guiTime = guiFadeDelay = pending = 0;
++    gfFadeInitialized = gfFirstTimeInFade = gfFadeInVideo = FALSE;
++    gfFadeIn = gfFadeOut = gfFadeInDone = gfFadeOutDone = FALSE;
++    gbFadeValue = gbFadeType = 0; gsFadeLimit = gsFadeCount = gsFadeRealCount = 0;
++    giX1 = giX2 = giY1 = giY2 = 0;
++    gFadeFunction = nullptr; gFadeInDoneCallback = gFadeOutDoneCallback = nullptr;
++    frameLocked = saveLocked = false; fakeResult = TRUE;
++    for (std::size_t i = 0; i < frame.size(); ++i) {
++        frame[i] = static_cast<UINT16>(0x8421u + 37u * i);
++        save[i] = static_cast<UINT16>(0x12a5u + 53u * i);
++    }
++    trace.clear(); hook = {};
++}
++
++void checkRect(INT32 x1, INT32 y1, INT32 x2, INT32 y2) {
++    check(x1 == 0 && y1 == 0 && x2 == SCREEN_WIDTH && y2 == SCREEN_HEIGHT &&
++          x2 <= width && y2 <= height, "Fade-Rechteck");
++}
++}
++
++extern "C" UINT16 Get16BPPColor(UINT32 rgb) {
++    check(rgb == 0, "Get16BPPColor");
++    event('C'); return 0;
++}
++
++extern "C" UINT32 GetRGBColor(UINT16) {
++    check(false, "unerwartetes GetRGBColor"); return 0;
++}
++
++extern "C" BOOLEAN SetCurrentCursorFromDatabase(UINT32 cursor) {
++    check(cursor == VIDEO_NO_CURSOR, "Cursor"); event('U'); return fakeResult;
++}
++
++BOOLEAN SET_ERROR(const STR8 text, ...) {
++    check(text && std::strcmp(text, "Fade Screen called but not intialized ") == 0, "SET_ERROR");
++    event('E'); return fakeResult;
++}
++BOOLEAN MusicPoll(BOOLEAN force) {
++    check(force == TRUE, "MusicPoll"); event('M'); return fakeResult;
++}
++void InvalidateScreen() { event('I'); }
++void SetPendingNewScreen(UINT32 screen) {
++    check(screen == FADE_SCREEN, "Pending-Screen"); pending = screen; event('P');
++}
++void GetCurrentVideoSettings(UINT16* w, UINT16* h, UINT8* depth) {
++    check(w && h && depth && w != h, "GetCurrentVideoSettings");
++    *w = SCREEN_WIDTH; *h = SCREEN_HEIGHT; *depth = 16; event('V');
++}
++BYTE* LockVideoSurface(UINT32 id, UINT32* outPitch) {
++    const bool isFrame = id == FRAME_BUFFER;
++    check(outPitch && (isFrame || id == guiSAVEBUFFER), "LockVideoSurface");
++    auto& locked = isFrame ? frameLocked : saveLocked;
++    check(!locked, "doppelter Lock"); locked = true; *outPitch = pitch;
++    auto* pixels = (isFrame ? frame : save).data();
++    event(isFrame ? 'L' : 'l'); return reinterpret_cast<BYTE*>(pixels);
++}
++void UnLockVideoSurface(UINT32 id) {
++    const bool isFrame = id == FRAME_BUFFER;
++    check(isFrame || id == guiSAVEBUFFER, "UnLockVideoSurface");
++    auto& locked = isFrame ? frameLocked : saveLocked;
++    check(locked, "Unlock ohne Lock"); locked = false; event(isFrame ? 'N' : 'n');
++}
++BOOLEAN Blt16BPPTo16BPP(UINT16* dst, UINT32 dp, UINT16* src, UINT32 sp,
++                       INT32 dx, INT32 dy, INT32 sx, INT32 sy, UINT32 w, UINT32 h) {
++    check(frameLocked && saveLocked && dst == save.data() && src == frame.data() &&
++          dp == pitch && sp == pitch && dx == 0 && dy == 0 && sx == 0 && sy == 0 &&
++          w == SCREEN_WIDTH && h == SCREEN_HEIGHT && w <= width && h <= height, "Blt16BPPTo16BPP");
++    for (UINT32 y = 0; y < h; ++y)
++        for (UINT32 x = 0; x < w; ++x) dst[y * stride + x] = src[y * stride + x];
++    event('B'); return fakeResult;
++}
++BOOLEAN BltVideoSurface(UINT32, UINT32, UINT16, INT32, INT32, UINT32, blt_vs_fx*) {
++    check(false, "unerwartetes BltVideoSurface"); return FALSE;
++}
++BOOLEAN ColorFillVideoSurfaceArea(UINT32 id, INT32 x1, INT32 y1, INT32 x2, INT32 y2, UINT16 color) {
++    check(id == FRAME_BUFFER && color == 0, "ColorFillVideoSurfaceArea"); checkRect(x1, y1, x2, y2);
++    for (INT32 y = y1; y < y2; ++y)
++        for (INT32 x = x1; x < x2; ++x) frame[y * stride + x] = color;
++    event('F'); return fakeResult;
++}
++BOOLEAN RestoreExternBackgroundRect(INT16 x, INT16 y, INT16 w, INT16 h) {
++    checkRect(x, y, x + w, y + h);
++    for (INT32 row = y; row < y + h; ++row)
++        for (INT32 col = x; col < x + w; ++col) frame[row * stride + col] = save[row * stride + col];
++    event('R'); return fakeResult;
++}
++BOOLEAN ShadowVideoSurfaceRectUsingLowPercentTable(UINT32 id, INT32 x1, INT32 y1, INT32 x2, INT32 y2) {
++    check(id == FRAME_BUFFER, "ShadowVideoSurfaceRectUsingLowPercentTable"); checkRect(x1, y1, x2, y2);
++    for (INT32 y = y1; y < y2; ++y)
++        for (INT32 x = x1; x < x2; ++x) frame[y * stride + x] >>= 1;
++    event('S'); return fakeResult;
++}
++
++namespace {
++template<class T, class U>
++void expectResult(T got, U want, const char* what) {
++    le(got);
++    check(got == static_cast<T>(want), what);
++}
++
++void matrix() {
++    for (bool in : {true, false}) {
++        reset();
++        const Pixels original = frame, oldSave = save;
++        const UINT32 exit = 701;
++        const int limit = in ? 8 : 10;
++        auto& request = in ? gfFadeIn : gfFadeOut;
++        auto& done = in ? gfFadeInDone : gfFadeOutDone;
++        auto begin = in ? HandleBeginFadeIn : HandleBeginFadeOut;
++        done = 9;
++        (in ? FadeInNextFrame : FadeOutNextFrame)();
++        check(request == TRUE && done == FALSE, "Auftrag");
++        request = 7;
++        hook = [&](char tag) {
++            if (tag == 'P')
++                check(gfFadeInitialized == TRUE && gfFirstTimeInFade == TRUE &&
++                      gsFadeCount == 0 && gbFadeType == (in ? 12 : 5) &&
++                      request == (in ? 0 : 7) && done == FALSE, "Pending vor Handler-Nachlauf");
++        };
++        expectResult(begin(exit), TRUE, "Begin angenommen");
++        check(request == FALSE && done == TRUE && guiExitScreen == exit &&
++              gbFadeValue == 35 && guiFadeDelay == 5 && gsFadeLimit == limit &&
++              gsFadeRealCount == -1 && gfFadeInVideo == FALSE && pending == FADE_SCREEN &&
++              gFadeFunction == (in ? FadeInFrameBufferRealFade : FadeFrameBufferRealFade), "Begin-Zustand");
++        check(in ? trace.size() >= 3 && trace.substr(trace.size() - 3) == "CFP"
++                 : trace == "P", "Begin-Effekte");
++        const auto pixels = [&](int shift, bool black) {
++            for (std::size_t i = 0; i < frame.size(); ++i) {
++                const bool active = i % stride < width;
++                const UINT16 want = !active ? original[i] : black ? 0 : original[i] >> shift;
++                check(frame[i] == want, "Frame einschließlich Padding");
++                check(save[i] == (in && active ? original[i] : oldSave[i]), "Save einschließlich Padding");
++            }
++            check(!frameLocked && !saveLocked, "Oberflächen entsperrt");
++        };
++        pixels(0, in);
++        hook = {};
++        const UINT32 base = UINT32{0xfffffffd};
++        for (UINT32 now : {base, UINT32{2}}) {
++            trace.clear();
++            guiBaseJA2Clock = now;
++            expectResult(FadeScreenHandle(), FADE_SCREEN, "Erstzeit und Delay-Gleichheit");
++            check(trace == "UM" && guiTime == base && gfFirstTimeInFade == FALSE &&
++                  gsFadeCount == 0 && gsFadeRealCount == -1, "Kein Bild vor der Schwelle");
++            pixels(0, in);
++        }
++        unsigned shadows = 0;
++        guiBaseJA2Clock = 3;
++        for (int step = 0; step <= limit; ++step) {
++            const bool last = step == limit;
++            const int passes = in ? limit - step : 1;
++            trace.clear();
++            expectResult(FadeScreenHandle(), last ? exit : FADE_SCREEN, "Akzeptiertes Bild");
++            check(trace == std::string("UMI") + (in ? "R" : "") +
++                           std::string(passes, 'S') + (!in && last ? "CF" : ""), "Bildaufrufe");
++            for (char tag : trace) shadows += tag == 'S';
++            check(guiTime == base && gsFadeCount == step + 1 && gsFadeRealCount == step &&
++                  gfFadeInitialized == (last ? FALSE : TRUE) && gfFadeIn == FALSE, "Bildfortschritt");
++            pixels(in ? passes : step + 1, !in && last);
++        }
++        check(shadows == (in ? 36u : 11u), "Gesamtzahl Schatten");
++        end();
++    }
++
++    for (bool in : {true, false}) {
++        reset();
++        auto& done = in ? gfFadeInDone : gfFadeOutDone;
++        auto& callback = in ? gFadeInDoneCallback : gFadeOutDoneCallback;
++        auto call = in ? HandleFadeInCallback : HandleFadeOutCallback;
++        const auto original = in ? inCallback : outCallback;
++        const char tag = in ? 'i' : 'o';
++        callback = original;
++        expectResult(call(), FALSE, "Callback ohne Done");
++        check(callback == original && trace.empty(), "Inaktiver Hook bleibt");
++        callback = nullptr;
++        done = 2;
++        expectResult(call(), in ? TRUE : FALSE, "Done ohne Hook");
++        check(done == FALSE && trace.empty(), "Done verbraucht");
++        done = 3;
++        callback = original;
++        hook = [&](char eventTag) {
++            check(eventTag == tag && done == FALSE && callback == original, "Callback-Eintritt");
++            expectResult(call(), FALSE, "Rekursiv ohne neues Done");
++            callback = replacementCallback;
++            done = 4;
++        };
++        expectResult(call(), TRUE, "Callback mit Ersatz");
++        check(callback == nullptr && done == 4, "Normaler Nachlauf löscht auch Ersatz");
++        expectResult(call(), in ? TRUE : FALSE, "Erneuter Aufruf nach Ersatz");
++        expectResult(call(), FALSE, "Kein weiteres Done");
++        done = 5;
++        callback = original;
++        hook = [&](char) { callback = replacementCallback; throw 19; };
++        bool caught = false;
++        try { expectResult(call(), TRUE, "Unerwartete Rückkehr"); }
++        catch (int value) { caught = value == 19; }
++        check(caught && done == FALSE && callback == replacementCallback, "Wurf überspringt Löschung");
++        hook = {};
++        done = 6;
++        expectResult(call(), TRUE, "Erhaltener Ersatz");
++        check(done == FALSE && callback == nullptr && trace == std::string(2, tag) + "r", "Hook-Folge");
++        end();
++    }
++
++    reset();
++    expectResult(FadeScreenInit(), TRUE, "Init");
++    expectResult(HandleBeginFadeIn(1), FALSE, "Kein Einblendauftrag");
++    expectResult(HandleBeginFadeOut(2), FALSE, "Kein Ausblendauftrag");
++    fakeResult = FALSE;
++    hook = [](char) { gfFadeInitialized = 8; };
++    expectResult(FadeScreenHandle(), ERROR_SCREEN, "Nicht initialisiert");
++    expectResult(FadeScreenShutdown(), FALSE, "Shutdown");
++    check(trace == "E" && gfFadeInitialized == 8 && pending == 0, "Fehlerpfad");
++    end();
++
++    reset();
++    FadeInNextFrame();
++    hook = [](char tag) { if (tag == 'P') { gfFadeIn = 9; throw 23; } };
++    bool caught = false;
++    try { expectResult(HandleBeginFadeIn(702), TRUE, "Unerwarteter Begin-Erfolg"); }
++    catch (int value) { caught = value == 23; }
++    check(caught && gfFadeIn == 9 && gfFadeInDone == FALSE && gfFadeInitialized == TRUE &&
++          guiExitScreen == 702 && pending == FADE_SCREEN, "Pending-Wurf ohne Handler-Nachlauf");
++    end();
++
++    reset();
++    gfFadeInitialized = gfFadeInVideo = 2;
++    gFadeFunction = FadeFrameBufferRealFade;
++    hook = [](char tag) {
++        if (tag == 'U') {
++            gfFadeInitialized = FALSE; gfFirstTimeInFade = 3; guiBaseJA2Clock = 50;
++        } else if (tag == 'M') {
++            check(guiTime == 50 && gfFirstTimeInFade == FALSE, "Zeitbasis nach Cursor");
++            guiBaseJA2Clock = 44; guiTime = 43; guiFadeDelay = 5;
++        } else if (tag == 'I') {
++            gfFadeInVideo = FALSE; gFadeFunction = replacementFade;
++        } else if (tag == 'f') {
++            gsFadeCount = 32767; gsFadeLimit = -1; gbFadeType = 5;
++        }
++    };
++    expectResult(FadeScreenHandle(), FADE_SCREEN, "Zählereinengung");
++    check(trace == "UMIf" && gsFadeCount == -32768 && guiTime == 43, "Frische Werte und Überlauf");
++    gfFadeInitialized = 2;
++    guiBaseJA2Clock = 49;
++    guiExitScreen = 703;
++    trace.clear();
++    hook = [](char tag) {
++        if (tag == 'I') {
++            gfFadeInVideo = 9; gsFadeCount = -2; gsFadeLimit = -2;
++        } else if (tag == 'F') {
++            check(gsFadeCount == -1 && gfFadeInitialized == 2, "Fill vor Abschluss");
++            guiExitScreen = 704; gfFadeIn = gfFadeInitialized = 7;
++        }
++    };
++    expectResult(FadeScreenHandle(), 704, "Aktueller Exit nach Fill");
++    check(trace == "UMICF" && gfFadeInitialized == FALSE && gfFadeIn == FALSE, "Negatives Limit");
++    end();
++
++    reset();
++    gsFadeRealCount = -1;
++    gsFadeLimit = 8;
++    const Pixels saved = save, before = frame;
++    unsigned passes = 0;
++    hook = [&](char tag) {
++        if (tag == 'R') {
++            SCREEN_WIDTH = 7; SCREEN_HEIGHT = 5; gsFadeLimit = 5; gsFadeCount = 2;
++        } else if (tag == 'S') {
++            check(gsFadeRealCount == -1, "Einblendmarke erst nach Schleife");
++            gsFadeCount = ++passes == 1 ? 3 : 6;
++        }
++    };
++    FadeInFrameBufferRealFade();
++    FadeInFrameBufferRealFade();
++    check(trace == "RSS" && passes == 2 && gsFadeRealCount == 6, "Live-Schleifengrenze und Wiederholung");
++    for (std::size_t i = 0; i < frame.size(); ++i) {
++        const UINT16 want = i % stride >= width ? before[i] :
++                            i % stride < 7 && i / stride < 5 ? saved[i] >> 2 : saved[i];
++        check(frame[i] == want && save[i] == saved[i], "Restore und Schatten mit aktuellen Maßen");
++    }
++    end();
++
++    reset();
++    gsFadeCount = 1;
++    fakeResult = FALSE;
++    hook = [](char) { gsFadeCount = 8; };
++    FadeFrameBufferRealFade();
++    FadeFrameBufferRealFade();
++    check(trace == "S" && gsFadeRealCount == 8, "Ausblendmarke nach Schatten");
++    gsFadeCount = 9;
++    hook = [](char) { throw 29; };
++    caught = false;
++    try { FadeFrameBufferRealFade(); }
++    catch (int value) { caught = value == 29; }
++    check(caught && trace == "SS" && gsFadeRealCount == 8, "Schattenwurf ohne Fortschrittsmarke");
++    end();
++
++    for (const INT8 type : {INT8{FADE_OUT_VERSION_ONE}, INT8{FADE_OUT_SQUARE},
++                           INT8{FADE_IN_VERSION_ONE}, INT8{FADE_IN_SQUARE},
++                           INT8{FADE_OUT_VERSION_FASTER}, INT8{FADE_OUT_VERSION_SIDE}, INT8{-99}}) {
++        reset();
++        gsFadeLimit = 77;
++        gFadeFunction = replacementFade;
++        BeginFade(705, 35, type, 9);
++        const bool squareIn = type == FADE_IN_SQUARE, squareOut = type == FADE_OUT_SQUARE;
++        check(gbFadeType == type && guiExitScreen == 705 && gbFadeValue == 35 && guiFadeDelay == 9 &&
++              gfFadeInitialized == TRUE && gfFirstTimeInFade == TRUE && gfFadeInVideo == TRUE &&
++              gfFadeIn == squareIn && gsFadeCount == 0 && pending == FADE_SCREEN, "Legacy-Begin");
++        check(trace == (squareOut ? "CFP" : "P"), "Legacy-Effekte");
++        if (squareIn || squareOut)
++            check(gsFadeLimit == 0 && giX1 == (squareIn ? 4 : 0) && giX2 == (squareIn ? 4 : 8) &&
++                  giY1 == (squareIn ? 3 : 0) && giY2 == (squareIn ? 3 : 6), "Legacy-Quadrat");
++        end();
++    }
++}
++}
++
++#ifdef P710_RUST_PLATFORM
++namespace {
++void abi()
++{
++    for (unsigned raw = 0; raw <= 255; ++raw) {
++        const auto kind = static_cast<INT8>(raw);
++        const auto setup = ja2_platform_fade_setup(kind);
++        const bool real = kind == 12 || kind == 5;
++        check(setup.limit == (kind == 12 ? 8 : kind == 5 ? 10 : 0) &&
++              setup.shown == (real ? -1 : 0) && setup.active == real && setup.prepare == (kind == 12),
++              "Auswahl des Bildübergangs");
++        for (INT16 limit : std::array<INT16, 5>{-32768, -1, 0, 8, 32767}) {
++            for (INT16 count : std::array<INT16, 7>{-32768, -1, 0, 7, 8, 10, 32767}) {
++                const auto next = static_cast<INT16>(count + 1);
++                const auto step = ja2_platform_fade_step(count, limit, kind);
++                check(step.count == next && step.finish == (next > limit) &&
++                      step.black == (next > limit && kind == 5), "Vorzeichenbehafteter Zähler");
++            }
++        }
++        for (UINT8 active : std::array<UINT8, 4>{0, 1, 2, 255}) {
++            const auto request = ja2_platform_fade_request(raw, active);
++            check(request.begin == (active != 0) && request.kind == (active ? raw ? 12 : 5 : 0) &&
++                  request.delay == (active ? 5 : 0) && request.value == (active ? 35 : 0), "Fade-Auftrag");
++            for (UINT8 bound : std::array<UINT8, 4>{0, 1, 128, 255}) {
++                const auto cb = ja2_platform_fade_callback(raw, active, bound);
++                const bool done = active != 0;
++                check(cb.consume == done && cb.invoke == (done && bound) &&
++                      cb.clear == (done && (raw || bound)) && cb.success == cb.clear, "Rückrufentscheidung");
++            }
++        }
++    }
++    for (int i = -32768; i <= 32767; ++i) {
++        const INT16 count = static_cast<INT16>(i);
++        const INT16 limit = static_cast<INT16>(-1 - i);
++        const INT32 bound = int(limit) - i;
++        check(!ja2_platform_fade_shade(count, count, limit, -1) &&
++              ja2_platform_fade_shade(limit, count, limit, -1) == 1, "Doppelte Bilder");
++        for (INT32 pass : {-2, 0, 7, 65534, 65535, INT32_MAX})
++            check(ja2_platform_fade_shade(count, count, limit, pass) == (pass >= 0 && pass < bound),
++                  "Schattierungen je Bild");
++    }
++    const UINT32 values[] = {0, 1, 5, 6, 0x7fffffffu, 0x80000000u, 0xfffffffeu, UINT32_MAX};
++    for (UINT32 now : values)
++    for (UINT32 base : values)
++    for (UINT32 delay : values)
++        check(ja2_platform_fade_due(now, base, delay) == (UINT32(now - base) > delay), "Wartezeit");
++}
++}
++#endif
++
++#ifdef P710_RUST_PLATFORM
++#include <algorithm>
++#include <cstdint>
++#include "ja2_platform.h"
++
++namespace {
++enum class FadeDispatch {
++    none, begin, invoke, limit, prepare, due, count, finish, black,
++    shadeGate, shadeFirst, shadeNext
++};
++
++FadeDispatch fadeDispatch = FadeDispatch::none;
++unsigned fadeDispatchHits = 0;
++
++bool takeFadeDispatch(FadeDispatch which)
++{
++    if (fadeDispatch != which || fadeDispatchHits != 0) return false;
++    ++fadeDispatchHits;
++    return true;
++}
++
++auto fadeEvents(char event) { return std::count(trace.begin(), trace.end(), event); }
++constexpr std::uint32_t fadeDispatchExit = GAME_SCREEN;
++}
++
++extern "C" {
++decltype(ja2_platform_fade_request) __real_ja2_platform_fade_request;
++decltype(ja2_platform_fade_callback) __real_ja2_platform_fade_callback;
++decltype(ja2_platform_fade_setup) __real_ja2_platform_fade_setup;
++decltype(ja2_platform_fade_due) __real_ja2_platform_fade_due;
++decltype(ja2_platform_fade_step) __real_ja2_platform_fade_step;
++decltype(ja2_platform_fade_shade) __real_ja2_platform_fade_shade;
++
++auto __wrap_ja2_platform_fade_request(std::uint8_t incoming, std::uint8_t requested)
++    -> decltype(ja2_platform_fade_request(incoming, requested))
++{
++    auto r = __real_ja2_platform_fade_request(incoming, requested);
++    if (takeFadeDispatch(FadeDispatch::begin)) r.begin = 0;
++    return r;
++}
++
++auto __wrap_ja2_platform_fade_callback(std::uint8_t incoming, std::uint8_t done,
++                                      std::uint8_t present)
++    -> decltype(ja2_platform_fade_callback(incoming, done, present))
++{
++    auto r = __real_ja2_platform_fade_callback(incoming, done, present);
++    if (takeFadeDispatch(FadeDispatch::invoke)) r.invoke = 0;
++    return r;
++}
++
++auto __wrap_ja2_platform_fade_setup(std::int8_t kind)
++    -> decltype(ja2_platform_fade_setup(kind))
++{
++    auto r = __real_ja2_platform_fade_setup(kind);
++    if (takeFadeDispatch(FadeDispatch::limit)) r.limit = 9;
++    if (takeFadeDispatch(FadeDispatch::prepare)) r.prepare = 0;
++    return r;
++}
++
++std::uint8_t __wrap_ja2_platform_fade_due(std::uint32_t now, std::uint32_t base,
++                                        std::uint32_t delay)
++{
++    const auto r = __real_ja2_platform_fade_due(now, base, delay);
++    return takeFadeDispatch(FadeDispatch::due) ? std::uint8_t{0} : r;
++}
++
++auto __wrap_ja2_platform_fade_step(std::int16_t count, std::int16_t limit, std::int8_t kind)
++    -> decltype(ja2_platform_fade_step(count, limit, kind))
++{
++    auto r = __real_ja2_platform_fade_step(count, limit, kind);
++    if (takeFadeDispatch(FadeDispatch::count)) r.count = 12;
++    if (takeFadeDispatch(FadeDispatch::finish)) r.finish = 0;
++    if (takeFadeDispatch(FadeDispatch::black)) r.black = 0;
++    return r;
++}
++
++std::uint8_t __wrap_ja2_platform_fade_shade(std::int16_t shown, std::int16_t count,
++                                          std::int16_t limit, std::int32_t pass)
++{
++    const auto r = __real_ja2_platform_fade_shade(shown, count, limit, pass);
++    if ((pass == -1 && takeFadeDispatch(FadeDispatch::shadeGate)) ||
++        (pass == 0 && takeFadeDispatch(FadeDispatch::shadeFirst)) ||
++        (pass == 1 && takeFadeDispatch(FadeDispatch::shadeNext))) return 0;
++    return r;
++}
++}
++
++namespace {
++void checkFadeSetup(std::int16_t limit, bool prepare)
++{
++    BeginFade(fadeDispatchExit, 35, FADE_IN_REALFADE, 5);
++    check(gsFadeLimit == limit && gsFadeRealCount == -1, "dispatch setup limit");
++    check(gFadeFunction == (prepare ? FadeInFrameBufferRealFade : FadeFrameBufferRealFade),
++          "dispatch setup function");
++    check(fadeEvents('F') == int(prepare), "dispatch setup fill");
++}
++
++void checkFadeFrame(bool due, std::int16_t count, bool finish, bool black)
++{
++    gfFadeInitialized = TRUE;
++    gfFirstTimeInFade = FALSE;
++    gfFadeInVideo = TRUE;
++    gbFadeType = FADE_OUT_REALFADE;
++    gsFadeCount = gsFadeLimit = 10;
++    guiExitScreen = fadeDispatchExit;
++    guiTime = GetJA2Clock() - std::uint32_t{2};
++    guiFadeDelay = 1;
++    const auto screen = FadeScreenHandle();
++    check(fadeEvents('I') == int(due), "dispatch due");
++    check(gsFadeCount == count, "dispatch step count");
++    check(screen == (finish ? fadeDispatchExit : std::uint32_t{FADE_SCREEN}) &&
++          (gfFadeInitialized != 0) == !finish, "dispatch step finish");
++    check(fadeEvents('F') == int(black), "dispatch step black");
++}
++
++void checkFadeShades(bool enter, int shadows)
++{
++    gsFadeRealCount = -1;
++    gsFadeCount = 1;
++    gsFadeLimit = 3;
++    FadeInFrameBufferRealFade();
++    check(fadeEvents('R') == int(enter), "dispatch shade gate");
++    check(fadeEvents('S') == shadows, "dispatch shade passes");
++    check(gsFadeRealCount == (enter ? 1 : -1), "dispatch shade shown");
++}
++}
++
++void dispatch()
++{
++    using D = FadeDispatch;
++    const struct { D target; void (*run)(bool); } cases[] = {
++        {D::begin, [](bool m) {
++            gfFadeIn = TRUE;
++            check((HandleBeginFadeIn(fadeDispatchExit) != 0) == !m, "dispatch begin result");
++            check((gfFadeIn != 0) == m && (gfFadeInDone != 0) == !m &&
++                  fadeEvents('P') == int(!m), "dispatch begin effects");
++        }},
++        {D::invoke, [](bool m) {
++            gfFadeOutDone = TRUE;
++            gFadeOutDoneCallback = [] { trace += 'o'; };
++            check(HandleFadeOutCallback() != 0 && !gfFadeOutDone &&
++                  gFadeOutDoneCallback == nullptr, "dispatch callback state");
++            check(fadeEvents('o') == int(!m), "dispatch callback invocation");
++        }},
++        {D::limit, [](bool m) { checkFadeSetup(m ? 9 : 8, true); }},
++        {D::prepare, [](bool m) { checkFadeSetup(8, !m); }},
++        {D::due, [](bool m) { checkFadeFrame(!m, m ? 10 : 11, !m, !m); }},
++        {D::count, [](bool m) { checkFadeFrame(true, m ? 12 : 11, true, true); }},
++        {D::finish, [](bool m) { checkFadeFrame(true, 11, !m, !m); }},
++        {D::black, [](bool m) { checkFadeFrame(true, 11, true, !m); }},
++        {D::shadeGate, [](bool m) { checkFadeShades(!m, m ? 0 : 2); }},
++        {D::shadeFirst, [](bool m) { checkFadeShades(true, m ? 0 : 2); }},
++        {D::shadeNext, [](bool m) { checkFadeShades(true, m ? 1 : 2); }},
++    };
++    for (const auto& test : cases) {
++        for (unsigned mutation = 0; mutation != 2; ++mutation) {
++            reset();
++            fadeDispatchHits = 0;
++            fadeDispatch = mutation ? test.target : D::none;
++            test.run(mutation != 0);
++            fadeDispatch = D::none;
++            check(fadeDispatchHits == mutation, "dispatch intervention count");
++        }
++    }
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    if (mode == "--matrix" || mode == "--record") {
++        matrix();
++        if (mode == "--record")
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++    }
++#ifdef P710_RUST_PLATFORM
++    else if (mode == "--abi") abi();
++    else if (mode == "--dispatch") dispatch();
++#endif
++    else return 2;
++    std::printf("%u native fade checks passed\n", checks);
++}

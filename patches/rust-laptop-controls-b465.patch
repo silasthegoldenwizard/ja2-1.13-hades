@@ -1,0 +1,623 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index 6abdf1a..c8e735a 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -2051,6 +2051,41 @@ void LookForUnread()
+ 	return;
+ }
+ 
++#ifdef P710_RUST_LAPTOP
++namespace mail_controls
++{
++static_assert(MSYS_CALLBACK_REASON_INIT == 1 && MSYS_CALLBACK_REASON_MOVE == 2 &&
++	MSYS_CALLBACK_REASON_LBUTTON_DWN == 4 && MSYS_CALLBACK_REASON_LBUTTON_UP == 8 &&
++	MSYS_CALLBACK_REASON_RBUTTON_DWN == 16 && MSYS_CALLBACK_REASON_RBUTTON_UP == 32 &&
++	MSYS_CALLBACK_REASON_LOST_MOUSE == 64);
++
++enum PointerTarget : UINT8 { Row, Hover, Viewer, Trash };
++enum PointerAction : UINT8 { Open = 1, RequestDelete, Mark, Unmark, Close };
++enum ButtonPolicy : UINT8 { LeftOnly, BothButtons, ReleaseOnly };
++
++static bool Press(GUI_BUTTON* button, INT32 reason, ButtonPolicy policy = LeftOnly)
++{
++	const auto result = ja2_laptop_controls_button(policy, (button->uiFlags & BUTTON_ENABLED) != 0,
++		(button->uiFlags & BUTTON_CLICKED_ON) != 0, reason);
++	if (result.pressed) button->uiFlags |= BUTTON_CLICKED_ON;
++	else button->uiFlags &= ~BUTTON_CLICKED_ON;
++	return result.fire != 0;
++}
++
++static void Sort(GUI_BUTTON* button, INT32 reason, UINT8 key, BOOLEAN* upward)
++{
++	const auto action = ja2_laptop_controls_sort(key, upward ? *upward : 0, reason);
++	if (action.key > READ) return;
++	if (upward) *upward = action.upward;
++	SortMessages(action.key);
++	if (action.early) fJustStartedEmail = FALSE;
++	PlaceMessagesinPages();
++	if (!action.early) fJustStartedEmail = FALSE;
++	button->uiFlags &= ~BUTTON_CLICKED_ON;
++}
++}
++#endif
++
+ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
+  INT32 iCount;
+@@ -2058,6 +2093,10 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+  PagePtr pPage=pPageList;
+ #endif
+  INT32 iId=0;
++#ifdef P710_RUST_LAPTOP
++	const auto action = ja2_laptop_controls_pointer(mail_controls::Row, iReason, fDisplayMessageFlag);
++	if (action == mail_controls::Open)
++#else
+  if (iReason & MSYS_CALLBACK_REASON_INIT)
+  {
+ 	return;
+@@ -2065,6 +2104,7 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+  if(fDisplayMessageFlag)
+ 	return;
+  if(iReason & MSYS_CALLBACK_REASON_LBUTTON_UP)
++#endif
+  {
+ 
+ 	// error check
+@@ -2102,7 +2142,11 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ 
+  }
++#ifdef P710_RUST_LAPTOP
++	else if (action == mail_controls::RequestDelete)
++#else
+  else if(iReason & MSYS_CALLBACK_REASON_RBUTTON_UP)
++#endif
+  {
+ 	iCount=MSYS_GetRegionUserData(pRegion, 0);
+ 
+@@ -2153,6 +2197,11 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ }
+ void EmailMvtCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto action = ja2_laptop_controls_pointer(mail_controls::Hover, iReason, fDisplayMessageFlag);
++	if (action == mail_controls::Mark) iHighLightLine = MSYS_GetRegionUserData(pRegion, 0);
++	if (action == mail_controls::Unmark) iHighLightLine = -1;
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 		return;
+@@ -2171,10 +2220,18 @@ void EmailMvtCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 		// reset highlight line to invalid message
+ 	iHighLightLine=-1;
+ 	}
++#endif
+ }
+ 
+ static void BtnMessageXCallback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason, mail_controls::BothButtons)) return;
++	fDisplayMessageFlag = FALSE;
++	giMessagePage = 0;
++	DrawLapTopIcons();
++	fPausedReDrawScreenFlag = TRUE;
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2207,6 +2264,7 @@ static void BtnMessageXCallback(GUI_BUTTON *btn,INT32 reason)
+ 			//RenderEmail();
+ 		}
+ 	}
++#endif
+ }
+ void SetUnNewMessages()
+ {
+@@ -2468,6 +2526,9 @@ INT32 DisplayEmailMessage(EmailPtr pMail)
+ 
+ static void BtnNewOkback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (mail_controls::Press(btn, reason)) fNewMailFlag = FALSE;
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2487,6 +2548,7 @@ static void BtnNewOkback(GUI_BUTTON *btn,INT32 reason)
+ 			fNewMailFlag=FALSE;
+ 		}
+ 	}
++#endif
+ }
+ 
+ void AddDeleteRegionsToMessageRegion(INT32 iViewerY)
+@@ -2770,6 +2832,15 @@ void DetermineNextPrevPageDisplay( void )
+ void NextRegionButtonCallback(GUI_BUTTON *btn,INT32 reason )
+ {
+ 
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason)) return;
++	const auto page = ja2_laptop_inbox_step(iCurrentPage, 1);
++	if (page == iCurrentPage) return;
++	iCurrentPage = page;
++	fReDraw = TRUE;
++	RenderEmail();
++	MarkButtonsDirty();
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2787,16 +2858,9 @@ void NextRegionButtonCallback(GUI_BUTTON *btn,INT32 reason )
+ 		btn->uiFlags&=~(BUTTON_CLICKED_ON);
+ 
+ 		// not on last page, move ahead one
+-#ifdef P710_RUST_LAPTOP
+-		const auto next = ja2_laptop_inbox_step(iCurrentPage, 1);
+-		if (next != iCurrentPage)
+-		{
+-			iCurrentPage = next;
+-#else
+ 			if(iCurrentPage <iLastPage)
+ 			{
+ 				iCurrentPage++;
+-#endif
+ 				fReDraw=TRUE;
+ 				RenderEmail();
+ 				MarkButtonsDirty( );
+@@ -2807,10 +2871,22 @@ void NextRegionButtonCallback(GUI_BUTTON *btn,INT32 reason )
+  {
+ 	// nothing yet
+  }
++#endif
+ }
+ 
+ void BtnPreviousEmailPageCallback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason)) return;
++	const auto turn = ja2_laptop_controls_page(giMessagePage, giNumberOfPagesToCurrentEmail, fOnLastPageFlag, FALSE);
++	giMessagePage = turn.page;
++	if (turn.repaint)
++	{
++		fReDraw = TRUE;
++		RenderEmail();
++		MarkButtonsDirty();
++	}
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2841,10 +2917,21 @@ void BtnPreviousEmailPageCallback(GUI_BUTTON *btn,INT32 reason)
+ 	{
+ 	// nothing yet
+ 	}
++#endif
+ }
+ 
+ void BtnNextEmailPageCallback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason, mail_controls::ReleaseOnly)) return;
++	const auto turn = ja2_laptop_controls_page(giMessagePage, giNumberOfPagesToCurrentEmail, fOnLastPageFlag, TRUE);
++	giMessagePage = turn.page;
++	if (turn.repaint)
++	{
++		MarkButtonsDirty();
++		fReDrawScreenFlag = TRUE;
++	}
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2878,10 +2965,20 @@ void BtnNextEmailPageCallback(GUI_BUTTON *btn,INT32 reason)
+ 	{
+ 	// nothing yet
+ 	}
++#endif
+ }
+ 
+ void PreviousRegionButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason)) return;
++	const auto page = ja2_laptop_inbox_step(iCurrentPage, 2);
++	if (page == iCurrentPage) return;
++	iCurrentPage = page;
++	fReDraw = TRUE;
++	RenderEmail();
++	MarkButtonsDirty();
++#else
+  if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2898,16 +2995,9 @@ void PreviousRegionButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 		{
+ 		btn->uiFlags&=~(BUTTON_CLICKED_ON);
+ 			// if we are not on forst page, more back one
+-#ifdef P710_RUST_LAPTOP
+-		const auto previous = ja2_laptop_inbox_step(iCurrentPage, 2);
+-		if (previous != iCurrentPage)
+-		{
+-			iCurrentPage = previous;
+-#else
+ 			if(iCurrentPage>0)
+ 			{
+ 				iCurrentPage--;
+-#endif
+ 				fReDraw=TRUE;
+ 				RenderEmail();
+ 				MarkButtonsDirty( );
+@@ -2918,10 +3008,16 @@ void PreviousRegionButtonCallback(GUI_BUTTON *btn,INT32 reason)
+  {
+ 	// nothing yet
+  }
++#endif
+ }
+ 
+ static void BtnDeleteNoback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason)) return;
++	fDeleteMailFlag = FALSE;
++	fReDrawScreenFlag = TRUE;
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2941,10 +3037,16 @@ static void BtnDeleteNoback(GUI_BUTTON *btn,INT32 reason)
+ 		fReDrawScreenFlag=TRUE;
+ 		}
+ 	}
++#endif
+ }
+ 
+ static void BtnDeleteYesback(GUI_BUTTON *btn,INT32 reason)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!mail_controls::Press(btn, reason)) return;
++	fReDrawScreenFlag = TRUE;
++	DeleteEmail();
++#else
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+ 		return;
+ 
+@@ -2965,6 +3067,7 @@ static void BtnDeleteYesback(GUI_BUTTON *btn,INT32 reason)
+ 
+ 		}
+ 	}
++#endif
+ }
+ 
+ void CreateDestroyNextPreviousRegions()
+@@ -3177,6 +3280,9 @@ void DeleteEmail()
+ 
+ void FromCallback(GUI_BUTTON *btn, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	mail_controls::Sort(btn, iReason, SENDER, &fSortSenderUpwards);
++#else
+  if (iReason & MSYS_CALLBACK_REASON_INIT)
+  {
+ 	return;
+@@ -3200,10 +3306,14 @@ void FromCallback(GUI_BUTTON *btn, INT32 iReason )
+  {
+ 	// nothing yet
+  }
++#endif
+ }
+ 
+ void SubjectCallback(GUI_BUTTON *btn, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	mail_controls::Sort(btn, iReason, SUBJECT, &fSortSubjectUpwards);
++#else
+  if (iReason & MSYS_CALLBACK_REASON_INIT)
+  {
+ 	return;
+@@ -3224,10 +3334,18 @@ void SubjectCallback(GUI_BUTTON *btn, INT32 iReason )
+ 	// nothing yet
+  }
+ 
++#endif
+ }
+ 
+ void BtnDeleteCallback(GUI_BUTTON *btn, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	if (ja2_laptop_controls_pointer(mail_controls::Trash, iReason, fDisplayMessageFlag) != mail_controls::RequestDelete)
++		return;
++	btn->uiFlags &= ~BUTTON_CLICKED_ON;
++	iDeleteId = giMessageId;
++	fDeleteMailFlag = TRUE;
++#else
+  if (iReason & MSYS_CALLBACK_REASON_INIT)
+  {
+ 	return;
+@@ -3244,10 +3362,14 @@ void BtnDeleteCallback(GUI_BUTTON *btn, INT32 iReason )
+  {
+ 	// nothing yet
+  }
++#endif
+ }
+ 
+ void DateCallback(GUI_BUTTON *btn, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	mail_controls::Sort(btn, iReason, RECEIVED, &fSortDateUpwards);
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 		return;
+@@ -3267,10 +3389,14 @@ void DateCallback(GUI_BUTTON *btn, INT32 iReason )
+ 	{
+ 		// nothing yet
+ 	}
++#endif
+ }
+ 
+ void ReadCallback(GUI_BUTTON *btn, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	mail_controls::Sort(btn, iReason, READ, nullptr);
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 		return;
+@@ -3290,10 +3416,26 @@ void ReadCallback(GUI_BUTTON *btn, INT32 iReason )
+ 	{
+ 		// nothing yet
+ 	}
++#endif
+ }
+ 
+ void ViewMessageRegionCallBack( MOUSE_REGION * pRegion, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto action = ja2_laptop_controls_pointer(mail_controls::Viewer, iReason, fDisplayMessageFlag);
++	if (action == mail_controls::Close)
++	{
++		fDisplayMessageFlag = FALSE;
++		giMessagePage = 0;
++		DrawLapTopIcons();
++		fPausedReDrawScreenFlag = TRUE;
++	}
++	else if (action == mail_controls::RequestDelete)
++	{
++		iDeleteId = giMessageId;
++		fDeleteMailFlag = TRUE;
++	}
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 		return;
+@@ -3323,6 +3465,7 @@ void ViewMessageRegionCallBack( MOUSE_REGION * pRegion, INT32 iReason )
+ 		iDeleteId = giMessageId;
+ 		fDeleteMailFlag = TRUE;
+ 	}
++#endif
+ }
+ 
+ void SetUpSortRegions()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 28e91cb..d38fbc5 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -873,6 +873,7 @@ add_test(NAME laptop.catalog COMMAND p710_native_laptop_state_tests --catalog)
+ add_test(NAME laptop.archive COMMAND p710_native_laptop_state_tests --archive)
+ add_test(NAME laptop.shelf COMMAND p710_native_laptop_state_tests --shelf)
+ add_test(NAME laptop.post COMMAND p710_native_laptop_state_tests --post)
++add_test(NAME laptop.controls COMMAND p710_native_laptop_state_tests --controls)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -887,7 +888,8 @@ if(P710_RUST_LAPTOP)
+       catalog_event catalog_valid
+       archive_insert archive_row archive_region
+       shelf_push shelf_find shelf_initial shelf_clear
+-      post_scan post_header post_remove)
++      post_scan post_header post_remove
++      controls_sort controls_pointer controls_button controls_page)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -914,6 +916,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.archive_dispatch COMMAND p710_native_laptop_state_tests --archive-dispatch)
+   add_test(NAME laptop.shelf_dispatch COMMAND p710_native_laptop_state_tests --shelf-dispatch)
+   add_test(NAME laptop.post_dispatch COMMAND p710_native_laptop_state_tests --post-dispatch)
++  add_test(NAME laptop.controls_dispatch COMMAND p710_native_laptop_state_tests --controls-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index a75e423..898be05 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -6050,8 +6050,187 @@ void postDispatch()
+ }
+ #endif
+ 
++extern INT32 iHighLightLine, iDeleteId;
++void EmailMvtCallBack(MOUSE_REGION*, INT32);
++void BtnDeleteCallback(GUI_BUTTON*, INT32);
++void BtnNextEmailPageCallback(GUI_BUTTON*, INT32);
++
++static GUI_BUTTON controlsButton(bool enabled, bool pressed) {
++    GUI_BUTTON b{};
++    b.uiFlags = (enabled ? BUTTON_ENABLED : 0) | (pressed ? BUTTON_CLICKED_ON : 0);
++    return b;
++}
++
++static void controlsFlags(const GUI_BUTTON& b, bool enabled, bool pressed) {
++    record32(b.uiFlags);
++    check(b.uiFlags == controlsButton(enabled, pressed).uiFlags, "button flags");
++}
++
++static void controlsReader(INT32 page, INT32 total, UINT8 last, UINT8 redraw) {
++    giMessagePage = page;
++    giNumberOfPagesToCurrentEmail = total;
++    fOnLastPageFlag = last;
++    fReDrawScreenFlag = redraw;
++    readerDirty = 13;
++}
++
++static void controlsReaderResult(INT32 page, unsigned dirty, UINT8 redraw) {
++    record32(static_cast<UINT32>(giMessagePage));
++    record32(readerDirty);
++    record32(fReDrawScreenFlag);
++    check(giMessagePage == page, "reader page");
++    check(readerDirty == dirty, "reader dirty count");
++    check(fReDrawScreenFlag == redraw, "reader redraw");
++}
++
++void controlsMatrix() {
++    GameInitEmail();
++    const INT32 lo = (std::numeric_limits<INT32>::min)();
++    const INT32 hi = (std::numeric_limits<INT32>::max)();
++    const INT32 reasons[] = {0,1,2,3,4,5,8,9,10,12,13,16,32,40,64,66,72,128,-1,-4,-8,lo,hi};
++    const UINT8 flags[] = {0,1,2,255};
++    const bool states[] = {false,true};
++    struct { INT32 page, total; } const pages[] = {
++        {0,0}, {0,1}, {0,2}, {0,3}, {1,3}, {2,3}, {3,3}, {-1,1},
++        {lo,lo+1}, {lo,lo+2}, {lo,lo+3}, {hi-3,hi}, {hi-2,hi}, {hi-1,hi}, {hi,hi}
++    };
++    for (INT32 reason : reasons) {
++        for (UINT8 display : flags) {
++            navData = 23;
++            fDisplayMessageFlag = display;
++            iHighLightLine = 17;
++            EmailMvtCallBack(&navArea, reason);
++            record32(static_cast<UINT32>(iHighLightLine));
++            check(iHighLightLine == (!display && reason == 2 ? 23 :
++                                      !display && reason == 64 ? -1 : 17), "hover");
++        }
++        const bool fire = !(reason & 1) && (reason & 8);
++        for (bool enabled : states) for (bool pressed : states) {
++            for (UINT8 initial : flags) {
++                auto b = controlsButton(enabled, pressed);
++                giMessageId = 51;
++                iDeleteId = -7;
++                fDeleteMailFlag = initial;
++                BtnDeleteCallback(&b, reason);
++                controlsFlags(b, enabled, pressed && !fire);
++                record32(static_cast<UINT32>(iDeleteId));
++                record32(fDeleteMailFlag);
++                check(iDeleteId == (fire ? 51 : -7), "delete id");
++                check(fDeleteMailFlag == (fire ? 1 : initial), "delete flag");
++                b = controlsButton(enabled, pressed);
++                fSortSubjectUpwards = initial;
++                fJustStartedEmail = 1;
++                SubjectCallback(&b, reason);
++                controlsFlags(b, enabled, pressed && !fire);
++                record32(fSortSubjectUpwards);
++                record32(fJustStartedEmail);
++                check(fSortSubjectUpwards == (fire ? !initial : initial), "subject direction");
++                check(fJustStartedEmail == (fire ? 0 : 1), "subject startup flag");
++            }
++            const bool down = enabled && (reason & 4);
++            const bool up = enabled && !down && (reason & 8);
++            for (const auto& p : pages) for (UINT8 last : flags) for (bool redraw : states) {
++                auto b = controlsButton(enabled, pressed);
++                controlsReader(p.page, p.total, last, redraw);
++                BtnNextEmailPageCallback(&b, reason);
++                const bool dirty = up && p.total - 1 > p.page;
++                const bool step = dirty && !last && p.total - 1 > p.page + 1;
++                controlsFlags(b, enabled, down || (!up && pressed));
++                controlsReaderResult(step ? p.page + 1 : p.page, dirty ? 14 : 13,
++                                     dirty ? 1 : redraw);
++            }
++        }
++    }
++    ShutDownEmailList();
++}
++
++#ifdef P710_RUST_LAPTOP
++static unsigned controlsMode;
++static unsigned controlsCalls[4];
++extern "C" {
++Ja2SortAction __real_ja2_laptop_controls_sort(UINT8, UINT8, INT32);
++UINT8 __real_ja2_laptop_controls_pointer(UINT8, INT32, UINT8);
++Ja2MailPress __real_ja2_laptop_controls_button(UINT8, UINT8, UINT8, INT32);
++Ja2MailTurn __real_ja2_laptop_controls_page(INT32, INT32, UINT8, UINT8);
++
++Ja2SortAction __wrap_ja2_laptop_controls_sort(UINT8 key, UINT8 upward, INT32 reason) {
++    ++controlsCalls[0];
++    auto a = __real_ja2_laptop_controls_sort(key, upward, reason);
++    if (controlsMode == 1 && key == 2) a.upward = 0;
++    return a;
++}
++UINT8 __wrap_ja2_laptop_controls_pointer(UINT8 kind, INT32 reason, UINT8 display) {
++    ++controlsCalls[1];
++    auto a = __real_ja2_laptop_controls_pointer(kind, reason, display);
++    return controlsMode == 2 && kind == 1 && reason == 2 ? 4 : a;
++}
++Ja2MailPress __wrap_ja2_laptop_controls_button(UINT8 policy, UINT8 enabled, UINT8 pressed, INT32 reason) {
++    ++controlsCalls[2];
++    auto a = __real_ja2_laptop_controls_button(policy, enabled, pressed, reason);
++    if (controlsMode == 3) a.fire = 0;
++    return a;
++}
++Ja2MailTurn __wrap_ja2_laptop_controls_page(INT32 page, INT32 total, UINT8 last, UINT8 forward) {
++    ++controlsCalls[3];
++    auto a = __real_ja2_laptop_controls_page(page, total, last, forward);
++    if (controlsMode == 4) a.page = 6;
++    return a;
++}
++}
++
++void controlsDispatch() {
++    GameInitEmail();
++    for (auto& count : controlsCalls) count = 0;
++    controlsMode = 1;
++    auto b = controlsButton(true, true);
++    fSortSubjectUpwards = 0; fJustStartedEmail = 1;
++    SubjectCallback(&b, 8);
++    controlsFlags(b, true, false);
++    record32(fSortSubjectUpwards); record32(fJustStartedEmail);
++    check(!fSortSubjectUpwards && !fJustStartedEmail && controlsCalls[0] == 1, "sort dispatch");
++    controlsMode = 2;
++    navData = 23; fDisplayMessageFlag = 0; iHighLightLine = 17;
++    EmailMvtCallBack(&navArea, 2);
++    record32(static_cast<UINT32>(iHighLightLine));
++    check(iHighLightLine == -1 && controlsCalls[1] == 1, "pointer dispatch");
++    controlsMode = 3;
++    const auto buttons = controlsCalls[2], turns = controlsCalls[3];
++    b = controlsButton(false, true);
++    giMessageId = 51; iDeleteId = -7; fDeleteMailFlag = 0;
++    BtnDeleteCallback(&b, 8);
++    controlsFlags(b, false, false);
++    record32(static_cast<UINT32>(iDeleteId)); record32(fDeleteMailFlag);
++    check(iDeleteId == 51 && fDeleteMailFlag && controlsCalls[1] == 2 && controlsCalls[2] == buttons, "delete dispatch");
++    b = controlsButton(true, true); controlsReader(1, 9, 0, 0);
++    BtnNextEmailPageCallback(&b, 8);
++    controlsFlags(b, true, false); controlsReaderResult(1, 13, 0);
++    check(controlsCalls[2] == buttons+1 && controlsCalls[3] == turns, "suppressed page dispatch");
++    controlsMode = 4;
++    b = controlsButton(true, false);
++    BtnNextEmailPageCallback(&b, 8);
++    controlsFlags(b, true, false); controlsReaderResult(6, 14, 1);
++    check(controlsCalls[2] == buttons+2 && controlsCalls[3] == turns+1, "forced page dispatch");
++    for (auto count : controlsCalls) record32(count);
++    controlsMode = 0;
++    ShutDownEmailList();
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--controls-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--controls"))) {
++            controlsMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " controls checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--controls-dispatch")) {
++            controlsDispatch();
++            std::cout << "PASS: " << checks << " controls dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--post-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--post"))) {
+             postMatrix();

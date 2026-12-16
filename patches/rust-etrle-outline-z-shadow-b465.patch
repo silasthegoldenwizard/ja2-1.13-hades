@@ -1,0 +1,670 @@
+diff --git a/sgp/NativeWorldBlitters.cpp b/sgp/NativeWorldBlitters.cpp
+index 26ce88e..0ef7032 100644
+--- a/sgp/NativeWorldBlitters.cpp
++++ b/sgp/NativeWorldBlitters.cpp
+@@ -100,6 +100,16 @@ BOOLEAN blit(UINT16* buffer,UINT32 pitch,UINT16* zbuffer,UINT16 depth,HVOBJECT s
+             {static_cast<INT32>(l),static_cast<INT32>(t),
+              static_cast<INT32>(r),static_cast<INT32>(b)},
+             depth,policy==Policy::WriteZ ? UINT8(1) : UINT8(0));
++    if((policy==Policy::OutlineWriteZ || policy==Policy::OutlineNoWriteZ) && rustClipFits)
++        return ja2_blt_etrle_outline_z_to_16(color.data,
++            {color.bytes,color.pitch,color.width,color.height},
++            z.data,{z.bytes,z.pitch,z.width,z.height},
++            sprite.data,sprite.length,source->pShadeCurrent,
++            {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++            {static_cast<INT32>(l),static_cast<INT32>(t),
++             static_cast<INT32>(r),static_cast<INT32>(b)},
++            depth,special,outline==TRUE ? UINT8(1) : UINT8(0),
++            policy==Policy::OutlineWriteZ ? UINT8(1) : UINT8(0));
+ #endif
+     if(!sgp::etrle::ValidateEncoding(sprite)) return FALSE;
+     Draw draw{color,z,source->pShadeCurrent,sprite.x,sprite.y,l,t,r,b,depth,special,policy,outline==TRUE};
+diff --git a/sgp/NativeEffectBlitters.cpp b/sgp/NativeEffectBlitters.cpp
+index cdea61e..0080c41 100644
+--- a/sgp/NativeEffectBlitters.cpp
++++ b/sgp/NativeEffectBlitters.cpp
+@@ -203,6 +203,16 @@ BOOLEAN blit(UINT16* b,UINT32 pitch,UINT16* z,UINT16 depth,HVOBJECT source,INT32
+             {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
+              static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)});
+     }
++    if((effect==Effect::OutlineShadow || effect==Effect::OutlineShadowClip) && rustClipFits) {
++        if(aliases(d,ShadeTable,sizeof(ShadeTable)))return FALSE;
++        return ja2_blt_etrle_outline_shadow_to_16(d.color.data,
++            {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++            d.sprite.data,d.sprite.length,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++            {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++            {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++             static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
++            effect==Effect::OutlineShadowClip ? UINT8(1) : UINT8(0));
++    }
+ #endif
+     if(!sgp::etrle::ValidateEncoding(d.sprite))return FALSE;
+     if(effect==Effect::Shadow || effect==Effect::OutlineShadow || effect==Effect::OutlineShadowClip) {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 18f85a2..5824e5a 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -360,7 +360,8 @@ if(P710_IMAGES)
+         p710_world_blitters p710_background p710_render p710_resources p710_images
+         p710_fileman p710_fileman_vfs bfVFS)
+       target_link_options(p710_native_rust_world_dispatch_tests PRIVATE
+-        "LINKER:--wrap=ja2_blt_etrle_palette_z_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_palette_z_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_outline_z_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_world_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_world_dispatch_tests)
+       add_test(NAME rendering.etrle_world_z_rust_dispatch
+@@ -377,7 +378,8 @@ if(P710_IMAGES)
+         "LINKER:--wrap=ja2_blt_etrle_translucent_z_to_16"
+         "LINKER:--wrap=ja2_blt_etrle_pixelate_z_to_16"
+         "LINKER:--wrap=ja2_blt_etrle_obscured_z_to_16"
+-        "LINKER:--wrap=ja2_blt_etrle_outline_obscured_z_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_outline_obscured_z_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_effect_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
+       add_test(NAME rendering.etrle_shadow_rust_dispatch
+diff --git a/tests/native-core/native_world_blitter_tests.cpp b/tests/native-core/native_world_blitter_tests.cpp
+index 6019a99..eb39198 100644
+--- a/tests/native-core/native_world_blitter_tests.cpp
++++ b/tests/native-core/native_world_blitter_tests.cpp
+@@ -15,13 +15,27 @@ unsigned checks=0;
+ unsigned rustPaletteZCalls=0;
+ unsigned rustWriteZCalls=0;
+ unsigned rustNoWriteZCalls=0;
++unsigned rustOutlineZCalls=0;
++unsigned rustOutlineWriteZCalls=0;
++unsigned rustOutlineNoWriteZCalls=0;
++unsigned rustOutlineDrawCalls=0;
++unsigned rustOutlineSkipCalls=0;
+ bool rejectRustPaletteZ=false;
++bool rejectRustOutlineZ=false;
+ Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
+ Ja2EtrleFrame lastFrame{};
+ Ja2ClipRect lastClip{};
+ const UINT16* lastPalette=nullptr;
+ UINT16 lastDepth=0;
+ UINT8 lastWriteDepth=0;
++Ja2Rgb565Surface lastOutlineColorSurface{},lastOutlineDepthSurface{};
++Ja2EtrleFrame lastOutlineFrame{};
++Ja2ClipRect lastOutlineClip{};
++const UINT16* lastOutlinePalette=nullptr;
++const UINT8* lastOutlineEncoded=nullptr;
++std::size_t lastOutlineEncodedLength=0;
++UINT16 lastOutlineDepth=0,lastOutlineColor=0;
++UINT8 lastDrawOutline=0,lastOutlineWriteDepth=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_palette_z_to_16(UINT8*,Ja2Rgb565Surface,
+     UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,Ja2EtrleFrame,
+     Ja2ClipRect,UINT16,UINT8);
+@@ -39,6 +53,30 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_palette_z_to_16(UINT8* destination,
+     return __real_ja2_blt_etrle_palette_z_to_16(destination,surface,depth,
+         depthSurface,encoded,length,palette,frame,clip,depthValue,writeDepth);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_outline_z_to_16(UINT8*,Ja2Rgb565Surface,
++    UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,Ja2EtrleFrame,
++    Ja2ClipRect,UINT16,UINT16,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_outline_z_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,UINT8* depth,Ja2Rgb565Surface depthSurface,
++    const UINT8* encoded,std::size_t length,const UINT16* palette,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT16 outlineColor,
++    UINT8 drawOutline,UINT8 writeDepth)
++{
++    ++rustOutlineZCalls;
++    if(writeDepth==1)++rustOutlineWriteZCalls;
++    if(writeDepth==0)++rustOutlineNoWriteZCalls;
++    if(drawOutline==1)++rustOutlineDrawCalls;
++    if(drawOutline==0)++rustOutlineSkipCalls;
++    lastOutlineColorSurface=surface;lastOutlineDepthSurface=depthSurface;
++    lastOutlineFrame=frame;lastOutlineClip=clip;lastOutlinePalette=palette;
++    lastOutlineEncoded=encoded;lastOutlineEncodedLength=length;
++    lastOutlineDepth=depthValue;lastOutlineColor=outlineColor;
++    lastDrawOutline=drawOutline;lastOutlineWriteDepth=writeDepth;
++    if(rejectRustOutlineZ)return 0;
++    return __real_ja2_blt_etrle_outline_z_to_16(destination,surface,depth,
++        depthSurface,encoded,length,palette,frame,clip,depthValue,outlineColor,
++        drawOutline,writeDepth);
++}
+ #endif
+ void check(bool value,const char* reason) { ++checks;if(!value)throw std::runtime_error(reason); }
+ UINT16 read(const BYTE* p,std::size_t off) { UINT16 v;std::memcpy(&v,p+off,2);return v; }
+@@ -140,8 +178,26 @@ void run() {
+     check(!std::memcmp(color,expectedUnsignedColor.data(),cv.bytes)&&
+           !std::memcmp(zv.data,expectedUnsignedZ.data(),zv.bytes),
+           "unsigned world Z boundary preserves complete buffers");
+-    for(unsigned policy=0;policy<3;++policy)for(BOOLEAN flag:{BOOLEAN(FALSE),BOOLEAN(TRUE),BOOLEAN(2)}) {
++    auto applyOutlineOracle=[&](std::vector<BYTE>& expectedColor,
++                                std::vector<BYTE>& expectedZ,
++                                UINT16 limit,bool writeDepth,
++                                BOOLEAN flag,UINT16 outlineColor) {
++        for(const auto& sample:samples) {
++            const auto offset=std::size_t(sample.y)*pitch+sample.x*2;
++            if(read(expectedZ.data(),offset)>limit)continue;
++            if(sample.index==254) {
++                if(flag==TRUE)write(expectedColor.data(),offset,outlineColor);
++                continue;
++            }
++            write(expectedColor.data(),offset,f.palette[sample.index]);
++            if(writeDepth)write(expectedZ.data(),offset,UINT16((limit&0xff00u)|sample.index));
++        }
++    };
++    for(unsigned policy=0;policy<3;++policy)
++    for(BOOLEAN flag:{BOOLEAN(FALSE),BOOLEAN(TRUE),BOOLEAN(2),BOOLEAN(255)}) {
+         reset();BOOLEAN ok=FALSE;SGPRect full{0,0,8,4};
++        std::vector<BYTE> expectedOutlineColor(color,color+cv.bytes),expectedOutlineZ(zv.data,zv.data+zv.bytes);
++        applyOutlineOracle(expectedOutlineColor,expectedOutlineZ,depth,policy!=1,flag,0xbeef);
+         if(policy==0)ok=Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),flag);
+         if(policy==1)ok=Blt8BPPDataTo16BPPBufferOutlineZNB(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),flag);
+         if(policy==2)ok=Blt8BPPDataTo16BPPBufferOutlineZClip(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),flag,&full);
+@@ -150,7 +206,48 @@ void run() {
+         check(pixel(1,1)==0x4000&&zp(1,1)==(policy==1?depth:0x1200),"literal zero ordinary outline pixel; AX low byte preservation");
+         check(pixel(3,1)==0x5a5a&&zp(3,1)==depth+1,"outline depth occlusion");
+         check(pixel(5,1)==0x4003&&zp(5,1)==(policy==1?depth-1:0x1203),"ordinary outline Z equals original mutated AX");
++        check(!std::memcmp(color,expectedOutlineColor.data(),cv.bytes)&&
++              !std::memcmp(zv.data,expectedOutlineZ.data(),zv.bytes),
++              "outline policies preserve complete color and depth buffers");
+     }
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustOutlineZCalls==12&&rustOutlineWriteZCalls==8&&rustOutlineNoWriteZCalls==4&&
++          rustOutlineDrawCalls==3&&rustOutlineSkipCalls==9,
++          "all three outline exports and all public flag values reach Rust");
++    check(lastOutlineColorSurface.bytes==cv.bytes&&lastOutlineColorSurface.pitch==cv.pitch&&
++          lastOutlineColorSurface.width==cv.width&&lastOutlineColorSurface.height==cv.height&&
++          lastOutlineDepthSurface.bytes==zv.bytes&&lastOutlineDepthSurface.pitch==zv.pitch&&
++          lastOutlineDepthSurface.width==zv.width&&lastOutlineDepthSurface.height==zv.height,
++          "outline dispatch passes complete color and depth views");
++    check(lastOutlineEncoded==f.bytes.data()&&lastOutlineEncodedLength==f.bytes.size()&&
++          lastOutlinePalette==f.palette.data()&&lastOutlineDepth==depth&&
++          lastOutlineColor==0xbeef&&lastDrawOutline==0&&lastOutlineWriteDepth==1&&
++          lastOutlineFrame.x==1&&lastOutlineFrame.y==1&&
++          lastOutlineFrame.width==5&&lastOutlineFrame.height==2&&
++          lastOutlineClip.left==1&&lastOutlineClip.top==1&&
++          lastOutlineClip.right==6&&lastOutlineClip.bottom==3,
++          "outline dispatch passes source, frame, clip, depth, color and normalized flags");
++#endif
++    reset();
++    write(zv.data,pitch+1*2,0x7fff);write(zv.data,pitch+3*2,0x8001);
++    write(zv.data,pitch+4*2,0x8000);write(zv.data,pitch+5*2,0xffff);
++    std::vector<BYTE> expectedOutlineBoundaryColor(color,color+cv.bytes);
++    std::vector<BYTE> expectedOutlineBoundaryZ(zv.data,zv.data+zv.bytes);
++    applyOutlineOracle(expectedOutlineBoundaryColor,expectedOutlineBoundaryZ,0x8000,true,TRUE,0xbeef);
++    check(Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,0x8000,&f.source,1,1,0,INT16(0xbeef),TRUE),
++          "outline write-Z uses inclusive unsigned comparison");
++    check(!std::memcmp(color,expectedOutlineBoundaryColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedOutlineBoundaryZ.data(),zv.bytes),
++          "outline write-Z unsigned boundary preserves complete buffers");
++    reset();write(zv.data,pitch+1*2,0xffff);
++    expectedOutlineBoundaryColor.assign(color,color+cv.bytes);
++    expectedOutlineBoundaryZ.assign(zv.data,zv.data+zv.bytes);
++    applyOutlineOracle(expectedOutlineBoundaryColor,expectedOutlineBoundaryZ,0xffff,false,TRUE,0xbeef);
++    check(Blt8BPPDataTo16BPPBufferOutlineZNB(b,pitch,z,0xffff,&f.source,1,1,0,INT16(0xbeef),TRUE),
++          "outline NB accepts the maximum unsigned depth boundary");
++    check(!std::memcmp(color,expectedOutlineBoundaryColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedOutlineBoundaryZ.data(),zv.bytes),
++          "outline NB maximum boundary preserves complete buffers");
+     reset();SGPRect clipped{2,2,5,3};SetClippingRect(&clipped);
+     std::vector<BYTE> expectedClipColor(color,color+cv.bytes),expectedClipZ(zv.data,zv.data+zv.bytes);
+     write(expectedClipColor.data(),2*pitch+2*2,f.palette[0]);
+@@ -185,6 +282,19 @@ void run() {
+     check(!std::memcmp(color,expectedShortColor.data(),cv.bytes)&&
+           !std::memcmp(zv.data,expectedShortZ.data(),zv.bytes),
+           "short world Z palette preserves complete buffers");
++    f.bytes={1,254,0};f.object.usWidth=1;f.object.usHeight=1;
++    f.object.uiDataLength=static_cast<UINT32>(f.bytes.size());f.source.pPixData=f.bytes.data();
++    f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
++    for(BOOLEAN flag:{BOOLEAN(FALSE),BOOLEAN(TRUE)}) {
++        reset();
++        std::vector<BYTE> expectedMarkerColor(color,color+cv.bytes),expectedMarkerZ(zv.data,zv.data+zv.bytes);
++        if(flag==TRUE)write(expectedMarkerColor.data(),pitch+1*2,0xbeef);
++        check(Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),flag),
++              "outline marker succeeds with a one-entry palette");
++        check(!std::memcmp(color,expectedMarkerColor.data(),cv.bytes)&&
++              !std::memcmp(zv.data,expectedMarkerZ.data(),zv.bytes),
++              "outline marker never reads palette entry 254 or writes depth");
++    }
+     f.bytes=regularBytes;f.object.usWidth=5;f.object.usHeight=2;
+     f.object.uiDataLength=static_cast<UINT32>(f.bytes.size());f.source.pPixData=f.bytes.data();
+     f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
+@@ -200,12 +310,30 @@ void run() {
+     rejectRustPaletteZ=false;
+     check(rustPaletteZCalls==callsBeforeRejection+2,
+           "rejected Rust world Z calls have no C++ retry");
++    const auto outlineCallsBeforeRejection=rustOutlineZCalls;rejectRustOutlineZ=true;
++    SGPRect rejectionClip{0,0,8,4};
++    check(!Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE),
++          "Rust outline write-Z rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineZNB(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE),
++          "Rust outline NB rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineZClip(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE,&rejectionClip),
++          "Rust outline clipped rejection is final");unchanged();
++    rejectRustOutlineZ=false;
++    check(rustOutlineZCalls==outlineCallsBeforeRejection+3,
++          "rejected Rust outline calls have no C++ retry");
+     const auto callsBeforeMalformed=rustPaletteZCalls;
++    const auto outlineCallsBeforeMalformed=rustOutlineZCalls;
+ #endif
+-    f.bytes.back()=5;check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),"malformed tail rejected before early rows write");unchanged();f.bytes.back()=0;
++    f.bytes.back()=5;
++    check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),"malformed tail rejected before early rows write");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE),
++          "malformed outline tail rejected atomically");unchanged();
++    f.bytes.back()=0;
+ #ifdef P710_TEST_RUST_WORLD_DISPATCH
+     check(rustPaletteZCalls==callsBeforeMalformed+1,
+           "malformed world Z stream reaches Rust exactly once");
++    check(rustOutlineZCalls==outlineCallsBeforeMalformed+1,
++          "malformed outline stream reaches Rust exactly once");
+ #endif
+     f.object.uiDataLength--;check(!Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,1,TRUE),"truncated declared length rejected");unchanged();f.object.uiDataLength++;
+     f.object.usWidth=4;check(!Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0),"run exceeds declared width");unchanged();f.object.usWidth=5;
+@@ -226,19 +354,27 @@ void run() {
+     check(rustPaletteZCalls==callsBeforePrevalidation,
+           "world Z prevalidation rejects before Rust dispatch");
+     const auto callsBeforeNoOps=rustPaletteZCalls;
++    const auto outlineCallsBeforeNoOps=rustOutlineZCalls;
+ #endif
+     SGPRect off{50,50,55,55};f.bytes.back()=5;
+-    check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,&off),"fully clipped sprite keeps original early no-decode success");unchanged();f.bytes.back()=0;
++    check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,&off),"fully clipped sprite keeps original early no-decode success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferOutlineZClip(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE,&off),
++          "fully clipped outline keeps original early no-decode success");unchanged();
++    f.bytes.back()=0;
+     auto* blankData=f.source.pPixData;auto* blankPalette=f.source.pShadeCurrent;
+     f.source.pPixData=nullptr;f.source.pShadeCurrent=nullptr;
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         f.object.usWidth=dimensions[0];f.object.usHeight=dimensions[1];SGPRect full{0,0,8,4};
+         check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,&full),"blank world frame clipped no-op before payload/palette bind");unchanged();
++        check(Blt8BPPDataTo16BPPBufferOutlineZClip(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),TRUE,&full),
++              "blank outline frame is a no-op before payload/palette bind");unchanged();
+     }
+     f.object.usWidth=5;f.object.usHeight=2;f.source.pPixData=blankData;f.source.pShadeCurrent=blankPalette;
+ #ifdef P710_TEST_RUST_WORLD_DISPATCH
+     check(rustPaletteZCalls==callsBeforeNoOps,
+           "fully clipped and blank world Z no-ops do not reach Rust");
++    check(rustOutlineZCalls==outlineCallsBeforeNoOps,
++          "fully clipped and blank outline no-ops do not reach Rust");
+ #endif
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     color=LockVideoSurface(FRAME_BUFFER,&pitch);check(color,"ordinary render manager lock");b=reinterpret_cast<UINT16*>(color);
+@@ -248,6 +384,9 @@ void run() {
+ #ifdef P710_TEST_RUST_WORLD_DISPATCH
+     check(rustPaletteZCalls==13&&rustWriteZCalls==5&&rustNoWriteZCalls==8,
+           "all valid, malformed and forced-rejection world Z paths reach Rust exactly once");
++    check(rustOutlineZCalls==21&&rustOutlineWriteZCalls==15&&rustOutlineNoWriteZCalls==6&&
++          rustOutlineDrawCalls==11&&rustOutlineSkipCalls==10,
++          "all valid, malformed and forced-rejection outline paths reach Rust exactly once");
+ #endif
+     check(ShutdownZBuffer(z)&&sgp::ReleaseReservedVideoSurfaces()&&ShutdownVideoSurfaceManager(),"real production cleanup");
+ }
+diff --git a/tests/native-core/native_effect_blitters_tests.cpp b/tests/native-core/native_effect_blitters_tests.cpp
+index f64baa3..e763dbf 100644
+--- a/tests/native-core/native_effect_blitters_tests.cpp
++++ b/tests/native-core/native_effect_blitters_tests.cpp
+@@ -22,6 +22,8 @@ unsigned rustPixelateWriteZCalls=0;
+ unsigned rustPixelateNoWriteZCalls=0;
+ unsigned rustObscuredZCalls=0;
+ unsigned rustOutlineObscuredZCalls=0;
++unsigned rustOutlineShadowCalls=0;
++std::array<unsigned,2> rustOutlineShadowMarkerCalls{};
+ unsigned rustShadowCalls=0;
+ unsigned rustIntensityCalls=0;
+ unsigned rustTableZCalls=0;
+@@ -35,25 +37,32 @@ bool rejectRustTranslucentZ=false;
+ bool rejectRustPixelateZ=false;
+ bool rejectRustObscuredZ=false;
+ bool rejectRustOutlineObscuredZ=false;
++bool rejectRustOutlineShadow=false;
+ Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
+ Ja2Rgb565Surface lastTranslucentColorSurface{},lastTranslucentDepthSurface{};
+ Ja2Rgb565Surface lastPixelateColorSurface{},lastPixelateDepthSurface{};
+ Ja2Rgb565Surface lastObscuredColorSurface{},lastObscuredDepthSurface{};
+ Ja2Rgb565Surface lastOutlineObscuredColorSurface{},lastOutlineObscuredDepthSurface{};
++Ja2Rgb565Surface lastOutlineShadowSurface{};
+ Ja2ClipRect lastTableZClip{};
+ Ja2ClipRect lastTranslucentClip{};
+ Ja2ClipRect lastPixelateClip{};
+ Ja2ClipRect lastObscuredClip{};
+ Ja2ClipRect lastOutlineObscuredClip{};
++Ja2ClipRect lastOutlineShadowClip{};
+ Ja2EtrleFrame lastTranslucentFrame{};
+ Ja2EtrleFrame lastPixelateFrame{};
+ Ja2EtrleFrame lastObscuredFrame{};
+ Ja2EtrleFrame lastOutlineObscuredFrame{};
++Ja2EtrleFrame lastOutlineShadowFrame{};
+ const UINT16* lastTableZTable=nullptr;
+ const UINT16* lastTranslucentPalette=nullptr;
+ const UINT16* lastPixelatePalette=nullptr;
+ const UINT16* lastObscuredPalette=nullptr;
+ const UINT16* lastOutlineObscuredPalette=nullptr;
++const UINT8* lastOutlineShadowEncoded=nullptr;
++const UINT16* lastOutlineShadowTable=nullptr;
++std::size_t lastOutlineShadowLength=0,lastOutlineShadowEntries=0;
+ UINT16 lastTableZDepth=0;
+ UINT16 lastTranslucentDepth=0;
+ UINT16 lastPixelateDepth=0;
+@@ -65,6 +74,7 @@ UINT8 lastTranslucentWrite=0;
+ UINT8 lastPixelateWrite=0;
+ UINT8 lastOutlineObscuredDraw=0;
+ UINT8 lastOutlineObscuredClipped=0;
++UINT8 lastOutlineShadowMarker=255;
+ UINT32 lastTranslucentMask=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_translucent_z_to_16(UINT8*,
+     Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
+@@ -154,6 +164,25 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
+     return __real_ja2_blt_etrle_shadow_to_16(destination,surface,encoded,length,
+         table,entries,frame,clip);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_outline_shadow_to_16(UINT8*,
++    Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,std::size_t,
++    Ja2EtrleFrame,Ja2ClipRect,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_outline_shadow_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,const UINT8* encoded,std::size_t length,
++    const UINT16* table,std::size_t entries,Ja2EtrleFrame frame,
++    Ja2ClipRect clip,UINT8 shadeMarker)
++{
++    ++rustOutlineShadowCalls;
++    if(shadeMarker<rustOutlineShadowMarkerCalls.size())
++        ++rustOutlineShadowMarkerCalls[shadeMarker];
++    lastOutlineShadowSurface=surface;lastOutlineShadowEncoded=encoded;
++    lastOutlineShadowLength=length;lastOutlineShadowTable=table;
++    lastOutlineShadowEntries=entries;lastOutlineShadowFrame=frame;
++    lastOutlineShadowClip=clip;lastOutlineShadowMarker=shadeMarker;
++    if(rejectRustOutlineShadow)return 0;
++    return __real_ja2_blt_etrle_outline_shadow_to_16(destination,surface,
++        encoded,length,table,entries,frame,clip,shadeMarker);
++}
+ extern "C" UINT8 __real_ja2_blt_etrle_table_z_to_16(UINT8*,Ja2Rgb565Surface,
+     UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,std::size_t,
+     Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8);
+@@ -252,28 +281,31 @@ void exhaustiveShadowParity()
+     SGPVObject source{};source.ubBitDepth=8;source.usNumberOfObjects=1;
+     source.pETRLEObject=&frame;source.pPixData=encoded.data();
+     source.uiSizePixData=static_cast<UINT32>(encoded.size());source.pShadeCurrent=nullptr;
+-    ShadeCanvas cpp,rust;auto expected=cpp.reset();rust.reset();
+-    check(cpp.pitch==rust.pitch,"C++ and Rust exhaustive shadow surfaces share pitch");
++    ShadeCanvas outline,shadow;auto expected=outline.reset();shadow.reset();
++    check(outline.pitch==shadow.pitch,"both exhaustive shadow surfaces share pitch");
+     for(unsigned value=0;value<=UINT16_MAX;++value) {
+         const unsigned y=value/ShadeCanvas::inner+1,x=value%ShadeCanvas::inner+1;
+         const UINT16 pixel=ShadeTable[value];
+-        std::memcpy(expected.data()+std::size_t(y)*cpp.pitch+std::size_t(x)*2,&pixel,2);
++        std::memcpy(expected.data()+std::size_t(y)*outline.pitch+std::size_t(x)*2,&pixel,2);
+     }
+     SGPRect full{0,0,ShadeCanvas::width,ShadeCanvas::height};
+-    UINT32 pitch=0;BYTE* data=LockVideoSurface(cpp.id,&pitch);
+-    check(data&&pitch==cpp.pitch,"lock C++ exhaustive shadow destination");
+-    const auto cppResult=Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++    UINT32 pitch=0;BYTE* data=LockVideoSurface(outline.id,&pitch);
++    check(data&&pitch==outline.pitch,"lock exhaustive outline-shadow destination");
++    const auto outlineCallsBefore=rustOutlineShadowCalls;
++    const auto outlineResult=Blt8BPPDataTo16BPPBufferOutlineShadowClip(
+         reinterpret_cast<UINT16*>(data),pitch,&source,1,1,0,&full);
+-    UnLockVideoSurface(cpp.id);check(cppResult,"C++ exhaustive shadow oracle succeeds");
++    UnLockVideoSurface(outline.id);
++    check(outlineResult&&rustOutlineShadowCalls==outlineCallsBefore+1,
++          "Rust production exhaustive outline shadow succeeds once");
+     const auto callsBefore=rustShadowCalls;
+-    UINT32 rustPitch=0;BYTE* rustData=LockVideoSurface(rust.id,&rustPitch);
+-    check(rustData&&rustPitch==rust.pitch,"lock Rust exhaustive shadow destination");
+-    const auto rustResult=Blt8BPPDataTo16BPPBufferShadow(
+-        reinterpret_cast<UINT16*>(rustData),rustPitch,&source,1,1,0);
+-    UnLockVideoSurface(rust.id);check(rustResult,"Rust production exhaustive shadow succeeds");
++    UINT32 shadowPitch=0;BYTE* shadowData=LockVideoSurface(shadow.id,&shadowPitch);
++    check(shadowData&&shadowPitch==shadow.pitch,"lock exhaustive shadow destination");
++    const auto shadowResult=Blt8BPPDataTo16BPPBufferShadow(
++        reinterpret_cast<UINT16*>(shadowData),shadowPitch,&source,1,1,0);
++    UnLockVideoSurface(shadow.id);check(shadowResult,"Rust production exhaustive shadow succeeds");
+     check(rustShadowCalls==callsBefore+1,"exhaustive shadow reaches Rust once");
+-    check(cpp.snapshot()==expected,"C++ shades every RGB565 value and preserves guards and padding");
+-    check(rust.snapshot()==expected,"Rust matches every C++ RGB565 result, guard and padding");
++    check(outline.snapshot()==expected,"outline shadow shades every RGB565 value and preserves guards and padding");
++    check(shadow.snapshot()==expected,"shadow matches every expected RGB565 result, guard and padding");
+     check(encoded==encodedBefore,"both shadow paths preserve the ETRLE source");
+     check(!std::memcmp(ShadeTable,configured.data(),sizeof(ShadeTable)),"both shadow paths preserve the shade table");
+ }
+@@ -706,12 +738,20 @@ void test() {
+     using ClipFn=BOOLEAN(*)(UINT16*,UINT32,HVOBJECT,INT32,INT32,UINT16,SGPRect*);
+     Fn mask[]{Blt8BPPDataTo16BPPBufferShadow,Blt8BPPDataTo16BPPBufferIntensity,Blt8BPPDataTo16BPPBufferOutlineShadow};
+     ClipFn maskc[]{Blt8BPPDataTo16BPPBufferShadowClip,Blt8BPPDataTo16BPPBufferIntensityClip,Blt8BPPDataTo16BPPBufferOutlineShadowClip};
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto outlineShadowBefore=rustOutlineShadowCalls;
++    const auto outlineShadowMarkerBefore=rustOutlineShadowMarkerCalls;
++#endif
+     for(unsigned mode=0;mode<6;++mode) {
+         reset();check(mode<3?mask[mode](b,pitch,&f.source,0,0,0):maskc[mode-3](b,pitch,&f.source,0,0,0,&full),"all no-Z mask exports");
+         check(px(0,0)==(mode%3==1?0x3333:0x1111)&&px(4,0)==0x2222,"table output and transparent skip");
+         check(px(3,0)==(mode==2?0x2222:mode%3==1?0x3333:0x1111),"OutlineShadowClip shades index254 unlike nonclip");
+     }
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustOutlineShadowCalls==outlineShadowBefore+2&&
++          rustOutlineShadowMarkerCalls[0]==outlineShadowMarkerBefore[0]+1&&
++          rustOutlineShadowMarkerCalls[1]==outlineShadowMarkerBefore[1]+1,
++          "both raw outline shadow entries reach Rust with matching marker policies");
+     exhaustiveShadowParity();
+ #endif
+     reset();check(Blt8BPPDataTo16BPPBufferMonoShadow(b,pitch,&f.source,0,0,0,0xbeef,0xabcd),"mono original");
+@@ -904,8 +944,30 @@ void test() {
+ #endif
+     f.object.sOffsetX=f.object.sOffsetY=0;
+     reset();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto outlineCallsBeforeTopClip=rustOutlineShadowCalls;
++#endif
+     check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(b,pitch,&f.source,0,0,0,&strip),"outline shadow top clipping decodes structural runs");
+     check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(1,0)==0x2222,"top-clipped row includes254 and preserves all outside edges");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustOutlineShadowCalls==outlineCallsBeforeTopClip+1&&
++          lastOutlineShadowMarker==1,
++          "clipped outline shadow reaches Rust once with marker shading enabled");
++    check(lastOutlineShadowSurface.bytes==cv.bytes&&
++          lastOutlineShadowSurface.pitch==cv.pitch&&
++          lastOutlineShadowSurface.width==cv.width&&
++          lastOutlineShadowSurface.height==cv.height,
++          "clipped outline shadow passes the complete color view");
++    check(lastOutlineShadowEncoded==f.bytes.data()&&
++          lastOutlineShadowLength==f.bytes.size()&&
++          lastOutlineShadowTable==ShadeTable&&
++          lastOutlineShadowEntries==sizeof(ShadeTable)/sizeof(ShadeTable[0])&&
++          lastOutlineShadowFrame.x==0&&lastOutlineShadowFrame.y==0&&
++          lastOutlineShadowFrame.width==6&&lastOutlineShadowFrame.height==2&&
++          lastOutlineShadowClip.left==1&&lastOutlineShadowClip.top==1&&
++          lastOutlineShadowClip.right==4&&lastOutlineShadowClip.bottom==2,
++          "clipped outline shadow passes source, frame, table and effective clip");
++#endif
+ 
+ 
+ 
+@@ -976,6 +1038,16 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"Rust shadow rejection is final");
+     rejectRustShadow=false;unchanged();
+     check(rustShadowCalls==callsBeforeRejection+1,"rejected Rust shadow has no C++ retry");
++    const auto outlineCallsBeforeRejection=rustOutlineShadowCalls;
++    rejectRustOutlineShadow=true;
++    check(!Blt8BPPDataTo16BPPBufferOutlineShadow(b,pitch,&f.source,0,0,0),
++          "Rust outline shadow rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++              b,pitch,&f.source,0,0,0,&full),
++          "Rust clipped outline shadow rejection is final");unchanged();
++    rejectRustOutlineShadow=false;
++    check(rustOutlineShadowCalls==outlineCallsBeforeRejection+2,
++          "rejected Rust outline shadow calls have no C++ retry");
+     const auto tableZCallsBeforeRejection=rustTableZCalls;rejectRustTableZ=true;
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),
+           "Rust writing Z rejection is final");unchanged();
+@@ -991,6 +1063,7 @@ void test() {
+     const auto pixelateCallsBeforeMalformed=rustPixelateZCalls;
+     const auto obscuredCallsBeforeMalformed=rustObscuredZCalls;
+     const auto outlineObscuredCallsBeforeMalformed=rustOutlineObscuredZCalls;
++    const auto outlineShadowCallsBeforeMalformed=rustOutlineShadowCalls;
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+               b,pitch,z,depth,&f.source,0,0,0),
+@@ -1021,6 +1094,15 @@ void test() {
+           "malformed outline obscured stream reaches Rust exactly once");
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"malformed later row");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineShadow(b,pitch,&f.source,0,0,0),
++          "malformed later row reaches outline shadow validation");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++              b,pitch,&f.source,0,0,0,&full),
++          "malformed later row reaches clipped outline shadow validation");unchanged();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustOutlineShadowCalls==outlineShadowCallsBeforeMalformed+2,
++          "malformed outline shadow streams reach Rust exactly once");
++#endif
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto tableZCallsBeforeMalformed=rustTableZCalls;
+ #endif
+@@ -1040,6 +1122,7 @@ void test() {
+     const auto pixelateCallsBeforePrevalidation=rustPixelateZCalls;
+     const auto obscuredCallsBeforePrevalidation=rustObscuredZCalls;
+     const auto outlineObscuredCallsBeforePrevalidation=rustOutlineObscuredZCalls;
++    const auto outlineShadowCallsBeforePrevalidation=rustOutlineShadowCalls;
+     const auto tableZCallsBeforePrevalidation=rustTableZCalls;
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+@@ -1124,6 +1207,9 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferOutlineZPixelateObscured(
+               b,pitch,z,depth,&f.source,0,0,0,INT16(0xbeef),TRUE),
+           "outline obscured encoded stream alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferOutlineShadow(
++              b,pitch,&f.source,0,0,0),
++          "outline shadow encoded stream alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"encoded stream alias");unchanged();f.source.pPixData=save;f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
+     f.source.pPixData=zv.data;f.source.uiSizePixData=static_cast<UINT32>(zv.bytes);
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),"encoded stream aliases Z");unchanged();
+@@ -1155,6 +1241,8 @@ void test() {
+           "obscured prevalidation rejects before Rust dispatch");
+     check(rustOutlineObscuredZCalls==outlineObscuredCallsBeforePrevalidation,
+           "outline obscured prevalidation rejects before Rust dispatch");
++    check(rustOutlineShadowCalls==outlineShadowCallsBeforePrevalidation,
++          "outline shadow prevalidation rejects before Rust dispatch");
+ #endif
+     patch.fill(47);check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"invalid bank OR rejected");unchanged();
+     patch.fill(0);patch[0]=1;f.object.sOffsetX=200;SGPRect invalid{0,0,400,4};
+@@ -1165,6 +1253,7 @@ void test() {
+     const auto pixelateCallsBeforeNoOps=rustPixelateZCalls;
+     const auto obscuredCallsBeforeNoOps=rustObscuredZCalls;
+     const auto outlineObscuredCallsBeforeNoOps=rustOutlineObscuredZCalls;
++    const auto outlineShadowCallsBeforeNoOps=rustOutlineShadowCalls;
+     const auto tableZCallsBeforeNoOps=rustTableZCalls;
+ #endif
+     f.bytes.back()=7;
+@@ -1181,8 +1270,14 @@ void test() {
+               b,pitch,z,depth,&f.source,0,0,0,INT16(0xbeef),TRUE,&off),
+           "fully clipped outline obscured keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&off),"fully clipped keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++              b,pitch,&f.source,0,0,0,&off),
++          "fully clipped outline shadow keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&off),"fully clipped table Z keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++              b,pitch,&f.source,0,0,0,&inverted),
++          "inverted outline shadow clip keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferIntensityZNBClip(b,pitch,z,depth,&f.source,0,0,0,&inverted),"inverted table Z clip keeps no-decode early success");unchanged();
+     f.bytes.back()=0;
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+@@ -1194,6 +1289,8 @@ void test() {
+           "fully clipped obscured no-op does not reach Rust");
+     check(rustOutlineObscuredZCalls==outlineObscuredCallsBeforeNoOps,
+           "fully clipped outline obscured no-op does not reach Rust");
++    check(rustOutlineShadowCalls==outlineShadowCallsBeforeNoOps,
++          "fully clipped outline shadow no-ops do not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeNoOps,
+           "fully clipped table Z no-ops do not reach Rust");
+ #endif
+@@ -1204,12 +1301,19 @@ void test() {
+     const auto pixelateCallsBeforeBlank=rustPixelateZCalls;
+     const auto obscuredCallsBeforeBlank=rustObscuredZCalls;
+     const auto outlineObscuredCallsBeforeBlank=rustOutlineObscuredZCalls;
++    const auto outlineShadowCallsBeforeBlank=rustOutlineShadowCalls;
+     const auto tableZCallsBeforeBlank=rustTableZCalls;
+ #endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         f.object.usWidth=dimensions[0];f.object.usHeight=dimensions[1];
+         check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&full),"blank clipped mask succeeds before payload bind");unchanged();
+         check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"blank unclipped shadow remains rejected");unchanged();
++        check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++                  b,pitch,&f.source,0,0,0,&full),
++              "blank clipped outline shadow succeeds before payload bind");unchanged();
++        check(!Blt8BPPDataTo16BPPBufferOutlineShadow(
++                  b,pitch,&f.source,0,0,0),
++              "blank unclipped outline shadow remains rejected");unchanged();
+         check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&full),"blank clipped table Z succeeds before payload bind");unchanged();
+         check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),"blank unclipped table Z remains rejected");unchanged();
+         check(Blt8BPPDataTo16BPPBufferTransZClipTranslucent(
+@@ -1232,6 +1336,8 @@ void test() {
+           "blank obscured inputs do not reach Rust");
+     check(rustOutlineObscuredZCalls==outlineObscuredCallsBeforeBlank,
+           "blank outline obscured inputs do not reach Rust");
++    check(rustOutlineShadowCalls==outlineShadowCallsBeforeBlank,
++          "blank outline shadow inputs do not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeBlank,
+           "blank table Z inputs do not reach Rust");
+ #endif
+@@ -1251,6 +1357,9 @@ void test() {
+           "valid, malformed and forced-rejection outline obscured paths reach Rust once");
+     check(rustShadowCalls==10&&rustIntensityCalls==2,
+           "eight shadow and two intensity non-Z paths reached Rust");
++    check(rustOutlineShadowCalls==8&&rustOutlineShadowMarkerCalls[0]==3&&
++          rustOutlineShadowMarkerCalls[1]==5,
++          "valid, malformed and forced-rejection outline shadow paths reach Rust once");
+     check(rustTableZCalls==17&&rustShadowZCalls==10&&rustIntensityZCalls==7&&
+           rustWriteZCalls==9&&rustNoWriteZCalls==8,
+           "all valid, malformed and forced-rejection table Z paths reached Rust exactly once");
+diff --git a/tests/native-core/native_vobject_bridge_tests.cpp b/tests/native-core/native_vobject_bridge_tests.cpp
+index d5e5c96..418edc2 100644
+--- a/tests/native-core/native_vobject_bridge_tests.cpp
++++ b/tests/native-core/native_vobject_bridge_tests.cpp
+@@ -154,24 +154,27 @@ void exhaustiveOutlineShadowParity()
+     SGPVObject source{};source.ubBitDepth=8;source.usNumberOfObjects=1;
+     source.pETRLEObject=&frame;source.pPixData=encoded.data();
+     source.uiSizePixData=static_cast<UINT32>(encoded.size());source.pShadeCurrent=nullptr;
+-    ShadeCanvas cpp,rust;auto expected=cpp.reset();rust.reset();
+-    check(cpp.pitch==rust.pitch,"C++ and Rust exhaustive shade surfaces share pitch");
++    ShadeCanvas direct,bridge;auto expected=direct.reset();bridge.reset();
++    check(direct.pitch==bridge.pitch,"both exhaustive shade surfaces share pitch");
+     for(unsigned value=0;value<=UINT16_MAX;++value) {
+         const unsigned y=value/ShadeCanvas::width,x=value%ShadeCanvas::width;
+         const UINT16 pixel=ShadeTable[value];
+-        std::memcpy(expected.data()+std::size_t(y)*cpp.pitch+std::size_t(x)*2,&pixel,2);
++        std::memcpy(expected.data()+std::size_t(y)*direct.pitch+std::size_t(x)*2,&pixel,2);
+     }
+-    UINT32 pitch=0;BYTE* data=LockVideoSurface(cpp.id,&pitch);
+-    check(data&&pitch==cpp.pitch,"lock C++ exhaustive shade destination");
+-    const auto cppResult=Blt8BPPDataTo16BPPBufferOutlineShadow(
++    UINT32 pitch=0;BYTE* data=LockVideoSurface(direct.id,&pitch);
++    check(data&&pitch==direct.pitch,"lock direct exhaustive shade destination");
++    const auto directCallsBefore=rustOutlineShadowCalls;
++    const auto directResult=Blt8BPPDataTo16BPPBufferOutlineShadow(
+         reinterpret_cast<UINT16*>(data),pitch,&source,0,0,0);
+-    UnLockVideoSurface(cpp.id);check(cppResult,"C++ exhaustive outline shadow succeeds");
++    UnLockVideoSurface(direct.id);
++    check(directResult&&rustOutlineShadowCalls==directCallsBefore+1,
++          "direct production outline shadow reaches Rust once");
+     const auto callsBefore=rustOutlineShadowCalls;
+-    check(BltVideoObjectOutlineShadow(rust.id,&source,0,0,0),
+-          "Rust production exhaustive outline shadow succeeds");
+-    check(rustOutlineShadowCalls==callsBefore+1,"exhaustive outline shadow reaches Rust once");
+-    check(cpp.snapshot()==expected,"C++ shades every RGB565 value and preserves row padding");
+-    check(rust.snapshot()==expected,"Rust matches every C++ RGB565 result and row padding");
++    check(BltVideoObjectOutlineShadow(bridge.id,&source,0,0,0),
++          "bridge production exhaustive outline shadow succeeds");
++    check(rustOutlineShadowCalls==callsBefore+1,"bridge outline shadow reaches Rust once");
++    check(direct.snapshot()==expected,"direct Rust shades every RGB565 value and preserves row padding");
++    check(bridge.snapshot()==expected,"bridge Rust shades every RGB565 value and preserves row padding");
+     check(encoded==encodedBefore,"both outline shadow paths preserve the ETRLE source");
+ }
+ #endif
+@@ -754,8 +757,8 @@ int main()
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustCalls==14,"twelve valid and two malformed transparent bridge draws reached Rust");
+         check(rustOutlineCalls==7,"six valid and one malformed color-outline bridge draws reached Rust");
+-        check(rustOutlineShadowCalls==9,
+-              "five valid, three malformed and one forced-rejection outline shadows reached Rust");
++        check(rustOutlineShadowCalls==10,
++              "six valid, three malformed and one forced-rejection outline shadows reached Rust");
+         check(rustShadowCalls==1,"one shadow override reached the Rust effect path");
+ #endif
+         std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
+

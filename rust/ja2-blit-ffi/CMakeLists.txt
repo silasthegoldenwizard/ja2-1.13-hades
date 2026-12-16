@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(rgb565_comparison LANGUAGES C CXX)
+enable_testing()
+if(P710_RUST_BLIT)
+  message(FATAL_ERROR "The parity test needs the C++ reference. Test P710_RUST_BLIT in native-core.")
+endif()
+add_subdirectory("../../engine-source/tests/native-core" native EXCLUDE_FROM_ALL)
+
+include("../cmake/Blit.cmake")
+p710_add_blit_comparison(rgb565_compare)
+add_test(NAME rendering.rgb565_rust_parity COMMAND rgb565_compare)

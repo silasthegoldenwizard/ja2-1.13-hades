@@ -1,0 +1,468 @@
+diff --git a/Laptop/files.cpp b/Laptop/files.cpp
+index 9a85eac..bc835a9 100644
+--- a/Laptop/files.cpp
++++ b/Laptop/files.cpp
+@@ -18,6 +18,23 @@
+ 	#include "XML.h"
+ 	#include "expat.h"
+ 	#include "Debug Control.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++
++namespace
++{
++constexpr UINT32 dossierWidths[]{1, 4, 128, 128, 1, 1};
++static_assert(sizeof(Ja2SaveDossierBytes) == 263 && sizeof(Ja2SaveDossier) == 264);
++
++INT32 SelectUnreadDossier(INT32 selected)
++{
++	INT32 index = 0;
++	for (const auto* item = pFilesListHead; item; item = item->Next)
++		selected = ja2_save_dossier_unread(selected, index++, item->fRead);
++	return selected;
++}
++}
++#endif
+ 
+ #ifdef JA2UB
+ #include "ub_config.h"
+@@ -771,6 +788,10 @@ void OpenAndReadFilesFile( void )
+ {
+ 	// this procedure will open and read in data to the finance list
+ 	HWFILE hFileHandle;
++#ifdef P710_RUST_SAVE
++	Ja2SaveDossierBytes raw{};
++	UINT32 uiByteCount = 0;
++#else
+ 	UINT8 ubCode;
+ 	UINT32 uiDate;
+ 	INT32 iBytesRead=0;
+@@ -779,6 +800,7 @@ void OpenAndReadFilesFile( void )
+ 	CHAR8 pSecondFilePath[128];
+ 	UINT8 ubFormat;
+ 	BOOLEAN fRead;
++#endif
+ 
+ 	// clear out the old list
+ 	ClearFilesList( );
+@@ -808,6 +830,17 @@ void OpenAndReadFilesFile( void )
+ 	{
+ 
+ 		// read in data
++#ifdef P710_RUST_SAVE
++		UINT32 pos = 0, count = 0;
++		for (const UINT32 width : dossierWidths) {
++			FileRead(hFileHandle, raw.bytes + pos, width, &count);
++			pos += width;
++		}
++		auto item = ja2_save_dossier_decode(raw);
++		ProcessAndEnterAFilesRecord(item.code, item.date, item.format,
++		                           reinterpret_cast<STR8>(item.first),
++		                           reinterpret_cast<STR8>(item.second), item.read);
++#else
+ 	FileRead( hFileHandle, &ubCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 
+ 		FileRead( hFileHandle, &uiDate, sizeof(UINT32), (UINT32 *)&iBytesRead );
+@@ -821,6 +854,7 @@ void OpenAndReadFilesFile( void )
+ 		FileRead( hFileHandle, &fRead,	sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		// add transaction
+ 	ProcessAndEnterAFilesRecord(ubCode, uiDate, ubFormat,pFirstFilePath, pSecondFilePath, fRead);
++#endif
+ 
+ 		// increment byte counter
+ 	uiByteCount += sizeof( UINT32 ) + sizeof( UINT8 )+ 128 + 128 + sizeof(UINT8) + sizeof( BOOLEAN );
+@@ -838,6 +872,17 @@ BOOLEAN OpenAndWriteFilesFile( void )
+ 	// this procedure will open and write out data from the finance list
+ 	HWFILE hFileHandle;
+ 	FilesUnitPtr pFilesList=pFilesListHead;
++#ifdef P710_RUST_SAVE
++	Ja2SaveDossier record{};
++	if (pFilesList) {
++		const auto path = [](UINT8 (&out)[128], const CHAR8* source) {
++			if (!source) return;
++			for (size_t i = 0; i < 127 && source[i]; ++i) out[i] = static_cast<UINT8>(source[i]);
++		};
++		path(record.first, pFilesList->pPicFileNameList[0]);
++		path(record.second, pFilesList->pPicFileNameList[1]);
++	}
++#else
+ 	CHAR8 pFirstFilePath[128];
+ 	CHAR8 pSecondFilePath[128];
+ 
+@@ -855,6 +900,7 @@ BOOLEAN OpenAndWriteFilesFile( void )
+ 			strcpy(pSecondFilePath, pFilesList->pPicFileNameList[1]);
+ 		}
+ 	}
++#endif
+ 
+ 	// open file
+  	hFileHandle=FileOpen( FILES_DAT_FILE, FILE_ACCESS_WRITE|FILE_CREATE_ALWAYS, FALSE);
+@@ -868,12 +914,25 @@ BOOLEAN OpenAndWriteFilesFile( void )
+ 	while(pFilesList)
+ 	{
+ 		// now write date and amount, and code
++#ifdef P710_RUST_SAVE
++		record.code = pFilesList->ubCode;
++		record.date = pFilesList->uiDate;
++		record.format = pFilesList->ubFormat;
++		record.read = pFilesList->fRead;
++		const auto raw = ja2_save_dossier_encode(record);
++		UINT32 pos = 0;
++		for (const UINT32 width : dossierWidths) {
++			FileWrite(hFileHandle, raw.bytes + pos, width, nullptr);
++			pos += width;
++		}
++#else
+ 	FileWrite( hFileHandle, &(pFilesList->ubCode),	sizeof ( UINT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pFilesList->uiDate),	sizeof ( UINT32 ), NULL );
+ 	FileWrite( hFileHandle, &(pFirstFilePath),	128, NULL );
+ 	FileWrite( hFileHandle, &(pSecondFilePath),	128, NULL );
+ 	FileWrite( hFileHandle, &(pFilesList->ubFormat), sizeof(UINT8), NULL );
+ 		FileWrite( hFileHandle, &(pFilesList->fRead), sizeof(UINT8), NULL );
++#endif
+ 
+ 		// next element in list
+ 		pFilesList = pFilesList->Next;
+@@ -2165,6 +2224,9 @@ void ClearOutWidthRecordsList( FileRecordWidthPtr pFileRecordWidthList )
+ void OpenFirstUnreadFile( void )
+ {
+ 	// open the first unread file in the list
++#ifdef P710_RUST_SAVE
++	iHighLightFileLine = SelectUnreadDossier(iHighLightFileLine);
++#else
+ 	INT32 iCounter = 0;
+ 	FilesUnitPtr pFilesList=pFilesListHead;
+ 
+@@ -2184,6 +2246,7 @@ void OpenFirstUnreadFile( void )
+ 		// increment counter
+ 		iCounter++;
+ 	}
++#endif
+ 
+ 	return;
+ }
+@@ -2194,6 +2257,9 @@ void CheckForUnreadFiles( void )
+ 	BOOLEAN	fStatusOfNewFileFlag = fNewFilesInFileViewer;
+ 
+ 	// willc heck for any unread files and set flag if any
++#ifdef P710_RUST_SAVE
++	fNewFilesInFileViewer = SelectUnreadDossier(-1) >= 0;
++#else
+ 	FilesUnitPtr pFilesList=pFilesListHead;
+ 
+ 	fNewFilesInFileViewer = FALSE;
+@@ -2209,6 +2275,7 @@ void CheckForUnreadFiles( void )
+ 		// next element in list
+ 		pFilesList = pFilesList->Next;
+ 	}
++#endif
+ 
+ 	//if the old flag and the new flag arent the same, either create or destory the fast help region
+ 	if( fNewFilesInFileViewer != fStatusOfNewFileFlag )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 331f278..671dbb7 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -275,7 +275,8 @@ if(P710_RUST_SAVE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SAVE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_sgp p710_rust_save_header)
+-  foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp")
++  foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/files.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Laptop>:P710_RUST_SAVE>")
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+@@ -509,13 +510,15 @@ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+ add_test(NAME save.pages_matrix COMMAND p710_native_save_header_tests --pages)
+ add_test(NAME save.finance_matrix COMMAND p710_native_save_header_tests --finance)
++add_test(NAME save.dossier_matrix COMMAND p710_native_save_header_tests --dossier)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+   foreach(symbol IN ITEMS slot filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+-      finance_scan finance_sum finance_debits)
++      finance_scan finance_sum finance_debits
++      dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+@@ -523,6 +526,7 @@ if(P710_RUST_SAVE)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+   add_test(NAME save.pages_dispatch COMMAND p710_native_save_header_tests --pages-dispatch)
+   add_test(NAME save.finance_dispatch COMMAND p710_native_save_header_tests --finance-dispatch)
++  add_test(NAME save.dossier_dispatch COMMAND p710_native_save_header_tests --dossier-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 1f970cd..0b27b5c 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "types.h"
+ #include "history.h"
+ #include "finances.h"
++#include "files.h"
+ #include <vector>
+ 
+ extern void OpenAndReadHistoryFile();
+@@ -40,6 +41,12 @@ extern INT32 GetTodaysOtherDeposits();
+ extern INT32 GetYesterdaysOtherDeposits();
+ extern INT32 GetTodaysDebits();
+ extern INT32 GetYesterdaysDebits();
++extern INT32 iHighLightFileLine;
++extern void OpenAndReadFilesFile();
++extern BOOLEAN OpenAndWriteFilesFile();
++extern void OpenFirstUnreadFile();
++extern void CheckForUnreadFiles();
++extern void ClearFilesList();
+ #include "BufferMan.h"
+ #include <limits>
+ #include "SaveLoadGame.h"
+@@ -837,6 +844,121 @@ void ledgerCheckFile(const char* name, const LedgerBytes& expected) {
+     ledgerBytesEqual(actual.data(), expected.data(), static_cast<UINT32>(expected.size()));
+ }
+ 
++void dossierMatrix()
++{
++    using Row = std::array<UINT8, 263>;
++    auto make = [](UINT8 code, UINT32 date, UINT8 format, UINT8 read, int n, int m) {
++        Row r{};
++        r[0] = code;
++        for (int i = 0; i < 4; ++i)
++            r[1 + i] = static_cast<UINT8>(date >> (8 * i));
++        for (int k = 0; k < 2; ++k) {
++            auto p = r.begin() + 5 + 128 * k;
++            for (int j = 0; j < 127; ++j)
++                p[j] = static_cast<UINT8>(1 + (73 * j + 19 * k + code) % 255);
++            p[k ? m : n] = 0;
++        }
++        r[261] = format;
++        r[262] = read;
++        return r;
++    };
++    auto flatten = [](const std::vector<Row>& rows) {
++        LedgerBytes bytes;
++        for (const auto& r : rows)
++            bytes.insert(bytes.end(), r.begin(), r.end());
++        return bytes;
++    };
++    auto run = [](const LedgerBytes& input, const std::vector<Row>& rows) {
++        writeLedger(FILES_DAT_FILE, input);
++        OpenAndReadFilesFile();
++        auto node = pFilesListHead;
++        INT32 last = -19;
++        for (UINT32 i = 0; i < rows.size(); ++i) {
++            check(node != nullptr, "Missing dossier node");
++            if (!node) {
++                ClearFilesList();
++                return;
++            }
++            const auto& r = rows[i];
++            UINT32 date = 0;
++            for (int j = 0; j < 4; ++j)
++                date |= UINT32(r[1 + j]) << (8 * j);
++            check(node->ubCode == r[0], "Wrong dossier code");
++            check(node->uiDate == date, "Wrong dossier date");
++            check(node->uiIdNumber == i, "Wrong dossier ID");
++            check(node->ubFormat == r[261], "Wrong dossier format");
++            check(node->fRead == r[262], "Wrong dossier read flag");
++            record32(node->ubCode);
++            record32(node->uiDate);
++            record32(node->uiIdNumber);
++            record32(node->ubFormat);
++            record32(node->fRead);
++            for (int k = 0; k < 2; ++k) {
++                const auto s = r.data() + 5 + 128 * k;
++                const auto p = node->pPicFileNameList[k];
++                check((p != nullptr) == (s[0] != 0), "Wrong dossier path nullness");
++                record32(p != nullptr);
++                if (!p || !s[0])
++                    continue;
++                for (int j = 0; j < 128; ++j) {
++                    const auto b = static_cast<UINT8>(p[j]);
++                    record32(b);
++                    check(b == s[j], "Wrong dossier path byte");
++                    if (!b || !s[j])
++                        break;
++                }
++            }
++            if (!r[262])
++                last = static_cast<INT32>(i);
++            node = node->Next;
++        }
++        check(node == nullptr, "Unexpected extra dossier node");
++        iHighLightFileLine = -19;
++        OpenFirstUnreadFile();
++        check(iHighLightFileLine == last, "Wrong unread selection");
++        record32(static_cast<UINT32>(iHighLightFileLine));
++        const BOOLEAN unread = last != -19;
++        fNewFilesInFileViewer = unread;
++        CheckForUnreadFiles();
++        check(fNewFilesInFileViewer == unread, "Wrong unread indicator");
++        record32(fNewFilesInFileViewer);
++
++        Row head = rows.front();
++        for (int k = 0; k < 2; ++k) {
++            auto p = head.begin() + 5 + 128 * k;
++            std::fill(std::find(p, p + 128, UINT8{0}), p + 128, UINT8{0});
++        }
++        LedgerBytes expected;
++        for (auto r : rows) {
++            std::copy_n(head.begin() + 5, 256, r.begin() + 5);
++            expected.insert(expected.end(), r.begin(), r.end());
++        }
++        if (input.size() > expected.size())
++            expected.insert(expected.end(), input.begin() + expected.size(), input.end());
++        const BOOLEAN written = OpenAndWriteFilesFile();
++        check(written == 1, "Dossier write failed");
++        record32(written);
++        check(pFilesListHead == nullptr, "Dossier writer did not clear the list");
++        ledgerCheckFile(FILES_DAT_FILE, expected);
++        ClearFilesList();
++    };
++
++    const auto a = make(1, 0x81426324u, 7, 0, 127, 9);
++    const auto b = make(2, 0x10203040u, 8, 1, 0, 0);
++    const auto duplicate = make(1, 99, 90, 1, 3, 4);
++    const auto c = make(3, 0xa1b2c3d4u, 9, 0xff, 4, 127);
++    const auto d = make(4, 0x12345678u, 10, 0, 0, 11);
++    run(flatten({a, b, duplicate, c, d}), {a, b, c, d});
++    run(flatten({b, c}), {b, c});
++    for (int n = 1; n < 263; ++n) {
++        LedgerBytes input(c.begin(), c.end());
++        input.insert(input.end(), a.begin(), a.begin() + n);
++        Row merged = c;
++        std::copy_n(a.begin(), n, merged.begin());
++        run(input, {c, merged});
++    }
++}
++
+ struct FinanceRow {
+     UINT32 date;
+     UINT8 code;
+@@ -1145,6 +1267,88 @@ static_assert(sizeof(Ja2SaveHistoryBytes) == 12 && sizeof(Ja2SaveHistory) == 12)
+ static_assert(sizeof(Ja2SaveFinanceBytes) == 14 && sizeof(Ja2SaveFinance) == 16);
+ unsigned historyReads = 0, historyWrites = 0, financeReads = 0, financeWrites = 0;
+ static_assert(sizeof(Ja2SavePage) == 16 && alignof(Ja2SavePage) == 4);
++static_assert(sizeof(Ja2SaveDossier) == 264 && sizeof(Ja2SaveDossierBytes) == 263);
++extern "C" Ja2SaveDossier __real_ja2_save_dossier_decode(Ja2SaveDossierBytes);
++extern "C" Ja2SaveDossierBytes __real_ja2_save_dossier_encode(Ja2SaveDossier);
++extern "C" INT32 __real_ja2_save_dossier_unread(INT32, INT32, UINT8);
++
++static bool dossierProbe = false;
++static std::array<UINT32, 3> dossierHits{};
++
++extern "C" Ja2SaveDossier __wrap_ja2_save_dossier_decode(Ja2SaveDossierBytes data)
++{
++    auto result = __real_ja2_save_dossier_decode(data);
++    if (dossierProbe) {
++        ++dossierHits[0];
++        ++result.date;
++        result.first[0] = 'z';
++    }
++    return result;
++}
++
++extern "C" Ja2SaveDossierBytes __wrap_ja2_save_dossier_encode(Ja2SaveDossier record)
++{
++    auto result = __real_ja2_save_dossier_encode(record);
++    if (dossierProbe) {
++        ++dossierHits[1];
++        result.bytes[261] ^= 0x80;
++    }
++    return result;
++}
++
++extern "C" INT32 __wrap_ja2_save_dossier_unread(INT32 selected, INT32 index, UINT8 read)
++{
++    auto result = __real_ja2_save_dossier_unread(selected, index, read);
++    if (dossierProbe) {
++        ++dossierHits[2];
++        result += 9;
++    }
++    return result;
++}
++
++void dossierDispatch()
++{
++    LedgerBytes row(263, 0);
++    row[0] = 3;
++    row[1] = 0x44;
++    row[5] = 'a';
++    row[133] = 'b';
++    row[261] = 7;
++    writeLedger(FILES_DAT_FILE, row);
++    dossierHits.fill(0);
++    fNewFilesInFileViewer = 1;
++    dossierProbe = true;
++    OpenAndReadFilesFile();
++    const auto node = pFilesListHead;
++    check(node && !node->Next, "Expected one Rust dossier node");
++    if (node) {
++        check(node->uiDate == 0x45, "Wrapped decode date did not reach the node");
++        record32(node->uiDate);
++        const auto p = node->pPicFileNameList[0];
++        check(p && p[0] == 'z' && p[1] == '\0', "Wrapped decode path did not reach the node");
++        record32(p ? static_cast<UINT8>(p[0]) : 0);
++    }
++    iHighLightFileLine = -19;
++    OpenFirstUnreadFile();
++    check(iHighLightFileLine == 9, "Wrapped unread result did not reach selection");
++    record32(static_cast<UINT32>(iHighLightFileLine));
++    const BOOLEAN written = OpenAndWriteFilesFile();
++    dossierProbe = false;
++    check(written == 1, "Rust dossier write failed");
++    record32(written);
++    check(pFilesListHead == nullptr, "Rust dossier writer did not clear the list");
++    row[1] = 0x45;
++    row[5] = 'z';
++    row[261] ^= 0x80;
++    ledgerCheckFile(FILES_DAT_FILE, row);
++    check(dossierHits[0] == 1, "Wrong Rust decode call count");
++    check(dossierHits[1] == 1, "Wrong Rust encode call count");
++    check(dossierHits[2] == 1, "Wrong Rust unread call count");
++    for (auto count : dossierHits)
++        record32(count);
++    ClearFilesList();
++}
++
+ enum class FinanceHook { none, scan, sum, debits };
+ FinanceHook financeHook = FinanceHook::none;
+ UINT32 financeCalls = 0;
+@@ -1399,7 +1603,7 @@ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+         if (argc == 2 && (!std::strncmp(argv[1], "--ledger", 8) || !std::strncmp(argv[1], "--pages", 7) ||
+-                          !std::strncmp(argv[1], "--finance", 9)))
++                          !std::strncmp(argv[1], "--finance", 9) || !std::strncmp(argv[1], "--dossier", 9)))
+             fs::create_directories(temporary.root / "TEMP");
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+@@ -1453,6 +1657,22 @@ int main(int argc, char** argv) {
+                 std::cout << "PASS: " << checks << " finance dispatch checks\n";
+                 return std::cout ? 0 : 1;
+             }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--dossier-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--dossier"))) {
++                dossierMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " dossier checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--dossier-dispatch")) {
++                dossierDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " dossier dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
+ #endif
+             const bool buffers = argc == 2 && !std::strcmp(argv[1], "--buffers");
+             recording = argc == 2 && !std::strcmp(argv[1], "--buffers-record");

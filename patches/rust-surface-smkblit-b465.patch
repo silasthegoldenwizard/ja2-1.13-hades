@@ -1,0 +1,666 @@
+diff --git a/Utils/Cinematics.cpp b/Utils/Cinematics.cpp
+index 0b25ecb..bf8dd00 100644
+--- a/Utils/Cinematics.cpp
++++ b/Utils/Cinematics.cpp
+@@ -97,44 +97,4 @@ static std::optional<std::vector<vfs::Byte>> SmkReadFile(const CHAR8 *filename)
+ 
+ #include "NativeSmkAudio.inc"
+ 
+-static void SmkBlitFrame(SMKFLIC &flic)
+-{
+-	// TODO: the Y scale modes (SMK_FLAG_Y_INTERLACE, SMK_FLAG_Y_DOUBLE) are not
+-	// handled, none of the videos that ship with the game use them
+-	const UINT8 *source = smk_get_video(flic.decoder);
+-	if (source == nullptr)
+-		return;
+-	const UINT8 *sourcePalette = smk_get_palette(flic.decoder);
+-	if (sourcePalette == nullptr)
+-		return;
+-	unsigned long sourceWidth, sourceHeight;
+-	if (smk_info_video(flic.decoder, &sourceWidth, &sourceHeight, nullptr) < 0)
+-		return;
+-
+-	UINT16 palette[256];
+-	for (UINT32 i = 0; i < 256; ++i)
+-		palette[i] = Get16BPPColor(FROMRGB(sourcePalette[i * 3], sourcePalette[i * 3 + 1], sourcePalette[i * 3 + 2]));
+-
+-	UINT32 destPitch;
+-	UINT16 *dest = reinterpret_cast<UINT16 *>(LockVideoSurface(FRAME_BUFFER, &destPitch));
+-	if (dest == nullptr)
+-		return;
+-	destPitch /= sizeof(UINT16);	// pitch in pixels rather than bytes
+-
+-	// Blit the part of the frame that lands on the screen
+-	// std::min is parenthesised to keep windows.h's min() macro off it
+-	unsigned long columns = flic.left >= static_cast<UINT32>(SCREEN_WIDTH)  ? 0 : (std::min)(sourceWidth,  static_cast<unsigned long>(SCREEN_WIDTH  - flic.left));
+-	unsigned long rows    = flic.top  >= static_cast<UINT32>(SCREEN_HEIGHT) ? 0 : (std::min)(sourceHeight, static_cast<unsigned long>(SCREEN_HEIGHT - flic.top));
+-
+-	dest += flic.left + flic.top * destPitch;
+-	for (unsigned long y = 0; y < rows; ++y)
+-	{
+-		for (unsigned long x = 0; x < columns; ++x)
+-			dest[x] = palette[source[x]];
+-
+-		dest += destPitch;
+-		source += sourceWidth;
+-	}
+-
+-	UnLockVideoSurface(FRAME_BUFFER);
+-}
++#include "NativeSmkBlit.inc"
+diff --git b/Utils/NativeSmkBlit.inc b/Utils/NativeSmkBlit.inc
+new file mode 100644
+index 0000000..434f9a7
+--- /dev/null
++++ b/Utils/NativeSmkBlit.inc
+@@ -0,0 +1,61 @@
++#ifdef P710_RUST_SURFACE
++#include "NativeSurfaceOps.h"
++#include <cstdint>
++#endif
++
++static void SmkBlitFrame(SMKFLIC &flic)
++{
++	// TODO: the Y scale modes (SMK_FLAG_Y_INTERLACE, SMK_FLAG_Y_DOUBLE) are not
++	// handled, none of the videos that ship with the game use them
++	const UINT8 *source = smk_get_video(flic.decoder);
++	if (source == nullptr)
++		return;
++	const UINT8 *sourcePalette = smk_get_palette(flic.decoder);
++	if (sourcePalette == nullptr)
++		return;
++	unsigned long sourceWidth, sourceHeight;
++	if (smk_info_video(flic.decoder, &sourceWidth, &sourceHeight, nullptr) < 0)
++		return;
++
++	UINT16 palette[256];
++	for (UINT32 i = 0; i < 256; ++i)
++		palette[i] = Get16BPPColor(FROMRGB(sourcePalette[i * 3], sourcePalette[i * 3 + 1], sourcePalette[i * 3 + 2]));
++
++	UINT32 destPitch;
++	UINT16 *dest = reinterpret_cast<UINT16 *>(LockVideoSurface(FRAME_BUFFER, &destPitch));
++	if (dest == nullptr)
++		return;
++#ifdef P710_RUST_SURFACE
++	sgp::NativeSurfaceView view{};
++	// libsmacker owns a contiguous, zero-initialized width * height frame.
++	if (sourceWidth && sourceHeight && sourceWidth <= UINT32_MAX && sourceHeight <= UINT32_MAX &&
++		sourceHeight <= PTRDIFF_MAX / sourceWidth && sgp::LockedNativeSurfaceView(dest, &view) &&
++		view.pitch == destPitch)
++	{
++		sgp::surface_ops::Smk({view.data, view.bytes, view.pitch, view.width, view.height, 16},
++			source, static_cast<std::size_t>(sourceWidth) * sourceHeight,
++			static_cast<UINT32>(sourceWidth), static_cast<UINT32>(sourceHeight),
++			flic.left, flic.top, static_cast<UINT32>(SCREEN_WIDTH), static_cast<UINT32>(SCREEN_HEIGHT),
++			palette);
++	}
++#else
++	destPitch /= sizeof(UINT16);	// pitch in pixels rather than bytes
++
++	// Blit the part of the frame that lands on the screen
++	// std::min is parenthesised to keep windows.h's min() macro off it
++	unsigned long columns = flic.left >= static_cast<UINT32>(SCREEN_WIDTH)  ? 0 : (std::min)(sourceWidth,  static_cast<unsigned long>(SCREEN_WIDTH  - flic.left));
++	unsigned long rows    = flic.top  >= static_cast<UINT32>(SCREEN_HEIGHT) ? 0 : (std::min)(sourceHeight, static_cast<unsigned long>(SCREEN_HEIGHT - flic.top));
++
++	dest += flic.left + flic.top * destPitch;
++	for (unsigned long y = 0; y < rows; ++y)
++	{
++		for (unsigned long x = 0; x < columns; ++x)
++			dest[x] = palette[source[x]];
++
++		dest += destPitch;
++		source += sourceWidth;
++	}
++#endif
++
++	UnLockVideoSurface(FRAME_BUFFER);
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index d4a69d2..2b89d75 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -145,6 +145,9 @@ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
++if(P710_RUST_SURFACE)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SURFACE)
++endif()
+ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+diff --git a/sgp/NativeSurfaceOps.cpp b/sgp/NativeSurfaceOps.cpp
+index 1cb0963..756ed95 100644
+--- a/sgp/NativeSurfaceOps.cpp
++++ b/sgp/NativeSurfaceOps.cpp
+@@ -100,6 +100,18 @@ std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
+         x, y, imageWidth, imageHeight, rect(clip), table, tableWords);
+ }
+ 
++std::int32_t Smk(MutableSurface destination, const std::uint8_t* source,
++                 std::size_t sourceBytes, std::uint32_t width, std::uint32_t height,
++                 std::uint32_t left, std::uint32_t top, std::uint32_t screenWidth,
++                 std::uint32_t screenHeight, const std::uint16_t (&palette)[256])
++{
++    return ja2_blt_surface_smk(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source, sourceBytes, width, height, left, top, screenWidth, screenHeight,
++        palette, 256);
++}
++
+ std::int32_t Indexed(MutableSurface destination, Surface source,
+                      Rect sourceArea, std::int32_t destinationX,
+                      std::int32_t destinationY, std::uint32_t step,
+diff --git a/sgp/NativeSurfaceOps.h b/sgp/NativeSurfaceOps.h
+index 6fa9564..d9ab2af 100644
+--- a/sgp/NativeSurfaceOps.h
++++ b/sgp/NativeSurfaceOps.h
+@@ -53,6 +53,10 @@ std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
+                          std::int32_t y, std::uint32_t imageWidth,
+                          std::uint32_t imageHeight, Rect clip,
+                          const std::uint16_t* table, std::size_t tableWords);
++std::int32_t Smk(MutableSurface destination, const std::uint8_t* source,
++                 std::size_t sourceBytes, std::uint32_t width, std::uint32_t height,
++                 std::uint32_t left, std::uint32_t top, std::uint32_t screenWidth,
++                 std::uint32_t screenHeight, const std::uint16_t (&palette)[256]);
+ std::int32_t Indexed(MutableSurface destination, Surface source,
+                      Rect sourceArea, std::int32_t destinationX,
+                      std::int32_t destinationY, std::uint32_t step,
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index fae7e39..15aa33e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -547,6 +547,20 @@ if(P710_IMAGES)
+       target_link_libraries(p710_native_surface_image_tests PRIVATE ja2_blit_ffi)
+       target_link_options(p710_native_surface_image_tests PRIVATE "LINKER:--wrap=ja2_blt_surface_image")
+     endif()
++    add_executable(p710_native_smkblit_tests native_smkblit_tests.cpp)
++    target_link_libraries(p710_native_smkblit_tests PRIVATE p710_render p710_resources
++      p710_images p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_smkblit_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_smkblit_tests)
++    add_test(NAME rendering.native_smkblit_matrix COMMAND p710_native_smkblit_tests --matrix)
++    if(P710_RUST_SURFACE)
++      add_dependencies(p710_native_smkblit_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_smkblit_tests PRIVATE P710_TEST_RUST_SURFACE P710_RUST_SURFACE)
++      target_link_libraries(p710_native_smkblit_tests PRIVATE ja2_blit_ffi)
++      target_link_options(p710_native_smkblit_tests PRIVATE "LINKER:--wrap=ja2_blt_surface_smk")
++      add_test(NAME rendering.native_smkblit_abi COMMAND p710_native_smkblit_tests --abi)
++      add_test(NAME rendering.native_smkblit_dispatch COMMAND p710_native_smkblit_tests --dispatch)
++    endif()
+     add_executable(p710_native_surface_ops_tests native_surface_ops_tests.cpp)
+     target_link_libraries(p710_native_surface_ops_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+diff --git b/tests/native-core/native_smkblit_tests.cpp b/tests/native-core/native_smkblit_tests.cpp
+new file mode 100644
+index 0000000..d4fb484
+--- /dev/null
++++ b/tests/native-core/native_smkblit_tests.cpp
+@@ -0,0 +1,466 @@
++#include "native_surface.h"
++#include "himage.h"
++#ifdef P710_TEST_RUST_SURFACE
++#include "ja2_blit.h"
++#endif
++
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <limits>
++#include <stdexcept>
++#include <string_view>
++#include <vector>
++
++struct FakeDecoder {
++    std::vector<UINT8> pixels;
++    std::array<UINT8, 768> palette{};
++    unsigned long width = 0, height = 0;
++    bool noVideo = false, noPalette = false, badInfo = false;
++    std::array<unsigned, 3> calls{};
++};
++
++struct SMKFLIC {
++    FakeDecoder* decoder;
++    UINT32 left, top;
++};
++
++static const UINT8* smk_get_video(FakeDecoder* d)
++{
++    ++d->calls[0];
++    return d->noVideo ? nullptr : d->pixels.data();
++}
++
++static const UINT8* smk_get_palette(FakeDecoder* d)
++{
++    ++d->calls[1];
++    return d->noPalette ? nullptr : d->palette.data();
++}
++
++static int smk_info_video(FakeDecoder* d, unsigned long* w, unsigned long* h,
++                          unsigned char*)
++{
++    ++d->calls[2];
++    if (d->badInfo) return -1;
++    *w = d->width;
++    *h = d->height;
++    return 0;
++}
++
++static UINT32 screenW = 32, screenH = 17;
++#undef SCREEN_WIDTH
++#undef SCREEN_HEIGHT
++#define SCREEN_WIDTH screenW
++#define SCREEN_HEIGHT screenH
++#include "../../Utils/NativeSmkBlit.inc"
++#undef SCREEN_WIDTH
++#undef SCREEN_HEIGHT
++
++namespace {
++
++constexpr UINT32 surfaceW = 35, surfaceH = 21;
++constexpr UINT32 movedLeft = 18, movedTop = 10;
++std::size_t checks = 0;
++
++void check(bool ok, const char* where, const char* what)
++{
++    if (!ok) {
++        std::fprintf(stderr, "FAIL: %s: %s\n", where, what);
++        throw std::runtime_error("check failed");
++    }
++    ++checks;
++}
++
++struct Surfaces {
++    bool bound = false;
++
++    Surfaces() { check(InitializeVideoSurfaceManager(), "setup", "surface manager"); }
++    ~Surfaces()
++    {
++        if (bound) sgp::ReleaseReservedVideoSurfaces();
++        ShutdownVideoSurfaceManager();
++    }
++
++    static UINT32 make(UINT16 w, UINT16 h)
++    {
++        VSURFACE_DESC desc{};
++        desc.fCreateFlags = VSURFACE_CREATE_DEFAULT;
++        desc.usWidth = w;
++        desc.usHeight = h;
++        desc.ubBitDepth = 16;
++        UINT32 id = 0;
++        check(AddVideoSurface(&desc, &id) != 0, "setup", "AddVideoSurface");
++        return id;
++    }
++
++    void bind()
++    {
++        const UINT32 ids[4]{make(surfaceW, surfaceH), make(surfaceW, surfaceH),
++                            make(surfaceW, surfaceH), make(2, 2)};
++        check(sgp::BindReservedVideoSurfaces(ids), "setup", "reserved buffers");
++        bound = true;
++    }
++};
++
++struct FrameLock {
++    UINT32 pitch = 0;
++    BYTE* data = LockVideoSurface(FRAME_BUFFER, &pitch);
++
++    FrameLock() = default;
++    FrameLock(const FrameLock&) = delete;
++    FrameLock& operator=(const FrameLock&) = delete;
++    ~FrameLock() { if (data) UnLockVideoSurface(FRAME_BUFFER); }
++};
++
++enum class Stop { none, video, palette, info, busy };
++enum class Action { normal, redirect, reject };
++
++struct Case {
++    const char* name;
++    UINT32 w, h, left, top;
++    Stop stop = Stop::none;
++    UINT32 screenWidth = 32, screenHeight = 17;
++    bool allIndices = false;
++};
++
++UINT8 indexAt(const Case& c, UINT32 x, UINT32 y)
++{
++    constexpr UINT8 pattern[]{0, 255, 19, 128, 7, 240, 63, 1, 254, 92, 17};
++    if (c.allIndices) return static_cast<UINT8>(y * 16 + x);
++    return pattern[(x + 3 * y + x / 8) % (sizeof pattern / sizeof *pattern)];
++}
++
++UINT8 component(unsigned i, unsigned channel)
++{
++    if (i == 1) return 0;
++    if (i == 2) return channel == 0 ? 1 : 0;
++    constexpr unsigned scale[]{37, 73, 109}, bias[]{11, 29, 47};
++    return static_cast<UINT8>(i * scale[channel] + bias[channel]);
++}
++
++using Palette = std::array<std::uint16_t, 256>;
++
++Palette referencePalette()
++{
++    Palette p{};
++    for (unsigned i = 0; i < p.size(); ++i)
++        p[i] = Get16BPPColor(FROMRGB(component(i, 0), component(i, 1),
++                                    component(i, 2)));
++    return p;
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++struct WrappedCall {
++    bool wanted = false, exact = true;
++    unsigned calls = 0;
++    std::int32_t status = 0;
++    std::uint8_t* dest = nullptr;
++    std::size_t destBytes = 0;
++    UINT32 pitch = 0;
++    const FakeDecoder* decoder = nullptr;
++    const Case* test = nullptr;
++    const Palette* palette = nullptr;
++    Action action = Action::normal;
++};
++
++WrappedCall wrapped;
++#endif
++
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++extern "C" decltype(ja2_blt_surface_smk) __real_ja2_blt_surface_smk;
++
++extern "C" std::int32_t __wrap_ja2_blt_surface_smk(
++    std::uint8_t* destination, Ja2SurfaceLayout layout,
++    const std::uint8_t* source, std::size_t sourceBytes,
++    std::uint32_t width, std::uint32_t height,
++    std::uint32_t left, std::uint32_t top,
++    std::uint32_t screenWidth, std::uint32_t screenHeight,
++    const std::uint16_t* palette, std::size_t paletteWords)
++{
++    auto& w = wrapped;
++    ++w.calls;
++    w.exact = w.exact && w.wanted && w.calls == 1 &&
++        destination == w.dest && layout.bytes == w.destBytes &&
++        layout.pitch_bytes == w.pitch && layout.width == surfaceW &&
++        layout.height == surfaceH && layout.format == JA2_SURFACE_FORMAT_RGB565 &&
++        source == w.decoder->pixels.data() && sourceBytes == w.decoder->pixels.size() &&
++        width == w.test->w && height == w.test->h &&
++        left == w.test->left && top == w.test->top &&
++        screenWidth == w.test->screenWidth && screenHeight == w.test->screenHeight &&
++        palette != nullptr && paletteWords == w.palette->size() &&
++        std::equal(w.palette->begin(), w.palette->end(), palette);
++
++    if (!w.exact) return w.status = -1;
++
++    Palette changed{};
++    if (w.action == Action::redirect) {
++        changed = *w.palette;
++        for (auto& color : changed) color ^= 0xffffu;
++        palette = changed.data();
++        left = movedLeft;
++        top = movedTop;
++    } else if (w.action == Action::reject) {
++        sourceBytes = 0;
++    }
++
++    return w.status = __real_ja2_blt_surface_smk(
++        destination, layout, source, sourceBytes, width, height, left, top,
++        screenWidth, screenHeight, palette, paletteWords);
++}
++#endif
++
++namespace {
++
++void runCase(const Case& c, Action action = Action::normal, bool record = false)
++{
++    screenW = c.screenWidth;
++    screenH = c.screenHeight;
++
++    FakeDecoder d;
++    d.width = c.w;
++    d.height = c.h;
++    d.noVideo = c.stop == Stop::video;
++    d.noPalette = c.stop == Stop::palette;
++    d.badInfo = c.stop == Stop::info;
++    d.pixels.resize(static_cast<std::size_t>(c.w) * c.h);
++    for (UINT32 y = 0; y < c.h; ++y)
++        for (UINT32 x = 0; x < c.w; ++x)
++            d.pixels[static_cast<std::size_t>(y) * c.w + x] = indexAt(c, x, y);
++    for (unsigned i = 0; i < 256; ++i)
++        for (unsigned k = 0; k < 3; ++k)
++            d.palette[3 * i + k] = component(i, k);
++
++    const auto originalPixels = d.pixels;
++    const auto originalPalette = d.palette;
++    const Palette colors = referencePalette();
++    check(colors[0] != colors[255] && colors[1] == 0 && colors[2] != 0,
++          c.name, "distinct palette ends, black and near-black");
++    std::vector<std::uint8_t> seed;
++    UINT32 pitch = 0;
++
++    const auto prepare = [&](const FrameLock& lock) {
++        check(lock.data && lock.pitch > surfaceW * sizeof(UINT16) &&
++              lock.pitch % alignof(UINT16) == 0 &&
++              reinterpret_cast<std::uintptr_t>(lock.data) % alignof(UINT16) == 0,
++              c.name, "aligned RGB565 surface with pitch padding");
++        pitch = lock.pitch;
++        seed.resize(static_cast<std::size_t>(pitch) * surfaceH);
++        for (std::size_t i = 0; i < seed.size(); ++i)
++            seed[i] = static_cast<std::uint8_t>(i * 29 + i / 7 + 0xa5);
++        std::memcpy(lock.data, seed.data(), seed.size());
++#ifdef P710_TEST_RUST_SURFACE
++        wrapped = {};
++        wrapped.wanted = c.stop == Stop::none;
++        wrapped.dest = reinterpret_cast<std::uint8_t*>(lock.data);
++        wrapped.destBytes = seed.size();
++        wrapped.pitch = pitch;
++        wrapped.decoder = &d;
++        wrapped.test = &c;
++        wrapped.palette = &colors;
++        wrapped.action = action;
++#endif
++    };
++
++    SMKFLIC flic{&d, c.left, c.top};
++    if (c.stop == Stop::busy) {
++        FrameLock held;
++        prepare(held);
++        SmkBlitFrame(flic);
++        FrameLock probe;
++        check(probe.data == nullptr, c.name, "outer lock remains exclusive");
++    } else {
++        {
++            FrameLock lock;
++            prepare(lock);
++        }
++        SmkBlitFrame(flic);
++    }
++
++    const std::array<unsigned, 3> expectedCalls{
++        1, c.stop != Stop::video ? 1u : 0u,
++        c.stop != Stop::video && c.stop != Stop::palette ? 1u : 0u
++    };
++    bool dispatchOK = true;
++#ifdef P710_TEST_RUST_SURFACE
++    dispatchOK = wrapped.exact && wrapped.calls == (wrapped.wanted ? 1u : 0u) &&
++        (action == Action::reject ? wrapped.status != 0 : wrapped.status == 0);
++    wrapped = {};
++#endif
++    check(d.calls == expectedCalls && dispatchOK, c.name, "decoder and blit dispatch");
++    check(d.pixels == originalPixels, c.name, "indices unchanged");
++    check(d.palette == originalPalette, c.name, "palette unchanged");
++
++    auto expected = seed;
++    if (c.stop == Stop::none && action != Action::reject) {
++        const UINT32 left = action == Action::redirect ? movedLeft : c.left;
++        const UINT32 top = action == Action::redirect ? movedTop : c.top;
++        for (UINT32 y = 0; y < surfaceH; ++y) {
++            for (UINT32 x = 0; x < surfaceW; ++x) {
++                if (x >= c.screenWidth || y >= c.screenHeight ||
++                    x < left || y < top || x - left >= c.w || y - top >= c.h)
++                    continue;
++                UINT16 word = colors[indexAt(c, x - left, y - top)];
++                if (action == Action::redirect) word ^= 0xffffu;
++                std::memcpy(expected.data() + static_cast<std::size_t>(y) * pitch +
++                            x * sizeof word, &word, sizeof word);
++            }
++        }
++    }
++    if (action == Action::redirect)
++        check(expected != seed, c.name, "redirect must visibly change the target");
++
++    FrameLock result;
++    check(result.data && result.pitch == pitch, c.name, "relock with same pitch");
++    check(std::memcmp(result.data, expected.data(), expected.size()) == 0,
++          c.name, "full destination including padding");
++    if (record && std::fwrite(result.data, 1, expected.size(), stdout) != expected.size())
++        throw std::runtime_error("record write failed");
++}
++
++void matrix(bool record)
++{
++    const Case cases[]{
++        {"origin",             11,  5,  0,  0},
++        {"offset",              9,  6,  5,  4},
++        {"exact edge",          7,  4, 25, 13},
++        {"right crop",         12,  3, 29,  2},
++        {"bottom crop",         8,  7,  3, 15},
++        {"corner crop",         8,  7, 31, 16},
++        {"right equal",         4,  5, 32,  3},
++        {"bottom equal",        6,  4,  2, 17},
++        {"both equal",          6,  4, 32, 17},
++        {"outside logical",     4,  4, 33, 18},
++        {"small screen",        9,  9,  5,  3, Stop::none,  8,  5},
++        {"empty screen",        3,  3,  0,  0, Stop::none,  0,  0},
++        {"wide source",     65537,  2,  1,  6},
++        {"all indices",        16, 16,  7,  1, Stop::none, 32, 17, true},
++        {"null video",          4,  3,  2,  2, Stop::video},
++        {"null palette",        4,  3,  2,  2, Stop::palette},
++        {"negative info",       4,  3,  2,  2, Stop::info},
++        {"busy frame buffer",   4,  3,  2,  2, Stop::busy}
++    };
++    for (const auto& c : cases) runCase(c, Action::normal, record);
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++void dispatch()
++{
++    runCase({"redirected Rust output", 4, 3, 2, 3}, Action::redirect);
++    runCase({"Rust rejection, no fallback", 4, 3, 2, 3}, Action::reject);
++}
++
++void abi()
++{
++    constexpr Ja2SurfaceLayout valid{48, 12, 5, 4, JA2_SURFACE_FORMAT_RGB565};
++    constexpr std::uint32_t max32 = (std::numeric_limits<std::uint32_t>::max)();
++
++    Palette destination{}, palette{};
++    alignas(std::uint16_t) std::array<std::uint8_t, 6> source{0, 255, 1, 2, 3, 4};
++    destination.fill(0xa55a);
++    for (std::size_t i = 0; i < palette.size(); ++i)
++        palette[i] = static_cast<std::uint16_t>(0x11u + 257u * i);
++
++    const auto initial = destination;
++    const auto initialSource = source;
++    const auto initialPalette = palette;
++    auto* bytes = reinterpret_cast<std::uint8_t*>(destination.data());
++
++    const auto test = [&](const char* name, Ja2SurfaceLayout layout,
++                          const std::uint8_t* src, std::size_t srcBytes,
++                          std::uint32_t w, std::uint32_t h,
++                          std::uint32_t left, std::uint32_t top,
++                          const std::uint16_t* pal, std::size_t words,
++                          bool success, const Palette& expected) {
++        destination = initial;
++        const auto status = __real_ja2_blt_surface_smk(
++            bytes, layout, src, srcBytes, w, h, left, top, 5, 4, pal, words);
++        check(success ? status == 0 : status != 0, name, "ABI status");
++        check(destination == expected, name, "destination and guards");
++        check(source == initialSource && palette == initialPalette,
++              name, "read-only inputs");
++    };
++
++    auto drawn = initial;
++    drawn[7] = palette[0];
++    drawn[8] = palette[255];
++    drawn[9] = palette[1];
++    drawn[13] = palette[2];
++    drawn[14] = palette[3];
++    drawn[15] = palette[4];
++    test("ABI valid", valid, source.data(), source.size(), 3, 2, 1, 1,
++         palette.data(), palette.size(), true, drawn);
++
++    const auto reject = [&](const char* name, Ja2SurfaceLayout layout,
++                            const std::uint8_t* src, std::size_t len,
++                            const std::uint16_t* pal, std::size_t words) {
++        test(name, layout, src, len, 3, 2, 1, 1, pal, words, false, initial);
++    };
++
++    auto layout = valid;
++    layout.bytes = 2;
++    reject("ABI short destination", layout, source.data(), 6, palette.data(), 256);
++    reject("ABI short source", valid, source.data(), 5, palette.data(), 256);
++    reject("ABI short palette", valid, source.data(), 6, palette.data(), 255);
++    layout = valid;
++    layout.pitch_bytes = 8;
++    reject("ABI short pitch", layout, source.data(), 6, palette.data(), 256);
++    layout = valid;
++    layout.format ^= max32;
++    reject("ABI wrong format", layout, source.data(), 6, palette.data(), 256);
++    reject("ABI source aliases destination", valid, bytes + 14, 6, palette.data(), 256);
++    reject("ABI palette aliases destination", valid, source.data(), 6,
++           destination.data(), destination.size());
++    reject("ABI source aliases palette", valid,
++           reinterpret_cast<const std::uint8_t*>(palette.data()) + 500, 6, palette.data(), 256);
++    test("ABI oversized source dimensions", valid, source.data(), source.size(),
++         max32, max32, 1, 1, palette.data(), palette.size(), false, initial);
++
++    for (const auto& xy : std::array<std::array<std::uint32_t, 2>, 3>{
++             {{max32, 1}, {1, max32}, {max32, max32}}})
++        test("ABI UINT32_MAX offscreen", valid, source.data(), source.size(), 3, 2,
++             xy[0], xy[1], palette.data(), palette.size(), true, initial);
++}
++#endif
++
++}
++
++int main(int argc, char** argv)
++{
++    const std::string_view mode = argc == 1 ? "--matrix" : argv[1];
++    if (argc > 2) return 1;
++    const bool record = mode == "--record";
++    const char* label = "matrix";
++
++    try {
++        if (mode == "--matrix" || record) {
++            Surfaces surfaces;
++            surfaces.bind();
++            matrix(record);
++#ifdef P710_TEST_RUST_SURFACE
++        } else if (mode == "--dispatch") {
++            label = "dispatch";
++            Surfaces surfaces;
++            surfaces.bind();
++            dispatch();
++        } else if (mode == "--abi") {
++            label = "abi";
++            abi();
++#endif
++        } else {
++            std::fprintf(stderr, "Unsupported SMK test mode: %s\n", argv[1]);
++            return 1;
++        }
++
++        if (record) return std::fflush(stdout) == 0 ? 0 : 1;
++        std::printf("PASS: %zu SMK %s checks\n", checks, label);
++        return 0;
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "SMK test failed: %s\n", e.what());
++        return 1;
++    }
++}

@@ -1,0 +1,707 @@
+diff --git a/TileEngine/renderworld.cpp b/TileEngine/renderworld.cpp
+index 0ac7404..80ae1f6 100644
+--- a/TileEngine/renderworld.cpp
++++ b/TileEngine/renderworld.cpp
+@@ -4783,6 +4783,78 @@ void InitRenderParams( UINT8 ubRestrictionID )
+ // Appy? HEahehahehahehae.....
+ BOOLEAN ApplyScrolling( INT16 sTempRenderCenterX, INT16 sTempRenderCenterY, BOOLEAN fForceAdjust, BOOLEAN fCheckOnly )
+ {
++#ifdef P710_RUST_SCROLL
++    static_assert(CELL_X_SIZE == 10 && CELL_Y_SIZE == 10);
++    const auto frame = ja2_blt_scroll_geometry(
++        {sTempRenderCenterX, sTempRenderCenterY}, {gCenterWorldX, gCenterWorldY}, {gsCX, gsCY},
++        {gsVIEWPORT_START_X, gsVIEWPORT_START_Y}, {gsVIEWPORT_END_X, gsVIEWPORT_END_Y});
++
++    const INT16 radarCX = static_cast<INT16>(gsCX * gdScaleX);
++    const INT16 radarCY = static_cast<INT16>(gsCY * gdScaleY);
++    Ja2ScrollPoint radar;
++    if (guiCurrentScreen == MAP_SCREEN)
++        radar = {RADAR_WINDOW_STRAT_X, RADAR_WINDOW_STRAT_Y};
++    else if (gsCurInterfacePanel == SM_PANEL)
++        radar = {RADAR_WINDOW_SM_X, RADAR_WINDOW_SM_Y};
++    else
++        radar = {RADAR_WINDOW_TM_X, RADAR_WINDOW_TM_Y};
++    const Ja2ScrollPoint size{RADAR_WINDOW_WIDTH, RADAR_WINDOW_HEIGHT};
++    const auto radarPoint = [&](Ja2ScrollPoint p) -> Ja2ScrollPoint {
++        return {static_cast<INT16>(p.x * gdScaleX - radarCX + radar.x + size.x / 2),
++                static_cast<INT16>(p.y * gdScaleY - radarCY + radar.y + size.y / 2)};
++    };
++    const auto radarTL = radarPoint(frame.tl);
++    const auto radarBR = radarPoint(frame.br);
++    if (ja2_blt_scroll_dialog(gfDialogControl, radarTL, radarBR, size))
++    {
++        gfDialogControl = FALSE;
++        return FALSE;
++    }
++
++    const Ja2CameraAngles angles{
++        atan2(double(frame.tl.x - gsTLX), double(frame.tl.y - gsTLY)),
++        atan2(double(gsTRX - frame.br.x), double(frame.tl.y - gsTRY)),
++        atan2(double(frame.tl.x - gsBLX), double(gsBLY - frame.br.y)),
++        atan2(double(gsBRX - frame.br.x), double(gsBRY - frame.br.y)),
++        PI / 2
++    };
++    const auto degrees = [](double angle) { return static_cast<int>(angle * 180 / PI); };
++    sprintf(gDebugStr, "Angles: %d %d %d %d", degrees(angles.tl), degrees(angles.tr),
++            degrees(angles.bl), degrees(angles.br));
++
++    const Ja2ScrollPoint origin{gsTLX, gsTLY};
++    const auto choice = ja2_blt_scroll_limits(frame, angles, origin, {gsTRX, gsBLY},
++        {gusMouseXPos, gusMouseYPos}, SCREEN_WIDTH, SCREEN_HEIGHT, fForceAdjust,
++        gfEditMode && _KeyDown(SHIFT));
++    gfUIShowExitEast = (choice.exits & SCROLL_RIGHT) != 0;
++    gfUIShowExitWest = (choice.exits & SCROLL_LEFT) != 0;
++    gfUIShowExitNorth = (choice.exits & SCROLL_UP) != 0;
++    gfUIShowExitSouth = (choice.exits & SCROLL_DOWN) != 0;
++    if (!choice.good || choice.count > 4) return FALSE;
++
++    auto candidate = frame.center;
++    for (unsigned i = 0; i < choice.count; ++i)
++    {
++        const auto p = choice.corrections[i];
++        INT16 x, y;
++        CorrectRenderCenter(p.x, p.y, &x, &y);
++        FromScreenToCellCoordinates(x, y, &candidate.x, &candidate.y);
++    }
++
++    if (!fCheckOnly)
++    {
++        sprintf(gDebugStr, "Center: %d %d ", int(gsRenderCenterX), int(gsRenderCenterY));
++        const auto pos = ja2_blt_scroll_commit(frame, candidate, origin);
++        gsRenderCenterX = pos.center.x;
++        gsRenderCenterY = pos.center.y;
++        gsTopLeftWorldX = gsBottomLeftWorldX = pos.tl.x;
++        gsTopRightWorldX = gsBottomRightWorldX = pos.br.x;
++        gsTopLeftWorldY = gsTopRightWorldY = pos.tl.y;
++        gsBottomLeftWorldY = gsBottomRightWorldY = pos.br.y;
++        SetPositionSndsVolumeAndPanning();
++    }
++    return TRUE;
++#else
+ 	BOOLEAN		fScrollGood = FALSE;
+ 	BOOLEAN		fOutLeft = FALSE;
+ 	BOOLEAN		fOutRight = FALSE;
+@@ -5134,6 +5206,7 @@ BOOLEAN ApplyScrolling( INT16 sTempRenderCenterX, INT16 sTempRenderCenterY, BOOL
+ 	//}
+ 
+ 	//return ( FALSE );
++#endif
+ }
+ 
+ 
+@@ -7356,6 +7429,14 @@ BOOLEAN Blt8BPPDataTo16BPPBufferTransZTransShadowIncObscureClipAlpha(UINT16 *pBu
+ 
+ void CorrectRenderCenter( INT16 sRenderX, INT16 sRenderY, INT16 *pSNewX, INT16 *pSNewY )
+ {
++#ifdef P710_RUST_SCROLL
++    const auto point = ja2_blt_scroll_correct({sRenderX, sRenderY},
++        {gsVIEWPORT_START_X, gsVIEWPORT_START_Y}, {gsVIEWPORT_END_X, gsVIEWPORT_END_Y},
++        gubNewScrollXSpeeds[gfDoVideoScroll][gubCurScrollSpeedID],
++        gubNewScrollYSpeeds[gfDoVideoScroll][gubCurScrollSpeedID]);
++    *pSNewX = point.x;
++    *pSNewY = point.y;
++#else
+ 	INT16 sScreenX, sScreenY;
+ 	INT16 sNumXSteps, sNumYSteps;
+ 
+@@ -7386,6 +7467,7 @@ void CorrectRenderCenter( INT16 sRenderX, INT16 sRenderY, INT16 *pSNewX, INT16 *
+ 	*pSNewX = sScreenX;
+ 	*pSNewY = sScreenY;
+ 
++#endif
+ }
+ 
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 26396b3..6ea65b9 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -758,6 +758,14 @@ static UINT32 fold(UINT32 ScrollFlags)
+     p710_scroll_body(motion_flow "renderworld.cpp" "void ScrollWorld( )\n{" "/* Initialization")
+     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/motion_scroll.inc" CONTENT "@motion_flow@" @ONLY)
+     add_test(NAME video.scroll_world_flow COMMAND p710_native_scroll_tests --motion)
++    p710_scroll_body(camera_correct "renderworld.cpp" "void CorrectRenderCenter( INT16 sRenderX, INT16 sRenderY, INT16 *pSNewX, INT16 *pSNewY )\n{" "// Blitter Specs")
++    p710_scroll_body(camera_apply "renderworld.cpp" "BOOLEAN ApplyScrolling( INT16 sTempRenderCenterX" "void ClearMarkedTiles(void)")
++    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/camera_scroll.inc" CONTENT [=[
++@world_points@
++@camera_correct@
++@camera_apply@
++]=] @ONLY)
++    add_test(NAME video.camera_limits COMMAND p710_native_scroll_tests --camera)
+     add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
+@@ -768,10 +776,13 @@ static UINT32 fold(UINT32 ScrollFlags)
+       target_compile_definitions(p710_native_scroll_tests PRIVATE P710_TEST_RUST_SCROLL P710_RUST_SCROLL)
+       add_test(NAME video.scroll_world_flow_abi COMMAND p710_native_scroll_tests --motion-abi)
+       add_test(NAME video.scroll_world_flow_dispatch COMMAND p710_native_scroll_tests --motion-dispatch)
++      add_test(NAME video.camera_limits_abi COMMAND p710_native_scroll_tests --camera-abi)
++      add_test(NAME video.camera_limits_dispatch COMMAND p710_native_scroll_tests --camera-dispatch)
+       add_test(NAME video.world_scroll_ffi_contract COMMAND p710_native_scroll_tests --world-abi)
+       add_test(NAME video.world_scroll_rust_dispatch COMMAND p710_native_scroll_tests --world-dispatch)
+       foreach(symbol IN ITEMS background_size background_valid background_copy scroll
+-          scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions scroll_flow)
++          scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions scroll_flow
++          scroll_geometry scroll_dialog scroll_limits scroll_correct scroll_commit)
+         target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
+       endforeach()
+       add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index 1ade756..18dc3bf 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -1279,7 +1279,554 @@ void motionDispatch() {
+ }
+ #endif
+ 
++#include <cmath>
++#include <cstdio>
++namespace camera_test {
++#ifndef PI
++constexpr double PI = 3.1415926;
++#endif
++#ifndef CELL_X_SIZE
++constexpr int CELL_X_SIZE = 10, CELL_Y_SIZE = 10;
++#endif
++using std::atan2;
++constexpr UINT32 MAP_SCREEN = 1;
++constexpr INT16 SM_PANEL = 0;
++constexpr int SHIFT = 1;
++
++INT16 gsVIEWPORT_START_X, gsVIEWPORT_START_Y;
++INT16 gsVIEWPORT_END_X, gsVIEWPORT_END_Y;
++INT16 gsCX, gsCY, gCenterWorldX, gCenterWorldY;
++INT16 gsTLX, gsTLY, gsTRX, gsTRY, gsBLX, gsBLY, gsBRX, gsBRY;
++INT16 gsRenderCenterX, gsRenderCenterY;
++INT16 gsTopLeftWorldX, gsTopLeftWorldY, gsTopRightWorldX, gsTopRightWorldY;
++INT16 gsBottomLeftWorldX, gsBottomLeftWorldY, gsBottomRightWorldX, gsBottomRightWorldY;
++INT16 RADAR_WINDOW_STRAT_X, RADAR_WINDOW_STRAT_Y;
++INT16 RADAR_WINDOW_SM_X, RADAR_WINDOW_SM_Y, RADAR_WINDOW_TM_X, RADAR_WINDOW_TM_Y;
++INT16 RADAR_WINDOW_WIDTH, RADAR_WINDOW_HEIGHT, gsCurInterfacePanel;
++double gdScaleX, gdScaleY;
++char gDebugStr[128];
++std::uint16_t SCREEN_WIDTH, SCREEN_HEIGHT;
++INT16 gusMouseXPos, gusMouseYPos;
++UINT32 guiCurrentScreen;
++UINT8 gubCurScrollSpeedID;
++BOOLEAN gfDoVideoScroll, gfDialogControl, gfEditMode, simulatedShift;
++BOOLEAN gfUIShowExitEast, gfUIShowExitWest, gfUIShowExitNorth, gfUIShowExitSouth;
++UINT8 gubNewScrollXSpeeds[2][5] = {{40,80,100,180,200},{20,40,80,80,80}};
++UINT8 gubNewScrollYSpeeds[2][5] = {{40,80,100,180,200},{10,20,60,80,80}};
++
++using Points = std::array<INT16, 10>;
++using Ui = std::array<BOOLEAN, 4>;
++constexpr Points initial{701,-702,711,-712,713,-714,715,-716,717,-718};
++constexpr Ui initialUi{0x80,1,0x80,1};
++
++Points points()
++{
++    return {gsRenderCenterX,gsRenderCenterY,gsTopLeftWorldX,gsTopLeftWorldY,
++            gsTopRightWorldX,gsTopRightWorldY,gsBottomLeftWorldX,gsBottomLeftWorldY,
++            gsBottomRightWorldX,gsBottomRightWorldY};
++}
++
++Ui ui()
++{
++    return {gfUIShowExitEast,gfUIShowExitWest,gfUIShowExitNorth,gfUIShowExitSouth};
++}
++
++struct SoundFailure {};
++bool injectSoundFailure;
++UINT8 soundCalls;
++Points soundPoints;
++Ui soundUi;
++BOOLEAN soundDialog;
++std::array<char, 128> soundDebug;
++
++BOOLEAN _KeyDown(int key)
++{
++    check(key == SHIFT, "unexpected key");
++    return simulatedShift;
++}
++
++void SetPositionSndsVolumeAndPanning()
++{
++    ++soundCalls;
++    soundPoints = points();
++    soundUi = ui();
++    soundDialog = gfDialogControl;
++    std::memcpy(soundDebug.data(), gDebugStr, sizeof gDebugStr);
++    if (injectSoundFailure) throw SoundFailure{};
++}
++
++void reset()
++{
++    gsVIEWPORT_START_X = 12; gsVIEWPORT_END_X = 92;
++    gsVIEWPORT_START_Y = 20; gsVIEWPORT_END_Y = 84;
++    gsCX = 160; gsCY = 130; gCenterWorldX = gCenterWorldY = 5;
++    gsTLX = gsTLY = gsTRY = gsBLX = 0;
++    gsTRX = gsBRX = 320; gsBLY = gsBRY = 240;
++    gsRenderCenterX = initial[0]; gsRenderCenterY = initial[1];
++    gsTopLeftWorldX = initial[2]; gsTopLeftWorldY = initial[3];
++    gsTopRightWorldX = initial[4]; gsTopRightWorldY = initial[5];
++    gsBottomLeftWorldX = initial[6]; gsBottomLeftWorldY = initial[7];
++    gsBottomRightWorldX = initial[8]; gsBottomRightWorldY = initial[9];
++    gfUIShowExitEast = initialUi[0]; gfUIShowExitWest = initialUi[1];
++    gfUIShowExitNorth = initialUi[2]; gfUIShowExitSouth = initialUi[3];
++    RADAR_WINDOW_STRAT_X = 80; RADAR_WINDOW_STRAT_Y = -12;
++    RADAR_WINDOW_SM_X = 12; RADAR_WINDOW_SM_Y = 30;
++    RADAR_WINDOW_TM_X = -36; RADAR_WINDOW_TM_Y = 48;
++    RADAR_WINDOW_WIDTH = 10; RADAR_WINDOW_HEIGHT = 8;
++    gdScaleX = gdScaleY = 0.125;
++    SCREEN_WIDTH = 640; SCREEN_HEIGHT = 480;
++    gusMouseXPos = 320; gusMouseYPos = 240;
++    guiCurrentScreen = 0; gsCurInterfacePanel = SM_PANEL;
++    gfDoVideoScroll = gubCurScrollSpeedID = 0;
++    gfDialogControl = gfEditMode = simulatedShift = FALSE;
++    injectSoundFailure = false;
++    soundCalls = soundDialog = 0;
++    soundPoints = {}; soundUi = {}; soundDebug = {};
++}
++}
++
++namespace camera_test {
++#include "camera_scroll.inc"
++}
++namespace camera_test {
++void cameraMatrix(bool record)
++{
++    std::vector<unsigned char> bytes;
++    if (record) bytes.reserve(1000000);
++    const auto le = [&](UINT32 v, unsigned n) {
++        if (record) for (unsigned i = 0; i < n; ++i)
++            bytes.push_back(static_cast<unsigned char>(v >> (8u * i)));
++    };
++    const auto words = [&](const auto& a) {
++        for (const auto v : a) le(static_cast<UINT16>(v), 2);
++    };
++    const auto octets = [&](const auto& a) {
++        for (const auto v : a) le(static_cast<unsigned char>(v), 1);
++    };
++    const auto stamp = [] { std::memset(gDebugStr, 0x5a, sizeof gDebugStr); };
++    const auto untouched = [] {
++        return std::all_of(gDebugStr, gDebugStr + sizeof gDebugStr,
++                           [](char c) { return c == 'Z'; });
++    };
++    const auto run = [&](INT16 x, INT16 y, BOOLEAN force, BOOLEAN query,
++                         int want = -1, int exits = -1,
++                         const Points& expected = Points{}, const char* angles = nullptr) {
++        stamp();
++        check(points() == initial && ui() == initialUi && soundCalls == 0 && untouched(),
++              "dirty apply fixture");
++        check(gfDoVideoScroll <= 1 && gubCurScrollSpeedID < 5 &&
++              (gdScaleX == 0.125 || gdScaleX == 0.03125) &&
++              (gdScaleY == 0.125 || gdScaleY == 0.03125) &&
++              RADAR_WINDOW_WIDTH > 0 && RADAR_WINDOW_HEIGHT > 0, "invalid apply fixture");
++        const BOOLEAN dialog = gfDialogControl;
++        le(1, 1);
++        words(std::array{x,y,gCenterWorldX,gCenterWorldY,gsCX,gsCY,
++                         gsVIEWPORT_START_X,gsVIEWPORT_START_Y,gsVIEWPORT_END_X,gsVIEWPORT_END_Y,
++                         gsTLX,gsTLY,gsTRX,gsTRY,gsBLX,gsBLY,gsBRX,gsBRY,
++                         RADAR_WINDOW_STRAT_X,RADAR_WINDOW_STRAT_Y,RADAR_WINDOW_SM_X,
++                         RADAR_WINDOW_SM_Y,RADAR_WINDOW_TM_X,RADAR_WINDOW_TM_Y,
++                         RADAR_WINDOW_WIDTH,RADAR_WINDOW_HEIGHT,gsCurInterfacePanel,
++                         gusMouseXPos,gusMouseYPos});
++        le(SCREEN_WIDTH, 2); le(SCREEN_HEIGHT, 2); le(guiCurrentScreen, 4);
++        octets(std::array{force,query,dialog,gfEditMode,simulatedShift,gfDoVideoScroll,
++                          gubCurScrollSpeedID,static_cast<UINT8>(injectSoundFailure),
++                          static_cast<UINT8>(gdScaleX * 32),static_cast<UINT8>(gdScaleY * 32)});
++        BOOLEAN result = 0xff;
++        bool threw = false;
++        try { result = ApplyScrolling(x, y, force, query); }
++        catch (const SoundFailure&) { threw = true; }
++
++        const bool good = threw || result == TRUE;
++        const bool publish = good && query == FALSE;
++        const bool rejected = dialog == TRUE && gfDialogControl == FALSE;
++        check(threw ? result == 0xff : (result == TRUE || result == FALSE), "return encoding");
++        check(threw == (publish && injectSoundFailure), "sound exception contract");
++        check(soundCalls == (publish ? 1 : 0), "sound count");
++        if (want == -2) check(rejected, "expected dialog rejection");
++        else if (want >= 0) check(!rejected && good == (want != 0), "directed result");
++        if (expected != Points{}) check(points() == expected, "directed geometry");
++        if (!publish) check(points() == initial, "non-publishing call changed geometry");
++        if (rejected) {
++            check(!good && ui() == initialUi && untouched(), "dialog early return");
++        } else {
++            check(gfDialogControl == dialog && gDebugStr[127] == 'Z' &&
++                  std::memchr(gDebugStr, 0, sizeof gDebugStr) != nullptr, "debug or dialog state");
++            if (publish) {
++                check(std::memcmp(gDebugStr, "Center: 701 -702 ", sizeof "Center: 701 -702 ") == 0,
++                      "debug must name the old center");
++                check(soundPoints == points() && soundUi == ui() && soundDialog == gfDialogControl &&
++                      std::memcmp(soundDebug.data(), gDebugStr, sizeof gDebugStr) == 0,
++                      "sound did not observe published state");
++            } else {
++                check(std::memcmp(gDebugStr, "Angles: ", 8) == 0, "missing angular debug");
++            }
++            if (angles) check(std::strcmp(gDebugStr, angles) == 0, "directed angular debug");
++            const Ui flags = ui();
++            const std::array<bool, 4> edge{gusMouseXPos >= SCREEN_WIDTH - 1, gusMouseXPos == 0,
++                                         gusMouseYPos == 0, gusMouseYPos >= SCREEN_HEIGHT - 1};
++            for (std::size_t i = 0; i < flags.size(); ++i)
++                check(flags[i] == FALSE || (flags[i] == TRUE && !good && !force && edge[i]),
++                      "exit flag gating");
++            if (exits >= 0)
++                check(flags[0] + 2 * flags[1] + 4 * flags[2] + 8 * flags[3] == exits,
++                      "directed exit flags");
++        }
++        le(result, 1); le(threw, 1); words(points()); octets(ui());
++        le(gfDialogControl, 1); le(soundCalls, 1); words(soundPoints);
++        octets(soundUi); le(soundDialog, 1); octets(gDebugStr);
++    };
++    const auto correct = [&](INT16 x, INT16 y, INT16 ex, INT16 ey, bool alias) {
++        stamp();
++        check(gfDoVideoScroll <= 1 && gubCurScrollSpeedID < 5 && points() == initial &&
++              ui() == initialUi && untouched() && !soundCalls, "invalid correction fixture");
++        INT16 a = 701, b = -702;
++        CorrectRenderCenter(x, y, &a, alias ? &a : &b);
++        check(a == (alias ? ey : ex) && b == (alias ? -702 : ey), "correction or alias");
++        check(points() == initial && ui() == initialUi && !gfDialogControl &&
++              !soundCalls && untouched(), "correction side effects");
++        le(2, 1); le(alias, 1); le(gfDoVideoScroll, 1); le(gubCurScrollSpeedID, 1);
++        words(std::array{x,y,gsVIEWPORT_START_X,gsVIEWPORT_START_Y,
++                         gsVIEWPORT_END_X,gsVIEWPORT_END_Y,a,b});
++        words(points()); octets(ui()); le(gfDialogControl, 1); le(soundCalls, 1);
++        words(soundPoints); octets(soundUi); le(soundDialog, 1); octets(gDebugStr);
++    };
++
++    constexpr INT16 lo = std::numeric_limits<INT16>::min();
++    constexpr INT16 hi = std::numeric_limits<INT16>::max();
++    constexpr INT16 stepX[2][5] = {{280,280,240,220,240},{300,280,280,280,280}};
++    constexpr INT16 stepY[2][5] = {{-168,-128,-168,-148,-168},{-168,-168,-148,-128,-128}};
++    for (UINT8 video = 0; video < 2; ++video) {
++        for (UINT8 speed = 0; speed < 5; ++speed) {
++            reset();
++            gfDoVideoScroll = video; gubCurScrollSpeedID = speed;
++            correct(307, -183, stepX[video][speed], stepY[video][speed], false);
++            correct(307, -183, stepX[video][speed], stepY[video][speed], true);
++        }
++    }
++    reset(); correct(lo, hi, 32760, 32752, false);
++    reset(); correct(hi, lo, 32760, 32752, true);
++
++    constexpr Points centered{5,5,120,88,200,88,120,152,200,152};
++    for (int radar = 0; radar < 3; ++radar) {
++        reset();
++        guiCurrentScreen = radar == 0 ? MAP_SCREEN : 0;
++        gsCurInterfacePanel = radar == 2 ? 1 : SM_PANEL;
++        gfDialogControl = TRUE;
++        run(5, 5, FALSE, FALSE, 1, 0, centered);
++    }
++    reset(); gfDialogControl = TRUE; RADAR_WINDOW_WIDTH = 9;
++    run(5, 5, 0x80, 0x80, -2);
++    reset(); gfDialogControl = TRUE; RADAR_WINDOW_HEIGHT = 7;
++    run(5, 5, FALSE, FALSE, -2);
++    reset(); gfDialogControl = 0x80; RADAR_WINDOW_HEIGHT = 7;
++    run(5, 5, FALSE, FALSE, 1, 0, centered);
++
++    reset(); gsTLY = 87; gusMouseYPos = 0;
++    run(5, 5, FALSE, TRUE, 1, 0, initial, "Angles: 89 53 53 53");
++    reset(); gsTLY = 88; gusMouseYPos = 0;
++    run(5, 5, FALSE, TRUE, 0, 4, initial, "Angles: 90 53 53 53");
++    reset(); gsTLX = 120; gsTLY = 88;
++    run(5, 5, FALSE, 0x80, 1, 0, initial, "Angles: 0 53 53 53");
++
++    reset(); gCenterWorldX = gCenterWorldY = -5;
++    run(-10, -10, FALSE, FALSE, 1, 0, centered);
++    reset(); gCenterWorldX = 32765; gCenterWorldY = -32755;
++    run(hi, lo, FALSE, FALSE, 1, 0, {32765,-32745,120,88,200,88,120,152,200,152});
++    reset(); gCenterWorldX = -32755; gCenterWorldY = 32765;
++    run(lo, hi, FALSE, FALSE, 1, 0, {-32745,32765,120,88,200,88,120,152,200,152});
++
++    const auto allOut = [] {
++        gsTLX = 201; gsTLY = gsTRY = 89; gsBLY = 151; gsBRX = 199;
++    };
++    reset(); allOut(); gusMouseXPos = gusMouseYPos = 0;
++    run(5, 5, FALSE, 0x80, 0, 6, initial);
++    reset(); allOut(); gusMouseXPos = 639; gusMouseYPos = 479;
++    run(5, 5, FALSE, FALSE, 0, 9, initial);
++    reset(); allOut(); gusMouseXPos = -1; gusMouseYPos = -1; gfEditMode = TRUE;
++    run(5, 5, FALSE, FALSE, 0, 0, initial);
++    reset(); allOut(); gfEditMode = simulatedShift = 0x80;
++    run(5, 5, FALSE, FALSE, 1, 0, {5,5,-81,-1,-1,-1,-81,63,-1,63});
++    reset(); allOut();
++    run(5, 5, 0x80, 0x80, 1, 0, initial);
++    reset(); allOut(); injectSoundFailure = true;
++    run(5, 5, 0x80, FALSE, 1, 0, {115,5,-81,-1,-1,-1,-81,63,-1,63});
++    reset(); allOut(); gsTLX = 0;
++    run(5, 5, TRUE, FALSE, 1, 0, {75,5,120,-1,200,-1,120,63,200,63});
++    reset(); allOut(); gsTLX = 0; gsBLY = 240;
++    run(5, 5, TRUE, FALSE, 1, 0, {95,15,120,-1,200,-1,120,63,200,63});
++    reset(); gsBRX = 199;
++    run(5, 5, TRUE, FALSE, 1, 0, {125,-5,120,88,200,88,120,152,200,152});
++
++    UINT32 rng = 0x90bd657bu;
++    const auto pick = [&](int a, int b) {
++        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
++        return a + static_cast<int>(rng % static_cast<UINT32>(b - a + 1));
++    };
++    const auto shortPick = [&](int a, int b) { return static_cast<INT16>(pick(a, b)); };
++    constexpr std::array<BOOLEAN, 3> raw{FALSE,TRUE,0x80};
++    constexpr std::array<INT16, 5> mouseX{lo,-1,0,639,hi}, mouseY{lo,-1,0,479,hi};
++    const auto flag = [&] { return raw[static_cast<std::size_t>(pick(0,2))]; };
++    for (unsigned n = 0; n < 4096; ++n) {
++        reset();
++        guiCurrentScreen = n % 3 == 0 ? MAP_SCREEN : 0;
++        gsCurInterfacePanel = n % 3 == 1 ? SM_PANEL : 1;
++        gfDialogControl = flag();
++        gfDoVideoScroll = static_cast<BOOLEAN>(pick(0,1));
++        gubCurScrollSpeedID = static_cast<UINT8>(pick(0,4));
++        gfEditMode = flag();
++        simulatedShift = flag();
++        injectSoundFailure = n % 17 == 0;
++        if (n % 11 == 0) SCREEN_WIDTH = SCREEN_HEIGHT = 1;
++        if (n % 13 == 0) SCREEN_WIDTH = SCREEN_HEIGHT = 65535;
++        gusMouseXPos = mouseX[static_cast<std::size_t>(pick(0,4))];
++        gusMouseYPos = mouseY[static_cast<std::size_t>(pick(0,4))];
++        gdScaleX = pick(0,1) ? 0.125 : 0.03125;
++        gdScaleY = pick(0,1) ? 0.125 : 0.03125;
++        RADAR_WINDOW_WIDTH = shortPick(1,180);
++        RADAR_WINDOW_HEIGHT = shortPick(1,90);
++        for (INT16* v : {&gsCX,&gsCY,&gCenterWorldX,&gCenterWorldY,&gsTLX,&gsTLY,&gsTRX,
++                         &gsTRY,&gsBLX,&gsBLY,&gsBRX,&gsBRY,&gsVIEWPORT_START_X,
++                         &gsVIEWPORT_START_Y,&gsVIEWPORT_END_X,&gsVIEWPORT_END_Y})
++            *v = shortPick(lo,hi);
++        const INT16 x = shortPick(lo,hi);
++        const INT16 y = shortPick(lo,hi);
++        const BOOLEAN force = flag();
++        const BOOLEAN query = flag();
++        run(x,y,force,query);
++    }
++    if (record) {
++        check(!bytes.empty() && bytes.size() < 1800000, "camera record length");
++        std::cout.write(reinterpret_cast<const char*>(bytes.data()),
++                        static_cast<std::streamsize>(bytes.size()));
++    }
++}
++}
++
++#ifdef P710_TEST_RUST_SCROLL
++namespace camera_test {
++using CP = Ja2ScrollPoint;
++using CF = Ja2CameraFrame;
++using CA = Ja2CameraAngles;
++using CC = Ja2CameraChoice;
++using CM = Ja2CameraCommit;
++
++extern "C" decltype(ja2_blt_scroll_geometry) __real_ja2_blt_scroll_geometry;
++extern "C" decltype(ja2_blt_scroll_dialog) __real_ja2_blt_scroll_dialog;
++extern "C" decltype(ja2_blt_scroll_limits) __real_ja2_blt_scroll_limits;
++extern "C" decltype(ja2_blt_scroll_correct) __real_ja2_blt_scroll_correct;
++extern "C" decltype(ja2_blt_scroll_commit) __real_ja2_blt_scroll_commit;
++
++enum class CameraPatch { off, observe, center, tl, br, refuse, exits, veto, accept,
++                         correction, quantized, publishCenter, publishTL, publishBR };
++static CameraPatch cameraPatch = CameraPatch::off;
++using CameraCalls = std::array<unsigned, 5>;
++static CameraCalls cameraCalls{};
++static CF cameraLimitFrame{};
++
++extern "C" CF __wrap_ja2_blt_scroll_geometry(CP p, CP w, CP o, CP s, CP e)
++{
++    auto r = __real_ja2_blt_scroll_geometry(p,w,o,s,e);
++    if (cameraPatch == CameraPatch::off) return r;
++    ++cameraCalls[0];
++    if (cameraPatch == CameraPatch::center) r.center = {-15,25};
++    if (cameraPatch == CameraPatch::tl) r.tl = {118,86};
++    if (cameraPatch == CameraPatch::br) r.br = {202,154};
++    return r;
++}
++
++extern "C" UINT8 __wrap_ja2_blt_scroll_dialog(UINT8 d, CP tl, CP br, CP s)
++{
++    auto r = __real_ja2_blt_scroll_dialog(d,tl,br,s);
++    if (cameraPatch == CameraPatch::off) return r;
++    ++cameraCalls[1];
++    return cameraPatch == CameraPatch::refuse ? 1 : r;
++}
++
++extern "C" CC __wrap_ja2_blt_scroll_limits(CF f, CA a, CP o, CP b, CP c,
++                                            UINT16 w, UINT16 h, UINT8 force, UINT8 editor)
++{
++    auto r = __real_ja2_blt_scroll_limits(f,a,o,b,c,w,h,force,editor);
++    if (cameraPatch == CameraPatch::off) return r;
++    ++cameraCalls[2];
++    cameraLimitFrame = f;
++    if (cameraPatch == CameraPatch::exits) r.exits = SCROLL_LEFT | SCROLL_UP;
++    if (cameraPatch == CameraPatch::veto) r.good = 0;
++    if (cameraPatch == CameraPatch::accept) r.good = 1;
++    if (cameraPatch == CameraPatch::correction && r.count == 1) r.corrections[0] = {80,40};
++    return r;
++}
++
++extern "C" CP __wrap_ja2_blt_scroll_correct(CP p, CP s, CP e, UINT8 x, UINT8 y)
++{
++    auto r = __real_ja2_blt_scroll_correct(p,s,e,x,y);
++    if (cameraPatch == CameraPatch::off) return r;
++    ++cameraCalls[3];
++    return cameraPatch == CameraPatch::quantized ? CP{120,72} : r;
++}
++
++extern "C" CM __wrap_ja2_blt_scroll_commit(CF f, CP p, CP o)
++{
++    auto r = __real_ja2_blt_scroll_commit(f,p,o);
++    if (cameraPatch == CameraPatch::off) return r;
++    ++cameraCalls[4];
++    if (cameraPatch == CameraPatch::publishCenter) r.center = {-19,28};
++    if (cameraPatch == CameraPatch::publishTL) r.tl = {111,81};
++    if (cameraPatch == CameraPatch::publishBR) r.br = {211,161};
++    return r;
++}
++
++static bool cameraEq(CP a, CP b) { return a.x == b.x && a.y == b.y; }
++
++void cameraAbi()
++{
++    static_assert(std::is_same_v<decltype(&ja2_blt_scroll_geometry), CF(*)(CP,CP,CP,CP,CP)>);
++    static_assert(std::is_same_v<decltype(&ja2_blt_scroll_dialog), UINT8(*)(UINT8,CP,CP,CP)>);
++    static_assert(std::is_same_v<decltype(&ja2_blt_scroll_limits),
++                                 CC(*)(CF,CA,CP,CP,CP,UINT16,UINT16,UINT8,UINT8)>);
++    static_assert(std::is_same_v<decltype(&ja2_blt_scroll_correct), CP(*)(CP,CP,CP,UINT8,UINT8)>);
++    static_assert(std::is_same_v<decltype(&ja2_blt_scroll_commit), CM(*)(CF,CP,CP)>);
++#define CAMERA_LAYOUT(T,S,A) static_assert(sizeof(T)==S && alignof(T)==A && \
++    std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>)
++#define CAMERA_OFFSET(T,M,O) static_assert(__builtin_offsetof(T,M)==O)
++    CAMERA_LAYOUT(CP,4,2); CAMERA_OFFSET(CP,x,0); CAMERA_OFFSET(CP,y,2);
++    CAMERA_LAYOUT(CF,20,2); CAMERA_OFFSET(CF,center,0); CAMERA_OFFSET(CF,screen,4);
++    CAMERA_OFFSET(CF,half,8); CAMERA_OFFSET(CF,tl,12); CAMERA_OFFSET(CF,br,16);
++    CAMERA_LAYOUT(CA,40,8); CAMERA_OFFSET(CA,tl,0); CAMERA_OFFSET(CA,tr,8);
++    CAMERA_OFFSET(CA,bl,16); CAMERA_OFFSET(CA,br,24); CAMERA_OFFSET(CA,quarter,32);
++    CAMERA_LAYOUT(CC,20,2); CAMERA_OFFSET(CC,corrections,0); CAMERA_OFFSET(CC,count,16);
++    CAMERA_OFFSET(CC,exits,17); CAMERA_OFFSET(CC,good,18); CAMERA_OFFSET(CC,reserved,19);
++    CAMERA_LAYOUT(CM,12,2); CAMERA_OFFSET(CM,center,0); CAMERA_OFFSET(CM,tl,4); CAMERA_OFFSET(CM,br,8);
++#undef CAMERA_OFFSET
++#undef CAMERA_LAYOUT
++
++    check(cameraPatch == CameraPatch::off, "ABI must run without dispatch patches");
++    const CP start{12,20}, end{92,84}, origin{3,-7};
++    const auto f = ja2_blt_scroll_geometry({-26,26},{-25,20},{160,130},start,end);
++    check(cameraEq(f.center,{-15,25}) && cameraEq(f.screen,{170,135}) &&
++          cameraEq(f.half,{40,32}) && cameraEq(f.tl,{130,103}) && cameraEq(f.br,{210,167}), "geometry");
++    const auto m = ja2_blt_scroll_commit(f,f.center,origin);
++    check(cameraEq(m.center,{-5,25}) && cameraEq(m.tl,{127,110}) &&
++          cameraEq(m.br,{207,174}), "commit: second snap and original corners");
++    check(ja2_blt_scroll_dialog(1,{-5,-4},{5,4},{10,8}) == 0 &&
++          ja2_blt_scroll_dialog(1,{-32768,0},{32767,0},{10,8}) == 1 &&
++          ja2_blt_scroll_dialog(1,{0,0},{0,9},{10,8}) == 1 &&
++          ja2_blt_scroll_dialog(0x80,{0,0},{11,9},{10,8}) == 0, "dialog");
++    check(cameraEq(ja2_blt_scroll_correct({1,1},start,end,7,9),{5,14}) &&
++          cameraEq(ja2_blt_scroll_correct({0,32767},{0,0},{0,0},7,10),{0,-32750}) &&
++          cameraEq(ja2_blt_scroll_correct({5,6},start,end,0,9),{}) &&
++          cameraEq(ja2_blt_scroll_correct({5,6},start,end,7,0),{}), "correct");
++
++    const double q = PI/2, axis = std::atan2(1.0,0.0);
++    const CA all{-1,axis,axis,-1,q};
++    const auto limits = [&](CA a, CP c, UINT16 w, UINT16 h, UINT8 force, UINT8 edit) {
++        return ja2_blt_scroll_limits(f,a,origin,{300,250},c,w,h,force,edit);
++    };
++    const auto choice = [](CC r, UINT8 good, UINT8 exits, std::array<CP,4> p, UINT8 n) {
++        check(r.good == good && r.exits == exits && r.count == n && r.reserved == 0, "choice flags");
++        for (unsigned i=0; i<4; ++i) check(cameraEq(r.corrections[i],p[i]), "choice slot");
++    };
++    choice(limits({-0.0,q,q,0.0,q},{0,0},1,1,0,0),1,0,{},0);
++    choice(limits({axis,0,0,0,q},{0,0},1,1,0,0),0,SCROLL_UP,{},0);
++    choice(limits(all,{0,0},0,0,0,0),0,15,{},0);
++    choice(limits(all,{32767,32767},65535,65535,0,0),0,0,{},0);
++    choice(limits(all,{639,479},640,480,0,0),0,SCROLL_RIGHT|SCROLL_DOWN,{},0);
++    choice(limits(all,{0,0},0,0,0x80,0),1,0,{{{260,135},{170,25},{170,168},{43,135}}},4);
++    choice(limits({-1,0,0,0,q},{0,0},1,1,2,0),1,0,{{{43,135}}},1);
++    choice(limits(all,{0,0},0,0,0x80,0x80),1,0,{},0);
++}
++
++struct CameraProbe {
++    explicit CameraProbe(CameraPatch p) { reset(); cameraCalls = {}; cameraPatch = p; }
++    ~CameraProbe() { cameraPatch = CameraPatch::off; }
++};
++
++static Points cameraPoints(CP c, CP tl, CP br)
++{
++    return {c.x,c.y,tl.x,tl.y,br.x,tl.y,tl.x,br.y,br.x,br.y};
++}
++
++static CP cameraCell(CP screen)
++{
++    CP p{};
++    FromScreenToCellCoordinates(screen.x,screen.y,&p.x,&p.y);
++    return {INT16(p.x/10*10+5),INT16(p.y/10*10+5)};
++}
++
++void cameraDispatch()
++{
++    using M = CameraPatch;
++    const Ui clear{};
++    const CP center{5,5}, tl{120,88}, br{200,152};
++    const auto normal = cameraPoints(center,tl,br);
++    const auto published = [&](Points expected, unsigned corrections) {
++        check(cameraCalls == CameraCalls{1,1,1,corrections,1}, "publication dispatch");
++        check(points() == expected && ui() == clear, "published center, corners and exits");
++        check(soundCalls == 1 && soundPoints == expected && soundUi == clear, "sound saw publication");
++    };
++    for (M mode : {M::observe,M::center,M::tl,M::br,M::publishCenter,M::publishTL,M::publishBR}) {
++        CameraProbe probe(mode);
++        const CP fc = mode == M::center ? CP{-15,25} : center;
++        const CP ft = mode == M::tl ? CP{118,86} : tl, fb = mode == M::br ? CP{202,154} : br;
++        check(ApplyScrolling(5,5,FALSE,FALSE) == TRUE, "accepted dispatch");
++        check(cameraEq(cameraLimitFrame.center,fc) && cameraEq(cameraLimitFrame.screen,{160,120}) &&
++              cameraEq(cameraLimitFrame.half,{40,32}) && cameraEq(cameraLimitFrame.tl,ft) &&
++              cameraEq(cameraLimitFrame.br,fb), "entire geometry frame forwarded");
++        published(cameraPoints(mode == M::publishCenter ? CP{-19,28} : mode == M::center ? CP{-5,25} : center,
++                               mode == M::publishTL ? CP{111,81} : ft,
++                               mode == M::publishBR ? CP{211,161} : fb),0);
++    }
++    {
++        CameraProbe probe(M::refuse);
++        gfDialogControl = TRUE;
++        gDebugStr[0] = '!';
++        check(ApplyScrolling(5,5,FALSE,FALSE) == FALSE && gfDialogControl == FALSE, "dialog refusal");
++        check(cameraCalls == CameraCalls{1,1,0,0,0} && points() == initial && ui() == initialUi &&
++              soundCalls == 0 && gDebugStr[0] == '!', "dialog short circuit");
++    }
++    for (M mode : {M::exits,M::veto,M::accept}) {
++        CameraProbe probe(mode);
++        if (mode != M::veto) gsBRX = 199;
++        check(ApplyScrolling(5,5,FALSE,FALSE) == (mode == M::accept), "limits good is final");
++        if (mode == M::accept) published(normal,0);
++        else check(cameraCalls == CameraCalls{1,1,1,0,0} && points() == initial && soundCalls == 0 &&
++                   ui() == (mode == M::exits ? Ui{0,1,1,0} : clear), "rejected limits and dispatched exits");
++    }
++    const CP right = cameraCell({280,112}), moved = cameraCell({80,32}), replaced = cameraCell({120,72});
++    check(!cameraEq(right,moved) && !cameraEq(right,replaced), "distinct forced witnesses");
++    for (M mode : {M::observe,M::correction,M::quantized}) {
++        CameraProbe probe(mode);
++        gsBRX = 199;
++        check(ApplyScrolling(5,5,TRUE,FALSE) == TRUE, "forced right");
++        published(cameraPoints(mode == M::correction ? moved : mode == M::quantized ? replaced : right,tl,br),1);
++    }
++    {
++        CameraProbe probe(M::quantized);
++        CP p{};
++        CorrectRenderCenter(280,120,&p.x,&p.y);
++        check(cameraEq(p,{120,72}) && cameraCalls == CameraCalls{0,0,0,1,0} &&
++              points() == initial && ui() == initialUi && soundCalls == 0, "direct correction dispatch");
++    }
++}
++}
++#endif
++
+ int main(int argc, char** argv) {
++    if (argc==2 && std::string(argv[1]).rfind("--camera",0)==0) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode=="--camera" || mode=="--camera-record") {
++                camera_test::cameraMatrix(mode=="--camera-record");
++                if (mode=="--camera-record") return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_SCROLL
++            else if (mode=="--camera-abi") camera_test::cameraAbi();
++            else if (mode=="--camera-dispatch") camera_test::cameraDispatch();
++#endif
++            else return 2;
++            std::cout<<"PASS: "<<checks<<" camera "<<mode<<" checks\n";
++            return 0;
++        } catch (const std::exception& e) {std::cerr<<"after "<<checks<<": "<<e.what()<<'\n';return 1;}
++    }
+     if (argc==2 && std::string(argv[1]).rfind("--motion",0)==0) {
+         try {
+             const std::string mode(argv[1]);

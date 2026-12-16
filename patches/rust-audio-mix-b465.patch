@@ -1,0 +1,457 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 2408b9d..5012cd0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -27,6 +27,7 @@ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in Rust" OFF)
++option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+@@ -34,7 +35,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/NativeSoundMan.cpp b/sgp/NativeSoundMan.cpp
+index 209e2da..72e11d4 100644
+--- a/sgp/NativeSoundMan.cpp
++++ b/sgp/NativeSoundMan.cpp
+@@ -2,6 +2,9 @@
+ 
+ 
+ #include "native_soundman.h"
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
+ #include "native_audio_decoder.h"
+ #include "FileManIO.h"
+ #include <SDL3/SDL.h>
+@@ -248,6 +251,27 @@ void mix(float* dest, UINT32 frames) {
+     for(auto& v:voices) {
+         if(!allocated(v) || v.done) continue;
+ 
++#ifdef P710_RUST_AUDIO
++        const auto samples=static_cast<std::size_t>(frames)*2;
++        if (v.stream) {
++            auto& stream=*v.stream;
++            const auto next=ja2_audio_stream(dest,samples,stream.ring.data(),stream.ring.size(),
++                {stream.head,stream.count,stream.eof || stream.failed,v.volume255,v.pan});
++            if (!next.ok) { v.done=true; continue; }
++            stream.head=next.head;
++            stream.count=next.count;
++            stream.underruns+=next.underrun;
++            v.done=next.done!=0;
++        } else {
++            const auto& pcm=v.pcm->stereo;
++            const auto next=ja2_audio_pcm(dest,samples,pcm.data(),pcm.size(),
++                {v.cursor,v.step,v.loops,v.volume255,v.pan});
++            if (!next.ok) { v.done=true; continue; }
++            v.cursor=next.cursor;
++            v.loops=next.loops;
++            v.done=next.done!=0;
++        }
++#else
+         const float gain=static_cast<float>(v.volume255)/255.0f;
+         const float left=gain*(v.pan>128 ? (255-v.pan)/127.0f:1.0f);
+         const float right=gain*(v.pan<128 ? v.pan/128.0f:1.0f);
+@@ -284,8 +308,14 @@ void mix(float* dest, UINT32 frames) {
+         }
+ 
+         if(v.cursor>=count && v.loops==1) v.done=true;
++#endif
+     }
++#ifdef P710_RUST_AUDIO
++    const auto samples=static_cast<std::size_t>(frames)*2;
++    if (!ja2_audio_limit(dest,samples)) std::fill(dest,dest+samples,0.0f);
++#else
+     for(std::size_t i=0;i<static_cast<std::size_t>(frames)*2;++i) dest[i]=std::clamp(dest[i],-1.0f,1.0f);
++#endif
+ }
+ void SDLCALL feed(void*, SDL_AudioStream* stream, int additional, int) {
+     std::array<float,1024*2> buffer{};
+diff --git a/sgp/native_soundman.h b/sgp/native_soundman.h
+index 1fe328d..afa8d2b 100644
+--- a/sgp/native_soundman.h
++++ b/sgp/native_soundman.h
+@@ -130,6 +130,7 @@ void NativeSoundSetRandomSource(UINT32 (*source)(UINT32));
+ 
+ 
+ void NativeSoundSetManualRendering(BOOLEAN enabled);
++// The caller supplies exclusive storage for at least 2 * frames floats.
+ BOOLEAN NativeSoundRender(float* stereo, UINT32 frames);
+ UINT32 NativeSoundActiveVoices();
+ UINT32 NativeSoundCachedBytes();
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 52495b8..0754d05 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -18,6 +18,7 @@ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in Rust" OFF)
++option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -46,7 +47,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_INPUT OR P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
++if(P710_RUST_AUDIO OR P710_RUST_INPUT OR P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
+     P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_STCI_DEFLATE_COMPARE)
+@@ -66,6 +67,12 @@ endif()
+ if(P710_RUST_PALETTE)
+   include("${P710_RUST_WORKSPACE}/cmake/Palette.cmake")
+ endif()
++if(P710_RUST_AUDIO)
++  if(NOT P710_SDL_PRESENTATION)
++    message(FATAL_ERROR "P710_RUST_AUDIO requires P710_SDL_PRESENTATION")
++  endif()
++  include("${P710_RUST_WORKSPACE}/cmake/Audio.cmake")
++endif()
+ if(P710_RUST_INPUT)
+   if(NOT P710_SDL_PRESENTATION)
+     message(FATAL_ERROR "P710_RUST_INPUT requires P710_SDL_PRESENTATION")
+@@ -711,6 +718,25 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_sound_tests)
+     add_test(NAME audio.native_sound_contracts COMMAND p710_native_sound_tests)
+     set_tests_properties(audio.native_sound_contracts PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
++    add_executable(p710_native_mixer_tests native_mixer_tests.cpp)
++    target_include_directories(p710_native_mixer_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
++    target_link_libraries(p710_native_mixer_tests PRIVATE SDL3::SDL3 p710_audio_decoder p710_fileman
++      p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
++    list(APPEND P710_NATIVE_TARGETS p710_native_mixer_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_mixer_tests)
++    add_test(NAME audio.mixer_matrix COMMAND p710_native_mixer_tests --matrix)
++    if(P710_RUST_AUDIO)
++      foreach(target IN ITEMS p710_sound p710_native_mixer_tests)
++        add_dependencies(${target} p710_rust_audio_header)
++        target_compile_definitions(${target} PRIVATE P710_RUST_AUDIO)
++        target_link_libraries(${target} PUBLIC ja2_audio_ffi)
++      endforeach()
++      foreach(symbol IN ITEMS pcm stream limit)
++        target_link_options(p710_native_mixer_tests PRIVATE "LINKER:--wrap=ja2_audio_${symbol}")
++      endforeach()
++      add_test(NAME audio.mixer_abi COMMAND p710_native_mixer_tests --abi)
++      add_test(NAME audio.mixer_dispatch COMMAND p710_native_mixer_tests --dispatch)
++    endif()
+     add_executable(p710_native_audio_decoder_tests native_audio_decoder_tests.cpp)
+     target_link_libraries(p710_native_audio_decoder_tests PRIVATE p710_sound p710_audio_decoder
+       p710_fileman p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
+diff --git a/tests/native-core/native_mixer_tests.cpp b/tests/native-core/native_mixer_tests.cpp
+new file mode 100644
+index 0000000..88204be
+--- /dev/null
++++ b/tests/native-core/native_mixer_tests.cpp
+@@ -0,0 +1,301 @@
++#include <cstddef>
++#include <cstdint>
++#include <iostream>
++#include <stdexcept>
++#include "NativeSoundMan.cpp"
++
++namespace mixer_tests {
++unsigned checks=0;
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void check(bool ok,const char* why) {
++    ++checks;
++    if (!ok) throw std::runtime_error(why);
++}
++void record32(std::uint32_t v) {
++    digest=(digest^v)*1099511628211ULL;
++    if (recording) std::cout.write(reinterpret_cast<const char*>(&v),sizeof(v));
++}
++void record64(std::uint64_t v) {
++    record32(static_cast<std::uint32_t>(v));
++    record32(static_cast<std::uint32_t>(v>>32));
++}
++void mixerMatrix() {
++    using Buffer = std::array<float, 16>;
++    const auto pcm = [](std::initializer_list<float> samples) {
++        auto p = std::make_shared<PCM>();
++        p->stereo.assign(samples);
++        return p;
++    };
++    const auto word = [](float x) {
++        std::uint32_t bits;
++        std::memcpy(&bits, &x, sizeof bits);
++        record32(bits);
++    };
++    const auto run = [&](UINT32 n, std::initializer_list<unsigned> slots) {
++        check(n<=6, "output capacity");
++        Buffer out;
++        out.fill(-123.75f);
++        mix(out.data() + 2, n);
++        for (std::size_t i = 0; i < out.size(); ++i) {
++            if (i >= 2 && i < 2 + 2 * n) word(out[i]);
++            else check(out[i] == -123.75f, i < 2 ? "prefix guard" : "tail guard");
++        }
++        for (auto i : slots) {
++            const auto& v = voices[i];
++            std::uint64_t bits;
++            std::memcpy(&bits, &v.cursor, sizeof bits);
++            record64(bits);
++            record32(v.loops);
++            record32(v.done ? 1u : 0u);
++            if (v.stream) {
++                const auto& s = *v.stream;
++                check(s.head < StreamFrames, "stream head range");
++                check(s.count <= StreamFrames, "stream count range");
++                record32(s.head);
++                record32(s.count);
++                record32(s.underruns);
++            }
++        }
++        return out;
++    };
++    const auto pair = [](const Buffer& b, unsigned f, float l, float r, const char* msg) {
++        check(b[2 + 2*f] == l && b[3 + 2*f] == r, msg);
++    };
++    const auto state = [](const Voice& v, double c, UINT32 l, bool d, const char* msg) {
++        check(v.cursor == c && v.loops == l && v.done == d, msg);
++    };
++    const auto put = [&](unsigned i, const std::shared_ptr<PCM>& p, double c = 0,
++                         double step = 1, UINT32 loops = 1, UINT32 vol = 255, UINT32 pan = 128) -> Voice& {
++        auto& v = voices[i];
++        v = Voice{};
++        v.id = v.sample = i + 1;
++        v.pcm = p; v.cursor = c; v.step = step; v.loops = loops; v.volume255 = vol; v.pan = pan;
++        return v;
++    };
++    for (const auto& v : voices) check(!allocated(v), "startup slot active");
++    auto p = pcm({.231f, -.417f, -.613f, .789f, .347f, -.159f});
++    auto& v = voices[0];
++    for (UINT32 vol : {0u, 1u, 73u, 128u, 254u, 255u}) {
++        for (UINT32 pan = 0; pan < 256; ++pan) {
++            put(0, p, .125, .75, 2, vol, pan);
++            auto b = run(4, {0});
++            const double g = vol / 255.0;
++            check(std::abs(b[2] - .1255*g*(pan > 128 ? (255-pan)/127.0 : 1.0)) < 2e-7, "PCM pan left");
++            check(std::abs(b[3] + .26625*g*(pan < 128 ? pan/128.0 : 1.0)) < 2e-7, "PCM pan right");
++            state(v, 3.125, 2, false, "pan sweep state");
++        }
++    }
++    const auto q = pcm({.25f, -.5f, .75f, -.25f});
++    put(0, q, 2, 1, 2);
++    run(0, {0});
++    state(v, 2, 2, false, "zero request does not wrap");
++    v.loops = 1;
++    run(0, {0});
++    state(v, 2, 1, true, "zero request marks terminal PCM done");
++    put(0, q, 1, 1);
++    pair(run(1, {0}), 0, .75f, -.25f, "exact end plays last pair");
++    state(v, 2, 1, true, "exact end completes immediately");
++    pair(run(1, {0, 1}), 0, 0, 0, "completed and inactive slots are silent");
++    state(v, 2, 1, true, "completed slot unchanged");
++    state(voices[1], 0, 1, false, "inactive slot unchanged");
++    put(0, q, 1.5, 0);
++    auto b = run(2, {0});
++    for (unsigned f = 0; f < 2; ++f) pair(b, f, .75f, -.25f, "zero step holds terminal pair");
++    state(v, 1.5, 1, false, "zero step state");
++    put(0, q, 1.5, .5, 2);
++    b = run(3, {0});
++    pair(b, 0, .5f, -.375f, "interpolation across loop seam");
++    pair(b, 1, .25f, -.5f, "one-lap wrap plays first pair");
++    pair(b, 2, .5f, -.375f, "advance after one-lap wrap");
++    state(v, 1, 1, false, "one-lap wrap consumes one loop");
++    put(0, q, .5, 4, 3);
++    b = run(3, {0});
++    pair(b, 0, .5f, -.375f, "before two-lap jump");
++    pair(b, 1, .5f, -.375f, "after two-lap jump");
++    pair(b, 2, 0, 0, "no sample after finite loops expire");
++    state(v, 4.5, 1, true, "two laps consumed before completion");
++    put(0, q, 6.25, 5.5, 0);
++    b = run(3, {0});
++    pair(b, 0, .375f, -.4375f, "infinite wrap from initial cursor");
++    pair(b, 1, .375f, -.4375f, "infinite wrap at fractional seam");
++    pair(b, 2, .625f, -.3125f, "infinite wrap preserves fraction");
++    state(v, 6.75, 0, false, "infinite loops remain infinite");
++    put(0, pcm({1.5f, -1.75f}), .5, 0);
++    pair(run(1, {0}), 0, 1, -1, "clip both signs");
++    const auto big = pcm({33554432.f, -33554432.f}), neg = pcm({-33554432.f, 33554432.f});
++    const auto half = pcm({.5f, -.5f}), quarter = pcm({.25f, -.25f});
++    for (bool swap : {false, true}) {
++        put(0, big); put(3, swap ? neg : half); put(61, swap ? half : neg); put(127, quarter);
++        pair(run(1, {0, 3, 61, 127}), 0, swap ? .75f : .25f, swap ? -.75f : -.25f,
++             "slot-order cancellation before clipping");
++    }
++    voices.fill(Voice{});
++    auto s = std::make_shared<Streaming>();
++    const auto l = [](UINT32 i) { return static_cast<float>(1 + i%7)*.125f; };
++    const auto r = [](UINT32 i) { return static_cast<float>(1 + i%5)*-.125f; };
++    for (UINT32 i = 0; i < StreamFrames; ++i) {
++        s->ring[2*i] = l(i); s->ring[2*i+1] = r(i);
++    }
++    const auto stream = [&](UINT32 h, UINT32 c, unsigned flags) {
++        Voice x;
++        x.id = x.sample = 8; x.stream = s; x.volume255 = 255; x.pan = 64;
++        x.cursor = .375; x.step = .625; x.loops = 3;
++        voices[7] = x;
++        s->head = h; s->count = c; s->underruns = 4; s->eof = flags & 1; s->failed = flags & 2;
++    };
++    for (UINT32 h : {UINT32{0}, StreamFrames-1})
++        for (UINT32 c : {UINT32{0}, UINT32{1}, UINT32{3}, StreamFrames})
++            for (UINT32 n : {0u, 1u, 3u, 5u}) for (unsigned flags = 0; flags < 4; ++flags) {
++                stream(h, c, flags);
++                b = run(n, {7});
++                const auto k = std::min(n, c);
++                for (UINT32 f = 0; f < n; ++f) {
++                    const auto i = (h + f)%StreamFrames;
++                    pair(b, f, f < k ? l(i) : 0.f, f < k ? r(i)*.5f : 0.f, "stream data or silent remainder");
++                }
++                check(s->head == (h+k)%StreamFrames, "stream head advances by consumed frames");
++                check(s->count == c-k, "stream count loses only consumed frames");
++                check(s->underruns == (n > c && !flags ? 5u : 4u), "only nonterminal shortage underruns");
++                state(voices[7], .375, 3, flags != 0 && k == c, "only drained terminal stream completes");
++            }
++    stream(StreamFrames-1,2,1);
++    put(1,half,0,1,0);
++    put(12,quarter,0,1,2);
++    b=run(4,{1,7,12});
++    pair(b,0,1.f,std::max(-1.f,-.75f+r(StreamFrames-1)*.5f),"cached and streamed voices");
++    pair(b,1,.875f,-.8125f,"ring wraps while mixing");
++    pair(b,2,.5f,-.5f,"only looping PCM remains");
++    check(voices[7].done && voices[12].done && !voices[1].done,"independent voice completion");
++    voices.fill(Voice{});
++    for (auto loops : {0u,1u,2u,3u,9u}) {
++        for (auto step : {0.25,1.0,1.125,2.0,7.75,16.0}) {
++            for (auto pos : {0.0,0.125,1.75,2.99,3.0,5.75,31.25}) {
++                put(0,p,pos,step,loops,143,147);
++                run(6,{0});
++                run(3,{0});
++            }
++        }
++    }
++    voices.fill(Voice{});
++}
++#ifdef P710_RUST_AUDIO
++static_assert(sizeof(float)==4 && sizeof(double)==8 && std::numeric_limits<float>::is_iec559);
++static_assert(sizeof(Ja2AudioVoice)==32 && alignof(Ja2AudioVoice)==8 &&
++              offsetof(Ja2AudioVoice,cursor)==0 && offsetof(Ja2AudioVoice,step)==8 &&
++              offsetof(Ja2AudioVoice,loops)==16 && offsetof(Ja2AudioVoice,volume)==20 &&
++              offsetof(Ja2AudioVoice,pan)==24);
++static_assert(sizeof(Ja2AudioPcmResult)==24 && alignof(Ja2AudioPcmResult)==8 &&
++              offsetof(Ja2AudioPcmResult,cursor)==0 && offsetof(Ja2AudioPcmResult,loops)==8 &&
++              offsetof(Ja2AudioPcmResult,done)==12 && offsetof(Ja2AudioPcmResult,ok)==16);
++static_assert(sizeof(Ja2AudioStream)==20 && alignof(Ja2AudioStream)==4 &&
++              offsetof(Ja2AudioStream,head)==0 && offsetof(Ja2AudioStream,count)==4 &&
++              offsetof(Ja2AudioStream,terminal)==8 && offsetof(Ja2AudioStream,volume)==12 &&
++              offsetof(Ja2AudioStream,pan)==16);
++static_assert(sizeof(Ja2AudioStreamResult)==20 && alignof(Ja2AudioStreamResult)==4 &&
++              offsetof(Ja2AudioStreamResult,head)==0 && offsetof(Ja2AudioStreamResult,count)==4 &&
++              offsetof(Ja2AudioStreamResult,done)==8 && offsetof(Ja2AudioStreamResult,underrun)==12 &&
++              offsetof(Ja2AudioStreamResult,ok)==16);
++extern "C" Ja2AudioPcmResult __real_ja2_audio_pcm(float*,std::size_t,const float*,std::size_t,Ja2AudioVoice);
++extern "C" Ja2AudioStreamResult __real_ja2_audio_stream(float*,std::size_t,const float*,std::size_t,Ja2AudioStream);
++extern "C" UINT32 __real_ja2_audio_limit(float*,std::size_t);
++unsigned change=0;
++std::array<unsigned,3> calls{};
++extern "C" Ja2AudioPcmResult __wrap_ja2_audio_pcm(float* out,std::size_t n,const float* src,std::size_t m,Ja2AudioVoice s) {
++    auto r=__real_ja2_audio_pcm(out,n,src,m,s);
++    ++calls[0];
++    if (r.ok!=1) throw std::runtime_error("unexpected PCM rejection");
++    if (change==1) r={3.5,4,0,1};
++    return r;
++}
++extern "C" Ja2AudioStreamResult __wrap_ja2_audio_stream(float* out,std::size_t n,const float* src,std::size_t m,Ja2AudioStream s) {
++    auto r=__real_ja2_audio_stream(out,n,src,m,s);
++    ++calls[1];
++    if (r.ok!=1) throw std::runtime_error("unexpected stream rejection");
++    if (change==1) r={13,5,0,1,1};
++    return r;
++}
++extern "C" UINT32 __wrap_ja2_audio_limit(float* out,std::size_t n) {
++    ++calls[2];
++    const auto ok=__real_ja2_audio_limit(out,n);
++    if (ok!=1) throw std::runtime_error("unexpected output rejection");
++    if (change==1 && n>=2) out[0]=-.25f;
++    if (change==2) return 0;
++    return ok;
++}
++void mixerAbi() {
++    std::array<float,8> dst{1.25f,-2.f,.125f,.5f,-.5f,.75f,.25f,-.75f};
++    const auto original=dst;
++    auto* out=dst.data();
++    const float src[]{.25f,-.5f,.75f,-.25f};
++    const Ja2AudioVoice voice{0,1,1,255,128};
++    const Ja2AudioStream stream{1,2,0,255,128};
++    const auto pcm=[&](float* d,std::size_t n,const float* p,std::size_t m,Ja2AudioVoice v) {
++        return __real_ja2_audio_pcm(d,n,p,m,v).ok;
++    };
++    check(!pcm(nullptr,0,src,4,voice) && !pcm(out,2,nullptr,4,voice),"null pointers");
++    check(!pcm(out,3,src,4,voice) && !pcm(out,2,src,3,voice) && !pcm(out,2,src,0,voice),"stereo lengths");
++    check(!pcm(out,4,out+2,4,voice) && !pcm(out+2,4,out,4,voice),"both partial overlaps");
++    check(!pcm(out,4,out,4,voice) && !pcm(out,SIZE_MAX-1,src,4,voice),"exact overlap and size");
++    check(!pcm(out,4,src,4,{-1,1,0,1,1}) && !pcm(out,4,src,4,{0,-1,0,1,1}),"invalid cursor and step");
++    check(!pcm(out,4,src,4,{0,1,0,256,1}) && !pcm(out,4,src,4,{0,1,0,1,256}),"invalid gain");
++    check(!__real_ja2_audio_stream(out,4,out+2,4,stream).ok,"ring overlap");
++    check(!__real_ja2_audio_stream(out,4,src,4,{2,0,1,1,1}).ok,"head out of range");
++    check(!__real_ja2_audio_stream(out,4,src,4,{0,3,0,1,1}).ok,"count out of range");
++    check(!__real_ja2_audio_limit(out,3) && !__real_ja2_audio_limit(nullptr,2),"invalid limit");
++    check(dst==original,"all rejected calls left output unchanged");
++    check(__real_ja2_audio_limit(out,2)==1 && dst[0]==1.f && dst[1]==-1.f,"limit values");
++    auto r=__real_ja2_audio_pcm(out+2,2,src,4,{1.5,.5,2,255,128});
++    check(r.ok==1 && !r.done && r.cursor==2 && r.loops==2 && dst[2]==.625f && dst[3]==.125f,
++          "fractional seam and delayed loop");
++    auto t=__real_ja2_audio_stream(out+4,4,src,4,{1,2,7,255,128});
++    check(t.ok==1 && t.done==1 && !t.count && t.head==1 && !t.underrun,"exact terminal drain");
++    check(dst[4]==.25f && dst[5]==.5f && dst[6]==.5f && dst[7]==-1.25f,"unclamped addition");
++    check(pcm(out,2,out+2,2,voice)==1,"touching buffers");
++}
++void mixerDispatch() {
++    auto& a=voices[0]; a.pcm=std::make_shared<PCM>(); a.pcm->stereo={.25f,.5f}; a.volume255=255;
++    auto& b=voices[1]; b.stream=std::make_shared<Streaming>(); b.volume255=255;
++    auto& s=*b.stream;
++    s.ring[0]=.5f; s.ring[1]=.25f; s.count=1; s.eof=true;
++    change=1;
++    float out[2]{};
++    mix(out,1);
++    check(a.cursor==3.5 && a.loops==4 && !a.done,"PCM result applied");
++    check(s.head==13 && s.count==5 && s.underruns==1 && !b.done,"ring result applied");
++    check(out[0]==-.25f && out[1]==.75f && calls==std::array<unsigned,3>{1,1,1},"single final clip");
++    change=2;
++    voices.fill(Voice{});
++    voices[0].pcm=std::make_shared<PCM>(); voices[0].pcm->stereo={1.f,-1.f};
++    mix(out,1);
++    check(out[0]==0.f && out[1]==0.f && calls==std::array<unsigned,3>{2,1,2},"failed clip silences bus");
++    voices.fill(Voice{});
++}
++#endif
++}
++
++int main(int argc,char** argv) {
++    using namespace mixer_tests;
++    if (argc!=2) return 2;
++    try {
++        recording=!std::strcmp(argv[1],"--record");
++        if (recording || !std::strcmp(argv[1],"--matrix")) {
++            mixerMatrix();
++            if (!recording) std::cout<<"PASS: "<<checks<<" mixer checks digest=0x"<<std::hex<<digest<<"\n";
++        }
++#ifdef P710_RUST_AUDIO
++        else if (!std::strcmp(argv[1],"--abi")) {
++            mixerAbi();
++            std::cout<<"PASS: "<<checks<<" mixer ABI checks\n";
++        } else if (!std::strcmp(argv[1],"--dispatch")) {
++            mixerDispatch();
++            std::cout<<"PASS: "<<checks<<" mixer dispatch checks\n";
++        }
++#endif
++        else return 2;
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';
++        return 1;
++    }
++}

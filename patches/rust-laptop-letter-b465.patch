@@ -1,0 +1,665 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index 99fbc4a..35232af 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -3,6 +3,8 @@
+ #ifdef P710_RUST_LAPTOP
+ #include "ja2_laptop.h"
+ #include <new>
++#include <stdexcept>
++static_assert(MAIL_STRING_SIZE == 640 && sizeof(CHAR16) == sizeof(int32_t));
+ static_assert(MAX_MESSAGES_PAGE == 18);
+ #endif
+ #include "BufferMan.h"
+@@ -228,7 +230,18 @@ MOUSE_REGION pDeleteScreenMask;
+ MOUSE_REGION pMailViewMessageRegion;
+ 
+ // the email info struct to speed up email
++#ifdef P710_RUST_LAPTOP
++using MailCursor = UINT32;
++struct NativeMailPage
++{
++	MailCursor pFirstRecord, pLastRecord;
++	INT32 iPageNumber;
++};
++static NativeMailPage pEmailPageInfo[MAX_NUMBER_EMAIL_PAGES];
++#else
++using MailCursor = RecordPtr;
+ EmailPageInfoStruct pEmailPageInfo[ MAX_NUMBER_EMAIL_PAGES ];
++#endif
+ 
+ //buttons
+ INT32 giMessageButton[MAX_BUTTON_COUNT];
+@@ -250,7 +263,43 @@ MOUSE_REGION pEmailMoveRegions[NEXT_BUTTON+1];
+ MOUSE_REGION pSortMailRegions[3];
+ 
+ // the message record list, for the currently displayed message
++#ifdef P710_RUST_LAPTOP
++static MailCursor pMessageRecordList;
++
++static MailCursor ReadLetterRow(MailCursor id, CHAR16 (&line)[MAIL_STRING_SIZE])
++{
++	const auto row = ja2_laptop_letter_get(id);
++	if (!row.valid)
++		throw std::logic_error("Invalid email row");
++	for (unsigned i = 0; i < MAIL_STRING_SIZE; ++i)
++		line[i] = static_cast<CHAR16>(row.text.units[i]);
++	return row.next;
++}
++
++static MailCursor FirstLetterRow(MailCursor row, INT32 font, INT32 page, INT32 limit)
++{
++	for (INT32 index = 0; row && index < page; ++index)
++	{
++		INT32 position = 0;
++		const MailCursor first = row;
++		while (row)
++		{
++			CHAR16 text[MAIL_STRING_SIZE];
++			const auto next = ReadLetterRow(row, text);
++			const auto height = IanWrappedStringHeight(0, 0, MESSAGE_WIDTH, MESSAGE_GAP, font, 0, text, 0, 0, 0);
++			if (!ja2_laptop_letter_fits(position, height, limit))
++				break;
++			position += IanWrappedStringHeight(0, 0, MESSAGE_WIDTH, MESSAGE_GAP, font, 0, text, 0, 0, 0);
++			row = next;
++		}
++		if (first == row)
++			throw std::length_error("Email row exceeds page");
++	}
++	return row;
++}
++#else
+ RecordPtr pMessageRecordList=NULL;
++#endif
+ 
+ // video handles
+ UINT32 guiEmailTitle;
+@@ -2092,7 +2141,7 @@ INT32 DisplayEmailMessage(EmailPtr pMail)
+ //	CHAR16 pString[MAIL_STRING_SIZE/2 + 1];
+ 	CHAR16 pString[MAIL_STRING_SIZE];
+ 	INT32 iOffSet=0;
+-	RecordPtr pTempRecord;
++	MailCursor pTempRecord;
+ 	BOOLEAN fDonePrintingMessage = FALSE;
+ 	
+ 	if(!pMail)
+@@ -2214,19 +2263,27 @@ INT32 DisplayEmailMessage(EmailPtr pMail)
+ 		while( fDonePrintingMessage == FALSE )
+ 		{
+ 			// copy over string
++#ifdef P710_RUST_LAPTOP
++			const auto nextRow = ReadLetterRow(pTempRecord, pString);
++#else
+ 			wcscpy( pString, pTempRecord->pRecord );
++#endif
+ 
+ 			// get the height of the string, ONLY!...must redisplay ON TOP OF background graphic
+ 			iHeight += IanDisplayWrappedString(VIEWER_X + 9, ( UINT16 )( VIEWER_MESSAGE_BODY_START_Y + iHeight + iViewerPositionY), MESSAGE_WIDTH, MESSAGE_GAP, MESSAGE_FONT, MESSAGE_COLOR,pString,0,FALSE, IAN_WRAP_NO_SHADOW);
+ 
+ 			// increment email record ptr
++#ifdef P710_RUST_LAPTOP
++			pTempRecord = nextRow;
++#else
+ 			pTempRecord = pTempRecord->Next;
++#endif
+ 
+-			if( pTempRecord == NULL )
++			if( !pTempRecord )
+ 			{
+ 				fDonePrintingMessage = TRUE;
+ 			}
+-			else if( ( pTempRecord == pEmailPageInfo[ giMessagePage ].pLastRecord ) && (	pEmailPageInfo[ giMessagePage + 1 ].pFirstRecord != NULL ) )
++			else if( ( pTempRecord == pEmailPageInfo[ giMessagePage ].pLastRecord ) && (	pEmailPageInfo[ giMessagePage + 1 ].pFirstRecord ) )
+ 			{
+ 				fDonePrintingMessage = TRUE;
+ 			}
+@@ -3390,6 +3447,12 @@ void DrawLineDividers( void )
+ 
+ void ClearOutEmailMessageRecordsList( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	ja2_laptop_letter_clear();
++	pMessageRecordList = 0;
++	for (INT32 i = 0; i < MAX_NUMBER_EMAIL_PAGES; ++i)
++		pEmailPageInfo[i] = {0, 0, i};
++#else
+ 	RecordPtr pTempRecord;
+ 	INT32 iCounter = 0;
+ 
+@@ -3414,12 +3477,26 @@ void ClearOutEmailMessageRecordsList( void )
+ 
+ 	// null out list
+ 	pMessageRecordList = NULL;
++#endif
+ 
+ 	return;
+ }
+ 
+ void AddEmailRecordToList( STR16 pString )
+ {
++#ifdef P710_RUST_LAPTOP
++	Ja2LetterText line{};
++	unsigned i = 0;
++	for (; i < MAIL_STRING_SIZE && pString[i]; ++i)
++		line.units[i] = static_cast<int32_t>(pString[i]);
++	if (i == MAIL_STRING_SIZE)
++		throw std::length_error("Email row is not terminated");
++	const auto handle = ja2_laptop_letter_add(line);
++	if (!handle)
++		throw std::bad_alloc();
++	if (!pMessageRecordList)
++		pMessageRecordList = handle;
++#else
+ 	RecordPtr pTempRecord;
+ 
+ 	// set to head of list
+@@ -3451,6 +3528,7 @@ void AddEmailRecordToList( STR16 pString )
+ 
+ 	// copy in string
+ 	wcscpy( pTempRecord->pRecord, pString );
++#endif
+ 
+ 	// done return
+ }
+@@ -4022,7 +4100,7 @@ void HandleIMPCharProfileResultsMessage( void)
+ 	INT32 iCounter=0;
+ 	CHAR16 pString[MAIL_STRING_SIZE];
+ 	INT32 iOffSet=0;
+-	RecordPtr pTempRecord;
++	MailCursor pTempRecord;
+ 	INT32 iEndOfSection =0;
+ 	INT32 iRand = 0;
+ 	BOOLEAN fSufficientMechSkill = FALSE, fSufficientMarkSkill = FALSE, fSufficientMedSkill = FALSE, fSufficientExplSkill = FALSE;
+@@ -5370,6 +5448,23 @@ void HandleEmailViewerButtonStates( void )
+ {
+ 	// handle state of email viewer buttons
+ 
++#ifdef P710_RUST_LAPTOP
++	const bool following = fDisplayMessageFlag && giNumberOfPagesToCurrentEmail > 2 &&
++		giMessagePage >= 0 && giMessagePage < MAX_NUMBER_EMAIL_PAGES - 1 &&
++		pEmailPageInfo[giMessagePage + 1].pFirstRecord;
++	const auto buttons = ja2_laptop_letter_buttons(fDisplayMessageFlag, giNumberOfPagesToCurrentEmail,
++		giMessagePage, following);
++	if (buttons & 4)
++	{
++		for (unsigned i = 0; i < 2; ++i)
++		{
++			if (buttons & (1u << i))
++				EnableButton(giMailMessageButtons[i]);
++			else
++				DisableButton(giMailMessageButtons[i]);
++		}
++	}
++#else
+ 	if( fDisplayMessageFlag == FALSE )
+ 	{
+ 		// not displaying message, leave
+@@ -5403,6 +5498,7 @@ void HandleEmailViewerButtonStates( void )
+ 	{
+ 		EnableButton( giMailMessageButtons[ 1 ] );
+ 	}
++#endif
+ 
+ 	return;
+ 
+@@ -5614,7 +5710,7 @@ BOOLEAN DisplayNumberOfPagesToThisEmail( INT32 iViewerY )
+ 
+ INT32 GetNumberOfPagesToEmail( )
+ {
+-	RecordPtr pTempRecord;
++	MailCursor pTempRecord;
+ 	INT32 iNumberOfPagesToEmail = 0;
+ 
+ 
+@@ -5624,7 +5720,11 @@ INT32 GetNumberOfPagesToEmail( )
+ 	// run through messages, and find out how many
+ 	while( pTempRecord )
+ 	{
++#ifdef P710_RUST_LAPTOP
++		pTempRecord = FirstLetterRow(pMessageRecordList, MESSAGE_FONT, iNumberOfPagesToEmail, MAX_EMAIL_MESSAGE_PAGE_SIZE);
++#else
+ 		pTempRecord = GetFirstRecordOnThisPage( pMessageRecordList, MESSAGE_FONT, MESSAGE_WIDTH, MESSAGE_GAP, iNumberOfPagesToEmail, MAX_EMAIL_MESSAGE_PAGE_SIZE );
++#endif
+ 		iNumberOfPagesToEmail++;
+ 	}
+ 
+@@ -5669,10 +5769,16 @@ UINT32  cnt;
+ // Pre Process the mail, when clicking on a mail in the mail list
+ void PreProcessEmail( EmailPtr pMail )
+ {
++#ifdef P710_RUST_LAPTOP
++	MailCursor pTempRecord, pCurrentRecord, pTempList;
++#else
+ 	RecordPtr pTempRecord, pCurrentRecord, pLastRecord , pTempList;
++#endif
+ 	CHAR16 pString[MAIL_STRING_SIZE];
+ 	INT32 iCounter = 0, iHeight = 0, iOffSet = 0;
++#ifndef P710_RUST_LAPTOP
+ 	BOOLEAN fGoingOffCurrentPage = FALSE;
++#endif
+ 	INT32 iYPositionOnPage = 0;
+ 
+ 	iOffSet=(INT32)pMail->usOffset;
+@@ -5680,7 +5786,7 @@ void PreProcessEmail( EmailPtr pMail )
+ 	// set record ptr to head of list
+ 	pTempRecord=pMessageRecordList;
+ 
+-	if( pEmailPageInfo[ 0 ].pFirstRecord != NULL )
++	if( pEmailPageInfo[ 0 ].pFirstRecord )
+ 	{
+ 		// already processed
+ 		return;
+@@ -5928,6 +6034,63 @@ void PreProcessEmail( EmailPtr pMail )
+ 	}
+ 
+ 	// set record ptr to head of list
++#ifdef P710_RUST_LAPTOP
++	pTempList = pMessageRecordList;
++	if (pTempList && pMail->usOffset != IMP_EMAIL_PROFILE_RESULTS && pMail->EmailVersion != TYPE_EMAIL_XML)
++		pTempList = ReadLetterRow(pTempList, pString);
++
++	giNumberOfPagesToCurrentEmail = GetNumberOfPagesToEmail();
++	pTempRecord = pTempList;
++	pCurrentRecord = 0;
++	while (pTempRecord)
++	{
++		pCurrentRecord = pTempRecord;
++		pTempRecord = ReadLetterRow(pTempRecord, pString);
++		iHeight += IanWrappedStringHeight(VIEWER_X + 9,
++			static_cast<UINT16>(VIEWER_MESSAGE_BODY_START_Y + iHeight + GetFontHeight(MESSAGE_FONT)),
++			MESSAGE_WIDTH, MESSAGE_GAP, MESSAGE_FONT, MESSAGE_COLOR, pString, 0, FALSE, 0);
++	}
++
++	const auto font = GetFontHeight(MESSAGE_FONT);
++	const INT32 limit = (font + MESSAGE_GAP) * MAX_EMAIL_LINES;
++	const auto layout = ja2_laptop_letter_layout(iHeight, font, MIN_MESSAGE_HEIGHT_IN_LINES, limit);
++	iViewerPositionY = layout.top;
++	iTotalHeight = layout.total;
++	fOnLastPageFlag = layout.single != 0;
++	if (layout.single)
++	{
++		pEmailPageInfo[0] = {pTempList, pCurrentRecord == pTempList ? 0u : pCurrentRecord, 0};
++		pEmailPageInfo[1] = {0, 0, 1};
++		return;
++	}
++
++	iCounter = 0;
++	while ((pTempRecord = FirstLetterRow(pTempList, MESSAGE_FONT, iCounter, limit)) != 0)
++	{
++		if (iCounter >= MAX_NUMBER_EMAIL_PAGES - 1)
++			throw std::length_error("Email page limit exceeded");
++		auto& page = pEmailPageInfo[iCounter];
++		page = {pTempRecord, 0, iCounter};
++		iYPositionOnPage = 0;
++		while (pTempRecord)
++		{
++			const auto next = ReadLetterRow(pTempRecord, pString);
++			if (!pString[0])
++				fOnLastPageFlag = TRUE;
++			const auto height = IanWrappedStringHeight(0, 0, MESSAGE_WIDTH, MESSAGE_GAP,
++				MESSAGE_FONT, 0, pString, 0, 0, 0);
++			if (!ja2_laptop_letter_fits(iYPositionOnPage, height, limit))
++				break;
++			iYPositionOnPage += IanWrappedStringHeight(VIEWER_X + 9,
++				static_cast<UINT16>(VIEWER_MESSAGE_BODY_START_Y + 10 + iYPositionOnPage + iViewerPositionY),
++				MESSAGE_WIDTH, MESSAGE_GAP, MESSAGE_FONT, MESSAGE_COLOR, pString, 0, FALSE, IAN_WRAP_NO_SHADOW);
++			page.pLastRecord = next;
++			pTempRecord = next;
++		}
++		++iCounter;
++	}
++	pEmailPageInfo[iCounter] = {0, 0, iCounter};
++#else
+ 	pTempRecord=pMessageRecordList;
+ 
+ //def removed
+@@ -6110,13 +6273,14 @@ void PreProcessEmail( EmailPtr pMail )
+ 		pEmailPageInfo[ iCounter ].pLastRecord = NULL;
+ 		pEmailPageInfo[ iCounter ].iPageNumber = iCounter;
+ 	}
++#endif
+ }
+ 
+ 
+ void ModifyInsuranceEmails( UINT16 usMessageId, INT32 *iResults, EmailPtr pMail )
+ {
+ 	INT32 iHeight=0;
+-	RecordPtr pTempRecord;
++	MailCursor pTempRecord;
+ //	CHAR16 pString[MAIL_STRING_SIZE/2 + 1];
+ 	CHAR16 pString[MAIL_STRING_SIZE];
+ 	UINT8	ubCnt;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index af2e2d4..3ddd2c2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -828,6 +828,10 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z13GetFontHeighti"
++  "LINKER:--wrap=_Z15WFGetFontHeighti"
++  "LINKER:--wrap=_Z17WFStringPixLengthPKwi"
++  "LINKER:--wrap=_Z13SetFontShadowh"
+   "LINKER:--wrap=_Z32HandleKeyBoardShortCutsForLapToptjt"
+   "LINKER:--wrap=_Z17SpecifyButtonTextiPw"
+   "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx"
+@@ -852,13 +856,15 @@ add_test(NAME laptop.due COMMAND p710_native_laptop_state_tests --due)
+ add_test(NAME laptop.job COMMAND p710_native_laptop_state_tests --job)
+ add_test(NAME laptop.inbox COMMAND p710_native_laptop_state_tests --inbox)
+ add_test(NAME laptop.mail COMMAND p710_native_laptop_state_tests --mail)
++add_test(NAME laptop.letter COMMAND p710_native_laptop_state_tests --letter)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+       visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment
+       inbox_clear inbox_add inbox_page inbox_step
+-      mail_swap mail_unread mail_notice mail_begin mail_first)
++      mail_swap mail_unread mail_notice mail_begin mail_first
++      letter_add letter_get letter_clear letter_fits letter_layout letter_buttons)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -877,6 +883,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.job_dispatch COMMAND p710_native_laptop_state_tests --job-dispatch)
+   add_test(NAME laptop.inbox_dispatch COMMAND p710_native_laptop_state_tests --inbox-dispatch)
+   add_test(NAME laptop.mail_dispatch COMMAND p710_native_laptop_state_tests --mail-dispatch)
++  add_test(NAME laptop.letter_dispatch COMMAND p710_native_laptop_state_tests --letter-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index f5ffdeb..fbe5c7b 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -4348,8 +4348,289 @@ void mailDispatch() {
+ }
+ #endif
+ 
++extern void AddEmailRecordToList(STR16), ClearOutEmailMessageRecordsList(),
++    PreProcessEmail(Email*), HandleEmailViewerButtonStates(), UpDateMessageRecordList();
++extern INT32 GetNumberOfPagesToEmail();
++extern INT32 iViewerPositionY, iTotalHeight, giMessageId, giPrevMessageId,
++    giNumberOfPagesToCurrentEmail, giMailMessageButtons[];
++extern BOOLEAN fOnLastPageFlag;
++
++static UINT16 letterFont = 10;
++
++extern "C" UINT16 __wrap__Z13GetFontHeighti(INT32) { return letterFont; }
++extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32) { return letterFont; }
++extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32) {
++    return static_cast<INT16>(std::wcslen(s));
++}
++extern "C" void __wrap__Z13SetFontShadowh(UINT8) {}
++
++namespace {
++struct LetterTestScope {
++    INT32 id = giMessageId, prev = giPrevMessageId;
++    INT32 pages = giNumberOfPagesToCurrentEmail, top = iViewerPositionY, total = iTotalHeight;
++    INT32 b0 = giMailMessageButtons[0], b1 = giMailMessageButtons[1];
++    decltype(giMessagePage) page = giMessagePage;
++    BOOLEAN show = fDisplayMessageFlag, last = fOnLastPageFlag;
++    bool checking = inboxChecking;
++    unsigned enabled = inboxEnabled, disabled = inboxDisabled;
++    UINT16 font = letterFont;
++
++    LetterTestScope() {
++        ClearOutEmailMessageRecordsList();
++        giMessageId = giPrevMessageId = 101;
++        giMessagePage = 0;
++        giMailMessageButtons[0] = 71;
++        giMailMessageButtons[1] = 72;
++        inboxChecking = true;
++        fDisplayMessageFlag = 1;
++    }
++    ~LetterTestScope() {
++        ClearOutEmailMessageRecordsList();
++        giMessageId = id;
++        giPrevMessageId = prev;
++        giNumberOfPagesToCurrentEmail = pages;
++        giMessagePage = page;
++        iViewerPositionY = top;
++        iTotalHeight = total;
++        fDisplayMessageFlag = show;
++        fOnLastPageFlag = last;
++        giMailMessageButtons[0] = b0;
++        giMailMessageButtons[1] = b1;
++        inboxChecking = checking;
++        inboxEnabled = enabled;
++        inboxDisabled = disabled;
++        letterFont = font;
++    }
++};
++
++void letterRows(int n) {
++    for (int i = 0; i < n; ++i) {
++        wchar_t row[4] = {static_cast<wchar_t>(L'A' + i % 26), L'x', L'\0', L'\0'};
++        AddEmailRecordToList(row);
++    }
++}
++
++void letterCheckButtons(unsigned enabled, unsigned disabled, bool record) {
++    inboxEnabled = inboxDisabled = 0;
++    HandleEmailViewerButtonStates();
++    check(inboxEnabled == enabled, "letter enabled buttons");
++    check(inboxDisabled == disabled, "letter disabled buttons");
++    if (record) {
++        record32(inboxEnabled);
++        record32(inboxDisabled);
++    }
++}
++}
++
++void letterMatrix() {
++    LetterTestScope scope;
++    const int empty = GetNumberOfPagesToEmail();
++    check(empty == 0, "empty letter page count");
++    record32(empty);
++
++    for (int font : {8, 10, 14}) {
++        for (int n : {1, 2, 4, 5, 17, 18, 19, 20, 21, 39, 40, 41, 79, 80, 81}) {
++            for (int skip = 0; skip <= 1; ++skip) {
++                if (skip && n == 1) continue;
++                letterFont = static_cast<UINT16>(font);
++                giMessagePage = 0;
++                fDisplayMessageFlag = 1;
++                Email mail{};
++                mail.usOffset = 0;
++                mail.EmailVersion = skip ? TYPE_EMAIL_EMAIL_EDT : TYPE_EMAIL_XML;
++                letterRows(n);
++
++                const int pages = (n + 19) / 20 + 1;
++                const int body = n - skip;
++                const int bodyPages = (body + 19) / 20;
++                const int measured = body * (font + 2);
++                const int limit = (font + 2) * 20;
++                const int top = std::max((261 - measured) / 2, 0);
++                const int total = std::min(std::max(measured, 5 * font), limit) + 10;
++                const bool last = total < limit;
++
++                const int counted = GetNumberOfPagesToEmail();
++                check(counted == pages, "letter queried page count");
++                record32(counted);
++                auto verifyLayout = [&] {
++                    check(giNumberOfPagesToCurrentEmail == pages, "letter viewer page count");
++                    check(iViewerPositionY == top, "letter viewer top");
++                    check(iTotalHeight == total, "letter viewer height");
++                    check(bool(fOnLastPageFlag) == last, "letter last-page flag");
++                    record32(giNumberOfPagesToCurrentEmail);
++                    record32(iViewerPositionY);
++                    record32(iTotalHeight);
++                    record32(fOnLastPageFlag);
++                };
++                PreProcessEmail(&mail);
++                verifyLayout();
++                ++letterFont;
++                PreProcessEmail(&mail);
++                verifyLayout();
++                --letterFont;
++
++                for (int p = 0; p < bodyPages; ++p) {
++                    giMessagePage = p;
++                    fDisplayMessageFlag = 0;
++                    letterCheckButtons(0, 0, true);
++                    fDisplayMessageFlag = 1;
++                    const unsigned enabled = (p != 0 ? 1u : 0u) |
++                        (p + 1 < bodyPages ? 2u : 0u);
++                    letterCheckButtons(pages <= 2 ? 0u : enabled,
++                        pages <= 2 ? 0u : (3u ^ enabled), true);
++                }
++
++                UpDateMessageRecordList();
++                const int reused = GetNumberOfPagesToEmail();
++                check(reused == pages && giPrevMessageId == giMessageId, "letter list reuse");
++                record32(reused);
++                ++giMessageId;
++                UpDateMessageRecordList();
++                const int cleared = GetNumberOfPagesToEmail();
++                check(cleared == 0 && giPrevMessageId == giMessageId, "letter list invalidation");
++                record32(cleared);
++                record32(giPrevMessageId);
++            }
++        }
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++namespace {
++struct LetterDispatchState {
++    std::array<unsigned, 6> calls{};
++    std::uint32_t handle = 0, cleared = 0;
++    bool layout = false, onePerPage = false, cutNext = false;
++    int buttons = -1;
++};
++LetterDispatchState letterDispatchState;
++}
++
++extern "C" {
++std::uint32_t __real_ja2_laptop_letter_add(Ja2LetterText);
++Ja2LetterRow __real_ja2_laptop_letter_get(std::uint32_t);
++std::uint32_t __real_ja2_laptop_letter_clear();
++std::uint8_t __real_ja2_laptop_letter_fits(std::int32_t, std::uint16_t, std::int32_t);
++Ja2LetterLayout __real_ja2_laptop_letter_layout(
++    std::int32_t, std::uint16_t, std::uint16_t, std::int32_t);
++std::uint8_t __real_ja2_laptop_letter_buttons(
++    std::uint8_t, std::int32_t, std::int32_t, std::uint8_t);
++
++std::uint32_t __wrap_ja2_laptop_letter_add(Ja2LetterText text) {
++    ++letterDispatchState.calls[0];
++    return letterDispatchState.handle = __real_ja2_laptop_letter_add(text);
++}
++Ja2LetterRow __wrap_ja2_laptop_letter_get(std::uint32_t handle) {
++    ++letterDispatchState.calls[1];
++    auto row = __real_ja2_laptop_letter_get(handle);
++    if (letterDispatchState.cutNext) row.next = 0;
++    return row;
++}
++std::uint32_t __wrap_ja2_laptop_letter_clear() {
++    ++letterDispatchState.calls[2];
++    return letterDispatchState.cleared = __real_ja2_laptop_letter_clear();
++}
++std::uint8_t __wrap_ja2_laptop_letter_fits(
++    std::int32_t position, std::uint16_t height, std::int32_t limit) {
++    ++letterDispatchState.calls[3];
++    const auto fits = __real_ja2_laptop_letter_fits(position, height, limit);
++    return letterDispatchState.onePerPage && position > 0 ? 0 : fits;
++}
++Ja2LetterLayout __wrap_ja2_laptop_letter_layout(
++    std::int32_t measured, std::uint16_t font, std::uint16_t minimum, std::int32_t limit) {
++    ++letterDispatchState.calls[4];
++    auto layout = __real_ja2_laptop_letter_layout(measured, font, minimum, limit);
++    if (letterDispatchState.layout) {
++        layout.top = 83;
++        layout.total = 73;
++    }
++    return layout;
++}
++std::uint8_t __wrap_ja2_laptop_letter_buttons(
++    std::uint8_t show, std::int32_t count, std::int32_t current, std::uint8_t following) {
++    ++letterDispatchState.calls[5];
++    const auto mask = __real_ja2_laptop_letter_buttons(show, count, current, following);
++    return letterDispatchState.buttons < 0 ? mask :
++        static_cast<std::uint8_t>(letterDispatchState.buttons);
++}
++}
++
++void letterDispatch() {
++    struct Reset {
++        ~Reset() { letterDispatchState = {}; }
++    } reset;
++    auto& d = letterDispatchState;
++    d = {};
++    LetterTestScope scope;
++    letterFont = 10;
++    Email mail{};
++    mail.EmailVersion = TYPE_EMAIL_XML;
++
++    wchar_t text[640]{};
++    for (int i = 0; i < 639; ++i) text[i] = static_cast<wchar_t>(0x400 + i);
++    auto before = d.calls[0];
++    AddEmailRecordToList(text);
++    const auto handle = d.handle;
++    check(d.calls[0] == before + 1 && handle != 0, "Rust letter add dispatch");
++    const auto row = __wrap_ja2_laptop_letter_get(handle);
++    check(row.valid && row.next == 0, "Rust letter stored row");
++    for (int i = 0; i < 640; ++i)
++        check(row.text.units[i] == static_cast<std::int32_t>(text[i]), "Rust letter text unit");
++
++    before = d.calls[2];
++    ClearOutEmailMessageRecordsList();
++    check(d.calls[2] == before + 1 && d.cleared == 1, "Rust letter clear dispatch");
++    check(!__wrap_ja2_laptop_letter_get(handle).valid, "Rust letter stale handle");
++
++    letterRows(3);
++    d.onePerPage = true;
++    before = d.calls[3];
++    check(GetNumberOfPagesToEmail() == 4, "Rust letter fits result used");
++    check(d.calls[3] > before, "Rust letter fits dispatch");
++    d.onePerPage = false;
++
++    d.cutNext = true;
++    before = d.calls[1];
++    PreProcessEmail(&mail);
++    check(d.calls[1] > before && iViewerPositionY == (261 - 12) / 2,
++        "Rust letter get link used");
++    d.cutNext = false;
++
++    ClearOutEmailMessageRecordsList();
++    letterRows(21);
++    d.layout = true;
++    before = d.calls[4];
++    PreProcessEmail(&mail);
++    check(d.calls[4] > before && iViewerPositionY == 83 && iTotalHeight == 73,
++        "Rust letter layout result used");
++    d.layout = false;
++
++    for (int mask : {4, 7}) {
++        d.buttons = mask;
++        before = d.calls[5];
++        const unsigned enabled = static_cast<unsigned>(mask) & 3u;
++        letterCheckButtons(enabled, 3u ^ enabled, false);
++        check(d.calls[5] > before, "Rust letter buttons dispatch");
++    }
++    d.buttons = -1;
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--letter-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--letter"))) {
++            letterMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " letter checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--letter-dispatch")) {
++            letterDispatch();
++            std::cout << "PASS: " << checks << " letter dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--mail-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--mail"))) {
+             mailMatrix();

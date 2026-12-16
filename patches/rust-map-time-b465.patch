@@ -1,0 +1,773 @@
+diff --git a/Strategic/Map Screen Interface Bottom.cpp b/Strategic/Map Screen Interface Bottom.cpp
+index fc71578..e36fc7b 100644
+--- a/Strategic/Map Screen Interface Bottom.cpp	
++++ b/Strategic/Map Screen Interface Bottom.cpp	
+@@ -676,8 +676,43 @@ void DrawNameOfLoadedSector( void )
+ }
+ 
+ 
++#ifdef P710_RUST_MAP
++static void ApplyMapTimeClick(UINT8 control, GUI_BUTTON* btn, INT32 reason)
++{
++	static_assert(TIME_COMPRESS_X0 == 0 && TIME_COMPRESS_60MINS == 4);
++	const auto result = ja2_map_time_click(control, reason, btn ? btn->uiFlags : 0);
++	if (result.action >= 1 && result.action <= 3 && CommonTimeCompressionChecks() == TRUE)
++		return;
++	if (result.action == 2)
++	{
++		RequestToggleTimeCompression();
++		return;
++	}
++	if (!btn || result.action < 3)
++		return;
++	if (result.action == 3)
++		btn->uiFlags |= BUTTON_CLICKED_ON;
++	else
++		btn->uiFlags &= ~BUTTON_CLICKED_ON;
++	if (result.dirty)
++		fMapScreenBottomDirty = TRUE;
++	switch (result.action)
++	{
++		case 4: RequestIncreaseInTimeCompression(); break;
++		case 5:
++			stopTimeCompressionNextHour = true;
++			SetGameTimeCompressionLevel(TIME_COMPRESS_60MINS);
++			break;
++		case 6: RequestDecreaseInTimeCompression(); break;
++	}
++}
++#endif
++
+ void CompressModeClickCallback( MOUSE_REGION * pRegion, INT32 iReason )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapTimeClick(0, nullptr, iReason);
++#else
+ 	if( iReason & ( MSYS_CALLBACK_REASON_RBUTTON_UP | MSYS_CALLBACK_REASON_LBUTTON_UP ) )
+ 	{
+ 		if ( CommonTimeCompressionChecks() == TRUE )
+@@ -685,11 +720,15 @@ void CompressModeClickCallback( MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ 		RequestToggleTimeCompression();
+ 	}
++#endif
+ }
+ 
+ 
+ void BtnTimeCompressMoreMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapTimeClick(1, btn, reason);
++#else
+ 
+ 	if(reason & MSYS_CALLBACK_REASON_LBUTTON_DWN )
+ 	{
+@@ -740,12 +779,16 @@ void BtnTimeCompressMoreMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ 			SetGameTimeCompressionLevel( TIME_COMPRESS_60MINS );
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+ 
+ void BtnTimeCompressLessMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapTimeClick(2, btn, reason);
++#else
+ 
+ 	if(reason & MSYS_CALLBACK_REASON_LBUTTON_DWN )
+ 	{
+@@ -775,6 +818,7 @@ void BtnTimeCompressLessMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ 		if ( CommonTimeCompressionChecks() == TRUE )
+ 			return;
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1077,6 +1121,37 @@ void EnableDisableMessageScrollButtonsAndRegions( void )
+ }
+ 
+ 
++UINT8 MapTimeColor(UINT8 usColor)
++{
++#ifdef P710_RUST_MAP
++	static_assert(PAUSE_GAME_TIMER == 500);
++	const auto result = ja2_map_time_flash(giTimeCompressMode, giTimeCompressMode != 0 && GamePaused(),
++	                                       usColor == FONT_LTGREEN, GetJA2Clock(), guiCompressionStringBaseTime);
++	if (result.update) guiCompressionStringBaseTime = GetJA2Clock();
++	return result.green ? FONT_LTGREEN : FONT_WHITE;
++#else
++	if( GetJA2Clock() - guiCompressionStringBaseTime >= PAUSE_GAME_TIMER )
++	{
++		if( usColor == FONT_LTGREEN )
++		{
++			usColor = FONT_WHITE;
++		}
++		else
++		{
++			usColor = FONT_LTGREEN;
++		}
++
++		guiCompressionStringBaseTime = GetJA2Clock();
++	}
++
++	if( ( giTimeCompressMode != 0 ) && ( GamePaused( ) == FALSE ) )
++	{
++		usColor = FONT_LTGREEN;
++	}
++	return usColor;
++#endif
++}
++
+ void DisplayCompressMode( void )
+ {
+ 	INT16 sX, sY;
+@@ -1101,24 +1176,7 @@ void DisplayCompressMode( void )
+ 	SetFontDestBuffer( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, FALSE );
+ 	SetFont( COMPFONT );
+ 
+-	if( GetJA2Clock() - guiCompressionStringBaseTime >= PAUSE_GAME_TIMER )
+-	{
+-		if( usColor == FONT_LTGREEN )
+-		{
+-			usColor = FONT_WHITE;
+-		}
+-		else
+-		{
+-			usColor = FONT_LTGREEN;
+-		}
+-
+-		guiCompressionStringBaseTime = GetJA2Clock();
+-	}
+-
+-	if( ( giTimeCompressMode != 0 ) && ( GamePaused( ) == FALSE ) )
+-	{
+-		usColor = FONT_LTGREEN;
+-	}
++	usColor = MapTimeColor(usColor);
+ 
+ 	SetFontForeground( usColor );
+ 	SetFontBackground( FONT_BLACK );
+@@ -1414,9 +1472,9 @@ void EnableDisableBottomButtonsAndRegions( void )
+ }
+ 
+ 
+-void EnableDisableTimeCompressButtons( void )
++void ApplyMapTimeButtonStates(BOOLEAN allowed)
+ {
+-	if( AllowedToTimeCompress( ) == FALSE )
++	if (allowed == FALSE)
+ 	{
+ 		DisableButton( guiMapBottomTimeButtons[ MAP_TIME_COMPRESS_MORE ] );
+ 		DisableButton( guiMapBottomTimeButtons[ MAP_TIME_COMPRESS_LESS ] );
+@@ -1424,7 +1482,11 @@ void EnableDisableTimeCompressButtons( void )
+ 	else
+ 	{
+ 		// disable LESS if time compression is at minimum or OFF
++#ifdef P710_RUST_MAP
++		if (!ja2_map_time_enabled(FALSE, IsTimeCompressionOn(), giTimeCompressMode))
++#else
+ 		if ( !IsTimeCompressionOn() || giTimeCompressMode == TIME_COMPRESS_X0 )
++#endif
+ 		{
+ 			DisableButton( guiMapBottomTimeButtons[ MAP_TIME_COMPRESS_LESS ] );
+ 		}
+@@ -1435,7 +1497,11 @@ void EnableDisableTimeCompressButtons( void )
+ 
+ 		// disable MORE if we're not paused and time compression is at maximum
+ 		// only disable MORE if we're not paused and time compression is at maximum
++#ifdef P710_RUST_MAP
++		if (!ja2_map_time_enabled(TRUE, IsTimeCompressionOn(), giTimeCompressMode))
++#else
+ 		if ( IsTimeCompressionOn() && ( giTimeCompressMode == TIME_COMPRESS_60MINS ) )
++#endif
+ 		{
+ 			DisableButton( guiMapBottomTimeButtons[ MAP_TIME_COMPRESS_MORE ] );
+ 		}
+@@ -1446,6 +1512,11 @@ void EnableDisableTimeCompressButtons( void )
+ 	}
+ }
+ 
++void EnableDisableTimeCompressButtons( void )
++{
++	ApplyMapTimeButtonStates(AllowedToTimeCompress());
++}
++
+ 
+ void EnableDisAbleMapScreenOptionsButton( BOOLEAN fEnable )
+ {
+@@ -1677,13 +1748,17 @@ void DisplayCurrentBalanceForMapBottom( void )
+ 	return;
+ }
+ 
+-void CreateDestroyMouseRegionMasksForTimeCompressionButtons( void )
++void ApplyMapTimeMasks(BOOLEAN allowed)
+ {
+-	BOOLEAN fDisabled = FALSE;
+ 	static BOOLEAN fCreated = FALSE;
++#ifdef P710_RUST_MAP
++	const UINT8 action = ja2_map_time_mask(allowed, fInMapMode, fCreated);
++	if (action == 1)
++#else
++	BOOLEAN fDisabled = FALSE;
+ 
+ 	// allowed to time compress?
+-	if( AllowedToTimeCompress( )== FALSE )
++	if( allowed== FALSE )
+ 	{
+ 		// no, disable buttons
+ 		fDisabled = TRUE;
+@@ -1696,6 +1771,7 @@ void CreateDestroyMouseRegionMasksForTimeCompressionButtons( void )
+ 
+ 	// check if disabled and not created, create
+ 	if( ( fDisabled ) && ( fCreated == FALSE ) )
++#endif
+ 	{
+ 		// mask over compress more button
+ 		MSYS_DefineRegion( &gTimeCompressionMask[ 0 ],
+@@ -1726,7 +1802,11 @@ void CreateDestroyMouseRegionMasksForTimeCompressionButtons( void )
+ 		RemoveMouseRegionForPauseOfClock();
+ 		fCreated = TRUE;
+ 	}
++#ifdef P710_RUST_MAP
++	else if (action == 2)
++#else
+ 	else if( ( fDisabled == FALSE ) && ( fCreated ) )
++#endif
+ 	{
+ 		// created and no longer need to disable
+ 		MSYS_RemoveRegion( &gTimeCompressionMask[ 0 ] );
+@@ -1737,6 +1817,11 @@ void CreateDestroyMouseRegionMasksForTimeCompressionButtons( void )
+ 	}
+ }
+ 
++void CreateDestroyMouseRegionMasksForTimeCompressionButtons( void )
++{
++	ApplyMapTimeMasks(AllowedToTimeCompress());
++}
++
+ 
+ void CompressMaskClickCallback( MOUSE_REGION * pRegion, INT32 iReason )
+ {
+@@ -1847,6 +1932,13 @@ void DisplayProjectedDailyExpenses( void )
+ 
+ BOOLEAN CommonTimeCompressionChecks( void )
+ {
++#ifdef P710_RUST_MAP
++	const BOOLEAN help = IsMapScreenHelpTextUp();
++	const auto guard = ja2_map_time_guard(help, help ? -1 : GetSelectedDestChar(), fPlotForHelicopter, fPlotForMilitia);
++	if (guard == 1) StopMapScreenHelpText();
++	else if (guard == 2) AbortMovementPlottingMode();
++	return guard != 0;
++#else
+ 	if( IsMapScreenHelpTextUp() )
+ 	{
+ 		// stop mapscreen text
+@@ -1865,6 +1957,7 @@ BOOLEAN CommonTimeCompressionChecks( void )
+ //		return TRUE;
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e2cf1fc..280f79b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -637,7 +637,17 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z12EnableButtoni"
+   "LINKER:--wrap=_Z13DisableButtoni"
+   "LINKER:--wrap=_Z17MSYS_EnableRegionP13_MOUSE_REGION"
+-  "LINKER:--wrap=_Z18MSYS_DisableRegionP13_MOUSE_REGION")
++  "LINKER:--wrap=_Z18MSYS_DisableRegionP13_MOUSE_REGION"
++  "LINKER:--wrap=_Z10GamePausedv"
++  "LINKER:--wrap=_Z19IsTimeCompressionOnv"
++  "LINKER:--wrap=_Z28RequestToggleTimeCompressionv"
++  "LINKER:--wrap=_Z32RequestIncreaseInTimeCompressionv"
++  "LINKER:--wrap=_Z27SetGameTimeCompressionLevelj"
++  "LINKER:--wrap=_Z32RequestDecreaseInTimeCompressionv"
++  "LINKER:--wrap=_Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_"
++  "LINKER:--wrap=_Z17MSYS_RemoveRegionP13_MOUSE_REGION"
++  "LINKER:--wrap=_Z32CreateMouseRegionForPauseOfClockss"
++  "LINKER:--wrap=_Z32RemoveMouseRegionForPauseOfClockv")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
+ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
+@@ -646,6 +656,7 @@ add_test(NAME strategic.map_selection COMMAND p710_native_map_filter_tests --sel
+ add_test(NAME strategic.map_panel COMMAND p710_native_map_filter_tests --panel)
+ add_test(NAME strategic.map_highlight COMMAND p710_native_map_filter_tests --highlight)
+ add_test(NAME strategic.map_messages COMMAND p710_native_map_filter_tests --messages)
++add_test(NAME strategic.map_time COMMAND p710_native_map_filter_tests --time)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+@@ -671,13 +682,19 @@ if(P710_RUST_MAP)
+     "LINKER:--wrap=ja2_map_arrow_row"
+     "LINKER:--wrap=ja2_map_message_bar"
+     "LINKER:--wrap=ja2_map_message_target"
+-    "LINKER:--wrap=ja2_map_message_button")
++    "LINKER:--wrap=ja2_map_message_button"
++    "LINKER:--wrap=ja2_map_time_click"
++    "LINKER:--wrap=ja2_map_time_guard"
++    "LINKER:--wrap=ja2_map_time_enabled"
++    "LINKER:--wrap=ja2_map_time_mask"
++    "LINKER:--wrap=ja2_map_time_flash")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
+   add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
+   add_test(NAME strategic.map_selection_dispatch COMMAND p710_native_map_filter_tests --selection-dispatch)
+   add_test(NAME strategic.map_panel_dispatch COMMAND p710_native_map_filter_tests --panel-dispatch)
+   add_test(NAME strategic.map_highlight_dispatch COMMAND p710_native_map_filter_tests --highlight-dispatch)
+   add_test(NAME strategic.map_messages_dispatch COMMAND p710_native_map_filter_tests --messages-dispatch)
++  add_test(NAME strategic.map_time_dispatch COMMAND p710_native_map_filter_tests --time-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index 2a35e6a..9ad83dc 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -14,6 +14,7 @@
+ #include "Soldier Control.h"
+ #include "Font Control.h"
+ #include "local.h"
++#include "Game Clock.h"
+ #include "vobject.h"
+ 
+ extern bool is_server;
+@@ -463,6 +464,103 @@ extern UILayout_CharList UI_CHARLIST;
+ extern UINT32 guiSAVEBUFFER;
+ extern int MAX_MESSAGES_ON_MAP_BOTTOM;
+ extern UINT8 gubStartOfMapScreenMessageList, gubEndOfMapScreenMessageList, gubFirstMapscreenMessageIndex;
++extern UINT32 guiCompressionStringBaseTime, guiMapBottomTimeButtons[2];
++extern MOUSE_REGION gTimeCompressionMask[3];
++extern BOOLEAN fInMapMode;
++void CompressModeClickCallback(MOUSE_REGION*, INT32);
++void CompressMaskClickCallback(MOUSE_REGION*, INT32);
++void BtnTimeCompressMoreMapScreenCallback(GUI_BUTTON*, INT32);
++void BtnTimeCompressLessMapScreenCallback(GUI_BUTTON*, INT32);
++void ApplyMapTimeButtonStates(BOOLEAN);
++void ApplyMapTimeMasks(BOOLEAN);
++UINT8 MapTimeColor(UINT8);
++
++static bool tempoTesting, tempoHelp;
++static BOOLEAN tempoPaused, tempoActive;
++static INT16 tempoDest;
++static INT32 tempoEffect;
++static unsigned tempoHelpCalls, tempoDestCalls;
++static std::vector<int> tempoButtons, tempoMasks;
++
++static void tempoSetup() {
++    tempoTesting = true;
++    guiMapBottomTimeButtons[0] = 4;
++    guiMapBottomTimeButtons[1] = 5;
++}
++
++static void tempoRecord(INT32 effect) {
++    check(!tempoEffect, "duplicate time action");
++    tempoEffect = effect;
++}
++
++static int tempoRegion(MOUSE_REGION* region) {
++    for (int i = 0; i < 3; ++i) if (region == &gTimeCompressionMask[i]) return i + 1;
++    throw std::runtime_error("unknown time mask");
++}
++
++extern "C" BOOLEAN __real__Z10GamePausedv();
++extern "C" BOOLEAN __wrap__Z10GamePausedv() {
++    if (!tempoTesting) return __real__Z10GamePausedv();
++    return tempoPaused;
++}
++
++extern "C" BOOLEAN __real__Z19IsTimeCompressionOnv();
++extern "C" BOOLEAN __wrap__Z19IsTimeCompressionOnv() {
++    if (!tempoTesting) return __real__Z19IsTimeCompressionOnv();
++    return tempoActive;
++}
++
++extern "C" void __real__Z28RequestToggleTimeCompressionv();
++extern "C" void __wrap__Z28RequestToggleTimeCompressionv() {
++    if (!tempoTesting) return __real__Z28RequestToggleTimeCompressionv();
++    tempoRecord(3);
++}
++
++extern "C" void __real__Z32RequestIncreaseInTimeCompressionv();
++extern "C" void __wrap__Z32RequestIncreaseInTimeCompressionv() {
++    if (!tempoTesting) return __real__Z32RequestIncreaseInTimeCompressionv();
++    tempoRecord(4);
++}
++
++extern "C" void __real__Z27SetGameTimeCompressionLevelj(UINT32 mode);
++extern "C" void __wrap__Z27SetGameTimeCompressionLevelj(UINT32 mode) {
++    if (!tempoTesting) return __real__Z27SetGameTimeCompressionLevelj(mode);
++    check(mode == TIME_COMPRESS_60MINS && stopTimeCompressionNextHour, "stop at hour");
++    tempoRecord(5);
++}
++
++extern "C" void __real__Z32RequestDecreaseInTimeCompressionv();
++extern "C" void __wrap__Z32RequestDecreaseInTimeCompressionv() {
++    if (!tempoTesting) return __real__Z32RequestDecreaseInTimeCompressionv();
++    tempoRecord(6);
++}
++
++extern "C" void __real__Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_(MOUSE_REGION* r, UINT16 x, UINT16 y, UINT16 w, UINT16 h, INT8 pri, UINT16 cursor, MOUSE_CALLBACK move, MOUSE_CALLBACK click);
++extern "C" void __wrap__Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_(MOUSE_REGION* r, UINT16 x, UINT16 y, UINT16 w, UINT16 h, INT8 pri, UINT16 cursor, MOUSE_CALLBACK move, MOUSE_CALLBACK click) {
++    if (!tempoTesting) return __real__Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_(r, x, y, w, h, pri, cursor, move, click);
++    check(pri == MSYS_PRIORITY_HIGHEST-1 && cursor == MSYS_NO_CURSOR && !move &&
++          click == CompressMaskClickCallback, "mask region callbacks");
++    tempoMasks.push_back(tempoRegion(r));
++}
++
++extern "C" void __real__Z17MSYS_RemoveRegionP13_MOUSE_REGION(MOUSE_REGION* r);
++extern "C" void __wrap__Z17MSYS_RemoveRegionP13_MOUSE_REGION(MOUSE_REGION* r) {
++    if (!tempoTesting) return __real__Z17MSYS_RemoveRegionP13_MOUSE_REGION(r);
++    tempoMasks.push_back(-tempoRegion(r));
++}
++
++extern "C" void __real__Z32CreateMouseRegionForPauseOfClockss(INT16 x, INT16 y);
++extern "C" void __wrap__Z32CreateMouseRegionForPauseOfClockss(INT16 x, INT16 y) {
++    if (!tempoTesting) return __real__Z32CreateMouseRegionForPauseOfClockss(x, y);
++    tempoMasks.push_back(-4);
++}
++
++extern "C" void __real__Z32RemoveMouseRegionForPauseOfClockv();
++extern "C" void __wrap__Z32RemoveMouseRegionForPauseOfClockv() {
++    if (!tempoTesting) return __real__Z32RemoveMouseRegionForPauseOfClockv();
++    tempoMasks.push_back(4);
++}
++
+ extern UINT32 guiBaseJA2Clock, guiSliderBar, guiMapMessageScrollButtons[2];
+ extern UINT16 MESSAGE_SCROLL_AREA_START_X;
+ extern MOUSE_REGION gMapMessageScrollBarRegion;
+@@ -497,17 +595,20 @@ extern "C" void __wrap_GetMousePos(SGPPoint* point) {
+ 
+ extern "C" BOOLEAN __real__Z21IsMapScreenHelpTextUpv();
+ extern "C" BOOLEAN __wrap__Z21IsMapScreenHelpTextUpv() {
++    if (tempoTesting) { ++tempoHelpCalls; return tempoHelp; }
+     return messagesActive ? static_cast<BOOLEAN>(messagesHelp) : __real__Z21IsMapScreenHelpTextUpv();
+ }
+ 
+ extern "C" void __real__Z21StopMapScreenHelpTextv();
+ extern "C" void __wrap__Z21StopMapScreenHelpTextv() {
++    if (tempoTesting) { return tempoRecord(1); }
+     if (!messagesActive) return __real__Z21StopMapScreenHelpTextv();
+     ++messagesStops;
+ }
+ 
+ extern "C" BOOLEAN __real__Z12EnableButtoni(INT32 id);
+ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id) {
++    if (tempoTesting) { tempoButtons.push_back(id - 3); return TRUE; }
+     if (!messagesActive) return __real__Z12EnableButtoni(id);
+     check(id == 0 || id == 1, "message control");
+     messagesStates[id] = 1;
+@@ -516,6 +617,7 @@ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id) {
+ 
+ extern "C" BOOLEAN __real__Z13DisableButtoni(INT32 id);
+ extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id) {
++    if (tempoTesting) { tempoButtons.push_back(3 - id); return TRUE; }
+     if (!messagesActive) return __real__Z13DisableButtoni(id);
+     check(id == 0 || id == 1, "message control");
+     messagesStates[id] = 0;
+@@ -576,6 +678,7 @@ extern "C" BOOLEAN __wrap__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(
+ }
+ 
+ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
++    if (tempoTesting) { ++tempoDestCalls; return tempoDest; }
+     if (highlightActive) return highlightDest;
+     if (rosterRequest || selectionActive) return -1;
+     if (displayProbe) { displayProbe->effect(1); return displayProbe->dest; }
+@@ -587,6 +690,7 @@ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
+ }
+ 
+ extern "C" void __wrap__Z25AbortMovementPlottingModev() {
++    if (tempoTesting) { return tempoRecord(2); }
+     if (displayProbe) { displayProbe->effect(2); return; }
+     check(fmEffects != nullptr, "abort outside filter case");
+     auto& e = *fmEffects;
+@@ -2597,7 +2701,283 @@ void messagesDispatch() {
+ }
+ #endif
+ 
++static void tempoClickSetup(int guards)
++{
++    tempoHelp = (guards & 1) != 0;
++    tempoDest = (guards & 2) ? 0 : -1;
++    fPlotForHelicopter = (guards & 4) != 0;
++    fPlotForMilitia = (guards & 8) != 0;
++    fMapScreenBottomDirty = false;
++    stopTimeCompressionNextHour = false;
++    tempoEffect = 0;
++    tempoHelpCalls = tempoDestCalls = 0;
++}
++
++static void tempoClick(int control, GUI_BUTTON& b, INT32 reason)
++{
++    if (control == 0) CompressModeClickCallback(nullptr, reason);
++    else if (control == 1) BtnTimeCompressMoreMapScreenCallback(&b, reason);
++    else BtnTimeCompressLessMapScreenCallback(&b, reason);
++}
++
++static void tempoClickEq(const GUI_BUTTON& b, UINT32 flags, bool dirty,
++                         int effect, bool hour, unsigned help, unsigned dest)
++{
++    messagesEq(tempoHelpCalls, help, "help queries");
++    messagesEq(tempoDestCalls, dest, "destination queries");
++    messagesEq(b.uiFlags, flags, "button flags");
++    messagesEq(fMapScreenBottomDirty, dirty, "bottom dirty");
++    messagesEq(tempoEffect, effect, "click effect");
++    messagesEq(stopTimeCompressionNextHour, hour, "stop next hour");
++}
++
++static void tempoListEq(const std::vector<int>& actual,
++                        const std::vector<int>& expected, const char* what)
++{
++    messagesEq(static_cast<UINT32>(actual.size()),
++               static_cast<UINT32>(expected.size()), what);
++    for (std::size_t i = 0; i < actual.size() && i < expected.size(); ++i)
++        messagesEq(static_cast<UINT32>(actual[i]),
++                   static_cast<UINT32>(expected[i]), what);
++}
++
++static int tempoExpectedAction(int control, INT32 reason, UINT32 flags)
++{
++    if (control == 0) return (reason & (8 | 32)) ? 2 : 0;
++    if (reason & 4) return 3;
++    if (reason & 8) return (flags & 2) ? (control == 1 ? 4 : 6) : 0;
++    if (reason & 16) return control == 1 ? 3 : 1;
++    return (reason & 32) && control == 1 && (flags & 2) ? 5 : 0;
++}
++
++void timeMatrix()
++{
++    tempoSetup();
++    for (int control = 0; control < 3; ++control)
++        for (int bits = 0; bits < 16; ++bits)
++            for (unsigned f = 0; f < 4; ++f)
++                for (int guards = 0; guards < 16; ++guards) {
++                    const INT32 reason = bits << 2;
++                    const UINT32 initial = (f & 1 ? 2u : 0u) | (f & 2 ? 512u : 0u);
++                    const int action = tempoExpectedAction(control, reason, initial);
++                    const bool guarded = action >= 1 && action <= 3;
++                    const bool help = (guards & 1) != 0;
++                    UINT32 flags = initial;
++                    bool dirty = false, hour = false;
++                    int effect = 0;
++                    if (guarded && guards) {
++                        effect = help ? 1 : 2;
++                    } else if (action == 2) {
++                        effect = 3;
++                    } else if (action == 3) {
++                        flags |= 2u;
++                        dirty = (initial & 512u) != 0;
++                    } else if (action >= 4) {
++                        flags &= ~UINT32{2};
++                        dirty = true;
++                        effect = action;
++                        hour = action == 5;
++                    }
++                    tempoClickSetup(guards);
++                    GUI_BUTTON b{};
++                    b.uiFlags = initial;
++                    tempoClick(control, b, reason);
++                    tempoClickEq(b, flags, dirty, effect, hour, guarded, guarded && !help);
++                }
++
++    for (int mode = -1; mode <= 5; ++mode)
++        for (int active = 0; active < 2; ++active)
++            for (int allowed = 0; allowed < 2; ++allowed) {
++                giTimeCompressMode = mode;
++                tempoActive = active != 0;
++                tempoButtons.clear();
++                ApplyMapTimeButtonStates(allowed != 0);
++                if (!allowed) tempoListEq(tempoButtons, {-1, -2}, "button states");
++                else tempoListEq(tempoButtons, {
++                    active && mode != 0 ? 2 : -2,
++                    active && mode == 4 ? -1 : 1
++                }, "button states");
++            }
++
++    const struct { bool allowed, inMap; int delta; } masks[] = {
++        {true, true, 0}, {false, false, 0},
++        {false, true, 1}, {false, true, 0},
++        {true, true, -1}, {true, true, 0},
++        {false, true, 1}, {false, false, -1}, {false, false, 0},
++        {false, true, 1}, {true, false, -1}, {true, false, 0}
++    };
++    for (const auto& step : masks) {
++        fInMapMode = step.inMap;
++        tempoMasks.clear();
++        ApplyMapTimeMasks(step.allowed);
++        const int d = step.delta;
++        if (d) tempoListEq(tempoMasks, {d, 2*d, 3*d, 4*d}, "time masks");
++        else tempoListEq(tempoMasks, {}, "time masks");
++    }
++
++    const UINT32 bases[] = {1000u, static_cast<UINT32>(0xffffffffu - 249u)};
++    const UINT32 elapsed[] = {0u, 499u, 500u, 501u};
++    for (int mode = -1; mode <= 5; ++mode)
++        for (int paused = 0; paused < 2; ++paused)
++            for (int green = 0; green < 2; ++green)
++                for (UINT32 base : bases)
++                    for (UINT32 dt : elapsed) {
++                        giTimeCompressMode = mode;
++                        tempoPaused = paused != 0;
++                        const UINT32 now = base + dt;
++                        guiBaseJA2Clock = now;
++                        guiCompressionStringBaseTime = base;
++                        const bool toggle = dt >= 500u;
++                        const bool expected = (mode != 0 && !paused) ||
++                                              ((green != 0) != toggle);
++                        const UINT8 color = MapTimeColor(green ? FONT_LTGREEN : FONT_WHITE);
++                        messagesEq(color, expected ? FONT_LTGREEN : FONT_WHITE, "time color");
++                        messagesEq(guiCompressionStringBaseTime, toggle ? now : base,
++                                   "flash base time");
++                    }
++}
++
++#ifdef P710_RUST_MAP
++enum tempoProbe {
++    tempoNone, tempoClickAction, tempoClickDirty, tempoGuard, tempoMask,
++    tempoEnabled, tempoFlash
++};
++static tempoProbe tempoTarget = tempoNone;
++static unsigned tempoRealCalls;
++
++static bool tempoIntercept(tempoProbe probe)
++{
++    if (tempoTarget != probe) return false;
++    ++tempoRealCalls;
++    return true;
++}
++
++static void tempoArm(tempoProbe probe)
++{
++    tempoRealCalls = 0;
++    tempoTarget = probe;
++}
++
++static void tempoFinish(unsigned calls, const char* what)
++{
++    tempoTarget = tempoNone;
++    messagesEq(tempoRealCalls, calls, what);
++}
++
++extern "C" {
++Ja2MapTimeClick __real_ja2_map_time_click(std::uint8_t, std::int32_t, std::uint32_t);
++std::uint8_t __real_ja2_map_time_guard(std::uint8_t, std::int16_t, std::uint8_t, std::uint8_t);
++std::uint8_t __real_ja2_map_time_mask(std::uint8_t, std::uint8_t, std::uint8_t);
++std::uint8_t __real_ja2_map_time_enabled(std::uint8_t, std::uint8_t, std::int32_t);
++Ja2MapTimeFlash __real_ja2_map_time_flash(std::int32_t, std::uint8_t, std::uint8_t,
++                                        std::uint32_t, std::uint32_t);
++
++Ja2MapTimeClick __wrap_ja2_map_time_click(std::uint8_t control, std::int32_t reason,
++                                        std::uint32_t flags)
++{
++    const auto result = __real_ja2_map_time_click(control, reason, flags);
++    if (tempoIntercept(tempoClickAction)) return {0, 0};
++    if (tempoIntercept(tempoClickDirty)) return {3, 0};
++    return result;
++}
++
++std::uint8_t __wrap_ja2_map_time_guard(std::uint8_t help, std::int16_t destination,
++                                     std::uint8_t air, std::uint8_t militia)
++{
++    const auto result = __real_ja2_map_time_guard(help, destination, air, militia);
++    return tempoIntercept(tempoGuard) ? 2 : result;
++}
++
++std::uint8_t __wrap_ja2_map_time_mask(std::uint8_t allowed, std::uint8_t in_map,
++                                    std::uint8_t created)
++{
++    const auto result = __real_ja2_map_time_mask(allowed, in_map, created);
++    return tempoIntercept(tempoMask) ? 0 : result;
++}
++
++std::uint8_t __wrap_ja2_map_time_enabled(std::uint8_t more, std::uint8_t active,
++                                       std::int32_t mode)
++{
++    const auto result = __real_ja2_map_time_enabled(more, active, mode);
++    return tempoIntercept(tempoEnabled) ? static_cast<std::uint8_t>(!more ? 0 : 1) : result;
++}
++
++Ja2MapTimeFlash __wrap_ja2_map_time_flash(std::int32_t mode, std::uint8_t paused,
++                                        std::uint8_t green, std::uint32_t now,
++                                        std::uint32_t since)
++{
++    const auto result = __real_ja2_map_time_flash(mode, paused, green, now, since);
++    if (tempoIntercept(tempoFlash)) return {1, 1};
++    return result;
++}
++}
++
++void timeDispatch()
++{
++    tempoSetup();
++    GUI_BUTTON b{};
++
++    tempoClickSetup(0);
++    tempoArm(tempoClickAction);
++    tempoClick(0, b, 8);
++    tempoFinish(1, "Rust label click calls");
++    tempoClickEq(b, 0, false, 0, false, 0, 0);
++
++    tempoClickSetup(0);
++    b.uiFlags = 512u;
++    tempoArm(tempoClickDirty);
++    tempoClick(1, b, 4);
++    tempoFinish(1, "Rust press click calls");
++    tempoClickEq(b, 514u, false, 0, false, 1, 1);
++
++    tempoClickSetup(0);
++    b.uiFlags = 512u;
++    tempoArm(tempoGuard);
++    tempoClick(1, b, 4);
++    tempoFinish(1, "Rust guard calls");
++    tempoClickEq(b, 512u, false, 2, false, 1, 1);
++
++    fInMapMode = true;
++    tempoMasks.clear();
++    tempoArm(tempoMask);
++    ApplyMapTimeMasks(false);
++    tempoFinish(1, "Rust mask calls");
++    tempoListEq(tempoMasks, {}, "altered masks");
++
++    tempoActive = true;
++    giTimeCompressMode = 4;
++    tempoButtons.clear();
++    tempoArm(tempoEnabled);
++    ApplyMapTimeButtonStates(true);
++    tempoFinish(2, "Rust enabled calls");
++    tempoListEq(tempoButtons, {-2, 1}, "altered button states");
++
++    giTimeCompressMode = 0;
++    tempoPaused = true;
++    guiBaseJA2Clock = 1234u;
++    guiCompressionStringBaseTime = 1200u;
++    tempoArm(tempoFlash);
++    const UINT8 color = MapTimeColor(FONT_WHITE);
++    tempoFinish(1, "Rust flash calls");
++    messagesEq(color, FONT_LTGREEN, "altered time color");
++    messagesEq(guiCompressionStringBaseTime, 1234u, "altered flash base time");
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--time-dispatch")) {
++        timeDispatch();
++        std::cout << "PASS: " << checks << " time dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--time-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--time"))) {
++        timeMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " time checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--messages-dispatch")) {
+         messagesDispatch();

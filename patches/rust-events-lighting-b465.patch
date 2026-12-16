@@ -1,0 +1,726 @@
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index 1ec33ea..2899273 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -250,6 +250,14 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 			// ONly do indooors
+ 			if( !gfBasement && !gfCaves )
+ 			{
++#ifdef P710_RUST_EVENTS
++                static_assert(WEATHER_FORECAST_RAIN == 1 && WEATHER_FORECAST_THUNDERSHOWERS == 2 &&
++                              WEATHER_FORECAST_SANDSTORM == 3 && WEATHER_FORECAST_SNOW == 4 &&
++                              NORMAL_LIGHTLEVEL_NIGHT == 12);
++                ubLightAdjustFromWeather = ja2_event_weather_light(
++                    ubLightAdjustFromWeather, gubEnvLightValue,
++                    SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather);
++#else
+ 				// Rain storms....
+ 				// Thunder showers.. make darker
+ 				if ( SectorInfo[SECTOR( gWorldSectorX, gWorldSectorY )].usWeather == WEATHER_FORECAST_THUNDERSHOWERS )
+@@ -268,6 +276,7 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 				{
+ 					ubLightAdjustFromWeather = (UINT8)(__min( gubEnvLightValue + 1, NORMAL_LIGHTLEVEL_NIGHT ));
+ 				}
++#endif
+ 			}
+ 
+ 			LightSetBaseLevel( ubLightAdjustFromWeather );
+@@ -887,6 +896,12 @@ UINT8 GetTimeOfDayAmbientLightLevel()
+ {
+ 	if (!is_networked)
+ 	{
++#ifdef P710_RUST_EVENTS
++        static_assert(HOT == 2 && HOT_DAY_LIGHTLEVEL == 2);
++        const INT8 temperature = SectorTemperature(GetWorldMinutesInDay(), gWorldSectorX, gWorldSectorY,
++                                                   gbWorldSectorZ);
++        return ja2_event_ambient_light(gubEnvLightValue, temperature);
++#else
+ 		if ( SectorTemperature( GetWorldMinutesInDay(), gWorldSectorX, gWorldSectorY, gbWorldSectorZ ) == HOT )
+ 		{
+ 			return( HOT_DAY_LIGHTLEVEL );
+@@ -895,6 +910,7 @@ UINT8 GetTimeOfDayAmbientLightLevel()
+ 		{
+ 			return( gubEnvLightValue );
+ 		}
++#endif
+ 	}
+ 	else
+ 	{
+@@ -1023,6 +1039,27 @@ UINT8 GetTimeOfDayAmbientLightLevel()
+ */
+ 
+ 
++#ifdef P710_RUST_EVENTS
++namespace {
++enum class LightGroup : UINT8 { Night = 0, Prime = 1 };
++
++void SetTimedLights(LightGroup group, BOOLEAN on)
++{
++    static_assert(LIGHT_SPR_ACTIVE == 1 && LIGHT_SPR_ON == 2 && MERC_LIGHT == 0x40 &&
++                  LIGHT_PRIMETIME == 0x80 && LIGHT_NIGHTTIME == 0x100 && TRUE == 1 && FALSE == 0);
++    for (INT32 i = 0; i < MAX_LIGHT_SPRITES; ++i)
++    {
++        if (ja2_event_sprite_power(LightSprites[i].uiFlags, static_cast<UINT8>(group), on))
++            LightSpritePower(i, on);
++    }
++}
++}
++
++void TurnOnNightLights()  { SetTimedLights(LightGroup::Night, TRUE); }
++void TurnOffNightLights() { SetTimedLights(LightGroup::Night, FALSE); }
++void TurnOnPrimeLights()  { SetTimedLights(LightGroup::Prime, TRUE); }
++void TurnOffPrimeLights() { SetTimedLights(LightGroup::Prime, FALSE); }
++#else
+ void TurnOnNightLights()
+ {
+ 	for ( INT32 i = 0; i < MAX_LIGHT_SPRITES; ++i )
+@@ -1076,6 +1113,7 @@ void TurnOffPrimeLights()
+ 		}
+ 	}
+ }
++#endif
+ 
+ void UpdateTemperature( UINT8 ubTemperatureCode )
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0f64364..e543fb7 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2473,6 +2473,32 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.environment_dispatch COMMAND p710_native_environment_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_cycle_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_cycle_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_light_cycle_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_light_cycle_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_light_cycle_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_light_cycle_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_light_cycle_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME events.light_cycle COMMAND p710_native_light_cycle_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_light_cycle_tests p710_rust_audio_header)
++endif()
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_light_cycle_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_light_cycle_tests PRIVATE P710_RUST_EVENTS)
++  target_include_directories(p710_native_light_cycle_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-event-ffi/tests")
++  target_link_libraries(p710_native_light_cycle_tests PRIVATE ja2_event_ffi)
++  target_link_options(p710_native_light_cycle_tests PRIVATE
++    "LINKER:--wrap=ja2_event_sprite_power" "LINKER:--wrap=ja2_event_ambient_light" "LINKER:--wrap=ja2_event_weather_light")
++  add_test(NAME events.light_cycle_abi COMMAND p710_native_light_cycle_tests --abi)
++  add_test(NAME events.light_cycle_dispatch COMMAND p710_native_light_cycle_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_light_cycle_tests.cpp b/tests/native-core/native_light_cycle_tests.cpp
+new file mode 100644
+index 0000000..3aa1603
+--- /dev/null
++++ b/tests/native-core/native_light_cycle_tests.cpp
+@@ -0,0 +1,599 @@
++#include <cstdint>
++#include <cstdlib>
++#include <iostream>
++#include <string_view>
++#include <vector>
++
++#include "sgp.h"
++#include "environment.h"
++#include "lighting.h"
++#include "renderworld.h"
++#include "Game Clock.h"
++#include "Game Events.h"
++#include "GameSettings.h"
++#include "Campaign Types.h"
++#include "Campaign.h"
++#include "Overhead.h"
++#include "Ambient Control.h"
++#include "Sound Control.h"
++#include "connect.h"
++#include "random.h"
++
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#include "light_verify.h"
++#endif
++
++std::vector<SECTORINFO> SectorInfo(256);
++INT16 gWorldSectorX = 2, gWorldSectorY = 3;
++INT8 gbWorldSectorZ = 0;
++bool is_networked = false;
++BOOLEAN gfPauseDueToPlayerGamePause = FALSE;
++UINT8 ubAmbientLightLevel = 0;
++GAME_SETTINGS gGameSettings{};
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++TacticalStatusType gTacticalStatus{};
++UINT32 guiBaseJA2Clock = 0;
++LIGHT_SPRITE LightSprites[MAX_LIGHT_SPRITES]{};
++
++extern BOOLEAN gfBasement, gfCaves, gfDoLighting, fTimeOfDayControls;
++extern UINT32 guiEnvTime, guiEnvDay;
++extern UINT8 gubEnvLightValue, gubDesertTemperature, gubGlobalTemperature;
++
++void TurnOnNightLights();
++void TurnOffNightLights();
++void TurnOnPrimeLights();
++void TurnOffPrimeLights();
++
++namespace {
++using U8 = std::uint8_t;
++using S8 = std::int8_t;
++using U32 = std::uint32_t;
++
++constexpr U32 active = 1, powered = 2, merc = 64, prime = 128, night = 256;
++constexpr U32 rain = WEATHER_FORECAST_RAIN, thunder = WEATHER_FORECAST_THUNDERSHOWERS;
++constexpr U32 sand = WEATHER_FORECAST_SANDSTORM, snow = WEATHER_FORECAST_SNOW;
++constexpr U32 weatherCases[] = {0, rain, thunder, sand, snow, 0x101u, UINT32_MAX};
++static_assert(MAX_LIGHT_SPRITES == 4096);
++static_assert(LIGHT_SPR_ACTIVE == active && LIGHT_SPR_ON == powered &&
++              LIGHT_NIGHTTIME == night && LIGHT_PRIMETIME == prime && MERC_LIGHT == merc);
++
++enum class Mode { Matrix, Record, Abi, Dispatch };
++enum class Tag : U8 {
++    Hour = 1, Minutes, Desert, Power, Base, Player, Render,
++    Play, Stop, Random, Rnd, Shadows, AddBase, Look, Turn,
++    SpriteAbi, AmbientAbi, WeatherAbi
++};
++enum class CaveEdit { None, SetInDesert, SetInAmbient, SetThenClear };
++
++struct Event {
++    Tag tag;
++    U32 a, b, c, d;
++    bool operator==(const Event& rhs) const
++    {
++        return tag == rhs.tag && a == rhs.a && b == rhs.b && c == rhs.c && d == rhs.d;
++    }
++};
++using Trace = std::vector<Event>;
++
++Mode mode = Mode::Matrix;
++Trace observed;
++unsigned checks = 0;
++std::uint64_t digest = 0xcbf29ce484222325ULL;
++const char* scenario = "";
++constexpr U32 hour = 17, minute = 17 * 60 + 43;
++constexpr U8 baseSentinel = 0x5a, ambientMark = 0xa7, weatherMark = 0xd3;
++bool desert = false, ambientMarker = false, weatherMarker = false;
++#ifdef P710_RUST_EVENTS
++bool spriteMarker = false;
++#endif
++CaveEdit caveEdit = CaveEdit::None;
++unsigned spriteGroup = 0;
++
++void require(bool ok, const char* text)
++{
++    if (ok) return;
++    std::cerr << "Fehler bei Prüfung " << checks + 1 << " (" << scenario
++              << "): " << text << '\n';
++    std::exit(1);
++}
++
++void bytes(U32 value, unsigned n)
++{
++    if (mode != Mode::Matrix && mode != Mode::Record) return;
++    unsigned char out[4];
++    for (unsigned i = 0; i < n; ++i, value >>= 8) {
++        out[i] = static_cast<unsigned char>(value & 0xffu);
++        digest = (digest ^ out[i]) * 0x100000001b3ULL;
++    }
++    if (mode == Mode::Record)
++        std::cout.write(reinterpret_cast<const char*>(out), n);
++}
++
++void emit(Tag tag, U32 a = 0, U32 b = 0, U32 c = 0, U32 d = 0)
++{
++    observed.push_back({tag, a, b, c, d});
++}
++
++void begin(const char* name)
++{
++    scenario = name;
++    observed.clear();
++}
++
++bool abiEvent(Tag tag)
++{
++    return tag == Tag::SpriteAbi || tag == Tag::AmbientAbi || tag == Tag::WeatherAbi;
++}
++
++void finish(const Trace& expected, U8 kind)
++{
++    require(observed.size() == expected.size(), "Anzahl der Aufrufe");
++    for (std::size_t i = 0; i < expected.size(); ++i) {
++        if (!(observed[i] == expected[i]))
++            std::cerr << "Aufruf " << i << ": Tag " << unsigned(observed[i].tag)
++                      << ", erwartet " << unsigned(expected[i].tag) << '\n';
++        require(observed[i] == expected[i], "Aufrufreihenfolge, Argumente oder Ergebnis");
++    }
++    bytes(kind, 1);
++    bytes(++checks, 4);
++    U32 count = 0;
++    for (const auto& e : observed) if (!abiEvent(e.tag)) ++count;
++    bytes(count, 4);
++    for (const auto& e : observed) {
++        if (abiEvent(e.tag)) continue;
++        bytes(static_cast<U8>(e.tag), 1);
++        bytes(e.a, 4); bytes(e.b, 4); bytes(e.c, 4); bytes(e.d, 4);
++    }
++}
++
++struct FlagCase { U32 mask; };
++
++U32 groupBit(unsigned group) { return group == 0 ? night : prime; }
++
++U8 powerRule(U32 flags, U8 group, U8 on)
++{
++    if (group > 1 || on > 1) return 0;
++    const U32 required = active | groupBit(group) | (on ? 0u : powered);
++    const U32 forbidden = merc | (on ? powered : 0u);
++    return (flags & required) == required && !(flags & forbidden);
++}
++
++U8 ambientRule(U8 env, S8 temperature)
++{
++    return temperature == 2 ? U8{2} : env;
++}
++
++U8 weatherRule(U8 ambient, U8 env, U32 weather)
++{
++    unsigned add;
++    switch (weather) {
++        case rain: case snow: add = 1; break;
++        case thunder: add = 2; break;
++        case sand: add = 5; break;
++        default: return ambient;
++    }
++    const unsigned sum = unsigned(env) + add;
++    return static_cast<U8>(sum > 12 ? 12 : sum);
++}
++
++U32 eligible(unsigned group, bool on)
++{
++    return active | groupBit(group) | (on ? 0u : powered);
++}
++
++constexpr INT32 addLater = 17, removeLater = 33;
++constexpr INT32 suppressAt = 5, forceAt = 6;
++
++U32 initialFlags(INT32 i, unsigned group, bool on)
++{
++    const U32 id = 0x80000000u | ((static_cast<U32>(i) + 1u) << 16);
++    const U32 yes = eligible(group, on);
++    if (i == 0 || i == suppressAt || i == removeLater || i == MAX_LIGHT_SPRITES - 1)
++        return id | yes;
++    if (i == forceAt || i == addLater) return id | yes | merc;
++    constexpr FlagCase bits[] = {{active}, {powered}, {night}, {prime}, {merc}};
++    U32 flags = id | 0x420u;
++    for (unsigned b = 0; b < 5; ++b)
++        if (static_cast<U32>(i) & (1u << b)) flags |= bits[b].mask;
++    return flags;
++}
++
++bool desertSetsCave()
++{
++    return caveEdit == CaveEdit::SetInDesert || caveEdit == CaveEdit::SetThenClear;
++}
++
++bool pending() { return gfDoLighting != FALSE; }
++} // namespace
++
++UINT32 GetWorldHour() { emit(Tag::Hour, hour, guiEnvTime, pending()); return hour; }
++UINT32 GetWorldMinutesInDay() { emit(Tag::Minutes, minute, guiEnvTime, pending()); return minute; }
++
++BOOLEAN IsSectorDesert(INT16 x, INT16 y)
++{
++    emit(Tag::Desert, static_cast<U32>(x), static_cast<U32>(y), desert);
++    if (desertSetsCave()) gfCaves = TRUE;
++    return desert ? TRUE : FALSE;
++}
++
++BOOLEAN LightSpritePower(INT32 i, BOOLEAN on)
++{
++    require(i >= 0 && i < MAX_LIGHT_SPRITES, "Sprite-Index außerhalb des Arrays");
++    auto& flags = LightSprites[i].uiFlags;
++    emit(Tag::Power, static_cast<U32>(i), on != FALSE, flags);
++    if (on) flags |= powered;
++    else flags &= ~powered;
++    if (i == 0) {
++        // Ein echter Aufruf darf den nächsten Schaltentscheid beeinflussen.
++        const U32 selected = groupBit(spriteGroup);
++        LightSprites[addLater].uiFlags &= ~merc;
++        LightSprites[removeLater].uiFlags &= ~selected;
++    }
++    return TRUE;
++}
++
++BOOLEAN LightSetBaseLevel(UINT8 level)
++{
++    emit(Tag::Base, level, ubAmbientLightLevel, pending(), guiEnvTime);
++    ubAmbientLightLevel = level;
++    return TRUE;
++}
++
++void HandlePlayerTogglingLightEffects(BOOLEAN on)
++{
++    emit(Tag::Player, on != FALSE, ubAmbientLightLevel, pending(), guiEnvTime);
++}
++
++void SetRenderFlags(UINT32 flags)
++{
++    emit(Tag::Render, flags, ubAmbientLightLevel, pending(), guiEnvTime);
++}
++
++UINT32 PlayJA2Ambient(UINT32 a, UINT32 b, UINT32 c) { emit(Tag::Play, a, b, c); return 0; }
++BOOLEAN SoundStop(UINT32 id) { emit(Tag::Stop, id); return TRUE; }
++UINT32 NewRandom(UINT32 n) { emit(Tag::Random, n); return 0; }
++UINT32 GetRndNum(UINT32 n) { emit(Tag::Rnd, n); return 0; }
++void RenderSetShadows(BOOLEAN on) { emit(Tag::Shadows, on != FALSE); }
++BOOLEAN LightAddBaseLevel(UINT32 a, UINT8 b) { emit(Tag::AddBase, a, b); return TRUE; }
++void AllTeamsLookForAll(UINT8 a) { emit(Tag::Look, a); }
++void BeginTeamTurn(UINT8 a) { emit(Tag::Turn, a); }
++
++#ifdef P710_RUST_EVENTS
++extern "C" {
++decltype(ja2_event_sprite_power) __real_ja2_event_sprite_power;
++decltype(ja2_event_ambient_light) __real_ja2_event_ambient_light;
++decltype(ja2_event_weather_light) __real_ja2_event_weather_light;
++
++std::uint8_t __wrap_ja2_event_sprite_power(std::uint32_t flags, std::uint8_t group,
++                                         std::uint8_t on)
++{
++    U8 result = __real_ja2_event_sprite_power(flags, group, on);
++    require(light_check::power(flags, group, on, result), "echtes Sprite-ABI-Ergebnis");
++    const U32 id = (flags >> 16) & 0x1fffu;
++    if (spriteMarker && (id == suppressAt + 1u || id == forceAt + 1u))
++        result ^= 1;
++    emit(Tag::SpriteAbi, flags, group, on, result);
++    return result;
++}
++
++std::uint8_t __wrap_ja2_event_ambient_light(std::uint8_t env, std::int8_t temperature)
++{
++    U8 result = __real_ja2_event_ambient_light(env, temperature);
++    require(light_check::ambient(env, temperature, result), "echtes Ambient-ABI-Ergebnis");
++    if (caveEdit == CaveEdit::SetInAmbient) gfCaves = TRUE;
++    if (caveEdit == CaveEdit::SetThenClear) gfCaves = FALSE;
++    if (ambientMarker) result = ambientMark;
++    emit(Tag::AmbientAbi, env, static_cast<U8>(temperature), result);
++    return result;
++}
++
++std::uint8_t __wrap_ja2_event_weather_light(std::uint8_t ambient, std::uint8_t env,
++                                           std::uint32_t weather)
++{
++    U8 result = __real_ja2_event_weather_light(ambient, env, weather);
++    require(light_check::weather(ambient, env, weather, result), "echtes Wetter-ABI-Ergebnis");
++    if (weatherMarker) result = weatherMark;
++    emit(Tag::WeatherAbi, ambient, env, weather, result);
++    return result;
++}
++} // extern "C"
++#endif
++
++namespace {
++constexpr void (*groupCalls[2][2])() = {
++    {TurnOffNightLights, TurnOnNightLights},
++    {TurnOffPrimeLights, TurnOnPrimeLights}
++};
++
++void sprites(unsigned group, bool on, bool marker = false)
++{
++    begin(marker ? "Sprite-Dispatch" : "Lichtgruppe");
++    spriteGroup = group;
++#ifdef P710_RUST_EVENTS
++    spriteMarker = marker;
++#endif
++    U32 expectedFlags[MAX_LIGHT_SPRITES]{};
++    for (INT32 i = 0; i < MAX_LIGHT_SPRITES; ++i)
++        LightSprites[i].uiFlags = expectedFlags[i] = initialFlags(i, group, on);
++
++    Trace expected;
++    for (INT32 i = 0; i < MAX_LIGHT_SPRITES; ++i) {
++        U32& flags = expectedFlags[i];
++        U8 result = powerRule(flags, static_cast<U8>(group), static_cast<U8>(on));
++        if (marker && (i == suppressAt || i == forceAt)) result ^= 1;
++#ifdef P710_RUST_EVENTS
++        expected.push_back({Tag::SpriteAbi, flags, group, on, result});
++#endif
++        if (!result) continue;
++        expected.push_back({Tag::Power, static_cast<U32>(i), on, flags, 0});
++        flags = on ? flags | powered : flags & ~powered;
++        if (i == 0) {
++            expectedFlags[addLater] = initialFlags(addLater, group, on) & ~merc;
++            expectedFlags[removeLater] = initialFlags(removeLater, group, on) & ~groupBit(group);
++        }
++    }
++
++    groupCalls[group][on]();
++    for (INT32 i = 0; i < MAX_LIGHT_SPRITES; ++i)
++        require(LightSprites[i].uiFlags == expectedFlags[i], "Sprite-Endzustand");
++    finish(expected, 1);
++    for (const auto& sprite : LightSprites) bytes(sprite.uiFlags, 4);
++#ifdef P710_RUST_EVENTS
++    spriteMarker = false;
++#endif
++}
++
++struct Setup {
++    U32 weather = 0;
++    U8 env = 9;
++    S8 globalTemp = 2, desertTemp = 0;
++    INT8 depth = 0;
++    bool network = false, drySector = false, basement = false, caves = false;
++    bool time = true, dirty = true, checkLights = true;
++    U32 oldHour = 6;
++};
++
++U32 reset(const Setup& s)
++{
++    auto& field = SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather;
++    field = s.weather;
++    require(field == s.weather, "Wetterfeld verkürzt");
++    gubEnvLightValue = s.env;
++    gubGlobalTemperature = static_cast<UINT8>(s.globalTemp);
++    gubDesertTemperature = static_cast<UINT8>(s.desertTemp);
++    gbWorldSectorZ = s.depth;
++    is_networked = s.network;
++    desert = s.drySector;
++    gfBasement = s.basement;
++    gfCaves = s.caves;
++    fTimeOfDayControls = s.time;
++    gfDoLighting = s.dirty;
++    guiEnvTime = s.oldHour;
++    guiEnvDay = 57;
++    guiBaseJA2Clock = 0;
++    ubAmbientLightLevel = baseSentinel;
++    gGameSettings.fOptions[TOPTION_RAIN_SOUND] = FALSE;
++    gfPauseDueToPlayerGamePause = FALSE;
++    return static_cast<U32>(field);
++}
++
++U8 expectedAmbient(Trace& trace, const Setup& s, U32 weather, U32 envTime)
++{
++    if (s.network) return s.env;
++    trace.push_back({Tag::Minutes, minute, envTime, s.dirty, 0});
++    if (s.depth <= 0)
++        trace.push_back({Tag::Desert, 2, 3, s.drySector, 0});
++    const S8 temperature = s.depth > 0 ? S8{0}
++        : s.drySector && weather != rain && weather != thunder ? s.desertTemp
++        : s.globalTemp;
++    const U8 result = ambientMarker ? ambientMark : ambientRule(s.env, temperature);
++#ifdef P710_RUST_EVENTS
++    trace.push_back({Tag::AmbientAbi, s.env, static_cast<U8>(temperature), result, 0});
++#endif
++    return result;
++}
++
++void ambient(const Setup& s)
++{
++    begin("GetTimeOfDayAmbientLightLevel");
++    const U32 weather = reset(s);
++    Trace expected;
++    const U8 want = expectedAmbient(expected, s, weather, s.oldHour);
++    const U8 got = GetTimeOfDayAmbientLightLevel();
++    require(got == want, "Ambient-Rückgabe");
++    require(guiEnvTime == s.oldHour && guiEnvDay == 57 && pending() == s.dirty &&
++            ubAmbientLightLevel == baseSentinel && (gfCaves != FALSE) == s.caves &&
++            (gfBasement != FALSE) == s.basement && gubEnvLightValue == s.env,
++            "Ambient-Abfrage änderte Controller-Zustand");
++    finish(expected, 2);
++    bytes(got, 1);
++}
++
++void controller(const Setup& s, CaveEdit edit = CaveEdit::None,
++                bool replaceAmbient = false, bool replaceWeather = false)
++{
++    begin(edit != CaveEdit::None || replaceAmbient || replaceWeather
++          ? "Controller-Dispatch" : "EnvironmentController");
++    const U32 weather = reset(s);
++    caveEdit = edit;
++    ambientMarker = replaceAmbient;
++    weatherMarker = replaceWeather;
++    const bool poll = !s.basement && !s.caves && s.time;
++    const bool light = poll && s.dirty && s.checkLights;
++    const U32 envTime = poll ? hour : s.oldHour;
++    bool caves = s.caves;
++    U8 base = baseSentinel;
++
++    Trace expected;
++    if (poll) expected.push_back({Tag::Hour, hour, s.oldHour, s.dirty, 0});
++    if (light) {
++        base = expectedAmbient(expected, s, weather, envTime);
++        if (!s.network) {
++            if (edit == CaveEdit::SetInAmbient ||
++                (edit == CaveEdit::SetInDesert && s.depth <= 0)) caves = true;
++            if (edit == CaveEdit::SetThenClear) caves = false;
++        }
++        if (!s.basement && !caves) {
++            const U8 adjusted = replaceWeather ? weatherMark : weatherRule(base, s.env, weather);
++#ifdef P710_RUST_EVENTS
++            expected.push_back({Tag::WeatherAbi, base, s.env, weather, adjusted});
++#endif
++            base = adjusted;
++        }
++        expected.push_back({Tag::Base, base, baseSentinel, 1, envTime});
++        expected.push_back({Tag::Player, 0, base, 1, envTime});
++        expected.push_back({Tag::Render, RENDER_FLAG_FULL, base, 1, envTime});
++    }
++
++    EnvironmentController(s.checkLights ? TRUE : FALSE);
++    require(guiEnvTime == envTime && guiEnvDay == 57, "Controller-Zeitsteuerung");
++    require(pending() == (s.dirty && !light), "gfDoLighting");
++    require(ubAmbientLightLevel == base, "übernommenes Basislicht");
++    require((gfCaves != FALSE) == caves && (gfBasement != FALSE) == s.basement &&
++            gubEnvLightValue == s.env, "Controller-Endzustand");
++    finish(expected, 3);
++    bytes(guiEnvTime, 4); bytes(guiEnvDay, 4);
++    bytes(pending(), 1); bytes(ubAmbientLightLevel, 1);
++    bytes(gfCaves != FALSE, 1); bytes(gfBasement != FALSE, 1);
++    caveEdit = CaveEdit::None;
++    ambientMarker = weatherMarker = false;
++}
++
++void matrix()
++{
++    for (unsigned group : {0u, 1u})
++        for (bool on : {false, true}) sprites(group, on);
++
++    for (U32 weather : weatherCases) {
++        for (U8 env : {U8{0}, U8{7}, U8{11}, U8{12}, U8{254}, U8{255}}) {
++            Setup s;
++            s.weather = weather;
++            s.env = env;
++            s.globalTemp = 0;
++            s.desertTemp = 2;
++            s.drySector = true;
++            ambient(s);
++            controller(s);
++            s.network = true;
++            ambient(s);
++            controller(s);
++        }
++    }
++
++    Setup s;
++    ambient(s);
++    controller(s);
++    s.weather = sand;
++    controller(s);
++    s.globalTemp = -1;
++    ambient(s);
++    s.globalTemp = 2;
++    s.depth = 1;
++    ambient(s);
++    controller(s);
++    s.basement = true;
++    ambient(s);
++    controller(s);
++    s.basement = false;
++    s.caves = true;
++    ambient(s);
++    controller(s);
++    s = Setup{};
++    s.weather = thunder;
++    s.time = false;
++    controller(s);
++    s.time = true;
++    s.checkLights = false;
++    controller(s);
++    s.checkLights = true;
++    s.dirty = false;
++    controller(s);
++    s.dirty = true;
++    s.oldHour = hour;
++    controller(s);
++    controller(s, CaveEdit::SetInDesert);
++}
++
++#ifdef P710_RUST_EVENTS
++void abi()
++{
++    begin("Sprite-ABI direkt");
++    constexpr U32 masks[] = {active, powered, night, prime, merc};
++    for (unsigned bits = 0; bits < 32; ++bits) {
++        U32 flags = 0x80000400u;
++        for (unsigned b = 0; b < 5; ++b)
++            if (bits & (1u << b)) flags |= masks[b];
++        for (U8 group : {U8{0}, U8{1}, U8{2}, U8{255}})
++            for (U8 on : {U8{0}, U8{1}, U8{2}, U8{255}}) {
++                require(__real_ja2_event_sprite_power(flags, group, on) ==
++                        powerRule(flags, group, on), "Flags, Gruppe oder on");
++                ++checks;
++            }
++    }
++
++    begin("Ambient- und Wetter-ABI direkt");
++    for (unsigned n = 0; n < 256; ++n) {
++        const U8 env = static_cast<U8>(n);
++        for (int t = -128; t <= 127; ++t) {
++            const auto temperature = static_cast<S8>(t);
++            require(__real_ja2_event_ambient_light(env, temperature) ==
++                    ambientRule(env, temperature), "ENV oder vorzeichenbehaftete Temperatur");
++            ++checks;
++        }
++        for (U8 light : {U8{0}, U8{2}, U8{13}, ambientMark, U8{255}})
++            for (U32 weather : weatherCases) {
++                require(__real_ja2_event_weather_light(light, env, weather) ==
++                        weatherRule(light, env, weather), "Wetter, ENV oder Ambient-Fallback");
++                ++checks;
++            }
++    }
++}
++
++void dispatch()
++{
++    for (unsigned group : {0u, 1u})
++        for (bool on : {false, true}) sprites(group, on, true);
++
++    Setup s;
++    ambientMarker = true;
++    ambient(s);
++    s.network = true;
++    ambient(s);
++    ambientMarker = false;
++
++    for (U32 weather : weatherCases) {
++        s = Setup{};
++        s.weather = weather;
++        controller(s, CaveEdit::None, true, true);
++        controller(s, CaveEdit::SetInDesert, true, true);
++        controller(s, CaveEdit::SetInAmbient, true, true);
++        controller(s, CaveEdit::SetThenClear, true, true);
++        s.network = true;
++        controller(s, CaveEdit::None, true, true);
++    }
++}
++#endif
++} // namespace
++
++int main(int argc, char** argv)
++{
++    const std::string_view arg = argc == 2 ? argv[1] : "";
++    if (arg == "--record") mode = Mode::Record;
++#ifdef P710_RUST_EVENTS
++    else if (arg == "--abi") mode = Mode::Abi;
++    else if (arg == "--dispatch") mode = Mode::Dispatch;
++    if (mode == Mode::Abi || mode == Mode::Dispatch) {
++        if (mode == Mode::Abi) abi();
++        else dispatch();
++        std::cout << "PASS: " << checks << " light cycle "
++                  << (mode == Mode::Abi ? "ABI" : "dispatch") << " checks\n";
++        return std::cout ? 0 : 1;
++    }
++#endif
++    require(argc == 1 || arg == "--record" || arg == "--matrix", "ungültiger Schalter");
++    matrix();
++    if (mode == Mode::Matrix)
++        std::cout << "PASS: " << checks << " light cycle checks digest=0x" << std::hex << digest << '\n';
++    return std::cout ? 0 : 1;
++}

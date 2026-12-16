@@ -1,0 +1,491 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index 8712fd9..1c4d876 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -3,6 +3,9 @@
+ 	#include "email.h"
+ 	#include "laptop.h"
+ 	#include "AimMembers.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 	#include "aim.h"
+ 	#include "Utilities.h"
+ 	#include "WCheck.h"
+@@ -1257,6 +1260,40 @@ BOOLEAN DrawNumeralsToScreen(INT32 iNumber, INT8 bWidth, UINT16 usLocX, UINT16 u
+ 
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++enum class MemberContact : UINT8 { Portrait, Keyboard, Button, Back };
++
++static void ApplyMemberContact(MemberContact source)
++{
++	static_assert(AIM_VIDEO_NOT_DISPLAYED_MODE == 0 && AIM_VIDEO_POPUP_MODE == 1 &&
++		AIM_VIDEO_POPDOWN_MODE == 7 && AIM_POPUP_DISPLAY == 2);
++	const bool test = source == MemberContact::Portrait || source == MemberContact::Keyboard;
++	const auto result = ja2_laptop_member_contact(static_cast<UINT8>(source), gubVideoConferencingMode,
++		gfFirstTimeInContactScreen, gubPopUpBoxAction, test && IsMercDead(gbCurrentSoldier));
++	gubVideoConferencingMode = result.video;
++	gfFirstTimeInContactScreen = result.first;
++	if (result.dismiss) InitCreateDeleteAimPopUpBox(AIM_POPUP_DELETE, NULL, NULL, 0, 0, 0);
++	if (result.back) guiCurrentLaptopMode = LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX;
++}
++
++enum class MemberInput { Button, Press, Repeat };
++
++static void MoveAimMember(MemberInput source, bool forward, bool ten = false)
++{
++	InitCreateDeleteAimPopUpBox(AIM_POPUP_DELETE, NULL, NULL, 0, 0, 0);
++	const auto next = ja2_laptop_member_move(gbCurrentIndex, MAX_NUMBER_MERCS, forward,
++		source == MemberInput::Button ? _KeyDown(16) : ten,
++		source != MemberInput::Repeat && _KeyDown(17));
++	if (next >= NUM_PROFILES || AimMercArray[next] >= NUM_PROFILES) return;
++	gbCurrentIndex = next;
++	const auto& entry = gAimAvailability[AimMercArray[next]];
++	gbCurrentSoldier = entry.ProfilId;
++	gbCurrentSoldierBio = entry.AimBio;
++	gubVideoConferencingMode = AIM_VIDEO_NOT_DISPLAYED_MODE;
++	gfRedrawScreen = TRUE;
++}
++#endif
++
+ void SelectFaceRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+@@ -1269,11 +1306,15 @@ void SelectFaceRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	else if (iReason & MSYS_CALLBACK_REASON_LBUTTON_UP)
+ 	{
+ 		//if the merc is not dead, video conference with the merc
++#ifdef P710_RUST_LAPTOP
++			ApplyMemberContact(MemberContact::Portrait);
++#else
+ 		if( !IsMercDead( gbCurrentSoldier ) )
+ 		{
+ 			gubVideoConferencingMode = AIM_VIDEO_POPUP_MODE;
+ 			gfFirstTimeInContactScreen = TRUE;
+ 		}
++#endif
+ 	}
+ }
+ 
+@@ -1719,6 +1760,9 @@ void BtnWeaponboxSelectButtonCallback( GUI_BUTTON *btn, INT32 reason )
+ 
+ void PreviousAimMember(void)
+ {
++#ifdef P710_RUST_LAPTOP
++	MoveAimMember(MemberInput::Button, false);
++#else
+ 	InitCreateDeleteAimPopUpBox(AIM_POPUP_DELETE, NULL, NULL, 0, 0, 0);
+ 
+ 	if (gbCurrentIndex > 0)
+@@ -1740,10 +1784,14 @@ void PreviousAimMember(void)
+ 	gbCurrentSoldierBio = gAimAvailability[AimMercArray[gbCurrentIndex]].AimBio;
+ 
+ 	gubVideoConferencingMode = AIM_VIDEO_NOT_DISPLAYED_MODE;
++#endif
+ }
+ 
+ void NextAimMember(void)
+ {
++#ifdef P710_RUST_LAPTOP
++	MoveAimMember(MemberInput::Button, true);
++#else
+ 	InitCreateDeleteAimPopUpBox(AIM_POPUP_DELETE, NULL, NULL, 0, 0, 0);
+ 
+ 	if (gbCurrentIndex < MAX_NUMBER_MERCS - 1)
+@@ -1766,6 +1814,7 @@ void NextAimMember(void)
+ 	gfRedrawScreen = TRUE;
+ 
+ 	gubVideoConferencingMode = AIM_VIDEO_NOT_DISPLAYED_MODE;
++#endif
+ }
+ 
+ void BtnPreviousButtonCallback(GUI_BUTTON *btn,INT32 reason)
+@@ -1806,6 +1855,9 @@ void BtnContactButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 		if (btn->uiFlags & BUTTON_CLICKED_ON)
+ 		{
+ 			//if no popup box
++#ifdef P710_RUST_LAPTOP
++				ApplyMemberContact(MemberContact::Button);
++#else
+ 			if( gubPopUpBoxAction != AIM_POPUP_DISPLAY )
+ 			{	
+ 				//if we are not already in the video conferemce mode, go in to it
+@@ -1817,6 +1869,7 @@ void BtnContactButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 				}
+ 				InitCreateDeleteAimPopUpBox(AIM_POPUP_DELETE, NULL, NULL, 0, 0, 0);
+ 			}
++#endif
+ 			btn->uiFlags &= (~BUTTON_CLICKED_ON );
+ 			
+ 			InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);			
+@@ -2173,12 +2226,17 @@ void DisplayMercStats()
+ 
+ UINT8	GetStatColor( INT8 bStat )
+ {
++#ifdef P710_RUST_LAPTOP
++	const UINT8 slot = ja2_laptop_member_color(bStat);
++	return slot == 2 ? HIGH_STAT_COLOR : slot == 1 ? MED_STAT_COLOR : LOW_STAT_COLOR;
++#else
+ 	if( bStat >= 80 )
+ 		return( HIGH_STAT_COLOR );
+ 	else if( bStat >= 20 )
+ 		return( MED_STAT_COLOR );
+ 	else
+ 		return( LOW_STAT_COLOR );
++#endif
+ }
+ 
+ //displays the dots between the stats and the stat name
+@@ -4972,6 +5030,32 @@ void HandleAimMemberKeyBoardInput()
+ 		{
+ 			switch (InputEvent.usParam)
+ 			{
++#ifdef P710_RUST_LAPTOP
++				case LEFTARROW:
++				case 'a':
++					MoveAimMember(MemberInput::Press, false, false);
++					break;
++				case RIGHTARROW:
++				case 'd':
++					MoveAimMember(MemberInput::Press, true, false);
++					break;
++				case SHIFT_LEFTARROW:
++				case 'A':
++					MoveAimMember(MemberInput::Press, false, true);
++					break;
++				case SHIFT_RIGHTARROW:
++				case 'D':
++					MoveAimMember(MemberInput::Press, true, true);
++					break;
++				case ENTER:
++				case 'e':
++					ApplyMemberContact(MemberContact::Keyboard);
++					break;
++				case BACKSPACE:
++				case 'q':
++					ApplyMemberContact(MemberContact::Back);
++					break;
++#else
+ 				case LEFTARROW:
+ 				case 'a':
+ 					// previous button
+@@ -5091,6 +5175,7 @@ void HandleAimMemberKeyBoardInput()
+ 						}
+ 					}
+ 				break;
++#endif
+ #ifdef JA2TESTVERSION
+ 				case SPACE:
+ 					QuickHireMerc();
+@@ -5147,6 +5232,24 @@ void HandleAimMemberKeyBoardInput()
+ 		{
+ 			switch( InputEvent.usParam )
+ 			{
++#ifdef P710_RUST_LAPTOP
++				case LEFTARROW:
++				case 'a':
++					MoveAimMember(MemberInput::Repeat, false, false);
++					break;
++				case RIGHTARROW:
++				case 'd':
++					MoveAimMember(MemberInput::Repeat, true, false);
++					break;
++				case SHIFT_LEFTARROW:
++				case 'A':
++					MoveAimMember(MemberInput::Repeat, false, true);
++					break;
++				case SHIFT_RIGHTARROW:
++				case 'D':
++					MoveAimMember(MemberInput::Repeat, true, true);
++					break;
++#else
+ 				case LEFTARROW:
+ 				case 'a':
+ 					// previous button
+@@ -5215,6 +5318,7 @@ void HandleAimMemberKeyBoardInput()
+ 
+ 					gfRedrawScreen = TRUE;
+ 				break;
++#endif
+ 			}
+ 		}
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0219dc4..7964804 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -267,9 +267,9 @@ if(P710_RUST_LAPTOP)
+   include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+@@ -612,6 +612,7 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z10IsMercDeadh"
+   "LINKER:--wrap=DequeueSpecificEvent"
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+@@ -628,11 +629,12 @@ add_test(NAME laptop.web COMMAND p710_native_laptop_state_tests --web)
+ add_test(NAME laptop.device COMMAND p710_native_laptop_state_tests --device)
+ add_test(NAME laptop.roster COMMAND p710_native_laptop_state_tests --roster)
+ add_test(NAME laptop.nav COMMAND p710_native_laptop_state_tests --nav)
++add_test(NAME laptop.member COMMAND p710_native_laptop_state_tests --member)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -640,6 +642,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.device_dispatch COMMAND p710_native_laptop_state_tests --device-dispatch)
+   add_test(NAME laptop.roster_dispatch COMMAND p710_native_laptop_state_tests --roster-dispatch)
+   add_test(NAME laptop.nav_dispatch COMMAND p710_native_laptop_state_tests --nav-dispatch)
++  add_test(NAME laptop.member_dispatch COMMAND p710_native_laptop_state_tests --member-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 300cbd3..3e465a5 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,16 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Font Control.h"
++
++extern UINT8 gbCurrentSoldier, gbCurrentSoldierBio, gubVideoConferencingMode, gubPopUpBoxAction;
++extern BOOLEAN gfRedrawScreen, gfFirstTimeInContactScreen;
++extern void BtnPreviousButtonCallback(GUI_BUTTON*, INT32);
++extern void BtnNextButtonCallback(GUI_BUTTON*, INT32);
++extern void BtnContactButtonCallback(GUI_BUTTON*, INT32);
++extern void SelectFaceRegionCallBack(MOUSE_REGION*, INT32);
++extern void HandleAimMemberKeyBoardInput();
++extern UINT8 GetStatColor(INT8);
+ #include "AimFacialIndex.h"
+ #include "native_input.h"
+ #include "native_buttons.h"
+@@ -879,6 +889,184 @@ void navDispatch()
+ }
+ #endif
+ 
++bool memberDead;
++unsigned memberDeadCalls;
++
++extern "C" BOOLEAN __wrap__Z10IsMercDeadh(UINT8 id)
++{
++    check(id == gbCurrentSoldier, "contact profile");
++    ++memberDeadCalls;
++    return memberDead;
++}
++
++void memberKey(UINT32 key, bool repeat)
++{
++    navTaken = navPassed = 0;
++    navInput.usEvent = repeat ? KEY_REPEAT : KEY_DOWN;
++    navInput.usParam = key;
++    navInput.usKeyState = 0;
++    HandleAimMemberKeyBoardInput();
++    check(navTaken == 2 && navPassed == 0, "unexpected member shortcut");
++}
++
++UINT8 memberMove(UINT8 count, UINT8 index, bool forward, bool ten, bool control, UINT8 path)
++{
++    MAX_NUMBER_MERCS = count;
++    gbCurrentIndex = index;
++    gfKeyState[16] = path ? !ten : ten;
++    gfKeyState[17] = control;
++    gubVideoConferencingMode = 5;
++    gubPopUpBoxAction = 0;
++    gfRedrawScreen = FALSE;
++    deviceUsed = 0;
++    if (!path) {
++        GUI_BUTTON button{};
++        (forward ? BtnNextButtonCallback : BtnPreviousButtonCallback)(&button, 12);
++        check(!(button.uiFlags & BUTTON_CLICKED_ON) && deviceUsed == 2, "member button");
++    } else {
++        const UINT32 arrow = (forward ? 251 : 250) + (ten ? 256 : 0);
++        const UINT32 letter = forward ? (ten ? 'D' : 'd') : (ten ? 'A' : 'a');
++        memberKey(path & 1 ? arrow : letter, path > 2);
++    }
++    gfKeyState[16] = gfKeyState[17] = FALSE;
++    check(gbCurrentIndex < count, "member bounds");
++    const auto& expected = gAimAvailability[AimMercArray[gbCurrentIndex]];
++    check(gbCurrentSoldier == expected.ProfilId && gbCurrentSoldierBio == expected.AimBio, "member fields");
++    check(gfRedrawScreen && gubVideoConferencingMode == 0, "redraw member");
++    record32(gbCurrentIndex); record32(gbCurrentSoldier); record32(gbCurrentSoldierBio);
++    record32(gfRedrawScreen); record32(gubVideoConferencingMode);
++    return gbCurrentIndex;
++}
++
++std::array<UINT8, 3> memberContact(UINT8 source, UINT8 video, UINT8 first, UINT8 popup, bool dead)
++{
++    gbCurrentSoldier = 31;
++    guiCurrentLaptopMode = 12;
++    gubVideoConferencingMode = video;
++    gfFirstTimeInContactScreen = first;
++    gubPopUpBoxAction = popup;
++    deviceUsed = memberDeadCalls = 0;
++    memberDead = dead;
++    if (source == 0) SelectFaceRegionCallBack(nullptr, 8);
++    else if (source == 2) {
++        GUI_BUTTON button{};
++        BtnContactButtonCallback(&button, 12);
++        check(!(button.uiFlags & BUTTON_CLICKED_ON) && deviceUsed == 2, "contact button");
++    } else memberKey(source == 1 ? 13 : source == 3 ? 8 : source == 4 ? 'e' : 'q', false);
++    check(memberDeadCalls == unsigned(source == 0 || source == 1 || source == 4), "contact lookup");
++    record32(gubVideoConferencingMode); record32(gfFirstTimeInContactScreen);
++    record32(guiCurrentLaptopMode); record32(gubPopUpBoxAction);
++    return {gubVideoConferencingMode, gfFirstTimeInContactScreen, UINT8(guiCurrentLaptopMode)};
++}
++
++void memberProfiles()
++{
++    for (unsigned i = 0; i < NUM_PROFILES; ++i) {
++        AimMercArray[i] = UINT8(254 - i);
++        gAimAvailability[i].ProfilId = UINT8((i + 17) % 255);
++        gAimAvailability[i].AimBio = UINT8((i * 11 + 42) % 255);
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" UINT8 __real_ja2_laptop_member_move(UINT8, UINT8, UINT8, UINT8, UINT8);
++extern "C" UINT8 __real_ja2_laptop_member_color(INT8);
++extern "C" Ja2LaptopContact __real_ja2_laptop_member_contact(UINT8, UINT8, UINT8, UINT8, UINT8);
++
++bool memberProbe;
++unsigned memberMoves, memberContacts, memberColors;
++
++extern "C" UINT8 __wrap_ja2_laptop_member_move(UINT8 index, UINT8 count, UINT8 forward, UINT8 ten, UINT8 control)
++{
++    const auto next = __real_ja2_laptop_member_move(index, count, forward, ten, control);
++    if (memberProbe) { ++memberMoves; return 6; }
++    return next;
++}
++
++extern "C" UINT8 __wrap_ja2_laptop_member_color(INT8 stat)
++{
++    const auto slot = __real_ja2_laptop_member_color(stat);
++    if (memberProbe) { ++memberColors; return 0; }
++    return slot;
++}
++
++extern "C" Ja2LaptopContact __wrap_ja2_laptop_member_contact(UINT8 source, UINT8 video, UINT8 first, UINT8 popup, UINT8 dead)
++{
++    auto out = __real_ja2_laptop_member_contact(source, video, first, popup, dead);
++    if (memberProbe) { ++memberContacts; out.video = 5; }
++    return out;
++}
++
++void memberDispatch()
++{
++    memberProfiles();
++    memberProbe = true;
++    for (unsigned path = 0; path < 5; ++path)
++        for (bool forward : {false, true})
++            check(memberMove(20, 1, forward, false, false, path) == 6, "move ignored");
++    for (UINT8 source = 0; source < 6; ++source)
++        check(memberContact(source, 0, 0, 0, false)[0] == 5, "contact ignored");
++    check(GetStatColor(99) == FONT_MCOLOR_DKGRAY, "color ignored");
++    check(memberMoves == 10 && memberContacts == 6 && memberColors == 1, "member dispatch");
++}
++#endif
++
++void memberMatrix() {
++    memberProfiles();
++    for (UINT8 count : std::array<UINT8, 12>{1, 2, 9, 10, 11, 40, 41, 71, 80, 81, 120, 255}) {
++        const int last = count - 1;
++        for (int index = 0; index < count; ++index) {
++            for (UINT8 path = 0; path < 5; ++path) {
++                for (int combination = 0; combination < 8; ++combination) {
++                    const bool forward = (combination & 1) != 0;
++                    const bool ten = (combination & 2) != 0;
++                    const bool control = (combination & 4) != 0;
++                    const int step = ten ? 10 : 1;
++                    const int edge = forward ? last : 0;
++                    const int expected =
++                        index == edge ? (forward ? 0 : last) :
++                        control && path < 3 ? edge :
++                        std::clamp(index + (forward ? step : -step), 0, last);
++                    check(memberMove(count, static_cast<UINT8>(index), forward, ten, control, path)
++                              == expected, "memberMove");
++                }
++            }
++        }
++    }
++
++    for (UINT8 source = 0; source < 6; ++source) {
++        for (UINT8 video = 0; video < 8; ++video) {
++            for (UINT8 first : std::array<UINT8, 3>{0, 1, 7}) {
++                for (UINT8 popup = 0; popup < 4; ++popup) {
++                    for (int dead = 0; dead < 2; ++dead) {
++                        std::array<UINT8, 3> expected{video, first, 12};
++                        if ((source == 0 && !dead) ||
++                            (popup != 2 && video == 0 &&
++                             (source == 2 || (!dead && (source == 1 || source == 4))))) {
++                            expected = {1, 1, 12};
++                        } else if (popup != 2 && (source == 3 || source == 5)) {
++                            if (video != 0)
++                                expected[0] = 7;
++                            else
++                                expected[2] = 13;
++                        }
++                        check(memberContact(source, video, first, popup, dead != 0)
++                                  == expected, "memberContact");
++                    }
++                }
++            }
++        }
++    }
++
++    for (int value = -128; value <= 127; ++value) {
++        const UINT8 expected = value < 20 ? FONT_MCOLOR_DKGRAY :
++                               value >= 80 ? FONT_MCOLOR_WHITE : FONT_MCOLOR_DKWHITE;
++        const UINT8 color = GetStatColor(static_cast<INT8>(value));
++        record32(color);
++        check(color == expected, "GetStatColor");
++    }
++}
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -1494,6 +1682,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " nav checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--member-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--member"))) {
++            memberMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " member checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -1515,6 +1709,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " nav dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--member-dispatch")) {
++            memberDispatch();
++            std::cout << "PASS: " << checks << " member dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

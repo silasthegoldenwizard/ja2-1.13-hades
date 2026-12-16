@@ -1,0 +1,547 @@
+diff --git a/TileEngine/WeatherHelper.h b/TileEngine/WeatherHelper.h
+new file mode 100644
+index 0000000..dccbcc4
+--- /dev/null
++++ b/TileEngine/WeatherHelper.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include "types.h"
++
++// we use this structure to set up weather. For a given weather type, we put the chance of the weather happening in here, and later note whether a sector has been checked, and if weather does occur
++struct WeatherHelperStruct
++{
++	WeatherHelperStruct( ) : weatherhappens( FALSE ), handled( FALSE ), chance( 0 ) {}
++
++	BOOLEAN weatherhappens;
++	BOOLEAN handled;
++	UINT8 chance;
++};
++
++void DetermineLocalizedWeatherGivenHelperArray(WeatherHelperStruct helperstruct[256]);
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index 2899273..8173ddd 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "Text.h"
+ #include "connect.h"
++#include "WeatherHelper.h"
+ #ifdef P710_RUST_AUDIO
+ #include "ja2_audio.h"
+ #endif
+@@ -422,18 +423,35 @@ void BuildDayAmbientSounds( )
+ // Flugente: weather can now be localized, meaning that different sectors can have different types of weather at the same time
+ extern SECTOR_EXT_DATA	SectorExternalData[256][4];
+ 
+-// we use this structure to set up weather. For a given weather type, we put the chance of the weather happening in here, and later note whether a sector has been checked, and if weather does occur
+-struct WeatherHelperStruct
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++extern "C" {
++static UINT32 DrawWeatherRandom(UINT32 bound) noexcept
+ {
+-	WeatherHelperStruct( ) : weatherhappens( FALSE ), handled( FALSE ), chance( 0 ) {}
+-
+-	BOOLEAN weatherhappens;
+-	BOOLEAN handled;
+-	UINT8 chance;
+-};
++    return Random(bound);
++}
++}
++#endif
+ 
+ void DetermineLocalizedWeatherGivenHelperArray( WeatherHelperStruct helperstruct[256] )
+ {
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++    static_assert(sizeof(Ja2WeatherMap) == 768 && sizeof(Ja2WeatherCell) == 3);
++    static_assert(SECTORX(0) == 1 && SECTORY(0) == 1 && SECTOR(0, 1) == 255 &&
++                  SECTOR(16, 0) == 255 && SECTOR(16, 16) == 255);
++
++    Ja2WeatherMap input{};
++    for (unsigned i = 0; i < 256; ++i)
++    {
++        const auto& cell = helperstruct[i];
++        input.cells[i] = {cell.weatherhappens, cell.handled, cell.chance};
++    }
++    const auto result = ja2_event_local_weather(input, {DrawWeatherRandom});
++    for (unsigned i = 0; i < 255; ++i)
++    {
++        helperstruct[i].weatherhappens = result.cells[i].wet;
++        helperstruct[i].handled = result.cells[i].handled;
++    }
++#else
+ 	UINT32 totalweatherpoints = 0;
+ 	for ( UINT8 sector = 0; sector < 255; ++sector )
+ 	{
+@@ -557,6 +575,7 @@ void DetermineLocalizedWeatherGivenHelperArray( WeatherHelperStruct helperstruct
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ void ForecastDayEvents( )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e543fb7..64dfad2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2499,6 +2499,32 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.light_cycle_dispatch COMMAND p710_native_light_cycle_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_weather_tests "${P710_ENGINE_ROOT}/tests/native-core/native_weather_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_weather_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_weather_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_weather_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_weather_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_weather_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME events.weather COMMAND p710_native_weather_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_weather_tests p710_rust_audio_header)
++endif()
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_weather_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_weather_tests PRIVATE P710_RUST_EVENTS)
++  target_include_directories(p710_native_weather_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-event-ffi/tests")
++  target_link_libraries(p710_native_weather_tests PRIVATE ja2_event_ffi)
++  target_link_options(p710_native_weather_tests PRIVATE
++    "LINKER:--wrap=ja2_event_local_weather")
++  add_test(NAME events.weather_abi COMMAND p710_native_weather_tests --abi)
++  add_test(NAME events.weather_dispatch COMMAND p710_native_weather_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_weather_tests.cpp b/tests/native-core/native_weather_tests.cpp
+new file mode 100644
+index 0000000..418ace4
+--- /dev/null
++++ b/tests/native-core/native_weather_tests.cpp
+@@ -0,0 +1,419 @@
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++
++#include "sgp.h"
++#include "environment.h"
++#include "Ambient Control.h"
++#include "Game Events.h"
++#include "Campaign Types.h"
++#include "GameSettings.h"
++#include "Campaign.h"
++#include "Sound Control.h"
++#include "Overhead.h"
++#include "WeatherHelper.h"
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#include "weather_verify.h"
++#endif
++
++SECTOR_EXT_DATA SectorExternalData[256][4]{};
++GAME_SETTINGS gGameSettings{};
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++AMBIENTDATA_STRUCT gAmbData[MAX_AMBIENT_SOUNDS]{};
++INT16 gsNumAmbData = 0;
++extern UINT32 guiRainLoop, guiEnvDay;
++
++namespace {
++using U = std::uint32_t;
++using B = std::uint8_t;
++using H = std::array<WeatherHelperStruct, 256>;
++static_assert(sizeof(U) == sizeof(UINT32) && sizeof(H) == 256 * 3);
++enum Tag : U { Case=1, Input, Pause, Tick, State, Before, After,
++               Day, Minute, OldRng, NewRng, Event, Ranged, Stop };
++// LE: tag,a,b,c,d,e als u32. RNG: range,result,state_before,state_after,scripted.
++// Zelle: index,wet,handled,chance,0. Event: type,time,param,result,0.
++// Ranged: type,time,length,param,result. State: day,rainLoop,0,0,0.
++using Row = std::array<U, 6>;
++std::array<Row, 2048> calls{};
++std::size_t nc=0, readAt=0;
++U day=0, minute=0, rng=0, checks=0, test=0, tick=0;
++std::uint64_t digest=0xcbf29ce484222325ULL, lines=0;
++bool record=false;
++#ifdef P710_RUST_EVENTS
++bool dispatch=false, freshMap=false;
++U rustCalls=0, rustReturns=0, replacements=0;
++#endif
++
++void check(bool ok, const char* expr, int line) {
++    if (!ok) {
++        std::fprintf(stderr, "FAIL case=%u tick=%u row=%llu test:%d: %s\n",
++                     unsigned(test), unsigned(tick),
++                     static_cast<unsigned long long>(lines), line, expr);
++        std::exit(1);
++    }
++    ++checks;
++}
++#define CHECK(e) check(bool(e), #e, __LINE__)
++
++void emit(const Row& r) {
++    unsigned char bytes[24];
++    unsigned n=0;
++    for (U v : r)
++        for (unsigned shift=0; shift<32; shift+=8) {
++            const auto b=static_cast<unsigned char>(v >> shift);
++            bytes[n++]=b;
++            digest=(digest ^ b)*0x100000001b3ULL;
++        }
++    ++lines;
++    if (record && std::fwrite(bytes, 1, sizeof bytes, stdout)!=sizeof bytes)
++        std::exit(2);
++}
++void row(Tag t, U a=0, U b=0, U c=0, U d=0, U e=0) {
++    emit({t,a,b,c,d,e});
++}
++void cb(Tag t, U a, U b=0, U c=0, U d=0, U e=0) {
++    row(t,a,b,c,d,e);
++    CHECK(nc<calls.size());
++    calls[nc++]={t,a,b,c,d,e};
++}
++const Row& take(Tag t) {
++    CHECK(readAt<nc && calls[readAt][0]==t);
++    return calls[readAt++];
++}
++void scenario(U id, bool newer) {
++    test=id; tick=0; rng=0x710f0601u;
++    gGameExternalOptions.fNewRandom=newer;
++    row(Case,id,newer,rng);
++}
++struct Draw { U range, value; };
++const Draw* script=nullptr;
++std::size_t left=0;
++UINT32 draw(Tag t, UINT32 range) {
++    const U old=rng;
++    rng=1664525u*rng+1013904223u;
++    U value=range ? rng%range : 0;
++    if (script) {
++        CHECK(left && script->range==range && script->value<range);
++        value=script++->value;
++        --left;
++    }
++    cb(t,range,value,old,rng,script!=nullptr);
++    return value;
++}
++void resetCalls() { nc=readAt=0; }
++void start(std::initializer_list<Draw> d) {
++    resetCalls();
++    static constexpr Draw empty{};
++    script=d.size() ? d.begin() : &empty;
++    left=d.size();
++}
++Tag rngTag() { return gGameExternalOptions.fNewRandom ? NewRng : OldRng; }
++U roll(U range) {
++    const auto& r=take(rngTag());
++    CHECK(r[1]==range && r[2]<range);
++    return r[2];
++}
++void finish() {
++    CHECK(left==0);
++    script=nullptr;
++    while (readAt<nc) take(rngTag());
++}
++void snapshot(Tag tag, const H& h) {
++    for (U i=0; i<256; ++i)
++        row(tag,i,h[i].weatherhappens,h[i].handled,h[i].chance);
++}
++void same(const H& a, const H& b) {
++    for (U i=0; i<256; ++i)
++        CHECK(a[i].weatherhappens==b[i].weatherhappens &&
++              a[i].handled==b[i].handled && a[i].chance==b[i].chance);
++}
++void direct(H h, const H& want, std::initializer_list<Draw> d) {
++    snapshot(Before,h);
++    start(d);
++#ifdef P710_RUST_EVENTS
++    const U n=rustCalls, r=rustReturns;
++#endif
++    DetermineLocalizedWeatherGivenHelperArray(h.data());
++    snapshot(After,h);
++#ifdef P710_RUST_EVENTS
++    if (rustCalls!=n+1 || rustReturns!=r+1) std::exit(3);
++#endif
++    finish();
++    same(h,want);
++}
++constexpr B wrapped(int x, int y) { return static_cast<B>((y-1)*16+x-1); }
++constexpr B anchor=SECTOR(11,11), from=SECTOR(3,3), mark=SECTOR(5,5);
++static_assert(wrapped(0,1)==255 && wrapped(16,0)==255);
++static_assert(wrapped(0,2)==15 && wrapped(2,0)==241);
++void wet(H& h, U i) { h[i].weatherhappens=h[i].handled=TRUE; }
++// Erwartung für isolierte Fixtures: nur explizit benannte Sektoren werden nass.
++H seeded(H h, U seed) {
++    for (U i=0; i<255; ++i)
++        if (h[i].chance==0) h[i].handled=TRUE;
++    wet(h,seed);
++    return h;
++}
++void edge(U id, B target, B source, bool reaches) {
++    scenario(id,id%2!=0);
++    H h{};
++    h[anchor].chance=1; h[target].chance=50; h[255].chance=255;
++    wet(h,source);
++    auto want=seeded(h,anchor);
++    const Draw pick{51,target<anchor ? 50u : 0u};
++    if (reaches) { wet(want,target); direct(h,want,{pick,{100,49}}); }
++    else direct(h,want,{pick});
++}
++void vectors() {
++    scenario(10,false);
++    H empty{}; empty[255].chance=255;
++    direct(empty,empty,{});
++    edge(11,SECTOR(1,2),wrapped(0,2),true);
++    edge(12,SECTOR(2,1),wrapped(2,0),true);
++    edge(13,SECTOR(1,1),wrapped(0,1),true);
++    edge(14,SECTOR(16,1),wrapped(16,0),true);
++    edge(15,SECTOR(2,1),SECTOR(1,1),false);
++    edge(16,SECTOR(14,5),SECTOR(15,5),true);
++    edge(17,SECTOR(15,5),SECTOR(16,5),false);
++    edge(18,SECTOR(5,14),SECTOR(5,15),true);
++    edge(19,SECTOR(5,15),SECTOR(5,16),false);
++    const B c=SECTOR(5,5), l=SECTOR(4,5), r=SECTOR(6,5),
++            u=SECTOR(5,4), b=SECTOR(5,6);
++    scenario(20,false);
++    H h{}; h[anchor].chance=1; h[c].chance=50; wet(h,l); wet(h,r);
++    auto want=seeded(h,anchor); want[c].handled=TRUE;
++    direct(h,want,{{51,50},{100,49},{100,50}}); // Zweiter Wurf überschreibt.
++    scenario(21,true);
++    wet(want,c);
++    direct(h,want,{{51,50},{100,50},{100,49}});
++    scenario(22,false);
++    wet(h,u); wet(h,b);
++    want=seeded(h,anchor); wet(want,c);
++    direct(h,want,{{51,50},{100,99},{100,99},{100,99},{100,99}});
++}
++} // namespace
++
++UINT32 GetWorldDay() { cb(Day,day); return day; }
++UINT32 GetWorldTotalMin() { cb(Minute,minute); return minute; }
++UINT32 GetRndNum(UINT32 n) { return draw(OldRng,n); }
++UINT32 NewRandom(UINT32 n) { return draw(NewRng,n); }
++BOOLEAN SoundStop(UINT32 id) { cb(Stop,id,TRUE); return TRUE; }
++BOOLEAN AddStrategicEvent(UINT8 type, UINT32 when, UINT32 param) {
++    cb(Event,type,when,param,TRUE); return TRUE;
++}
++BOOLEAN AddSameDayRangedStrategicEvent(UINT8 type, UINT32 when, UINT32 len, UINT32 param) {
++    cb(Ranged,type,when,len,param,TRUE); return TRUE;
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2WeatherMap)==256*3 && sizeof(Ja2WeatherCell)==3);
++static_assert(offsetof(Ja2WeatherCell,wet)==0 && offsetof(Ja2WeatherCell,handled)==1 &&
++              offsetof(Ja2WeatherCell,chance)==2);
++extern "C" Ja2WeatherMap __real_ja2_event_local_weather(Ja2WeatherMap, Ja2WeatherRandom);
++extern "C" Ja2WeatherMap __wrap_ja2_event_local_weather(Ja2WeatherMap in, Ja2WeatherRandom r) {
++    ++rustCalls;
++    auto out=__real_ja2_event_local_weather(in,r);
++    ++rustReturns;
++    if (!r.draw || (freshMap && !weather_check::valid(in,r,out))) std::exit(4);
++    if (dispatch) {
++        CHECK(in.cells[from].chance==1 && !in.cells[from].wet && !in.cells[from].handled);
++        CHECK(out.cells[from].wet==1 && out.cells[from].handled==1);
++        CHECK(!out.cells[mark].wet && out.cells[mark].handled==1 && !out.cells[mark].chance);
++        out.cells[from].wet=0; out.cells[mark].wet=1; out.cells[mark].handled=0;
++        ++replacements;
++    }
++    return out;
++}
++#endif
++
++namespace {
++void moreVectors() {
++    const B c=SECTOR(5,5), l=SECTOR(4,5), r=SECTOR(6,5),
++            u=SECTOR(5,4), far=SECTOR(7,5);
++    for (U v : {65u,66u}) {
++        scenario(30+v,v==66);
++        H h{}; h[anchor].chance=1; h[c].chance=50; wet(h,l); wet(h,r); wet(h,u);
++        auto want=seeded(h,anchor); want[c].handled=TRUE; want[c].weatherhappens=(v==65);
++        direct(h,want,{{51,50},{100,99},{100,99},{100,99},{100,v}});
++    }
++    scenario(32,true);
++    H h{};
++    for (B i : {l,c,r,far}) h[i].chance=50;
++    auto want=seeded(h,far);
++    for (B i : {l,c,r}) wet(want,i);
++    direct(h,want,{{200,150},{100,0},{100,0},{100,0}});
++}
++void generated() {
++    U state=0x75bcd15u;
++    for (U v=0; v<16; ++v) {
++        scenario(400+v,v%2);
++        H h{};
++        for (auto& cell : h) {
++            state=1664525u*state+1013904223u;
++            cell.chance=v==0 ? 255 : v==1 ? 100 : (state>>16)%(v%3==0 ? 101u : 256u);
++            if (v>9) {
++                cell.handled=(state>>2)&1;
++                cell.weatherhappens=(state>>3)&1;
++            }
++        }
++        const H before=h;
++        snapshot(Before,h);
++        resetCalls();
++#ifdef P710_RUST_EVENTS
++        const U n=rustCalls, r=rustReturns;
++#endif
++        DetermineLocalizedWeatherGivenHelperArray(h.data());
++        snapshot(After,h);
++#ifdef P710_RUST_EVENTS
++        if (rustCalls!=n+1 || rustReturns!=r+1) std::exit(3);
++#endif
++        U total=0;
++        for (U i=0; i<255; ++i) {
++            total+=h[i].chance;
++            CHECK(h[i].chance==before[i].chance);
++            if (v<2 && h[i].handled) CHECK(h[i].weatherhappens==TRUE);
++        }
++        CHECK(h[255].weatherhappens==before[255].weatherhappens &&
++              h[255].handled==before[255].handled && h[255].chance==before[255].chance);
++        roll(total);
++        while (readAt<nc) roll(100);
++    }
++}
++void event(U type, U when, U sector) {
++    CHECK((take(Event)==Row{Event,type,when,sector,TRUE,0}));
++}
++void storm(U type, U sector, U min, U max, bool snow=false, bool lightning=false) {
++    roll(100); if (snow) roll(100);
++    CHECK(take(Minute)[1]==minute);
++    const U begin=minute+roll(1439-max), end=begin+min+roll(max-min);
++    CHECK(roll(1)==0);
++    if (lightning && roll(100)<50) type=EVENT_WEATHER_THUNDERSHOWERS;
++    event(type,begin,sector); event(EVENT_WEATHER_NORMAL,end,sector);
++}
++void forecast(bool inject, bool newer) {
++#ifdef P710_RUST_EVENTS
++    freshMap=true;
++#endif
++    gGameExternalOptions={}; gGameSettings={};
++    scenario(40+2*inject+newer,newer);
++    auto& o=gGameExternalOptions;
++    o.gfAllowRain=TRUE; o.gfAllowLightning=!inject;
++    o.gusWeatherPerDayRain=1; o.gusRainChancePerDay=100;
++    o.gusRainMinLength=7; o.gusRainMaxLength=11;
++    o.gfAllowSandStorms=o.gfAllowSnow=!inject;
++    o.gusWeatherPerDaySandstorm=o.gusWeatherPerDaySnow=1;
++    o.gusSandStormsChancePerDay=o.gusSnowChancePerDay=100;
++    o.gusSandStormsMinLength=8; o.gusSandStormsMaxLength=13;
++    o.gusSnowMinLength=9; o.gusSnowMaxLength=15;
++    SectorExternalData[from][0].rainchance=1; SectorExternalData[255][0].rainchance=255;
++    SectorExternalData[100][0].sandstormchance=1; SectorExternalData[200][0].snowchance=1;
++    gsNumAmbData=1; gAmbData[0].ubTimeCatagory=AMB_TOD_DAWN;
++    gGameSettings.fOptions[TOPTION_RAIN_SOUND]=TRUE; guiRainLoop=42; guiEnvDay=0;
++    constexpr U days[]{1,1,2,2,3}, mins[]{2879,2879,2880,2880,4320};
++    for (tick=0; tick<5; ++tick) {
++        day=days[tick]; minute=mins[tick];
++        if (tick==1) guiRainLoop=43;
++        const U loop=guiRainLoop;
++        const bool changed=tick==0 || tick==2 || tick==4, weather=changed && day>1;
++        resetCalls();
++        row(Input,day,minute); row(Pause,tick==1); row(Tick,tick);
++        row(State,guiEnvDay,guiRainLoop);
++#ifdef P710_RUST_EVENTS
++        const U n=rustCalls, r=rustReturns, m=replacements;
++#endif
++        ForecastDayEvents(); // Auch bei Pause: expliziter Testaufruf, kein Welt-Tick.
++        row(State,guiEnvDay,guiRainLoop);
++        CHECK(take(Day)[1]==day && guiEnvDay==day);
++        if (changed) {
++            const auto& a=take(Ranged);
++            CHECK(a[1]==EVENT_AMBIENT && a[2]<1440 && a[3]>0 && a[4]==0 && a[5]==TRUE);
++            if (loop!=NO_SAMPLE) CHECK((take(Stop)==Row{Stop,loop,TRUE,0,0,0}));
++        }
++        CHECK(guiRainLoop==(changed ? U(NO_SAMPLE) : loop));
++        if (weather) {
++            storm(EVENT_WEATHER_SHOWERS,inject ? mark : from,7,11,false,!inject);
++            if (!inject) {
++                storm(EVENT_WEATHER_SANDSTORM,100,8,13);
++                storm(EVENT_WEATHER_SNOW,200,9,15,true);
++            }
++        }
++        CHECK(readAt==nc);
++#ifdef P710_RUST_EVENTS
++        const U expected=weather ? (inject ? 1 : 3) : 0;
++        if (rustCalls-n!=expected || rustReturns-r!=expected ||
++            replacements-m!=(inject ? expected : 0)) std::exit(3);
++#endif
++    }
++#ifdef P710_RUST_EVENTS
++    freshMap=false;
++#endif
++}
++#ifdef P710_RUST_EVENTS
++void abi() {
++    scenario(50,false);
++    Ja2WeatherMap raw{};
++    for (U i=0; i<256; ++i) raw.cells[i].chance=static_cast<B>(i);
++    auto inert=__real_ja2_event_local_weather(raw,{});
++    CHECK(std::memcmp(&raw,&inert,sizeof raw)==0);
++    CHECK(!weather_check::valid(raw,{},inert));
++    Ja2WeatherRandom source{GetRndNum};
++    Ja2WeatherMap empty{};
++    CHECK(weather_check::valid(empty,source,empty));
++    CHECK(!weather_check::valid(raw,source,raw));
++    auto altered=raw;
++    altered.cells[1].wet=altered.cells[1].handled=1;
++    CHECK(weather_check::valid(raw,source,altered));
++    altered.cells[255].wet=1;
++    CHECK(!weather_check::valid(raw,source,altered));
++    altered.cells[255].wet=0;
++    altered.cells[1].handled=0;
++    CHECK(!weather_check::valid(raw,source,altered));
++    H h{};
++    for (U i=0; i<256; ++i) { h[i].weatherhappens=i%2; h[i].handled=(i/2)%2; }
++    h[255].chance=255;
++    direct(h,h,{});
++    constexpr B weights[]{1,99,100,255};
++    for (U i=0; i<255; ++i) {
++        scenario(100+i,i%2!=0);
++        H x{}; x[i].chance=weights[i%4]; x[255].chance=weights[(i+1)%4];
++        x[255].weatherhappens=TRUE; // Darf als Ziel nicht angefasst werden.
++        direct(x,seeded(x,i),{{x[i].chance,0}});
++    }
++}
++void dispatchTest() {
++    dispatch=true;
++    scenario(51,true);
++    H h{}; h[from].chance=1;
++    auto want=seeded(h,from);
++    want[from].weatherhappens=FALSE; want[mark].weatherhappens=TRUE; want[mark].handled=FALSE;
++    direct(h,want,{{1,0}});
++    forecast(true,true);
++    CHECK(replacements==3);
++}
++#endif
++} // namespace
++
++int main(int argc, char** argv) {
++    if (argc!=2) return 2;
++    const char* mode=argv[1];
++    record=std::strcmp(mode,"--record")==0;
++    if (record || std::strcmp(mode,"--matrix")==0) {
++        vectors(); moreVectors(); generated(); forecast(false,false); forecast(false,true);
++#ifdef P710_RUST_EVENTS
++    } else if (std::strcmp(mode,"--abi")==0) abi();
++    else if (std::strcmp(mode,"--dispatch")==0) dispatchTest();
++    else return 2;
++#else
++    } else return 2;
++#endif
++    if (record) return std::fflush(stdout)==0 ? 0 : 2;
++    const char* type=std::strcmp(mode,"--abi")==0 ? " ABI" :
++                     std::strcmp(mode,"--dispatch")==0 ? " dispatch" : "";
++    std::printf("PASS: %u weather%s checks digest=0x%016llx\n",
++                unsigned(checks), type, static_cast<unsigned long long>(digest));
++    return std::fflush(stdout)==0 ? 0 : 2;
++}

@@ -1,0 +1,613 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 6eb6d10..7243ded 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -4005,6 +4005,76 @@ INT32 LightSpriteCreate(STR pName, UINT32 uiLightType)
+ }
+ 
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(LIGHT_SPR_ACTIVE == 1 && LIGHT_SPR_ON == 2 && LIGHT_SPR_ERASE == 8);
++static_assert(LIGHT_SPR_ONROOF == 32 && MERC_LIGHT == 64);
++static_assert(sizeof(Ja2LightSpriteInput) == 24 && sizeof(Ja2LightSpriteStep) == 8);
++
++enum class SpriteOp : UINT8 { Fake, Destroy, Position, Roof, Power };
++enum class SpriteEffect : UINT8 { Done, EraseDirty, Draw, DirtyDone };
++
++static BOOLEAN LightSpriteDirty(INT32 iSprite);
++
++static BOOLEAN ApplyLightSprite(INT32 slot, SpriteOp op, INT16 x, INT16 y, BOOLEAN enabled)
++{
++    UINT8 phase = 0;
++    for (;;)
++    {
++        auto& sprite = LightSprites[slot];
++        Ja2LightSpriteInput input{};
++        input.flags = sprite.uiFlags;
++        input.op = static_cast<UINT8>(op);
++        input.phase = phase;
++        input.enabled = enabled != FALSE;
++        input.target_x = x;
++        input.target_y = y;
++        if (phase != 2 && op != SpriteOp::Fake)
++        {
++            input.cols = WORLD_COLS;
++            input.rows = WORLD_ROWS;
++            if (phase == 0 ? (input.flags & LIGHT_SPR_ACTIVE) != 0
++                           : (op == SpriteOp::Roof || op == SpriteOp::Power))
++            {
++                input.x = sprite.iX;
++                input.y = sprite.iY;
++            }
++        }
++
++        const auto step = ja2_palette_light_sprite(input);
++        if (!step.ok || step.writes > 2 || step.answer > 1) std::abort();
++        if (step.flags != input.flags) sprite.uiFlags = step.flags;
++        if (step.writes == 1)
++        {
++            sprite.iX = x;
++            sprite.iY = y;
++        }
++        else if (step.writes == 2) sprite.iOldX = WORLD_COLS;
++
++        switch (static_cast<SpriteEffect>(step.effect))
++        {
++            case SpriteEffect::Done:
++                return step.answer;
++            case SpriteEffect::EraseDirty:
++                if (phase != 0) std::abort();
++                LightErase(sprite.uiLightType, sprite.iTemplate, sprite.iX, sprite.iY, slot);
++                LightSpriteDirty(slot);
++                phase = 1;
++                break;
++            case SpriteEffect::Draw:
++                if (phase == 2) std::abort();
++                LightDraw(sprite.uiLightType, sprite.iTemplate, sprite.iX, sprite.iY, slot);
++                phase = 2;
++                break;
++            case SpriteEffect::DirtyDone:
++                LightSpriteDirty(slot);
++                return step.answer;
++            default:
++                std::abort();
++        }
++    }
++}
++#endif
++
+ /********************************************************************************
+ * LightSpriteFake
+ *
+@@ -4017,6 +4087,9 @@ BOOLEAN LightSpriteFake(INT32 iSprite)
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef P710_RUST_PALETTE
++    return ApplyLightSprite(iSprite, SpriteOp::Fake, 0, 0, FALSE);
++#else
+ 
+ 	if(LightSprites[iSprite].uiFlags&LIGHT_SPR_ACTIVE)
+ 	{
+@@ -4027,6 +4100,7 @@ BOOLEAN LightSpriteFake(INT32 iSprite)
+ 	{
+ 		return( FALSE );
+ 	}
++#endif
+ }
+ 
+ /********************************************************************************
+@@ -4075,6 +4149,9 @@ BOOLEAN LightSpriteDestroy(INT32 iSprite)
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef P710_RUST_PALETTE
++    return ApplyLightSprite(iSprite, SpriteOp::Destroy, 0, 0, FALSE);
++#else
+ 
+ 	if(LightSprites[iSprite].uiFlags&LIGHT_SPR_ACTIVE)
+ 	{
+@@ -4093,6 +4170,7 @@ BOOLEAN LightSpriteDestroy(INT32 iSprite)
+ 	}
+ 
+ 	return(FALSE);
++#endif
+ }
+ 
+ /********************************************************************************
+@@ -4190,6 +4268,9 @@ BOOLEAN LightSpritePosition(INT32 iSprite, INT16 iX, INT16 iY)
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef P710_RUST_PALETTE
++    return ApplyLightSprite(iSprite, SpriteOp::Position, iX, iY, FALSE);
++#else
+ 
+ 	if(LightSprites[iSprite].uiFlags&LIGHT_SPR_ACTIVE)
+ 	{
+@@ -4225,6 +4306,7 @@ BOOLEAN LightSpritePosition(INT32 iSprite, INT16 iX, INT16 iY)
+ 		return(FALSE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ /********************************************************************************
+@@ -4239,6 +4321,9 @@ BOOLEAN LightSpriteRoofStatus(INT32 iSprite, BOOLEAN fOnRoof)
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef P710_RUST_PALETTE
++    return ApplyLightSprite(iSprite, SpriteOp::Roof, 0, 0, fOnRoof);
++#else
+ 
+ 	if(fOnRoof && (LightSprites[iSprite].uiFlags&LIGHT_SPR_ONROOF))
+ 		return(FALSE);
+@@ -4277,6 +4362,7 @@ BOOLEAN LightSpriteRoofStatus(INT32 iSprite, BOOLEAN fOnRoof)
+ 		return(FALSE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ /********************************************************************************
+@@ -4291,6 +4377,9 @@ BOOLEAN LightSpritePower(INT32 iSprite, BOOLEAN fOn)
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef P710_RUST_PALETTE
++    return ApplyLightSprite(iSprite, SpriteOp::Power, 0, 0, fOn);
++#else
+ 
+ 	if(fOn)
+ 	{
+@@ -4330,6 +4419,7 @@ BOOLEAN LightSpritePower(INT32 iSprite, BOOLEAN fOn)
+ 
+ 	return(TRUE);
+ 
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5f65862..c056fb3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2653,6 +2653,27 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.base_light_dispatch COMMAND p710_native_base_light_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_sprite_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_sprite_tests.cpp")
++target_link_libraries(p710_native_light_sprite_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_light_sprite_tests PRIVATE -ffunction-sections -fdata-sections -finstrument-functions)
++target_link_options(p710_native_light_sprite_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_light_sprite_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_light_sprite_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.light_sprite COMMAND p710_native_light_sprite_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_light_sprite_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_light_sprite_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_light_sprite_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_light_sprite_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_light_sprite")
++  add_test(NAME images.light_sprite_abi COMMAND p710_native_light_sprite_tests --abi)
++  add_test(NAME images.light_sprite_dispatch COMMAND p710_native_light_sprite_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_light_sprite_tests.cpp b/tests/native-core/native_light_sprite_tests.cpp
+new file mode 100644
+index 0000000..b48b671
+--- /dev/null
++++ b/tests/native-core/native_light_sprite_tests.cpp
+@@ -0,0 +1,404 @@
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++#include <initializer_list>
++#include <type_traits>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "lighting.cpp"
++
++BOOLEAN gfEditMode = 0, gfCaves = 0;
++GAME_SETTINGS gGameSettings;
++GAME_EXTERNAL_OPTIONS gGameExternalOptions;
++UINT32 gRenderFlags;
++MAP_ELEMENT* gpWorldLevelData;
++INT32 guiWorldCols, guiWorldRows, giNumberOfTiles = NUMBEROFTILES;
++UINT8 gbPlayerNum;
++SOLDIERTYPE* MercSlots[TOTAL_SOLDIERS];
++UINT32 guiNumMercSlots = 0;
++TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
++BOOLEAN SOLDIERTYPE::ReCreateSoldierLight() { std::abort(); }
++
++namespace {
++using B = std::uint8_t;
++using W = std::uint32_t;
++using I = std::int32_t;
++using H = std::int16_t;
++constexpr W A = LIGHT_SPR_ACTIVE, O = LIGHT_SPR_ON, E = LIGHT_SPR_ERASE;
++constexpr W R = LIGHT_SPR_ONROOF, U = 0x80004000u, Known = 0x1ffu;
++static_assert(MAX_LIGHT_SPRITES == 4096 && MAX_LIGHT_TEMPLATES == 32);
++static_assert(sizeof pLightList / sizeof pLightList[0] == 32);
++enum Op : B { Fake, Destroy, Position, Roof, Power };
++enum Kind : W { Erase = 1, Draw, Dirty };
++struct Event { LIGHT_SPRITE s; I cols, rows; W kind, arg; };
++struct Change { bool armed; LIGHT_SPRITE s; I cols, rows; };
++struct Scene {
++    bool live, overflow;
++    I slot;
++    unsigned n, dirties;
++    Event events[4];
++    Change dirty[2], draw;
++};
++static Scene scene{};
++static bool record;
++static W checks, bytes;
++static std::uint64_t digest = 14695981039346656037ull;
++#define CHECK(x) do { if (!(x)) fail(__LINE__, #x); } while (false)
++[[noreturn]] void fail(int line, const char* expr) {
++    std::fprintf(stderr, "Zeile %d, Fall %u: %s\n", line, unsigned(checks), expr);
++    std::exit(1);
++}
++bool valid(I i) { return i >= 0 && i < MAX_LIGHT_SPRITES; }
++}
++
++[[noreturn]] void _FailMessage(const char*, unsigned, const char*, const char*) { std::abort(); }
++INT16 DirectionInc(UINT8) { std::abort(); }
++INT32 NewGridNo(INT32, INT16) { std::abort(); }
++INT8 StructureHeight(STRUCTURE*) { std::abort(); }
++STRUCTURE* FindBaseStructure(STRUCTURE*) { std::abort(); }
++void RenderSetShadows(BOOLEAN) { std::abort(); }
++
++// Die Originalfunktionen rufen auch bei fehlender Vorlage LightSpriteDirty auf.
++// Die Hooks sehen Eintritt und Rückkehr ohne Änderung der Lichtfunktionen.
++#define NOINST __attribute__((no_instrument_function))
++extern "C" NOINST void __cyg_profile_func_enter(void* fn, void*) {
++    W kind;
++    if (fn == reinterpret_cast<void*>(&LightDraw)) kind = Draw;
++    else if (fn == reinterpret_cast<void*>(&LightErase)) kind = Erase;
++    else return;
++    if (!scene.live || scene.slot < 0 || scene.slot >= MAX_LIGHT_SPRITES) return;
++    if (scene.n >= 4) { scene.overflow = true; return; }
++    Event& e = scene.events[scene.n++];
++    e.s = LightSprites[scene.slot];
++    e.cols = guiWorldCols; e.rows = guiWorldRows; e.kind = kind; e.arg = 0;
++}
++extern "C" NOINST void __cyg_profile_func_exit(void* fn, void*) {
++    if (fn != reinterpret_cast<void*>(&LightDraw)) return;
++    if (!scene.live || scene.slot < 0 || scene.slot >= MAX_LIGHT_SPRITES ||
++        !scene.draw.armed) return;
++    LightSprites[scene.slot] = scene.draw.s;
++    guiWorldCols = scene.draw.cols; guiWorldRows = scene.draw.rows;
++    scene.draw.armed = false;
++}
++
++void SetRenderFlags(UINT32 flags) {
++    gRenderFlags |= flags;
++    if (!scene.live) return;
++    CHECK(valid(scene.slot) && scene.n < 4 && scene.dirties < 2);
++    auto& s = LightSprites[scene.slot];
++    scene.events[scene.n++] = {s, guiWorldCols, guiWorldRows, Dirty, flags};
++    const Change& c = scene.dirty[scene.dirties++];
++    if (c.armed) { s = c.s; guiWorldCols = c.cols; guiWorldRows = c.rows; }
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++using Input = Ja2LightSpriteInput;
++using Step = Ja2LightSpriteStep;
++static_assert(std::is_standard_layout_v<Input> && std::is_trivially_copyable_v<Input>);
++static_assert(std::is_standard_layout_v<Step> && std::is_trivially_copyable_v<Step>);
++static_assert(sizeof(Input) == 24 && alignof(Input) == 4 && sizeof(Step) == 8 && alignof(Step) == 4);
++static_assert(offsetof(Input, flags) == 0 && offsetof(Input, cols) == 4 &&
++              offsetof(Input, rows) == 8 && offsetof(Input, x) == 12 &&
++              offsetof(Input, y) == 14 && offsetof(Input, target_x) == 16 &&
++              offsetof(Input, target_y) == 18 && offsetof(Input, op) == 20 &&
++              offsetof(Input, phase) == 21 && offsetof(Input, enabled) == 22 &&
++              offsetof(Input, reserved) == 23);
++static_assert(offsetof(Step, flags) == 0 && offsetof(Step, writes) == 4 &&
++              offsetof(Step, effect) == 5 && offsetof(Step, answer) == 6 && offsetof(Step, ok) == 7);
++extern "C" Step __real_ja2_palette_light_sprite(Input);
++namespace {
++enum Patch { None, Answer, NoWrite, Effect, Flags };
++static Patch patch;
++static unsigned steps, directChecks;
++struct AbiEvent { Input in; Step real, sent; unsigned at; };
++static AbiEvent abi[3];
++void good(Input in, Step out) {
++    CHECK(out.ok == 1 && out.effect <= 3 && out.answer <= 1 && out.writes <= 2);
++    CHECK(((out.flags ^ in.flags) & ~(A | O | E | R | MERC_LIGHT)) == 0);
++    CHECK((out.effect != 1 && out.effect != 2) || out.answer == 0);
++}
++}
++extern "C" Step __wrap_ja2_palette_light_sprite(Input in) {
++    CHECK(scene.live && valid(scene.slot) && steps < 3);
++    const auto& sprite = LightSprites[scene.slot];
++    CHECK(in.flags == sprite.uiFlags && in.enabled <= 1);
++    if (in.phase != 2 && in.op != Fake) {
++        CHECK(in.cols == guiWorldCols && in.rows == guiWorldRows);
++        if (in.phase == 0 ? (in.flags & A) != 0 : (in.op == Roof || in.op == Power))
++            CHECK(in.x == sprite.iX && in.y == sprite.iY);
++    }
++    const Step real = __real_ja2_palette_light_sprite(in);
++    good(in, real);
++    Step out = real;
++    if (patch != None) {
++        CHECK(steps == 0 && real.effect == 0 && real.answer == 1);
++        switch (patch) {
++            case Answer: out.answer = 0; break;
++            case NoWrite: CHECK(real.writes == 1 || real.writes == 2); out.writes = 0; break;
++            case Effect: out.effect = 3; break;
++            case Flags: CHECK(real.flags & O); out.flags &= ~O; break;
++            default: break;
++        }
++    }
++    good(in, out);
++    abi[steps++] = {in, real, out, scene.n};
++    return out;
++}
++#endif
++
++namespace {
++void line(W a, W b, W c, W d, W e, W f) {
++    B raw[24];
++    const W words[] = {a, b, c, d, e, f};
++    unsigned n = 0;
++    for (W w : words) for (unsigned shift = 0; shift < 32; shift += 8) {
++        const B v = static_cast<B>(w >> shift);
++        raw[n++] = v;
++        digest = (digest ^ v) * 1099511628211ull;
++    }
++    bytes += n;
++    CHECK(bytes < 3u * 1024 * 1024);
++    if (record) CHECK(std::fwrite(raw, 1, n, stdout) == n);
++}
++W pair(H x, H y) { return W(std::uint16_t(x)) | (W(std::uint16_t(y)) << 16); }
++void snapshot(W tag, const LIGHT_SPRITE& s, I cols, I rows, W arg) {
++    line(tag, s.uiFlags, pair(s.iX, s.iY), pair(s.iOldX, s.iOldY),
++         W(s.iTemplate), s.uiLightType);
++    line(tag | 0x100, W(cols), W(rows), W(std::uint16_t(s.iAnimSpeed)), arg, 0);
++}
++LIGHT_SPRITE sprite(W flags, H x, H y, unsigned seed = 0) {
++    LIGHT_SPRITE s{};
++    s.uiFlags = flags; s.iX = x; s.iY = y;
++    s.iOldX = -123; s.iOldY = H(90 + seed % 500); s.iAnimSpeed = H(seed % 32768);
++    s.iTemplate = I(seed % 32); s.uiLightType = seed ^ 17u;
++    return s;
++}
++void seed(I slot, W flags, H x, H y, I cols, I rows, unsigned salt = 0) {
++    CHECK(valid(slot));
++    LightSprites[slot] = sprite(flags, x, y, salt);
++    guiWorldCols = cols; guiWorldRows = rows;
++}
++bool call(Op op, I slot, H x = 0, H y = 0, B enabled = 0,
++          Change dirty0 = {}, Change draw = {}, Change dirty1 = {}) {
++    const bool inRange = valid(slot);
++    scene = {};
++    scene.slot = slot; scene.dirty[0] = dirty0; scene.dirty[1] = dirty1; scene.draw = draw;
++    ++checks;
++    gRenderFlags = 0;
++    line(0x200, checks, op, W(slot), pair(x, y), enabled);
++    if (inRange) snapshot(0x201, LightSprites[slot], guiWorldCols, guiWorldRows, 0);
++#ifdef P710_TEST_RUST_PALETTE
++    steps = 0;
++#endif
++    scene.live = true;
++    BOOLEAN answer = FALSE;
++    switch (op) {
++        case Fake: answer = LightSpriteFake(slot); break;
++        case Destroy: answer = LightSpriteDestroy(slot); break;
++        case Position: answer = LightSpritePosition(slot, x, y); break;
++        case Roof: answer = LightSpriteRoofStatus(slot, enabled); break;
++        case Power: answer = LightSpritePower(slot, enabled); break;
++    }
++    scene.live = false;
++    CHECK(!scene.overflow && (answer == FALSE || answer == TRUE));
++    if (!inRange) CHECK(!answer && scene.n == 0 && gRenderFlags == 0);
++#ifdef P710_TEST_RUST_PALETTE
++    if (!inRange) CHECK(steps == 0);
++    else {
++        CHECK(steps >= 1);
++        unsigned at = 0;
++        for (unsigned i = 0; i < steps; ++i) {
++            const auto& a = abi[i];
++            CHECK(a.at == at && a.in.op == op);
++            CHECK(a.in.phase == (i ? abi[i - 1].sent.effect : 0));
++            CHECK(!a.in.reserved && a.in.enabled == ((op == Roof || op == Power) && enabled));
++            if (op == Position) CHECK(a.in.target_x == x && a.in.target_y == y);
++            const auto take = [&](W kind) { CHECK(at < scene.n && scene.events[at].kind == kind); ++at; };
++            if (a.sent.effect == 1) { take(Erase); take(Dirty); }
++            if (a.sent.effect == 2) take(Draw);
++            if (a.sent.effect == 3) take(Dirty);
++            const bool more = a.sent.effect == 1 || a.sent.effect == 2;
++            CHECK(more == (i + 1 < steps));
++            if (!more) CHECK(a.sent.answer == answer);
++        }
++        CHECK(at == scene.n);
++    }
++#endif
++    for (unsigned i = 0; i < scene.n; ++i) {
++        const Event& e = scene.events[i];
++        snapshot(e.kind, e.s, e.cols, e.rows, e.arg);
++    }
++    if (inRange) snapshot(0x202, LightSprites[slot], guiWorldCols, guiWorldRows, 0);
++    line(0x203, answer, scene.n, scene.dirties, gRenderFlags, 0);
++    return answer != FALSE;
++}
++void test(Op op, I slot, bool expected, H x = 0, H y = 0, B on = 0,
++          Change dirty0 = {}, Change draw = {}, Change dirty1 = {}) {
++    const bool result = call(op, slot, x, y, on, dirty0, draw, dirty1);
++    CHECK(result == expected);
++}
++void series() {
++    auto& s = LightSprites[0];
++    seed(0, A | O | E | U, -2, -1, 9, 7);
++    test(Position, 0, true, -2, -1);
++    CHECK(scene.n == 0 && s.iOldX == -123);
++    test(Position, 0, true, 7, 6, 0, {true, sprite(A | E | U, 60, 70, 31), 2, 3});
++    CHECK(scene.n == 2 && scene.events[0].kind == Erase && scene.events[1].kind == Dirty);
++    CHECK(scene.events[0].s.iX == -2 && s.iX == 7 && s.iY == 6 && s.iTemplate == 31);
++    CHECK(s.uiFlags == (A | E | U) && guiWorldCols == 2);
++    test(Power, 0, true, 0, 0, 255);
++    CHECK(scene.n == 0 && s.iOldX == 2 && s.uiFlags == (A | O | E | U));
++    test(Position, 0, true, -32768, -1);
++    CHECK(scene.n == 2 && scene.events[0].kind == Draw && scene.events[0].s.iX == -32768);
++    CHECK(s.iOldX == 2 && s.iOldY == 121);
++
++    auto& t = LightSprites[4095];
++    seed(4095, A, 1, 1, 4, 4);
++    test(Power, 4095, true, 0, 0, 0, {true, sprite(O | U, 8, 6, 3), 9, 7},
++         {true, sprite(R | U, 50, 51, 4), 2, 1}, {true, sprite(U, 3, 4, 5), 6, 7});
++    CHECK(scene.n == 4 && scene.events[0].kind == Erase && scene.events[0].s.uiFlags == (A | E));
++    CHECK(scene.events[2].kind == Draw && scene.events[2].s.uiFlags == (O | U));
++    CHECK(scene.events[2].s.iX == 8 && scene.events[2].cols == 9);
++    CHECK(scene.events[3].kind == Dirty && scene.events[3].s.uiFlags == (R | E | U));
++    CHECK(scene.events[3].s.iX == 50 && t.uiFlags == U && t.iTemplate == 5);
++    test(Fake, 4095, false);
++    test(Power, 4095, true, 0, 0, 2);
++    CHECK(scene.n == 0 && t.uiFlags == (O | U) && t.iOldX == 6);
++
++    seed(4095, A | O | E, 0, 0, 4, 4);
++    test(Roof, 4095, true, 0, 0, 2, {true, sprite(A | O | E | U, 4, 0), 4, 4});
++    CHECK(scene.n == 2 && t.uiFlags == (A | O | E | R | U));
++    test(Roof, 4095, false, 0, 0, 255);
++    CHECK(scene.n == 0);
++    test(Destroy, 4095, true);
++    CHECK(scene.n == 0 && t.uiFlags == (O | R | U));
++    seed(4095, A | E, 0, 0, 1, 1);
++    test(Destroy, 4095, true, 0, 0, 0, {true, sprite(A | E | O | U, -5, 100), 2, 3});
++    CHECK(scene.n == 2 && t.uiFlags == (O | U) && t.iX == -5 && t.iY == 100);
++    test(Destroy, 4095, false);
++    CHECK(scene.n == 0 && s.iX == -32768);
++
++    // Beide Obergrenzen liegen außerhalb von INT16, die Position ist gültig.
++    seed(0, A | E, 32767, 32767, 32769, 32769, 8);
++    test(Destroy, 0, true);
++    CHECK(scene.n == 2 && scene.events[0].kind == Erase && s.uiFlags == 0);
++
++    // Das Schalten schreibt den alten X-Wert nur vor dem ersten Löschen.
++    seed(4095, A | E, 0, 0, 4, 4);
++    test(Power, 4095, true, 0, 0, 2, {true, sprite(O | U, 1, 1, 3), 9, 7});
++    CHECK(scene.n == 4 && scene.events[0].kind == Erase && scene.events[0].s.iOldX == 4);
++    CHECK(scene.events[2].kind == Draw && scene.events[2].s.iOldX == -123);
++    CHECK(t.iOldX == -123 && t.uiFlags == (O | E | U));
++
++    // Versetzen und Dachwechsel dürfen einen neu besetzten Platz weiterverwenden.
++    seed(0, A | E, 1, 1, 3, 5);
++    test(Position, 0, true, 5, 6, 0, {true, sprite(O | U, 5, 6, 28), 7, 9});
++    CHECK(scene.n == 4 && scene.events[2].kind == Draw && s.iX == 5 && s.iY == 6);
++    CHECK(s.uiFlags == (O | E | U));
++    seed(0, A | E, 1, 1, 3, 5);
++    test(Roof, 0, true, 0, 0, 255, {true, sprite(O | R | U, 0, 1, 30), 1, 2});
++    CHECK(scene.n == 4 && scene.events[2].kind == Draw && s.iTemplate == 30);
++    CHECK(s.uiFlags == (O | E | U | R));
++}
++void matrix() {
++    constexpr I invalid[] = {-1, std::numeric_limits<I>::min(), 4096, 4097, 65536,
++                             std::numeric_limits<I>::max()};
++    for (I i : invalid) for (unsigned op = Fake; op <= Power; ++op) test(Op(op), i, false, -1, 9, 255);
++    for (W f = 0; f <= Known; ++f) for (unsigned g = 0; g < 3; ++g)
++        for (unsigned op = Fake; op <= Power; ++op) {
++            const I slot = (f + g) & 1 ? 4095 : 0;
++            const I cols = g == 2 ? 32769 : 7 + I(f % 13), rows = 4 + I(f % 7);
++            const H x = g == 0 ? H(-1) : g == 1 ? H(cols) : H(32767);
++            const H y = g == 2 ? H(rows + 1) : H(0);
++            const B truth[] = {0, 2, 255};
++            seed(slot, f | ((f + g) & 2 ? U : 0), x, y, cols, rows, f + g);
++            call(Op(op), slot, g == 0 ? H(cols) : H(-3), g == 2 ? H(rows) : H(-2), truth[g]);
++        }
++    series();
++}
++#ifdef P710_TEST_RUST_PALETTE
++void isolated(Input in, W flags, B writes, B effect, B answer) {
++    ++directChecks;
++    const Step s = __real_ja2_palette_light_sprite(in);
++    good(in, s);
++    CHECK(s.flags == flags && s.writes == writes && s.effect == effect && s.answer == answer);
++}
++void rejected(Input in) {
++    ++directChecks;
++    const auto out = __real_ja2_palette_light_sprite(in);
++    CHECK(!out.ok && !out.flags && !out.writes && !out.effect && !out.answer);
++}
++void testAbi() {
++    Input invalid{};
++    invalid.flags = 0xffffffffu;
++    invalid.phase = 1;
++    rejected(invalid);
++    invalid.phase = 2;
++    rejected(invalid);
++    invalid.op = Destroy;
++    rejected(invalid);
++    invalid.phase = 0;
++    invalid.enabled = 2;
++    rejected(invalid);
++    invalid.enabled = 0;
++    invalid.reserved = 1;
++    rejected(invalid);
++    seed(0, A | U, -1, 0, 13, 8);
++    test(Power, 0, true, 0, 0, 255);
++    CHECK(steps == 2 && abi[0].in.enabled == 1);
++    Input first = abi[0].in, after = abi[1].in;
++    first.target_x = -32768; first.target_y = 32767;
++    isolated(first, A | U | O, 2, 2, 0);
++    after.x = 32767; after.y = 32767; after.cols = 0; after.rows = 0;
++    isolated(after, A | U | O | E, 0, 3, 1);
++    first.phase = 255; rejected(first);
++    after.phase = 127; rejected(after);
++    first = abi[0].in; first.op = 255; rejected(first);
++    seed(0, A | U, 3, 4, 8, 9);
++    test(Position, 0, true, -4, 5);
++    first = abi[0].in; first.enabled = 1;
++    isolated(first, A | U, 1, 0, 1);
++    seed(0, A | O | E | U, 0, 9, 8, 9);
++    test(Destroy, 0, true);
++    isolated(abi[0].in, O | U, 0, 0, 1);
++}
++void dispatch() {
++    auto& s = LightSprites[0];
++    for (Patch p : {Answer, NoWrite, Effect, Flags}) {
++        seed(0, U, 1, 1, 13, 8);
++        patch = p;
++        test(Power, 0, p != Answer, 0, 0, 2);
++        CHECK(steps == 1 && abi[0].real.flags == (U | O) && abi[0].real.writes == 2);
++        CHECK(s.uiFlags == (p == Flags ? U : (U | O)) && s.iOldX == (p == NoWrite ? -123 : 13));
++        CHECK(scene.n == unsigned(p == Effect) && (p != Effect || scene.events[0].kind == Dirty));
++    }
++    patch = NoWrite;
++    seed(0, A | U, 1, 2, 13, 8);
++    test(Position, 0, true, 3, 4);
++    CHECK(steps == 1 && abi[0].real.writes == 1 && s.iX == 1 && s.iY == 2);
++    patch = None;
++}
++#endif
++}
++
++int main(int argc, char** argv) {
++    for (const auto* t : pLightList) CHECK(t == nullptr);
++    gpWorldLevelData = nullptr;
++    CHECK(argc <= 2);
++    const char* mode = argc == 2 ? argv[1] : "--matrix";
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(mode, "--abi")) { testAbi(); std::printf("PASS: %u light sprite ABI checks\n", directChecks); return 0; }
++    if (!std::strcmp(mode, "--dispatch")) { dispatch(); std::printf("PASS: %u light sprite dispatch checks\n", checks); return 0; }
++#endif
++    record = !std::strcmp(mode, "--record");
++    CHECK(record || !std::strcmp(mode, "--matrix"));
++    matrix();
++    if (!record) std::printf("PASS: %u light sprite checks digest=0x%016llx\n",
++                             unsigned(checks), static_cast<unsigned long long>(digest));
++    CHECK(std::fflush(stdout) == 0);
++}

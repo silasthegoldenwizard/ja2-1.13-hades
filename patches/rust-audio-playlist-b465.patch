@@ -1,0 +1,238 @@
+diff --git a/Utils/Music Control.cpp b/Utils/Music Control.cpp
+index 26eef7f..920e6a1 100644
+--- a/Utils/Music Control.cpp	
++++ b/Utils/Music Control.cpp	
+@@ -109,6 +109,40 @@ static void AddMusicToList(STR fileName, NewMusicList mode)
+ 	}
+ }
+ 
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#include <cstring>
++
++static_assert(NUM_MUSIC == 16 && MENUMIX_MUSIC == 1 && MARIMBAD2_MUSIC == 0 &&
++              NOTHING_A_MUSIC == 2 && NOTHING_B_MUSIC == 3 && NOTHING_C_MUSIC == 4 && NOTHING_D_MUSIC == 5 &&
++              TENSOR_A_MUSIC == 6 && TENSOR_B_MUSIC == 7 && TENSOR_C_MUSIC == 8 &&
++              TRIUMPH_MUSIC == 9 && DEATH_MUSIC == 10 && BATTLE_A_MUSIC == 11 && BATTLE_B_MUSIC == 12 &&
++              CREEPY_MUSIC == 13 && CREATURE_BATTLE_MUSIC == 14);
++static_assert(sizeof(Ja2AudioCatalogStep) == 44 && sizeof(Ja2AudioCatalogStep::name) == 32);
++
++void InitializeMusicLists()
++{
++    bool probeHit = false;
++    for (UINT32 position = 0; ; ++position) {
++        const auto step = ja2_audio_catalog(position, probeHit);
++        probeHit = false;
++        if (step.action == 0 || step.list >= MAX_MUSIC) return;
++        const auto list = static_cast<NewMusicList>(step.list);
++        if (step.action == 1 && step.track < NUM_MUSIC) {
++            CHAR8 fileName[64];
++            probeHit = SoundFileExists(szMusicList[step.track], fileName);
++        } else if (step.action == 2 && step.track < NUM_MUSIC) {
++            AddMusicToList(szMusicList[step.track], list);
++        } else if (step.action == 3) {
++            CHAR8 stem[sizeof step.name + 1]{};
++            std::memcpy(stem, step.name, sizeof step.name);
++            AddMusicToList(stem, list);
++        } else {
++            return;
++        }
++    }
++}
++#else
+ void InitializeMusicLists()
+ {
+ 	UINT8 constexpr buf = 64;
+@@ -193,6 +227,7 @@ void InitializeMusicLists()
+ 		}
+ 	}
+ }
++#endif
+ 
+ static STR PickRandomSongFromList(NewMusicList mode)
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6903c01..ad32fc5 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2383,12 +2383,15 @@ if(P710_SANITIZERS)
+     -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
+ add_test(NAME audio.music_matrix COMMAND p710_native_music_tests --matrix)
++add_test(NAME audio.playlist_matrix COMMAND p710_native_music_tests --catalog)
+ if(P710_RUST_AUDIO)
+   add_dependencies(p710_native_music_tests p710_rust_audio_header)
+   target_compile_definitions(p710_native_music_tests PRIVATE P710_RUST_AUDIO)
+   target_include_directories(p710_native_music_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
+   target_link_libraries(p710_native_music_tests PRIVATE ja2_audio_ffi)
+-  target_link_options(p710_native_music_tests PRIVATE "LINKER:--wrap=ja2_audio_music")
++  target_link_options(p710_native_music_tests PRIVATE "LINKER:--wrap=ja2_audio_music" "LINKER:--wrap=ja2_audio_catalog")
++  add_test(NAME audio.playlist_abi COMMAND p710_native_music_tests --catalog-abi)
++  add_test(NAME audio.playlist_dispatch COMMAND p710_native_music_tests --catalog-dispatch)
+   add_test(NAME audio.music_abi COMMAND p710_native_music_tests --abi)
+   add_test(NAME audio.music_dispatch COMMAND p710_native_music_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_music_tests.cpp b/tests/native-core/native_music_tests.cpp
+index 6a5c9ba..472ffb2 100644
+--- a/tests/native-core/native_music_tests.cpp
++++ b/tests/native-core/native_music_tests.cpp
+@@ -363,9 +363,12 @@ void matrix() {
+ #include "music_check.h"
+ #endif
+ 
++#include "native_playlist_tests.inc"
++
+ int main(int argc, char** argv) {
+     if (argc != 2) return 2;
+     try {
++        if (catalog_test::run(argv[1])) return std::cout ? 0 : 1;
+         recording = std::strcmp(argv[1], "--record") == 0;
+         if (recording || !std::strcmp(argv[1], "--matrix")) {
+             matrix();
+diff --git b/tests/native-core/native_playlist_tests.inc b/tests/native-core/native_playlist_tests.inc
+new file mode 100644
+index 0000000..19ece3a
+--- /dev/null
++++ b/tests/native-core/native_playlist_tests.inc
+@@ -0,0 +1,141 @@
++#include <string>
++
++[[noreturn]] void _FailMessage(const char* message, unsigned, const char*, const char*) {
++    throw std::runtime_error(message);
++}
++
++namespace catalog_test {
++enum class Profile { Full, Empty, Sparse, Vanished, Fallback, BothMissing };
++Profile profile;
++unsigned position = 0, pass = 0;
++std::vector<std::string> stems;
++using Entry = std::array<char, 64>;
++std::array<std::vector<Entry>, MAX_MUSIC> expected;
++std::string stem(unsigned slot) {
++    const char* basic[] = {"menumix1", "marimbad 2", "nothing A", "nothing B", "nothing C", "nothing D",
++                           "tensor A", "tensor B", "tensor C", "battle A", "battle B", "battle B",
++                           "triumph", "death", "creepy", "creature battle"};
++    const char* folder[] = {"Mainmenu", "Laptop", "Tactical", "Enemy", "Battle", "EnemyNight",
++                            "BattleNight", "Victory", "Death", "Creepy", "CreepyBattle"};
++    if (slot < 16) {
++        const bool fallback = profile == Profile::Empty || profile == Profile::Fallback || profile == Profile::BothMissing;
++        return std::string("MUSIC\\") + ((slot == 11 && fallback) ? "tensor B" : basic[slot]);
++    }
++    const auto id = slot - 16;
++    return std::string("MUSIC\\") + folder[id / 100] + "_" + std::to_string(id % 100 + 100).substr(1);
++}
++
++bool exists(unsigned slot) {
++    if (profile == Profile::Full) return true;
++    if (profile == Profile::Empty) return false;
++    if (slot == 10) return profile == Profile::Sparse || profile == Profile::Vanished;
++    if (slot == 11) return profile == Profile::Sparse || profile == Profile::Fallback;
++    if (slot < 16) return slot == 0 || slot == 15;
++    const auto id = slot - 16;
++    return (id % 100) % 3 == (id / 100) % 3;
++}
++
++void bytes(const Entry& data) {
++    if (recording) std::cout.write(data.data(), data.size());
++    for (unsigned char c : data) digest = (digest ^ c) * 1099511628211ULL;
++}
++Entry mark(unsigned slot) {
++    Entry result{};
++    std::snprintf(result.data(), result.size(), "%s_%u_%u.wav", stem(slot).c_str(), pass, slot);
++    return result;
++}
++
++void start(Profile variant) {
++    profile = variant;
++    position = 0;
++    stems.clear();
++    ++pass;
++    InitializeMusicLists();
++}
++
++void clear() {
++    ShutdownMusicLists();
++    for (unsigned i = 0; i < MAX_MUSIC; ++i) {
++        check(MusicLists[i].empty(), "Liste nach Freigabe nicht leer");
++        expected[i].clear();
++    }
++}
++
++void sample(Profile variant) {
++    start(variant);
++    check(stems.size() == 1116 && position == 1116, "Anzahl Dateisuchen");
++    constexpr unsigned destinations[] = {0, 1, 2, 2, 2, 2, 3, 3, 3, 4, MAX_MUSIC, 4, 7, 8, 9, 10};
++    for (unsigned slot = 0; slot < stems.size(); ++slot) {
++        check(stems[slot] == stem(slot), "Suchname oder Reihenfolge");
++        Entry data{};
++        std::memcpy(data.data(), stems[slot].data(), stems[slot].size());
++        bytes(data);
++        if (slot == 10 || !exists(slot)) continue;
++        const auto group = slot < 16 ? destinations[slot] : (slot - 16) / 100;
++        expected[group].push_back(mark(slot));
++    }
++    for (unsigned i = 0; i < MAX_MUSIC; ++i) {
++        const auto& group = MusicLists[i];
++        check(group.size() == expected[i].size(), "Laenge der Titelliste");
++        word(static_cast<UINT32>(group.size()));
++        for (unsigned k = 0; k < group.size(); ++k) {
++            Entry data{};
++            std::memcpy(data.data(), group[k], data.size());
++            check(data == expected[i][k], "Eintrag, Reihenfolge oder Fuellbytes");
++            bytes(data);
++        }
++    }
++}
++
++void test() {
++    clear();
++    sample(Profile::Empty);
++    sample(Profile::Full);
++    sample(Profile::Full);
++    clear();
++    for (auto v : {Profile::Sparse, Profile::Vanished, Profile::Fallback, Profile::BothMissing}) {
++        sample(v);
++        for (unsigned i = 0; i < MAX_MUSIC; ++i) {
++            const unsigned extra = i == 0 || i == 10 || (i == 4 && (v == Profile::Sparse || v == Profile::Fallback));
++            check(MusicLists[i].size() == 1 + (99 - i % 3) / 3 + extra, "Luecken in Nummernfolge");
++        }
++        clear();
++    }
++    clear();
++}
++}
++
++BOOLEAN SoundFileExists(const char* name, char* found, std::size_t capacity) {
++    using namespace catalog_test;
++    check(name && std::strlen(name) < 32 && found && capacity == 64, "Dateinamengrenze");
++    const auto slot = position++;
++    check(slot < 1116, "Suche hinter letztem Titel");
++    stems.emplace_back(name);
++    const auto data = mark(slot);
++    std::memcpy(found, data.data(), data.size());
++    return exists(slot);
++}
++
++#ifdef P710_RUST_AUDIO
++#include "catalog_check.h"
++#endif
++
++namespace catalog_test {
++bool run(const char* arg) {
++    recording = !std::strcmp(arg, "--catalog-record");
++    if (recording || !std::strcmp(arg, "--catalog")) {
++        test();
++        if (!recording)
++            std::cout << "PASS: " << checks << " playlist checks digest=0x" << std::hex << digest << "\n";
++#ifdef P710_RUST_AUDIO
++    } else if (!std::strcmp(arg, "--catalog-abi")) {
++        abi();
++        std::cout << "PASS: " << checks << " playlist ABI checks\n";
++    } else if (!std::strcmp(arg, "--catalog-dispatch")) {
++        dispatch();
++        std::cout << "PASS: " << checks << " playlist dispatch checks\n";
++#endif
++    } else return false;
++    return true;
++}
++}

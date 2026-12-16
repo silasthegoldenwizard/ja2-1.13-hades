@@ -1,0 +1,821 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 353ccce..31ecd77 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -7,6 +7,8 @@
+ #include "native_buttons.h"
+ #ifdef P710_RUST_INPUT
+ #include "ja2_input.h"
++#include <cstddef>
++#include <exception>
+ #endif
+ #include "native_surface.h"
+ #include "native_font.h"
+@@ -1217,6 +1219,152 @@ BOOLEAN SetButtonDestBuffer(UINT32 destination) {
+     ButtonDestBuffer = destination;
+     return TRUE;
+ }
++#ifdef P710_RUST_INPUT
++static_assert(BUTTON_HOT_SPOT == 64 && BUTTON_GENERIC == 32);
++static_assert(MSYS_MOUSE_IN_AREA == 1 && MSYS_LEFT_BUTTON == 1);
++static_assert(sizeof(BOOLEAN) == 1);
++static_assert(sizeof(Ja2InputClip) == 16);
++static_assert(sizeof(Ja2DrawRequest) == 24);
++static_assert(sizeof(Ja2DrawReply) == 32);
++static_assert(sizeof(Ja2ForcedState) == 8);
++static_assert(offsetof(Ja2DrawRequest, frame) == 16 && offsetof(Ja2DrawRequest, width) == 18 &&
++              offsetof(Ja2DrawRequest, height) == 20 && offsetof(Ja2DrawRequest, action) == 22 &&
++              offsetof(Ja2DrawRequest, generic) == 23);
++static_assert(offsetof(Ja2DrawReply, frame) == 16 && offsetof(Ja2DrawReply, flags) == 20 &&
++              offsetof(Ja2DrawReply, width) == 24 && offsetof(Ja2DrawReply, height) == 26 &&
++              offsetof(Ja2DrawReply, count) == 28 && offsetof(Ja2DrawReply, depth) == 30 &&
++              offsetof(Ja2DrawReply, result) == 31);
++static_assert(offsetof(Ja2ForcedState, held) == 4 && offsetof(Ja2ForcedState, reserved) == 6);
++
++namespace {
++struct DrawState {
++    INT32 id;
++    GUI_BUTTON* button = nullptr;
++    const BUTTON_PICS* image = nullptr;
++    UINT16 width = 0, height = 0, count = 0;
++    UINT8 next = 0;
++    bool generic = false;
++    std::exception_ptr error{};
++};
++
++Ja2DrawReply drawStep(DrawState& s, const Ja2DrawRequest& r) {
++    // Never use a handle before its lookup, or draw outside the described surface.
++    if (r.action > 9 || r.action != s.next) return {};
++    s.next = 0xff;
++    if (r.action != 0 && r.generic != static_cast<UINT8>(s.generic)) return {};
++    if (r.action >= 5 && (r.width != s.width || r.height != s.height)) return {};
++
++    Ja2DrawReply out{};
++    out.result = TRUE;
++    switch (r.action) {
++    case 0:
++        collect();
++        s.button = live(s.id);
++        if (!s.button || slots[static_cast<std::size_t>(s.id)].hidden) return {};
++        out.flags = s.button->uiFlags;
++        if (out.flags & BUTTON_HOT_SPOT) return out;
++        s.generic = (out.flags & BUTTON_GENERIC) != 0;
++        break;
++    case 1: {
++        const auto image = s.button->ImageNum;
++        if (s.generic ? !genericValid(image) : !imageValid(image)) return {};
++        if (!s.generic) s.image = &ButtonPictures[image];
++        break;
++    }
++    case 2: {
++        if (s.generic || !s.image) return {};
++        const auto& b = *s.button;
++        const auto& image = *s.image;
++        const bool hover = (b.Area.uiFlags & MSYS_MOUSE_IN_AREA) && gfRenderHilights;
++        out.frame = ja2_input_gui_frame(b.uiFlags, hover,
++            (b.Area.ButtonState & MSYS_LEFT_BUTTON) != 0,
++            {image.Grayed, image.OffNormal, image.OffHilite, image.OnNormal, image.OnHilite});
++        if (out.frame >= 0) out.count = s.count = image.vobj->usNumberOfObjects;
++        break;
++    }
++    case 3:
++        out.result = GetVideoSurfaceDescription(ButtonDestBuffer, &s.width, &s.height, &out.depth);
++        out.width = s.width;
++        out.height = s.height;
++        if (!out.result || out.depth != 16) return out;
++        break;
++    case 4: {
++        SGPRect clip{};
++        GetClippingRect(&clip);
++        out.clip = {clip.iLeft, clip.iTop, clip.iRight, clip.iBottom};
++        break;
++    }
++    case 5: {
++        const auto& c = r.clip;
++        if (c.left < 0 || c.top < 0 || c.right < c.left || c.bottom < c.top ||
++            c.right > s.width || c.bottom > s.height) return {};
++        SGPRect clip{};
++        clip.iLeft = c.left; clip.iTop = c.top; clip.iRight = c.right; clip.iBottom = c.bottom;
++        if (s.generic) {
++            out.result = drawGeneric(s.button, clip);
++            break;
++        }
++        if (!s.image || r.frame >= s.count) return {};
++        UINT32 pitch = 0;
++        BYTE* buffer = LockVideoSurface(ButtonDestBuffer, &pitch);
++        if (!buffer) return {};
++        struct Unlock {
++            UINT32 id;
++            ~Unlock() { if (id) UnLockVideoSurface(id); }
++        } unlock{ButtonDestBuffer};
++        if (static_cast<std::uint64_t>(s.width) * sizeof(UINT16) > pitch) return {};
++        out.result = Blt8BPPDataTo16BPPBufferTransparentClip(
++            reinterpret_cast<UINT16*>(buffer), pitch, s.image->vobj,
++            s.button->XLoc, s.button->YLoc, r.frame, &clip);
++        UnLockVideoSurface(unlock.id);
++        unlock.id = 0;
++        break;
++    }
++    case 6: out.result = drawIcon(s.button, s.width, s.height); break;
++    case 7: out.result = drawText(s.button, s.width, s.height); break;
++    case 8:
++        if (s.generic && s.button->ImageNum >= genericSkins.size()) return {};
++        out.result = drawDisabledOverlay(s.button,
++            s.generic ? genericSkins[s.button->ImageNum].images[0] != nullptr : s.image->Grayed != -1,
++            s.width, s.height);
++        break;
++    case 9: updatePaint(*s.button, PaintOp::drawn); return out;
++    }
++    if (out.result) s.next = static_cast<UINT8>(r.action == 1 && s.generic ? 3 : r.action + 1);
++    return out;
++}
++
++extern "C" {
++static Ja2DrawReply visitButtonDraw(void* context, Ja2DrawRequest request) noexcept {
++    if (!context) return {};
++    auto& state = *static_cast<DrawState*>(context);
++    if (state.error) return {};
++    try { return drawStep(state, request); }
++    catch (...) { state.error = std::current_exception(); return {}; }
++}
++}
++}
++
++BOOLEAN DrawButton(INT32 id) {
++    DrawState state{id};
++    const BOOLEAN result = ja2_input_gui_draw(&state, visitButtonDraw);
++    if (state.error) std::rethrow_exception(state.error);
++    return result;
++}
++
++namespace {
++void drawForcedCheckbox(INT32 id, bool pressed) {
++    GUI_BUTTON* b = live(id);
++    if (!b) return;
++    const UINT16 held = b->Area.ButtonState;
++    const auto forced = ja2_input_gui_forced(b->Area.uiFlags, held, static_cast<UINT8>(pressed));
++    b->Area.uiFlags = forced.flags;
++    b->Area.ButtonState = forced.held;
++    DrawButton(id);
++    b->Area.ButtonState = held;
++}
++}
++#else
+ BOOLEAN DrawButton(INT32 id) {
+     collect();
+     GUI_BUTTON* b = live(id);
+@@ -1233,28 +1381,15 @@ BOOLEAN DrawButton(INT32 id) {
+         BOOLEAN result=drawGeneric(b,clip);
+         if(result) result=drawIcon(b,width,height);
+         if(result) result=drawText(b,width,height);
+-#ifdef P710_RUST_INPUT
+-        if (result) result=drawDisabledOverlay(b,genericSkins[b->ImageNum].images[0]!=nullptr,width,height);
+-#else
+         if(result && !(b->uiFlags&BUTTON_ENABLED) && !genericSkins[b->ImageNum].images[0]) {
+             INT8 style=b->bDisabledStyle;
+             if(style==DISABLED_STYLE_DEFAULT) style=b->string?DISABLED_STYLE_SHADED:DISABLED_STYLE_HATCHED;
+             result=drawDisabledOverlay(b,style,width,height);
+         }
+-#endif
+-#ifdef P710_RUST_INPUT
+-        if (result) updatePaint(*b,PaintOp::drawn);
+-#else
+         if(result) {b->uiOldFlags=b->uiFlags;b->uiFlags&=~static_cast<UINT32>(BUTTON_DIRTY);}
+-#endif
+         return result;
+     }
+     const BUTTON_PICS& image = ButtonPictures[b->ImageNum];
+-#ifdef P710_RUST_INPUT
+-    const bool hover=(b->Area.uiFlags & MSYS_MOUSE_IN_AREA) && gfRenderHilights;
+-    const INT32 frame=ja2_input_gui_frame(b->uiFlags,hover,(b->Area.ButtonState&MSYS_LEFT_BUTTON)!=0,
+-        {image.Grayed,image.OffNormal,image.OffHilite,image.OnNormal,image.OnHilite});
+-#else
+     INT32 frame = 0;
+     if (b->uiFlags & BUTTON_ENABLED) {
+         bool hilite = (b->Area.uiFlags & MSYS_MOUSE_IN_AREA) && gfRenderHilights;
+@@ -1269,7 +1404,6 @@ BOOLEAN DrawButton(INT32 id) {
+     } else if (image.Grayed != -1) frame = image.Grayed;
+     else if (b->uiFlags & BUTTON_CHECKBOX) frame = (b->uiFlags & BUTTON_CLICKED_ON) ? image.OnHilite : image.OffHilite;
+     else frame = image.OffNormal;
+-#endif
+     if (frame < 0 || frame >= image.vobj->usNumberOfObjects) return FALSE;
+ 
+ 
+@@ -1298,21 +1432,13 @@ BOOLEAN DrawButton(INT32 id) {
+     UnLockVideoSurface(unlock.id); unlock.id=0;
+     if (result) result=drawIcon(b,width,height);
+     if (result) result=drawText(b,width,height);
+-#ifdef P710_RUST_INPUT
+-    if (result) result=drawDisabledOverlay(b,image.Grayed!=-1,width,height);
+-#else
+     if (result && !(b->uiFlags & BUTTON_ENABLED) && image.Grayed==-1) {
+         INT8 style=b->bDisabledStyle;
+         if (style==DISABLED_STYLE_DEFAULT)
+             style=(b->uiFlags & BUTTON_CHECKBOX) || !b->string ? DISABLED_STYLE_HATCHED : DISABLED_STYLE_SHADED;
+         result=drawDisabledOverlay(b,style,width,height);
+     }
+-#endif
+-#ifdef P710_RUST_INPUT
+-    if (result) updatePaint(*b,PaintOp::drawn);
+-#else
+     if (result) { b->uiOldFlags = b->uiFlags; b->uiFlags &= ~static_cast<UINT32>(BUTTON_DIRTY); }
+-#endif
+     return result;
+ }
+ namespace {
+@@ -1330,6 +1456,7 @@ void drawForcedCheckbox(INT32 id, bool pressed) {
+     b->Area.ButtonState = held;
+ }
+ }
++#endif
+ void DrawCheckBoxButtonOn(INT32 id) { drawForcedCheckbox(id, true); }
+ void DrawCheckBoxButtonOff(INT32 id) { drawForcedCheckbox(id, false); }
+ void RenderButtons() {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index c437174..5882623 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1024,23 +1024,32 @@ if(P710_IMAGES)
+     add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
+     target_link_options(p710_native_generic_button_tests PRIVATE
+       "LINKER:--wrap=_Z15StringPixLengthPKwi" "LINKER:--wrap=_ZN3sgp18DrawNativeFontTextEiiPKwb")
++    add_test(NAME input.canvas_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --canvas)
++    target_link_options(p710_native_generic_button_tests PRIVATE
++      "LINKER:--wrap=_Z15GetClippingRectP7SGPRect"
++      "LINKER:--wrap=_Z16LockVideoSurfacejPj"
++      "LINKER:--wrap=_Z18UnLockVideoSurfacej"
++      "LINKER:--wrap=_Z26GetVideoSurfaceDescriptionjPtS_Ph"
++      "LINKER:--wrap=_Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect")
+     add_test(NAME input.caption_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption)
+     add_test(NAME input.decor_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor)
+-    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix input.canvas_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap draw forced)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+       add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
++      add_test(NAME input.canvas_abi COMMAND p710_native_generic_button_tests --canvas-abi)
++      add_test(NAME input.canvas_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --canvas-dispatch)
+       add_test(NAME input.caption_abi COMMAND p710_native_generic_button_tests --caption-abi)
+       add_test(NAME input.caption_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption-dispatch)
+       add_test(NAME input.decor_abi COMMAND p710_native_generic_button_tests --decor-abi)
+       add_test(NAME input.decor_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor-dispatch)
+-      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch input.canvas_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index 82e5c7b..7a6736c 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -11,6 +11,7 @@
+ #include <vfs/Tools/vfs_log.h>
+ #include <cstring>
+ #include <array>
++#include <limits>
+ #include <filesystem>
+ #include <iostream>
+ #include <memory>
+@@ -871,6 +872,501 @@ void captionMatrix(INT32 font) {
+     check(UnloadGenericButtonImage(image),"caption cleanup");
+ }
+ 
++#ifdef P710_RUST_INPUT
++static_assert(sizeof(Ja2DrawRequest) == 24);
++static_assert(sizeof(Ja2DrawReply) == 32);
++static_assert(sizeof(Ja2ForcedState) == 8);
++
++using CanvasAbiScript = std::array<Ja2DrawReply, 10>;
++
++struct CanvasAbiTrial {
++    const CanvasAbiScript* script = nullptr;
++    std::array<Ja2DrawRequest, 10> expected{};
++    std::size_t size = 0;
++    std::size_t seen = 0;
++    bool mismatch = false;
++    CanvasAbiTrial* nested = nullptr;
++    std::uint8_t nestedResult = 0;
++};
++
++static std::uint8_t canvasAbiReference(CanvasAbiTrial& trial)
++{
++    Ja2DrawRequest request{};
++    const auto step = [&](std::uint8_t action) -> const Ja2DrawReply& {
++        request.action = action;
++        trial.expected[trial.size++] = request;
++        return (*trial.script)[action];
++    };
++
++    const auto& open = step(0);
++    if (!open.result) return 0;
++    if (open.flags & 64u) return 1;
++    request.generic = (open.flags & 32u) != 0;
++    if (!step(1).result) return 0;
++    if (!request.generic) {
++        const auto& frame = step(2);
++        if (!frame.result || frame.frame < 0 || frame.frame >= frame.count) return 0;
++        request.frame = static_cast<std::uint16_t>(frame.frame);
++    }
++
++    const auto& surface = step(3);
++    if (!surface.result || surface.depth != 16) return 0;
++    request.width = surface.width;
++    request.height = surface.height;
++
++    const auto& clip = step(4);
++    const auto& c = clip.clip;
++    if (!clip.result || c.left > c.right || c.top > c.bottom) return 0;
++    const auto x = [&](std::int32_t v) {
++        return std::clamp<std::int32_t>(v, 0, request.width);
++    };
++    const auto y = [&](std::int32_t v) {
++        return std::clamp<std::int32_t>(v, 0, request.height);
++    };
++    request.clip = {x(c.left), y(c.top), x(c.right), y(c.bottom)};
++
++    for (std::uint8_t action = 5; action < 8; ++action)
++        if (!step(action).result) return 0;
++    const auto result = step(8).result;
++    if (result) step(9);
++    return result;
++}
++
++extern "C" {
++static Ja2DrawReply canvasAbiVisit(void* context, Ja2DrawRequest got) noexcept
++{
++    if (!context) return {};
++    auto& trial = *static_cast<CanvasAbiTrial*>(context);
++    if (trial.seen >= trial.size) {
++        trial.mismatch = true;
++        return {};
++    }
++    const auto& want = trial.expected[trial.seen++];
++    if (got.action != want.action || got.generic != want.generic ||
++        got.frame != want.frame || got.width != want.width ||
++        got.height != want.height || got.clip.left != want.clip.left ||
++        got.clip.top != want.clip.top || got.clip.right != want.clip.right ||
++        got.clip.bottom != want.clip.bottom) {
++        trial.mismatch = true;
++        return {};
++    }
++    if (got.action == 6 && trial.nested)
++        trial.nestedResult = ja2_input_gui_draw(trial.nested, canvasAbiVisit);
++    return (*trial.script)[got.action];
++}
++}
++
++void canvasAbi()
++{
++    using I32 = std::numeric_limits<std::int32_t>;
++    CanvasAbiScript base{};
++    for (std::size_t i = 0; i < base.size(); ++i)
++        base[i] = {{-91, -92, -93, -94}, I32::min(), 0xffffffffu,
++                   65535, 65534, 0, 255, static_cast<std::uint8_t>(0x81u + i)};
++    base[0].flags = ~std::uint32_t{64u | 32u};
++    base[2].frame = 257;
++    base[2].count = 512;
++    base[3].width = 65535;
++    base[3].height = 40001;
++    base[3].depth = 16;
++    base[4].clip = {I32::min(), -7, I32::max(), 50001};
++
++    const auto missing = ja2_input_gui_draw(nullptr, nullptr);
++    check(missing == 0, "canvas ABI: missing callback");
++
++    const auto complete = [](const CanvasAbiTrial& t) {
++        return !t.mismatch && t.seen == t.size;
++    };
++    const auto run = [&](const CanvasAbiScript& script, const char* message,
++                         const CanvasAbiScript* nested = nullptr) {
++        CanvasAbiTrial outer{&script};
++        CanvasAbiTrial inner{nested};
++        const auto expected = canvasAbiReference(outer);
++        std::uint8_t innerExpected = 0;
++        if (nested) {
++            innerExpected = canvasAbiReference(inner);
++            outer.nested = &inner;
++        }
++        const auto actual = ja2_input_gui_draw(&outer, canvasAbiVisit);
++        check(actual == expected && complete(outer) &&
++                  (!nested || (complete(inner) && outer.nestedResult == innerExpected)),
++              message);
++    };
++
++    auto generic = base;
++    generic[0].flags |= 32u;
++    generic[2].result = 0;
++    run(base, "quick draw");
++    run(generic, "generic draw skips frame");
++    run(base, "nested generic draw", &generic);
++    run(generic, "nested quick draw", &base);
++    for (auto script : {base, generic}) {
++        for (std::size_t n = 0; n < script.size(); ++n) {
++            auto stop = script;
++            stop[n].result = 0;
++            run(stop, "stop after failed step or ignore paint result");
++        }
++        auto spot = script;
++        spot[0].flags |= 64u;
++        run(spot, "hot spot before validation");
++        for (unsigned depth : {0, 8, 15, 16, 17, 255}) {
++            script[3].depth = static_cast<UINT8>(depth);
++            run(script, "surface depth");
++        }
++        script[3].depth = 16;
++        for (UINT16 size : {0, 1, 320, 65535}) {
++            script[3].width = size;
++            script[3].height = size;
++            for (auto rect : std::array<Ja2InputClip, 8>{{
++                    {-1,-1,50,62}, {1,2,1,2}, {-11,-20,-2,-1}, {70000,90000,70001,90001},
++                    {I32::min(),I32::min(),I32::max(),I32::max()}, {100,120,99,120},
++                    {-2,-2,-1,-3}, {70001,0,70000,0}}}) {
++                script[4].clip = rect;
++                run(script, "clipped area");
++            }
++        }
++    }
++    for (UINT16 count : {0, 1, 257, 65535}) {
++        for (INT32 frame : {I32::min(), -1, 0, 1, 256, 257, 65534, 65535, I32::max()}) {
++            auto script = base;
++            script[2].frame = frame;
++            script[2].count = count;
++            run(script, "signed frame versus unsigned count");
++        }
++    }
++    for (UINT32 held = 0; held <= 65535; ++held) {
++        const UINT32 flags = (held << 16) | (65535u - held);
++        for (UINT8 pressed : {0, 1, 255}) {
++            const auto v = ja2_input_gui_forced(flags, static_cast<UINT16>(held), pressed);
++            check(v.flags == (flags | MSYS_MOUSE_IN_AREA) &&
++                  v.held == (pressed ? (held | MSYS_LEFT_BUTTON) : (held & ~UINT32(MSYS_LEFT_BUTTON))) &&
++                  v.reserved == 0, "forced checkbox preserves unrelated bits");
++        }
++    }
++}
++
++enum class CanvasChange { none, fail, clip, result, force, missing, damage };
++struct CanvasProbe {
++    CanvasChange change;
++    GUI_BUTTON* subject;
++    UINT8 stop;
++    UINT16 actions=0, held=0;
++    unsigned calls=0,forced=0;
++};
++CanvasProbe* canvasProbe=nullptr;
++struct CanvasVisit {
++    void* context;
++    Ja2DrawVisitor visit;
++};
++extern "C" Ja2DrawReply canvasIntercept(void* context, Ja2DrawRequest req) noexcept {
++    auto& host=*static_cast<CanvasVisit*>(context);
++    auto& probe=*canvasProbe;
++    if (req.action>9) return {};
++    probe.actions|=static_cast<UINT16>(1u<<req.action);
++    if (req.action==0) probe.held=probe.subject->Area.ButtonState;
++    if (probe.change==CanvasChange::damage && req.action==5) {
++        if (probe.stop==0) req.clip.right=65536;
++        if (probe.stop==1) req.width=0;
++        if (probe.stop==2) req.generic^=1;
++        if (probe.stop==3) req.action=9;
++    }
++    auto r=host.visit(host.context,req);
++    if (probe.change==CanvasChange::fail && req.action==probe.stop) r.result=0;
++    if (probe.change==CanvasChange::clip && req.action==4) r.clip={-5,-1,1,1};
++    return r;
++}
++extern "C" decltype(ja2_input_gui_draw) __real_ja2_input_gui_draw;
++extern "C" UINT8 __wrap_ja2_input_gui_draw(void* context,Ja2DrawVisitor visit) {
++    if (!canvasProbe) return __real_ja2_input_gui_draw(context,visit);
++    ++canvasProbe->calls;
++    if (canvasProbe->change==CanvasChange::missing) return 0;
++    CanvasVisit host{context,visit};
++    const auto rc=__real_ja2_input_gui_draw(&host,canvasIntercept);
++    return canvasProbe->change==CanvasChange::result ? 0 : rc;
++}
++extern "C" decltype(ja2_input_gui_forced) __real_ja2_input_gui_forced;
++extern "C" Ja2ForcedState __wrap_ja2_input_gui_forced(UINT32 flags,UINT16 held,UINT8 pressed) {
++    auto r=__real_ja2_input_gui_forced(flags,held,pressed);
++    if (canvasProbe) {
++        ++canvasProbe->forced;
++        if (canvasProbe->change==CanvasChange::force) {
++            r.flags^=0x40000000u;
++            r.held^=0x4040u;
++        }
++    }
++    return r;
++}
++void canvasDispatch(INT32) {
++    const auto image=skin();
++    const auto id=CreateTextButton(nullptr,0,0,-1,image,2,2,12,8,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(b!=nullptr,"canvas dispatch button");
++    clear();
++    const auto blank=pixels();
++    const UINT32 flags=b->uiFlags|BUTTON_DIRTY;
++    const UINT32 area=b->Area.uiFlags&~UINT32(MSYS_MOUSE_IN_AREA);
++    for (auto change : {CanvasChange::none,CanvasChange::fail,CanvasChange::clip,CanvasChange::result,
++                        CanvasChange::force,CanvasChange::missing,CanvasChange::damage}) {
++        const unsigned n=change==CanvasChange::fail ? 10 : change==CanvasChange::damage ? 4 : 1;
++        for (unsigned i=0;i<n;++i) {
++            if (change==CanvasChange::fail && i==2) continue;
++            const bool stop=change==CanvasChange::fail && i<9;
++            const bool damage=change==CanvasChange::damage;
++            const bool missing=change==CanvasChange::missing;
++            const bool force=change==CanvasChange::force;
++            b->Area.ButtonState=0x8202;
++            b->Area.uiFlags=area;
++            b->uiFlags=flags;
++            b->uiOldFlags=0x1234;
++            clear();
++            CanvasProbe probe{change,b,static_cast<UINT8>(i)};
++            canvasProbe=&probe;
++            BOOLEAN ok=TRUE;
++            if (force) DrawCheckBoxButtonOn(id); else ok=DrawButton(id);
++            canvasProbe=nullptr;
++            const auto last=damage ? 5 : stop ? i : 9;
++            const auto mask=missing ? 0 : ((2u<<last)-1)&~4u;
++            check(probe.calls==1 && probe.actions==mask,"Rust drives actual layers up to cancellation");
++            check((ok!=FALSE)==(!stop && !missing && !damage && change!=CanvasChange::result),
++                  "Rust return controls public result");
++            check((pixels()!=blank)==(!missing && !damage && change!=CanvasChange::clip && (!stop || i>=5)),
++                  "canvas partial writes and clip");
++            check(b->uiFlags==((stop || missing || damage) ? flags : flags&~UINT32(BUTTON_DIRTY)) &&
++                  b->uiOldFlags==((stop || missing || damage) ? 0x1234u : flags),"paint only after success");
++            if (force) {
++                check(probe.forced==1 && probe.held==0xc243 && b->Area.ButtonState==0x8202,
++                      "forced held bits consumed and restored");
++                check(b->Area.uiFlags==(area|MSYS_MOUSE_IN_AREA|0x40000000u),"forced mouse flags consumed");
++            }
++        }
++    }
++    b->Area.uiFlags=area;
++    RemoveButton(id);
++    check(UnloadGenericButtonImage(image),"release canvas button");
++}
++#endif
++enum class CanvasFault { desc, depth, inverted, empty, lock, pitch, blit, thrown, none };
++struct CanvasTag { UINT32 token; };
++struct CanvasEffects {
++    CanvasFault fault;
++    GUI_BUTTON* button;
++    unsigned desc = 0, clips = 0, locks = 0, unlocks = 0, blits = 0, forwarded = 0;
++    unsigned order = 0;
++    BYTE* buffer = nullptr;
++    UINT32 pitch = 0, blitPitch = 0;
++    SGPRect clip{}, used{};
++    HVOBJECT source = nullptr;
++    INT32 x = 0, y = 0;
++    UINT16 frame = 0, held = 0;
++    UINT32 area = 0;
++};
++CanvasEffects* canvasActive = nullptr;
++
++extern "C" BOOLEAN __real__Z26GetVideoSurfaceDescriptionjPtS_Ph(UINT32, UINT16*, UINT16*, UINT8*);
++extern "C" void __real__Z15GetClippingRectP7SGPRect(SGPRect*);
++extern "C" BYTE* __real__Z16LockVideoSurfacejPj(UINT32, UINT32*);
++extern "C" void __real__Z18UnLockVideoSurfacej(UINT32);
++extern "C" BOOLEAN __real__Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect(UINT16*, UINT32, HVOBJECT, INT32, INT32, UINT16, SGPRect*);
++
++extern "C" BOOLEAN __wrap__Z26GetVideoSurfaceDescriptionjPtS_Ph(UINT32 id, UINT16* w, UINT16* h, UINT8* d) {
++    const auto ok = __real__Z26GetVideoSurfaceDescriptionjPtS_Ph(id, w, h, d);
++    if (!canvasActive || id != target) return ok;
++    auto& s = *canvasActive;
++    ++s.desc;
++    if (s.fault == CanvasFault::desc) return FALSE;
++    if (ok && s.fault == CanvasFault::depth) *d = 8;
++    return ok;
++}
++extern "C" void __wrap__Z15GetClippingRectP7SGPRect(SGPRect* r) {
++    __real__Z15GetClippingRectP7SGPRect(r);
++    if (!canvasActive) return;
++    auto& s = *canvasActive;
++    if (s.fault == CanvasFault::inverted || s.fault == CanvasFault::empty) {
++        r->iLeft = 9; r->iTop = 2; r->iBottom = 20;
++        r->iRight = s.fault == CanvasFault::inverted ? 8 : 9;
++    }
++    if (++s.clips == 1) s.clip = *r;
++}
++extern "C" BYTE* __wrap__Z16LockVideoSurfacejPj(UINT32 id, UINT32* pitch) {
++    if (!canvasActive || id != target) return __real__Z16LockVideoSurfacejPj(id, pitch);
++    auto& s = *canvasActive;
++    ++s.locks; s.order = s.order * 10 + 1;
++    if (s.fault == CanvasFault::lock) return nullptr;
++    s.buffer = __real__Z16LockVideoSurfacejPj(id, pitch);
++    if (s.buffer) {
++        s.pitch = *pitch;
++        if (s.fault == CanvasFault::pitch) *pitch = 63;
++    }
++    return s.buffer;
++}
++extern "C" void __wrap__Z18UnLockVideoSurfacej(UINT32 id) {
++    if (canvasActive && id == target) {
++        ++canvasActive->unlocks;
++        canvasActive->order = canvasActive->order * 10 + 3;
++    }
++    __real__Z18UnLockVideoSurfacej(id);
++}
++extern "C" BOOLEAN __wrap__Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect(UINT16* p, UINT32 pitch, HVOBJECT src, INT32 x, INT32 y,
++                                 UINT16 frame, SGPRect* r) {
++    if (!canvasActive) return __real__Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect(p, pitch, src, x, y, frame, r);
++    auto& s = *canvasActive;
++    ++s.blits; s.order = s.order * 10 + 2;
++    s.blitPitch = pitch; s.source = src; s.x = x; s.y = y; s.frame = frame;
++    s.held = s.button->Area.ButtonState; s.area = s.button->Area.uiFlags;
++    if (r) s.used = *r;
++    if (!s.buffer || p != reinterpret_cast<UINT16*>(s.buffer) || s.unlocks ||
++        pitch != s.pitch || pitch < 64 || !r || !src) return FALSE;
++    if (s.fault == CanvasFault::thrown) throw CanvasTag{0xCA71u};
++    if (s.fault == CanvasFault::blit) return FALSE;
++    ++s.forwarded;
++    return __real__Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect(p, pitch, src, x, y, frame, r);
++}
++
++void canvasMatrix(INT32 font) {
++    check(!DrawButton(-1) && !DrawButton(MAX_BUTTONS),"reject missing buttons");
++    const auto spot=CreateHotSpot(1,1,6,6,31,nullptr,nullptr);
++    auto* h=GetButtonPtr(spot);
++    check(h!=nullptr,"real hot spot");
++    h->uiFlags|=BUTTON_DIRTY;
++    const auto old=h->uiOldFlags;
++    check(DrawButton(spot) && (h->uiFlags&BUTTON_DIRTY) && h->uiOldFlags==old,"hot spot returns before paint");
++    HideButton(spot);
++    check(!DrawButton(spot),"hidden before hot spot");
++    RemoveButton(spot);
++
++    const auto generic=skin();
++    wchar_t text[]=L"A B";
++    const auto textId=CreateTextButton(text,font,2,0,generic,2,2,24,18,0,31,nullptr,nullptr);
++    auto* label=GetButtonPtr(textId);
++    check(label!=nullptr,"canvas text button");
++    const UINT32 base=label->uiFlags|BUTTON_DIRTY;
++    for (unsigned i=0;i<5;++i) {
++        clear();
++        const auto blank=pixels();
++        label->uiFlags=base;
++        label->uiOldFlags=0x87543210;
++        label->ImageNum=i==0 ? UINT32_MAX : static_cast<UINT32>(generic);
++        label->iIconID=i==1 ? INT32_MAX : -1;
++        label->sWrappedWidth=i==2 ? 0 : 7;
++        if (i==3) label->uiFlags&=~static_cast<UINT32>(BUTTON_ENABLED);
++        const auto flags=label->uiFlags;
++        const auto result=DrawButton(textId);
++        const auto shown=pixels();
++        check((result!=FALSE)==(i>=3) && (shown!=blank)==(i!=0),"partial layers before icon or text failure");
++        check(label->uiOldFlags==(i>=3 ? flags : 0x87543210u) &&
++              label->uiFlags==(i>=3 ? flags&~UINT32(BUTTON_DIRTY) : flags),"generic paint only on success");
++        captionWord(result); captionWord(label->uiFlags); captionWord(label->uiOldFlags);
++        for (auto p:shown) captionWord(p);
++    }
++    RemoveButton(textId);
++    check(UnloadGenericButtonImage(generic),"release generic canvas");
++
++    using F = CanvasFault;
++    check(SetButtonDestBuffer(target), "canvas destination");
++    // Identical off frames let the forced tests observe the held state without
++    // depending on the process-wide highlight setting.
++    const auto image = LoadButtonImage("generic_off.sti", 0, 1, 1, 3, 4);
++    check(image>=0,"quick canvas frames");
++    const auto id = QuickCreateButton(static_cast<UINT32>(image), 4, 5, 0, 31, nullptr, nullptr);
++    auto* b = GetButtonPtr(id);
++    struct CanvasCleanup {
++        INT32 id; decltype(image) imageId; GUI_BUTTON* b;
++        UINT32 flags, old, area; UINT16 held;
++        ~CanvasCleanup() {
++            if (b) {
++                b->uiFlags = flags; b->uiOldFlags = old;
++                b->Area.uiFlags = area; b->Area.ButtonState = held;
++                RemoveButton(id);
++            }
++            UnloadButtonImage(imageId);
++        }
++    } cleanup{id, image, b, b ? UINT32(b->uiFlags) : 0u, b ? UINT32(b->uiOldFlags) : 0u,
++              b ? UINT32(b->Area.uiFlags) : 0u, static_cast<UINT16>(b ? b->Area.ButtonState : 0)};
++    check(b != nullptr, "canvas real button");
++
++    b->uiFlags=BUTTON_ENABLED|BUTTON_DIRTY;
++    b->Area.uiFlags&=~UINT32(MSYS_MOUSE_IN_AREA);
++    const auto initial=ButtonPictures[image].OffNormal;
++    for (const INT32 invalid : {-2,65536}) {
++        ButtonPictures[image].OffNormal=invalid;
++        check(!DrawButton(id) && (b->uiFlags&BUTTON_DIRTY),"bad frame before drawing");
++    }
++    ButtonPictures[image].OffNormal=initial;
++
++    const auto run = [&](F fault, int force) {
++        clear();
++        auto expected = pixels();
++        check(expected.size() == 768, "canvas dimensions");
++        const UINT32 flags = BUTTON_ENABLED | BUTTON_DIRTY | (force < 0 ? 0u : BUTTON_CHECKBOX);
++        const UINT32 sentinel = 0xA517624Bu;
++        const UINT32 mouse = MSYS_MOUSE_IN_AREA;
++        const UINT32 area = (cleanup.area & ~mouse) | (force == 0 ? mouse : 0u);
++        const UINT16 high = static_cast<UINT16>(0xC000u & ~UINT32(MSYS_LEFT_BUTTON));
++        const UINT16 held = high | (force == 0 ? MSYS_LEFT_BUTTON : 0);
++        const UINT16 during = high | (force == 1 ? MSYS_LEFT_BUTTON : 0);
++        b->uiFlags = flags; b->uiOldFlags = sentinel;
++        b->Area.uiFlags = area; b->Area.ButtonState = held;
++        CanvasEffects s{fault, b};
++        UINT32 result = 0, token = 0;
++        {
++            struct CanvasScope {
++                explicit CanvasScope(CanvasEffects& p) { canvasActive = &p; }
++                ~CanvasScope() { canvasActive = nullptr; }
++            } scope{s};
++            try {
++                if (force < 0) result = DrawButton(id) ? 1u : 0u;
++                else { if (force) DrawCheckBoxButtonOn(id); else DrawCheckBoxButtonOff(id); result = 3; }
++            } catch (const CanvasTag& e) { result = 2; token = e.token; }
++        }
++        const bool ok = fault == F::none || fault == F::empty;
++        const bool pre = fault == F::desc || fault == F::depth || fault == F::inverted;
++        const bool locked = !pre && fault != F::lock;
++        const bool blit = locked && fault != F::pitch;
++        check(result == (fault == F::thrown ? 2u : force >= 0 ? 3u : UINT32(ok)) &&
++              token == (fault == F::thrown ? 0xCA71u : 0u), "canvas outcome");
++        check(s.desc == 1 && (pre ? s.clips == unsigned(fault == F::inverted) : s.clips > 0),
++              "canvas preflight");
++        check(s.locks == unsigned(!pre) && s.unlocks == unsigned(locked) &&
++              s.blits == unsigned(blit) && s.forwarded == unsigned(ok) &&
++              s.order == (pre ? 0u : !locked ? 1u : !blit ? 13u : 123u) &&
++              (s.buffer != nullptr) == locked && (!locked || s.pitch >= 64), "canvas effects");
++        check(b->uiFlags == (ok ? flags & ~UINT32(BUTTON_DIRTY) : flags) &&
++              b->uiOldFlags == (ok ? flags : sentinel), "canvas paint flags");
++        const UINT32 afterArea = force < 0 ? area : area | mouse;
++        check(b->Area.uiFlags == afterArea && b->Area.ButtonState ==
++              (force >= 0 && fault == F::thrown ? during : held), "canvas caller mouse state");
++        if (blit) {
++            auto r = s.clip;
++            r.iLeft = std::clamp(r.iLeft, 0, 32); r.iTop = std::clamp(r.iTop, 0, 24);
++            r.iRight = std::clamp(r.iRight, r.iLeft, 32); r.iBottom = std::clamp(r.iBottom, r.iTop, 24);
++            check(s.source && s.x == 4 && s.y == 5 && s.frame == 1 && s.blitPitch == s.pitch &&
++                  s.held == during && s.area == afterArea && s.used.iLeft == r.iLeft &&
++                  s.used.iTop == r.iTop && s.used.iRight == r.iRight && s.used.iBottom == r.iBottom,
++                  "canvas blit arguments");
++            if (fault == F::none)
++                check(__real__Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect(expected.data(), 64, s.source, 4, 5, 1, &r), "canvas real pixel oracle");
++        }
++        const auto actual = pixels();
++        check(actual == expected, "canvas framebuffer");
++        for (UINT32 word : std::array<UINT32, 20>{UINT32(fault), UINT32(force + 1), result, token,
++             flags, sentinel, b->uiFlags, b->uiOldFlags, held, b->Area.ButtonState, area,
++             b->Area.uiFlags, s.desc, s.locks, s.unlocks, s.blits, s.forwarded, s.order, s.frame,
++             s.held}) captionWord(word);
++        if (pre) captionWord(s.clips);
++        for (const auto& r : {s.clip, s.used})
++            for (auto edge : {r.iLeft, r.iTop, r.iRight, r.iBottom}) captionWord(UINT32(edge));
++        for (auto p : actual) captionWord(p);
++    };
++    for (auto f : {F::desc, F::depth, F::inverted, F::empty, F::lock, F::pitch, F::blit, F::thrown, F::none})
++        run(f, -1);
++    for (int pressed : {0, 1}) {
++        run(F::none, pressed);
++        run(F::depth, pressed);
++        run(F::blit, pressed);
++        run(F::thrown, pressed);
++    }
++}
++
+ void layoutMatrix(INT32 font) {
+     const auto image=skin(true);
+     const auto icon=LoadGenericButtonIcon("generic_icon.sti");
+@@ -1090,6 +1586,11 @@ void cleanup(){ShutdownButtonSystem();MSYS_Shutdown();ShutdownFontManager();Shut
+ }
+ int main(int argc,char** argv){try{
+ #ifdef P710_RUST_INPUT
++    if(argc==2 && !std::strcmp(argv[1],"--canvas-abi")) {
++        canvasAbi();
++        std::cout<<"PASS: "<<checks<<" canvas ABI checks\n";
++        return 0;
++    }
+     if(argc==2 && !std::strcmp(argv[1],"--caption-abi")) {
+         captionAbi();
+         std::cout<<"PASS: "<<checks<<" caption ABI checks\n";
+@@ -1116,6 +1617,21 @@ int main(int argc,char** argv){try{
+     VSURFACE_DESC d{};d.fCreateFlags=VSURFACE_CREATE_DEFAULT;d.usWidth=32;d.usHeight=24;d.ubBitDepth=16;
+     check(AddVideoSurface(&d,&target)&&SetButtonDestBuffer(target),"real offscreen RGB565 destination");SGPRect all{0,0,32,24};SetClippingRect(&all);
+     if(argc==3) {
++        layoutRecord=!std::strcmp(argv[2],"--canvas-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--canvas")) {
++            canvasMatrix(font);
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" canvas checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--canvas-dispatch")) {
++            canvasDispatch(font);
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" canvas dispatch checks\n";
++            return 0;
++        }
++#endif
+         layoutRecord=!std::strcmp(argv[2],"--caption-record");
+         if (layoutRecord || !std::strcmp(argv[2],"--caption")) {
+             captionMatrix(font);

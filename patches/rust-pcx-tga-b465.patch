@@ -1,0 +1,1038 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 9ab8f36..f430966 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -20,13 +20,15 @@ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
++option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+-    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE)
++    P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE OR
++    P710_RUST_PCX_TGA)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/NativeRaster.cpp b/sgp/NativeRaster.cpp
+new file mode 100644
+index 0000000..1f2b2f4
+--- /dev/null
++++ b/sgp/NativeRaster.cpp
+@@ -0,0 +1,65 @@
++#include "NativeRaster.h"
++#include "ja2_raster.h"
++#include <cstddef>
++
++namespace
++{
++static_assert(sizeof(Ja2RasterPcxHeader) == 12);
++static_assert(offsetof(Ja2RasterPcxHeader, encoded_length) == 0);
++static_assert(offsetof(Ja2RasterPcxHeader, width) == 4);
++static_assert(offsetof(Ja2RasterPcxHeader, height) == 6);
++static_assert(offsetof(Ja2RasterPcxHeader, bytes_per_line) == 8);
++static_assert(offsetof(Ja2RasterPcxHeader, reserved) == 10);
++static_assert(sizeof(Ja2RasterTgaHeader) == 20);
++static_assert(offsetof(Ja2RasterTgaHeader, data_offset) == 0);
++static_assert(offsetof(Ja2RasterTgaHeader, data_length) == 4);
++static_assert(offsetof(Ja2RasterTgaHeader, row_bytes) == 8);
++static_assert(offsetof(Ja2RasterTgaHeader, width) == 12);
++static_assert(offsetof(Ja2RasterTgaHeader, height) == 14);
++static_assert(offsetof(Ja2RasterTgaHeader, depth) == 16);
++static_assert(offsetof(Ja2RasterTgaHeader, descriptor) == 17);
++static_assert(offsetof(Ja2RasterTgaHeader, reserved) == 18);
++}
++
++namespace sgp::raster
++{
++bool DecodePcxHeader(const std::uint8_t* header, std::size_t headerLength,
++                     std::uint32_t fileSize, PcxPlan& plan)
++{
++    Ja2RasterPcxHeader decoded{};
++    if (ja2_raster_pcx_header(header, headerLength, fileSize, &decoded) != JA2_RASTER_OK)
++        return false;
++    plan = {decoded.encoded_length, decoded.width, decoded.height, decoded.bytes_per_line};
++    return true;
++}
++
++bool DecodePcx(const std::uint8_t* encoded, std::size_t encodedLength,
++               std::uint16_t width, std::uint16_t height,
++               std::uint16_t bytesPerLine, std::uint8_t* destination,
++               std::size_t destinationLength)
++{
++    return ja2_raster_pcx_decode(encoded, encodedLength, width, height,
++                                 bytesPerLine, destination, destinationLength) == JA2_RASTER_OK;
++}
++
++bool DecodeTgaHeader(const std::uint8_t* header, std::size_t headerLength,
++                     std::uint32_t fileSize, TgaPlan& plan)
++{
++    Ja2RasterTgaHeader decoded{};
++    if (ja2_raster_tga_header(header, headerLength, fileSize, &decoded) != JA2_RASTER_OK)
++        return false;
++    plan = {decoded.data_offset, decoded.data_length, decoded.row_bytes,
++            decoded.width, decoded.height, decoded.depth, decoded.descriptor};
++    return true;
++}
++
++bool DecodeTgaRow(const std::uint8_t* source, std::size_t sourceLength,
++                  std::uint8_t* destination, std::size_t destinationLength,
++                  TgaPlan plan, std::uint32_t row)
++{
++    const Ja2RasterTgaHeader header{plan.dataOffset, plan.dataLength, plan.rowBytes,
++                                    plan.width, plan.height, plan.depth, plan.descriptor, {0, 0}};
++    return ja2_raster_tga_row(source, sourceLength, destination, destinationLength,
++                              header, row) == JA2_RASTER_OK;
++}
++}
+diff --git a/sgp/NativeRaster.h b/sgp/NativeRaster.h
+new file mode 100644
+index 0000000..1e14166
+--- /dev/null
++++ b/sgp/NativeRaster.h
+@@ -0,0 +1,41 @@
++#ifndef P710_NATIVE_RASTER_H
++#define P710_NATIVE_RASTER_H
++
++#include <cstddef>
++#include <cstdint>
++
++namespace sgp::raster
++{
++struct PcxPlan
++{
++    std::uint32_t encodedLength;
++    std::uint16_t width;
++    std::uint16_t height;
++    std::uint16_t bytesPerLine;
++};
++
++struct TgaPlan
++{
++    std::uint32_t dataOffset;
++    std::uint32_t dataLength;
++    std::uint32_t rowBytes;
++    std::uint16_t width;
++    std::uint16_t height;
++    std::uint8_t depth;
++    std::uint8_t descriptor;
++};
++
++bool DecodePcxHeader(const std::uint8_t* header, std::size_t headerLength,
++                     std::uint32_t fileSize, PcxPlan& plan);
++bool DecodePcx(const std::uint8_t* encoded, std::size_t encodedLength,
++               std::uint16_t width, std::uint16_t height,
++               std::uint16_t bytesPerLine, std::uint8_t* destination,
++               std::size_t destinationLength);
++bool DecodeTgaHeader(const std::uint8_t* header, std::size_t headerLength,
++                     std::uint32_t fileSize, TgaPlan& plan);
++bool DecodeTgaRow(const std::uint8_t* source, std::size_t sourceLength,
++                  std::uint8_t* destination, std::size_t destinationLength,
++                  TgaPlan plan, std::uint32_t row);
++}
++
++#endif
+diff --git a/sgp/PCX.cpp b/sgp/PCX.cpp
+index 43db210..bf03b88 100644
+--- a/sgp/PCX.cpp
++++ b/sgp/PCX.cpp
+@@ -2,6 +2,9 @@
+ #include "pcx.h"
+ #include "MemMan.h"
+ #include "FileManIO.h"
++#ifdef P710_RUST_PCX_TGA
++#include "NativeRaster.h"
++#endif
+ #include <cstring>
+ #include <memory>
+ 
+@@ -16,7 +19,9 @@ struct File
+ };
+ struct Free { void operator()(void* p) const { if (p) MemFree(p); } };
+ template<class T> using Owner = std::unique_ptr<T, Free>;
++#ifndef P710_RUST_PCX_TGA
+ UINT16 le16(const UINT8* b) { return static_cast<UINT16>(UINT16(b[0]) | (UINT16(b[1]) << 8)); }
++#endif
+ bool read(HWFILE file, void* target, UINT32 size)
+ {
+     UINT32 got = 0;
+@@ -73,26 +78,44 @@ try
+ 
+     if (size < 128 + 1 + 768) return nullptr;
+     UINT8 header[128];
+-    if (!read(file.handle, header, sizeof(header)) || header[0] != 10 || header[2] != 1 ||
++    if (!read(file.handle, header, sizeof(header))) return nullptr;
++#ifdef P710_RUST_PCX_TGA
++    sgp::raster::PcxPlan plan{};
++    if (!sgp::raster::DecodePcxHeader(header, sizeof(header), size, plan)) return nullptr;
++#else
++    if (header[0] != 10 || header[2] != 1 ||
+         header[3] != 8 || header[65] != 1) return nullptr;
+     const UINT32 left = le16(header + 4), top = le16(header + 6);
+     const UINT32 right = le16(header + 8), bottom = le16(header + 10);
+     if (right < left || bottom < top || right - left >= 65535 || bottom - top >= 65535) return nullptr;
++#endif
+     Owner<PcxObject> pcx(static_cast<PcxObject*>(MemAlloc(sizeof(PcxObject))));
+     if (!pcx) return nullptr;
+     std::memset(pcx.get(), 0, sizeof(PcxObject));
++#ifdef P710_RUST_PCX_TGA
++    pcx->usWidth = plan.width;
++    pcx->usHeight = plan.height;
++    pcx->usBytesPerLine = plan.bytesPerLine;
++    pcx->uiBufferSize = plan.encodedLength;
++#else
+     pcx->usWidth = static_cast<UINT16>(right - left + 1);
+     pcx->usHeight = static_cast<UINT16>(bottom - top + 1);
+     pcx->usBytesPerLine = le16(header + 66);
+-    pcx->usPcxFlags = PCX_256COLOR;
+     pcx->uiBufferSize = size - 128 - 1 - 768;
+     if (pcx->usBytesPerLine < pcx->usWidth || !pcx->uiBufferSize) return nullptr;
++#endif
++    pcx->usPcxFlags = PCX_256COLOR;
+     Owner<UINT8> data(static_cast<UINT8*>(MemAlloc(pcx->uiBufferSize)));
+     UINT8 marker = 0;
+     if (!data || !read(file.handle, data.get(), pcx->uiBufferSize) ||
+         !read(file.handle, &marker, 1) || marker != 12 || !read(file.handle, pcx->ubPalette, 768)) return nullptr;
+     pcx->pPcxBuffer = data.get();
++#ifdef P710_RUST_PCX_TGA
++    if (!sgp::raster::DecodePcx(pcx->pPcxBuffer, pcx->uiBufferSize,
++            pcx->usWidth, pcx->usHeight, pcx->usBytesPerLine, nullptr, 0)) return nullptr;
++#else
+     if (!decode(*pcx, nullptr, 0, 0, 0, 0, FALSE)) return nullptr;
++#endif
+     data.release();
+     return pcx.release();
+ }
+@@ -137,7 +160,13 @@ try
+         loaded.p8BPPData = static_cast<UINT8*>(MemAlloc(std::size_t(pcx->usWidth) * pcx->usHeight));
+         if (!loaded.p8BPPData) return FALSE;
+         loaded.fFlags |= IMAGE_BITMAPDATA;
++#ifdef P710_RUST_PCX_TGA
++        if (!sgp::raster::DecodePcx(pcx->pPcxBuffer, pcx->uiBufferSize,
++                pcx->usWidth, pcx->usHeight, pcx->usBytesPerLine, loaded.p8BPPData,
++                std::size_t(pcx->usWidth) * pcx->usHeight)) return FALSE;
++#else
+         if (!BlitPcxToBuffer(pcx.get(), loaded.p8BPPData, pcx->usWidth, pcx->usHeight, 0, 0, FALSE)) return FALSE;
++#endif
+     }
+     if (contents & IMAGE_PALETTE)
+     {
+diff --git a/sgp/impTGA.cpp b/sgp/impTGA.cpp
+index e73ec22..c16c1ff 100644
+--- a/sgp/impTGA.cpp
++++ b/sgp/impTGA.cpp
+@@ -2,6 +2,9 @@
+ 
+ #include "impTGA.h"
+ #include "FileManIO.h"
++#ifdef P710_RUST_PCX_TGA
++#include "NativeRaster.h"
++#endif
+ #include <cstring>
+ #include <limits>
+ #include <memory>
+@@ -31,17 +34,31 @@ try
+     File file(image->ImageFile);
+     if (!file.handle) return FALSE;
+     UINT8 header[18];
+-    if (!read(file.handle, header, sizeof(header)) || header[1] > 1 || header[2] != 2) return FALSE;
+-    const UINT16 width = le16(header + 12), height = le16(header + 14);
+-    const UINT8 depth = header[16], descriptor = header[17];
+-    if (!width || !height || (depth != 16 && depth != 24) || (descriptor & 0xc0)) return FALSE;
++    if (!read(file.handle, header, sizeof(header))) return FALSE;
++    const UINT16 guardedWidth = le16(header + 12), guardedHeight = le16(header + 14);
++    const UINT8 guardedDepth = header[16], guardedDescriptor = header[17];
++    // Keep the legacy failure order before querying the file size; Rust then revalidates the complete header.
++    if (header[1] > 1 || header[2] != 2 || !guardedWidth || !guardedHeight ||
++        (guardedDepth != 16 && guardedDepth != 24) || (guardedDescriptor & 0xc0)) return FALSE;
++    const UINT32 fileSize = FileGetSize(file.handle);
++#ifdef P710_RUST_PCX_TGA
++    sgp::raster::TgaPlan plan{};
++    if (!sgp::raster::DecodeTgaHeader(header, sizeof(header), fileSize, plan)) return FALSE;
++    const UINT16 width = plan.width, height = plan.height;
++    const UINT8 depth = plan.depth;
++    const std::uint64_t byteCount = plan.dataLength;
++    const UINT32 start = plan.dataOffset, rowBytes = plan.rowBytes;
++#else
++    const UINT16 width = guardedWidth, height = guardedHeight;
++    const UINT8 depth = guardedDepth, descriptor = guardedDescriptor;
+     const UINT32 pixelBytes = depth / 8;
+     const std::uint64_t byteCount = std::uint64_t(width) * height * pixelBytes;
+     const UINT32 mapBytes = header[1] ? UINT32(le16(header + 5)) * ((UINT32(header[7]) + 7) / 8) : 0;
+     const std::uint64_t start = 18u + UINT32(header[0]) + mapBytes;
+-    const UINT32 fileSize = FileGetSize(file.handle);
+     if (byteCount > (std::numeric_limits<UINT32>::max)() || start > fileSize || byteCount > fileSize - start)
+         return FALSE;
++    const UINT32 rowBytes = UINT32(width) * pixelBytes;
++#endif
+     if ((image->fFlags & IMAGE_ALLDATA & ~contents) &&
+         (image->usWidth != width || image->usHeight != height || image->ubBitDepth != depth)) return FALSE;
+     std::unique_ptr<UINT8, Free> pixels;
+@@ -49,12 +66,15 @@ try
+     {
+         pixels.reset(static_cast<UINT8*>(MemAlloc(static_cast<UINT32>(byteCount))));
+         if (!pixels || !FileSeek(file.handle, static_cast<UINT32>(start), FILE_SEEK_FROM_START)) return FALSE;
+-        const UINT32 rowBytes = UINT32(width) * pixelBytes;
+         std::unique_ptr<UINT8, Free> sourceRow(static_cast<UINT8*>(MemAlloc(rowBytes)));
+         if (!sourceRow) return FALSE;
+         for (UINT32 row = 0; row < height; ++row)
+         {
+             if (!read(file.handle, sourceRow.get(), rowBytes)) return FALSE;
++#ifdef P710_RUST_PCX_TGA
++            if (!sgp::raster::DecodeTgaRow(sourceRow.get(), rowBytes, pixels.get(),
++                    static_cast<UINT32>(byteCount), plan, row)) return FALSE;
++#else
+             const UINT32 targetY = (descriptor & 0x20) ? row : UINT32(height) - row - 1;
+             for (UINT32 column = 0; column < width; ++column)
+             {
+@@ -69,6 +89,7 @@ try
+                     std::memcpy(target, &value, sizeof(value));
+                 }
+             }
++#endif
+         }
+     }
+     ReleaseImageData(image, contents);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index b5f1f61..f4fa227 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -11,6 +11,7 @@ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
++option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -28,14 +29,16 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE) AND NOT P710_RESOURCE_MANAGERS)
+-  message(FATAL_ERROR "Rust blitters require P710_RESOURCE_MANAGERS")
++if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA) AND
++    NOT P710_RESOURCE_MANAGERS)
++  message(FATAL_ERROR "Rust resource operations require P710_RESOURCE_MANAGERS")
+ endif()
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_STCI OR P710_RUST_CLOCK OR
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR
++    P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+@@ -54,6 +57,9 @@ endif()
+ if(P710_RUST_PALETTE)
+   include("${P710_RUST_WORKSPACE}/cmake/Palette.cmake")
+ endif()
++if(P710_RUST_PCX_TGA)
++  include("${P710_RUST_WORKSPACE}/cmake/Raster.cmake")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -344,6 +350,15 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/VideoObjectCore.cpp" "${P710_SOURCE_ROOT}/sgp/ShadingTables.cpp")
+     target_include_directories(p710_resources PUBLIC "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_resources PUBLIC p710_images bfVFS PNG::PNG EXPAT::EXPAT)
++    if(P710_RUST_PCX_TGA)
++      target_sources(p710_resources PRIVATE "${P710_SOURCE_ROOT}/sgp/NativeRaster.cpp")
++      add_dependencies(p710_resources p710_rust_raster_header)
++      target_link_libraries(p710_resources PRIVATE ja2_raster_ffi)
++      foreach(source "${P710_SOURCE_ROOT}/sgp/PCX.cpp" "${P710_SOURCE_ROOT}/sgp/impTGA.cpp"
++          "${P710_SOURCE_ROOT}/sgp/NativeRaster.cpp")
++        set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PCX_TGA)
++      endforeach()
++    endif()
+     add_executable(p710_native_lighting_tests native_lighting_tests.cpp)
+     target_link_libraries(p710_native_lighting_tests PRIVATE p710_resources p710_images
+       p710_fileman p710_fileman_vfs bfVFS)
+@@ -375,6 +390,16 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_TARGETS p710_native_${slice}_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_${slice}_tests)
+     endforeach()
++    if(P710_RUST_PCX_TGA)
++      add_dependencies(p710_native_resource_tests p710_rust_raster_header)
++      target_compile_definitions(p710_native_resource_tests PRIVATE P710_TEST_RUST_PCX_TGA)
++      target_link_libraries(p710_native_resource_tests PRIVATE ja2_raster_ffi)
++      target_link_options(p710_native_resource_tests PRIVATE
++        "LINKER:--wrap=ja2_raster_pcx_header"
++        "LINKER:--wrap=ja2_raster_pcx_decode"
++        "LINKER:--wrap=ja2_raster_tga_header"
++        "LINKER:--wrap=ja2_raster_tga_row")
++    endif()
+     list(APPEND P710_NATIVE_TARGETS p710_resources)
+     include("${P710_SOURCE_ROOT}/platform/linux/FreeType.cmake")
+     add_library(p710_scalable STATIC "${P710_SOURCE_ROOT}/sgp/NativeScalableFont.cpp")
+@@ -864,6 +889,14 @@ if(P710_IMAGES)
+     add_test(NAME resources.image_api COMMAND p710_native_resource_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/resources")
+     set_tests_properties(resources.image_api PROPERTIES FIXTURES_REQUIRED resource_inputs)
++    if(P710_RUST_PCX_TGA)
++      add_test(NAME resources.pcx_tga_rust_abi COMMAND p710_native_resource_tests --abi
++        "${CMAKE_CURRENT_BINARY_DIR}/artifacts/resources")
++      add_test(NAME resources.pcx_tga_rust_dispatch COMMAND p710_native_resource_tests --dispatch
++        "${CMAKE_CURRENT_BINARY_DIR}/artifacts/resources")
++      set_tests_properties(resources.pcx_tga_rust_abi resources.pcx_tga_rust_dispatch
++        PROPERTIES FIXTURES_REQUIRED resource_inputs)
++    endif()
+     add_test(NAME rendering.menu_surface_resources COMMAND p710_native_surface_resource_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/resources"
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/png"
+diff --git a/tests/native-core/generate_resource_fixtures.py b/tests/native-core/generate_resource_fixtures.py
+index 7c4cdef..76349bc 100644
+--- a/tests/native-core/generate_resource_fixtures.py
++++ b/tests/native-core/generate_resource_fixtures.py
+@@ -9,18 +9,22 @@ import zlib
+ import generate_image_fixtures as sti
+ 
+ 
+-def pcx(encoded=bytes.fromhex('01 02 c2 03 c1 c1 c2 00 04'), *, width=3, height=2, stride=4):
++def pcx(encoded=bytes.fromhex('01 02 c2 03 c1 c1 c2 00 04'), *, width=3, height=2, stride=4,
++        left=0, top=0):
+     header = bytearray(128)
+     header[:4] = bytes([10, 5, 1, 8])
+-    struct.pack_into('<HHHH', header, 4, 0, 0, width - 1, height - 1)
++    struct.pack_into('<HHHH', header, 4, left, top, left + width - 1, top + height - 1)
+     header[65] = 1
+     struct.pack_into('<HH', header, 66, stride, 1)
+     return bytes(header) + encoded + b'\x0c' + sti.PALETTE
+ 
+ 
+-def tga(depth=24, descriptor=0, *, width=3, height=2):
++def tga(depth=24, descriptor=0, *, width=3, height=2, identifier=b'ID!', map_type=0,
++        map_length=0, map_bits=0, map_data=b'', trailing=b'', words=None):
+     h = bytearray(18)
+-    h[0], h[2] = 3, 2
++    h[0], h[1], h[2] = len(identifier), map_type, 2
++    struct.pack_into('<H', h, 5, map_length)
++    h[7] = map_bits
+     struct.pack_into('<HH', h, 12, width, height)
+     h[16:18] = bytes([depth, descriptor])
+ 
+@@ -29,9 +33,19 @@ def tga(depth=24, descriptor=0, *, width=3, height=2):
+         rgb = rgb[3:] + rgb[:3]
+     if descriptor & 0x10:
+         rgb = rgb[2::-1] + rgb[:2:-1]
+-    pixels = (b''.join(bytes([b, g, r]) for r, g, b in rgb) if depth == 24 else
+-              b''.join(struct.pack('<H', ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) for r, g, b in rgb))
+-    return bytes(h) + b'ID!' + pixels
++    if depth == 24:
++        pixels = b''.join(bytes([b, g, r]) for r, g, b in rgb)
++    else:
++        canonical = (words if words is not None else
++                     [((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3) for r, g, b in
++                      [(255, 0, 0), (0, 255, 0), (255, 255, 0),
++                       (0, 0, 255), (255, 255, 255), (0, 0, 0)]])
++        if not descriptor & 0x20:
++            canonical = canonical[3:] + canonical[:3]
++        if descriptor & 0x10:
++            canonical = canonical[2::-1] + canonical[:2:-1]
++        pixels = b''.join(struct.pack('<H', value) for value in canonical)
++    return bytes(h) + identifier + map_data + pixels + trailing
+ 
+ 
+ def png():
+@@ -49,8 +63,12 @@ def main():
+         raise SystemExit('fixture root cannot traverse symlinks')
+     root.mkdir(parents=True, exist_ok=True)
+     fixtures = {'padded.pcx': pcx(), 'default.pcx': pcx(), 'UPPER.PCX': pcx(),
++                'shifted_odd.pcx': pcx(bytes.fromhex('00 c1 c0 c1 ff c2 04 c5 09'),
++                                        stride=5, left=7, top=11),
++                'run63.pcx': pcx(bytes.fromhex('ff 2a'), width=63, height=1, stride=63),
+                 'rgb24.tga': tga(), 'rgb16.tga': tga(16), 'top.tga': tga(descriptor=0x20),
+                 'right.tga': tga(descriptor=0x10), 'top_right.tga': tga(descriptor=0x30),
++                'rows3.tga': tga(width=1, height=3)[:18 + 3 + 9],
+                 'chooser.sti': sti.indexed(bytes([0, 1, 2, 3, 4, 5]), 3, 2),
+                 'chooser.png': png(), 'only.sti': sti.indexed(bytes([0, 1, 2, 3, 4, 5]), 3, 2),
+                 'only.png': png(), 'fallback.sti': sti.indexed(bytes([0, 1, 2, 3, 4, 5]), 3, 2),
+@@ -58,6 +76,16 @@ def main():
+                 'invalid.sti': sti.indexed(bytes([0, 1, 2, 3, 4, 5]), 3, 2),
+                 'sprite.sti': sti.collection([(7, 5, -2, 1, sti.STREAM0), (3, 2, 2, -1, sti.STREAM1)])}
+ 
++    high_words = [0x8000, 0xffff, 0x7fff, 0x8001, 0x9234, 0x0000]
++    for descriptor, name in [(0, 'rgb16_high.tga'), (0x10, 'rgb16_high_right.tga'),
++                             (0x20, 'rgb16_high_top.tga'), (0x30, 'rgb16_high_top_right.tga')]:
++        fixtures[name] = tga(16, descriptor, words=high_words)
++    fixtures['mapped.tga'] = tga(descriptor=0x2f, map_type=1, map_length=3, map_bits=15,
++                                  map_data=bytes.fromhex('10 20 30 40 50 60'))
++    ignored_map = bytearray(tga())
++    ignored_map[3:8] = bytes.fromhex('34 12 ff ff ff')
++    fixtures['map_fields_ignored.tga'] = bytes(ignored_map)
++    fixtures['trailing.tga'] = tga(trailing=b'TGA-TRAILER')
+     fixtures['broken.sti'], fixtures['broken.png'] = fixtures['only.sti'], b'broken'
+     p = fixtures['padded.pcx']
+     fixtures.update({'bad_short.pcx': b'x', 'bad_palette.pcx': p[:-1],
+@@ -66,10 +94,23 @@ def main():
+                      'bad_truncated_run.pcx': pcx(b'\xc4'), 'bad_underflow.pcx': pcx(b'\x01'),
+                      'bad_overflow.pcx': pcx(b'\xc4\x01\xc5\x02'), 'bad_stride.pcx': pcx(stride=2),
+                      'bad_trailing.pcx': pcx(bytes.fromhex('01 02 c2 03 c1 c1 c2 00 04 05')),
++                     'bad_late.pcx': pcx(bytes.fromhex('c3 09 c3'), stride=3),
++                     'bad_empty.pcx': pcx(b''),
++                     'bad_ratio.pcx': pcx(b'\x01', width=64, height=1, stride=64),
++                     'bad_after_palette.pcx': p + b'x',
+                      'bad_zero_size.tga': tga(width=0), 'bad_short.tga': tga()[:-1],
+-                     'bad_header.tga': tga()[:17]})
++                     'bad_zero_height.tga': tga(height=0), 'bad_header.tga': tga()[:17],
++                     'bad_map_type.tga': bytes(bytearray(tga())[:1] + b'\x02' + tga()[2:]),
++                     'bad_map_extent.tga': tga(map_type=1, map_length=100, map_bits=32),
++                     'bad_overflow.tga': tga(width=65535, height=65535)})
++    bad_id = bytearray(tga()); bad_id[0] = 255; fixtures['bad_id_extent.tga'] = bytes(bad_id)
+     for offset, value, name in [(2, 10, 'bad_rle.tga'), (16, 32, 'bad_depth.tga'), (17, 0xc0, 'bad_interleave.tga')]:
+         b = bytearray(tga()); b[offset] = value; fixtures[name] = bytes(b)
++    for value, name in [(0x40, 'bad_interleave_40.tga'), (0x80, 'bad_interleave_80.tga')]:
++        b = bytearray(tga()); b[17] = value; fixtures[name] = bytes(b)
++    for offset, value, name in [(0, 11, 'bad_manufacturer.pcx'), (2, 0, 'bad_encoding.pcx'),
++                                (3, 4, 'bad_bpp.pcx'), (65, 2, 'bad_planes.pcx')]:
++        b = bytearray(p); b[offset] = value; fixtures[name] = bytes(b)
+     for name, data in fixtures.items():
+         target = root / name
+         if target.is_symlink():
+diff --git a/tests/native-core/image_resource_tests.cpp b/tests/native-core/image_resource_tests.cpp
+index c96bfe8..d7f3dbb 100644
+--- a/tests/native-core/image_resource_tests.cpp
++++ b/tests/native-core/image_resource_tests.cpp
+@@ -2,6 +2,9 @@
+ #include "pcx.h"
+ #include "FileManIO.h"
+ #include "FileManBackend.h"
++#ifdef P710_TEST_RUST_PCX_TGA
++#include "ja2_raster.h"
++#endif
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -9,22 +12,166 @@
+ #include <vfs/Tools/vfs_log.h>
+ #include <algorithm>
+ #include <array>
++#include <cstdint>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+ #include <iostream>
++#include <iterator>
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
++#include <vector>
++
++#ifdef P710_TEST_RUST_PCX_TGA
++namespace rustRasterProbe
++{
++unsigned pcxHeaders=0, pcxDecodes=0, pcxOutputs=0, tgaHeaders=0, tgaRows=0;
++unsigned rejectPcxHeader=0, rejectPcxDecode=0, rejectTgaHeader=0, rejectTgaRow=0;
++void reset()
++{
++    pcxHeaders=pcxDecodes=pcxOutputs=tgaHeaders=tgaRows=0;
++    rejectPcxHeader=rejectPcxDecode=rejectTgaHeader=rejectTgaRow=0;
++}
++}
++extern "C" std::uint32_t __real_ja2_raster_pcx_header(
++    const std::uint8_t*,std::size_t,std::uint32_t,Ja2RasterPcxHeader*);
++extern "C" std::uint32_t __real_ja2_raster_pcx_decode(
++    const std::uint8_t*,std::size_t,std::uint16_t,std::uint16_t,std::uint16_t,
++    std::uint8_t*,std::size_t);
++extern "C" std::uint32_t __real_ja2_raster_tga_header(
++    const std::uint8_t*,std::size_t,std::uint32_t,Ja2RasterTgaHeader*);
++extern "C" std::uint32_t __real_ja2_raster_tga_row(
++    const std::uint8_t*,std::size_t,std::uint8_t*,std::size_t,Ja2RasterTgaHeader,std::uint32_t);
++extern "C" std::uint32_t __wrap_ja2_raster_pcx_header(
++    const std::uint8_t* data,std::size_t length,std::uint32_t fileSize,Ja2RasterPcxHeader* out)
++{
++    const unsigned call=++rustRasterProbe::pcxHeaders;
++    const auto result=__real_ja2_raster_pcx_header(data,length,fileSize,out);
++    return result==JA2_RASTER_OK && call==rustRasterProbe::rejectPcxHeader ?
++        JA2_RASTER_INVALID : result;
++}
++extern "C" std::uint32_t __wrap_ja2_raster_pcx_decode(
++    const std::uint8_t* data,std::size_t length,std::uint16_t width,std::uint16_t height,
++    std::uint16_t stride,std::uint8_t* out,std::size_t outLength)
++{
++    const unsigned call=++rustRasterProbe::pcxDecodes;
++    if (out) ++rustRasterProbe::pcxOutputs;
++    const auto result=__real_ja2_raster_pcx_decode(
++        data,length,width,height,stride,out,outLength);
++    return result==JA2_RASTER_OK && call==rustRasterProbe::rejectPcxDecode ?
++        JA2_RASTER_INVALID : result;
++}
++extern "C" std::uint32_t __wrap_ja2_raster_tga_header(
++    const std::uint8_t* data,std::size_t length,std::uint32_t fileSize,Ja2RasterTgaHeader* out)
++{
++    const unsigned call=++rustRasterProbe::tgaHeaders;
++    const auto result=__real_ja2_raster_tga_header(data,length,fileSize,out);
++    return result==JA2_RASTER_OK && call==rustRasterProbe::rejectTgaHeader ?
++        JA2_RASTER_INVALID : result;
++}
++extern "C" std::uint32_t __wrap_ja2_raster_tga_row(
++    const std::uint8_t* source,std::size_t sourceLength,std::uint8_t* destination,
++    std::size_t destinationLength,Ja2RasterTgaHeader header,std::uint32_t row)
++{
++    const unsigned call=++rustRasterProbe::tgaRows;
++    const auto result=__real_ja2_raster_tga_row(
++        source,sourceLength,destination,destinationLength,header,row);
++    return result==JA2_RASTER_OK && call==rustRasterProbe::rejectTgaRow ?
++        JA2_RASTER_INVALID : result;
++}
++#endif
+ 
+ namespace
+ {
+ unsigned checks = 0;
++std::uint64_t digest=1469598103934665603ull;
+ void check(bool condition, const std::string& label)
+ {
+     ++checks;
+     if (!condition) throw std::runtime_error(label);
+ }
++void hashByte(UINT8 value)
++{
++    digest^=value;
++    digest*=1099511628211ull;
++}
++template<class T> void hashInteger(T value)
++{
++    for (unsigned shift=0;shift<sizeof(T)*8;shift+=8)
++        hashByte(static_cast<UINT8>(value>>shift));
++}
++void hashBytes(const void* data,std::size_t length)
++{
++    const auto* bytes=static_cast<const UINT8*>(data);
++    for (std::size_t i=0;i<length;++i) hashByte(bytes[i]);
++}
++void hashImage(const image_type& image)
++{
++    hashInteger(image.usWidth); hashInteger(image.usHeight); hashInteger(image.ubBitDepth);
++    hashInteger(image.fFlags); hashInteger(image.iFileLoader); hashInteger(image.uiSizePixData);
++    hashBytes(image.ImageFile,std::strlen(image.ImageFile)+1);
++    if ((image.fFlags&IMAGE_BITMAPDATA) && image.p8BPPData)
++        hashBytes(image.p8BPPData,image.uiSizePixData);
++    if ((image.fFlags&IMAGE_PALETTE) && image.pPalette && image.pui16BPPPalette)
++    {
++        hashBytes(image.pPalette,sizeof(SGPPaletteEntry)*256);
++        for (unsigned i=0;i<256;++i) hashInteger(image.pui16BPPPalette[i]);
++    }
++    if ((image.fFlags&IMAGE_APPDATA) && image.pAppData)
++        hashBytes(image.pAppData,image.uiAppDataSize);
++}
++struct ImageState
++{
++    UINT16 width,height,flags,objects;
++    UINT8 depth;
++    UINT32 loader,appSize,pixelSize;
++    std::array<char,sizeof(SGPFILENAME)> filename;
++    SGPPaletteEntry* palette;
++    UINT16* palette16;
++    UINT8* app;
++    PTR pixels;
++    ETRLEObject* frames;
++    std::vector<UINT8> paletteBytes,palette16Bytes,appBytes,pixelBytes;
++};
++ImageState state(HIMAGE image)
++{
++    ImageState result{image->usWidth,image->usHeight,image->fFlags,image->usNumberOfObjects,
++        image->ubBitDepth,image->iFileLoader,image->uiAppDataSize,image->uiSizePixData,{},
++        image->pPalette,image->pui16BPPPalette,image->pAppData,image->pImageData,image->pETRLEObject,
++        {},{},{},{}};
++    std::memcpy(result.filename.data(),image->ImageFile,result.filename.size());
++    if ((image->fFlags&IMAGE_PALETTE) && image->pPalette && image->pui16BPPPalette)
++    {
++        const auto* palette=reinterpret_cast<const UINT8*>(image->pPalette);
++        result.paletteBytes.assign(palette,palette+sizeof(SGPPaletteEntry)*256);
++        const auto* palette16=reinterpret_cast<const UINT8*>(image->pui16BPPPalette);
++        result.palette16Bytes.assign(palette16,palette16+sizeof(UINT16)*256);
++    }
++    if ((image->fFlags&IMAGE_APPDATA) && image->pAppData)
++        result.appBytes.assign(image->pAppData,image->pAppData+image->uiAppDataSize);
++    if ((image->fFlags&IMAGE_BITMAPDATA) && image->p8BPPData)
++        result.pixelBytes.assign(image->p8BPPData,image->p8BPPData+image->uiSizePixData);
++    return result;
++}
++bool unchanged(HIMAGE image,const ImageState& expected)
++{
++    return image->usWidth==expected.width && image->usHeight==expected.height &&
++        image->fFlags==expected.flags && image->usNumberOfObjects==expected.objects &&
++        image->ubBitDepth==expected.depth && image->iFileLoader==expected.loader &&
++        image->uiAppDataSize==expected.appSize && image->uiSizePixData==expected.pixelSize &&
++        std::memcmp(image->ImageFile,expected.filename.data(),expected.filename.size())==0 &&
++        image->pPalette==expected.palette && image->pui16BPPPalette==expected.palette16 &&
++        image->pAppData==expected.app && image->pImageData==expected.pixels &&
++        image->pETRLEObject==expected.frames &&
++        (!(image->fFlags&IMAGE_PALETTE) ||
++         (std::memcmp(image->pPalette,expected.paletteBytes.data(),expected.paletteBytes.size())==0 &&
++          std::memcmp(image->pui16BPPPalette,expected.palette16Bytes.data(),expected.palette16Bytes.size())==0)) &&
++        (!(image->fFlags&IMAGE_APPDATA) ||
++         std::memcmp(image->pAppData,expected.appBytes.data(),expected.appBytes.size())==0) &&
++        (!(image->fFlags&IMAGE_BITMAPDATA) ||
++         std::memcmp(image->p8BPPData,expected.pixelBytes.data(),expected.pixelBytes.size())==0);
++}
+ using Image = std::unique_ptr<image_type, decltype(&DestroyImage)>;
+ Image load(const std::string& name, UINT16 mask = IMAGE_ALLDATA,
+            ImageFileType::TestOrder order = ImageFileType::DEFAULT)
+@@ -110,11 +257,25 @@ void pcx()
+             check(image->pPalette[1].peRed == 255 && image->pPalette[1].peGreen == 0 &&
+                   image->pPalette[1].peBlue == 0 && image->pui16BPPPalette[1] == 0xf800, "PCX authored red palette");
+         }
++        hashImage(*image);
+         check(LoadImageData(image.get(), IMAGE_ALLDATA), "PCX incremental/replacement load");
+         check(std::memcmp(image->p8BPPData, expected.data(), expected.size()) == 0, "PCX full load after any mask");
+         check(LoadImageData(image.get(), IMAGE_BITMAPDATA), "PCX bitmap replacement retains palette");
+         check(image->pPalette && image->pui16BPPPalette, "PCX retained palette ownership");
+     }
++    auto shifted=load("shifted_odd.pcx");
++    const std::array<UINT8,6> shiftedExpected{{0,0xc0,0xff,9,9,9}};
++    check(shifted && shifted->usWidth==3 && shifted->usHeight==2 &&
++          shifted->uiSizePixData==shiftedExpected.size() &&
++          std::memcmp(shifted->p8BPPData,shiftedExpected.data(),shiftedExpected.size())==0,
++          "PCX nonzero origin, odd stride, mask literals and padding run");
++    hashImage(*shifted);
++    auto run63=load("run63.pcx");
++    check(run63 && run63->usWidth==63 && run63->usHeight==1 && run63->uiSizePixData==63,
++          "PCX maximum run dimensions");
++    check(std::all_of(run63->p8BPPData,run63->p8BPPData+63,[](UINT8 value){return value==0x2a;}),
++          "PCX maximum run bytes");
++    hashImage(*run63);
+     SGPFILENAME name = "padded.pcx";
+     PcxObject* object = LoadPcx(name);
+     check(object && object->usBytesPerLine == 4, "exported PCX object has wire stride");
+@@ -133,7 +294,8 @@ void tga()
+ {
+     const std::array<UINT8, 18> rgb{{255,0,0, 0,255,0, 255,255,0, 0,0,255, 255,255,255, 0,0,0}};
+     const std::array<UINT16, 6> words{{0x7c00, 0x03e0, 0x7fe0, 0x001f, 0x7fff, 0}};
+-    for (const char* name : {"rgb24.tga", "top.tga", "right.tga", "top_right.tga", "rgb16.tga"})
++    for (const char* name : {"rgb24.tga", "top.tga", "right.tga", "top_right.tga", "rgb16.tga",
++             "mapped.tga", "map_fields_ignored.tga", "trailing.tga"})
+     {
+         for (UINT16 mask = 0; mask <= IMAGE_ALLDATA; mask = static_cast<UINT16>(mask + 4))
+         {
+@@ -149,27 +311,237 @@ void tga()
+                                std::memcmp(image->p8BPPData, rgb.data(), rgb.size()) == 0,
+                       "TGA literal RGB/sample oracle across origins");
+             }
++            hashImage(*image);
+             check(LoadImageData(image.get(), IMAGE_BITMAPDATA), "TGA incremental and repeated load");
+         }
+     }
++    auto rows3=load("rows3.tga");
++    const std::array<UINT8,9> rows3Expected{{0,0,0,255,255,255,0,0,255}};
++    check(rows3 && rows3->usWidth==1 && rows3->usHeight==3 && rows3->ubBitDepth==24 &&
++          rows3->uiSizePixData==rows3Expected.size(),"TGA three-row dimensions and byte count");
++    check(std::memcmp(rows3->p8BPPData,rows3Expected.data(),rows3Expected.size())==0,
++          "TGA three-row complete canonical order");
++    hashImage(*rows3);
++    const std::array<UINT16,6> highWords{{0x8000,0xffff,0x7fff,0x8001,0x9234,0}};
++    for (const char* name : {"rgb16_high.tga","rgb16_high_right.tga",
++             "rgb16_high_top.tga","rgb16_high_top_right.tga"})
++    {
++        auto image=load(name);
++        check(image && image->uiSizePixData==sizeof(highWords) &&
++              std::memcmp(image->p16BPPData,highWords.data(),sizeof(highWords))==0,
++              "TGA 16-bit origins preserve every word including bit 15");
++        hashImage(*image);
++    }
++}
++#ifdef P710_TEST_RUST_PCX_TGA
++std::vector<UINT8> fixture(const std::filesystem::path& root,const char* name)
++{
++    std::ifstream input(root/name,std::ios::binary);
++    check(bool(input),std::string("open direct ABI fixture ")+name);
++    return {std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
++}
++void rasterAbi(const std::filesystem::path& root)
++{
++    const auto shifted=fixture(root,"shifted_odd.pcx");
++    Ja2RasterPcxHeader pcx{0xffffffffu,0xffff,0xffff,0xffff,{0xff,0xff}};
++    check(__real_ja2_raster_pcx_header(shifted.data(),128,static_cast<UINT32>(shifted.size()),&pcx)==JA2_RASTER_OK,
++          "Rust PCX header ABI accepts shifted odd-stride fixture");
++    check(pcx.encoded_length==9 && pcx.width==3 && pcx.height==2 && pcx.bytes_per_line==5 &&
++          pcx.reserved[0]==0 && pcx.reserved[1]==0,"Rust PCX header ABI values");
++    std::array<UINT8,6> pcxPixels; pcxPixels.fill(0xa5);
++    check(__real_ja2_raster_pcx_decode(shifted.data()+128,pcx.encoded_length,
++              pcx.width,pcx.height,pcx.bytes_per_line,pcxPixels.data(),pcxPixels.size())==JA2_RASTER_OK,
++          "Rust PCX decode ABI");
++    const std::array<UINT8,6> shiftedExpected{{0,0xc0,0xff,9,9,9}};
++    check(pcxPixels==shiftedExpected,"Rust PCX direct full output bytes");
++    check(__real_ja2_raster_pcx_decode(shifted.data()+128,pcx.encoded_length,
++              pcx.width,pcx.height,pcx.bytes_per_line,nullptr,0)==JA2_RASTER_OK,
++          "Rust PCX validation-only ABI");
++
++    const auto run63=fixture(root,"run63.pcx");
++    check(__real_ja2_raster_pcx_header(run63.data(),128,static_cast<UINT32>(run63.size()),&pcx)==JA2_RASTER_OK &&
++          pcx.width==63 && pcx.encoded_length==2,"Rust PCX maximum-run header");
++    std::array<UINT8,63> runPixels{};
++    check(__real_ja2_raster_pcx_decode(run63.data()+128,pcx.encoded_length,
++              pcx.width,pcx.height,pcx.bytes_per_line,runPixels.data(),runPixels.size())==JA2_RASTER_OK &&
++          std::all_of(runPixels.begin(),runPixels.end(),[](UINT8 value){return value==0x2a;}),
++          "Rust PCX maximum-run output");
++
++    const auto late=fixture(root,"bad_late.pcx");
++    std::array<UINT8,6> partial; partial.fill(0xa5);
++    check(__real_ja2_raster_pcx_decode(late.data()+128,late.size()-128-1-768,
++              3,2,3,partial.data(),partial.size())==JA2_RASTER_INVALID &&
++          partial[0]==9 && partial[1]==9 && partial[2]==9 && partial[3]==0xa5,
++          "Rust PCX late rejection after temporary writes");
++
++    alignas(Ja2RasterPcxHeader) std::array<UINT8,128> aliasedHeader{};
++    std::copy_n(shifted.begin(),aliasedHeader.size(),aliasedHeader.begin());
++    const auto aliasedBefore=aliasedHeader;
++    check(__real_ja2_raster_pcx_header(aliasedHeader.data(),aliasedHeader.size(),static_cast<UINT32>(shifted.size()),
++              reinterpret_cast<Ja2RasterPcxHeader*>(aliasedHeader.data()))==JA2_RASTER_INVALID &&
++          aliasedHeader==aliasedBefore,"Rust PCX header rejects overlapping output");
++
++    const auto mapped=fixture(root,"mapped.tga");
++    Ja2RasterTgaHeader tga{0xffffffffu,0xffffffffu,0xffffffffu,0xffff,0xffff,0xff,0xff,{0xff,0xff}};
++    check(__real_ja2_raster_tga_header(mapped.data(),18,static_cast<UINT32>(mapped.size()),&tga)==JA2_RASTER_OK,
++          "Rust TGA mapped header ABI");
++    check(tga.data_offset==27 && tga.data_length==18 && tga.row_bytes==9 &&
++          tga.width==3 && tga.height==2 && tga.depth==24 && tga.descriptor==0x2f &&
++          tga.reserved[0]==0 && tga.reserved[1]==0,"Rust TGA mapped plan values");
++    std::array<UINT8,18> tgaPixels; tgaPixels.fill(0xa5);
++    for (UINT32 row=0;row<tga.height;++row)
++        check(__real_ja2_raster_tga_row(mapped.data()+tga.data_offset+row*tga.row_bytes,
++                  tga.row_bytes,tgaPixels.data(),tgaPixels.size(),tga,row)==JA2_RASTER_OK,
++              "Rust TGA row ABI");
++    const std::array<UINT8,18> rgb{{255,0,0,0,255,0,255,255,0,0,0,255,255,255,255,0,0,0}};
++    check(tgaPixels==rgb,"Rust TGA direct full output bytes");
++
++    const auto trailing=fixture(root,"trailing.tga");
++    Ja2RasterTgaHeader trailingPlan{};
++    check(__real_ja2_raster_tga_header(trailing.data(),18,static_cast<UINT32>(trailing.size()),&trailingPlan)==JA2_RASTER_OK &&
++          trailingPlan.data_length==18,"Rust TGA trailing bytes accepted");
++    const auto overflow=fixture(root,"bad_overflow.tga");
++    const auto unchangedPlan=trailingPlan;
++    check(__real_ja2_raster_tga_header(overflow.data(),18,static_cast<UINT32>(overflow.size()),&trailingPlan)==JA2_RASTER_INVALID &&
++          std::memcmp(&trailingPlan,&unchangedPlan,sizeof(trailingPlan))==0,
++          "Rust TGA overflow leaves plan untouched");
++
++    std::array<UINT8,18> overlap{};
++    std::copy_n(mapped.begin()+tga.data_offset,tga.row_bytes,overlap.begin());
++    const auto overlapBefore=overlap;
++    check(__real_ja2_raster_tga_row(overlap.data(),tga.row_bytes,overlap.data(),overlap.size(),tga,0)==
++              JA2_RASTER_INVALID && overlap==overlapBefore,"Rust TGA row rejects aliased storage");
++    auto invalidPlan=tga; invalidPlan.data_length=0;
++    UINT8 one=0xa5;
++    check(__real_ja2_raster_tga_row(&one,1,&one,1,invalidPlan,0)==JA2_RASTER_INVALID && one==0xa5,
++          "Rust TGA invalid plan rejects before caller extents");
++}
++void rasterDispatch()
++{
++    rustRasterProbe::reset();
++    auto pcxImage=load("padded.pcx");
++    check(pcxImage && rustRasterProbe::pcxHeaders==1 && rustRasterProbe::pcxDecodes==2 &&
++          rustRasterProbe::pcxOutputs==1,"PCX production loader uses header, validation and output exports");
++
++    SGPFILENAME pcxName="padded.pcx";
++    PcxObject* object=LoadPcx(pcxName);
++    check(object!=nullptr,"PCX exported object for dispatch boundary");
++    rustRasterProbe::reset();
++    std::array<UINT8,6> publicOutput{};
++    check(BlitPcxToBuffer(object,publicOutput.data(),3,2,0,0,FALSE),"public PCX blit succeeds");
++    check(rustRasterProbe::pcxHeaders==0 && rustRasterProbe::pcxDecodes==0,
++          "public PCX blit does not enter Rust without capacity proof");
++    MemFree(object->pPcxBuffer); MemFree(object);
++
++    UINT8 incompleteRle[2]; incompleteRle[0]=0xc0;
++    PcxObject external{}; external.pPcxBuffer=incompleteRle; external.usWidth=1;
++    external.usHeight=1; external.usBytesPerLine=1; external.uiBufferSize=2;
++    UINT8 untouched=0x5a;
++    rustRasterProbe::reset();
++    check(!BlitPcxToBuffer(&external,&untouched,1,1,0,0,FALSE) && untouched==0x5a,
++          "public PCX null run rejects before its undeclared initialized tail");
++    check(rustRasterProbe::pcxHeaders==0 && rustRasterProbe::pcxDecodes==0,
++          "external PCX object remains wholly on the C++ path");
++
++    std::memset(pcxImage->p8BPPData,0x5a,pcxImage->uiSizePixData);
++    const auto pcxBefore=state(pcxImage.get());
++    rustRasterProbe::reset(); rustRasterProbe::rejectPcxHeader=1;
++    check(!LoadImageData(pcxImage.get(),IMAGE_ALLDATA) && unchanged(pcxImage.get(),pcxBefore),
++          "forced Rust PCX header failure is atomic");
++    check(rustRasterProbe::pcxHeaders==1 && rustRasterProbe::pcxDecodes==0,
++          "forced PCX header failure has no retry");
++    rustRasterProbe::reset(); rustRasterProbe::rejectPcxDecode=1;
++    check(!LoadImageData(pcxImage.get(),IMAGE_ALLDATA) && unchanged(pcxImage.get(),pcxBefore),
++          "forced Rust PCX validation failure is atomic");
++    check(rustRasterProbe::pcxHeaders==1 && rustRasterProbe::pcxDecodes==1 &&
++          rustRasterProbe::pcxOutputs==0,"forced PCX validation failure has no retry");
++    rustRasterProbe::reset(); rustRasterProbe::rejectPcxDecode=2;
++    check(!LoadImageData(pcxImage.get(),IMAGE_ALLDATA) && unchanged(pcxImage.get(),pcxBefore),
++          "forced Rust PCX output failure discards the completed temporary image");
++    check(rustRasterProbe::pcxHeaders==1 && rustRasterProbe::pcxDecodes==2 &&
++          rustRasterProbe::pcxOutputs==1,"forced PCX output failure has no retry");
++
++    rustRasterProbe::reset();
++    auto pcxMetadata=load("padded.pcx",0);
++    check(pcxMetadata && rustRasterProbe::pcxHeaders==1 && rustRasterProbe::pcxDecodes==1 &&
++          rustRasterProbe::pcxOutputs==0,"PCX metadata-only load still validates the full RLE stream");
++
++    rustRasterProbe::reset();
++    auto tgaImage=load("rgb24.tga");
++    check(tgaImage && rustRasterProbe::tgaHeaders==1 && rustRasterProbe::tgaRows==2,
++          "TGA production loader uses header and every row export");
++    const auto tgaHeaderBefore=state(tgaImage.get());
++    rustRasterProbe::reset(); rustRasterProbe::rejectTgaHeader=1;
++    check(!LoadImageData(tgaImage.get(),IMAGE_ALLDATA) && unchanged(tgaImage.get(),tgaHeaderBefore),
++          "forced Rust TGA header failure is atomic");
++    check(rustRasterProbe::tgaHeaders==1 && rustRasterProbe::tgaRows==0,
++          "forced TGA header failure has no retry");
++
++    std::strcpy(tgaImage->ImageFile,"rows3.tga");
++    const auto tgaRowsBefore=state(tgaImage.get());
++    for (unsigned rejected : {1u,2u,3u})
++    {
++        rustRasterProbe::reset(); rustRasterProbe::rejectTgaRow=rejected;
++        check(!LoadImageData(tgaImage.get(),IMAGE_ALLDATA) && unchanged(tgaImage.get(),tgaRowsBefore),
++              "forced Rust TGA row failure is atomic");
++        check(rustRasterProbe::tgaHeaders==1 && rustRasterProbe::tgaRows==rejected,
++              "forced TGA row failure has no retry");
++    }
++    rustRasterProbe::reset();
++    const std::array<UINT8,9> rows3Expected{{0,0,0,255,255,255,0,0,255}};
++    check(LoadImageData(tgaImage.get(),IMAGE_ALLDATA) && rustRasterProbe::tgaHeaders==1 &&
++          rustRasterProbe::tgaRows==3 && tgaImage->uiSizePixData==rows3Expected.size() &&
++          std::memcmp(tgaImage->p8BPPData,rows3Expected.data(),rows3Expected.size())==0,
++          "TGA three-row production dispatch and complete output");
++    rustRasterProbe::reset();
++    auto tgaMetadata=load("rgb24.tga",0);
++    check(tgaMetadata && rustRasterProbe::tgaHeaders==1 && rustRasterProbe::tgaRows==0,
++          "TGA metadata-only load does not expose an uninitialized target");
++    rustRasterProbe::reset();
+ }
++#endif
+ void errorsAndOwnership()
+ {
+     for (const char* name : {"bad_short.pcx", "bad_palette.pcx", "bad_marker.pcx", "bad_zero_run.pcx", "bad_cross_row.pcx",
+             "bad_truncated_run.pcx", "bad_underflow.pcx", "bad_overflow.pcx", "bad_stride.pcx", "bad_trailing.pcx",
+-            "bad_zero_size.tga", "bad_short.tga", "bad_header.tga", "bad_rle.tga", "bad_depth.tga", "bad_interleave.tga"})
++            "bad_late.pcx", "bad_empty.pcx", "bad_ratio.pcx", "bad_after_palette.pcx", "bad_manufacturer.pcx",
++            "bad_encoding.pcx", "bad_bpp.pcx", "bad_planes.pcx", "bad_zero_size.tga", "bad_zero_height.tga",
++            "bad_short.tga", "bad_header.tga", "bad_rle.tga", "bad_depth.tga", "bad_interleave.tga",
++            "bad_interleave_40.tga", "bad_interleave_80.tga", "bad_map_type.tga", "bad_id_extent.tga",
++            "bad_map_extent.tga", "bad_overflow.tga"})
+         for (UINT16 mask = 0; mask <= IMAGE_ALLDATA; mask = static_cast<UINT16>(mask + 4))
+             check(!load(name, mask), std::string("malformed resource rejected for any section: ") + name);
+     for (const auto& pair : {std::pair<const char*, const char*>{"padded.pcx", "bad_short.pcx"},
++                           {"padded.pcx", "bad_late.pcx"},
+                            {"rgb24.tga", "bad_short.tga"}})
+     {
+         auto image = load(pair.first);
+-        const auto original = *image;
+         std::strcpy(image->ImageFile, pair.second);
++        const auto original = state(image.get());
+         check(!LoadImageData(image.get(), IMAGE_ALLDATA), "failed resource replacement rejected");
+-        check(image->p8BPPData == original.p8BPPData && image->pPalette == original.pPalette &&
+-              image->fFlags == original.fFlags && image->usWidth == original.usWidth, "failure preserves image allocations");
++        check(unchanged(image.get(),original), "failure preserves complete image state and owned bytes");
+     }
++    auto incompatible=load("padded.pcx");
++    std::strcpy(incompatible->ImageFile,"run63.pcx");
++    const auto incompatibleBefore=state(incompatible.get());
++    check(!LoadImageData(incompatible.get(),IMAGE_BITMAPDATA),
++          "retained PCX palette rejects incompatible bitmap replacement");
++    check(unchanged(incompatible.get(),incompatibleBefore),
++          "incompatible PCX replacement is atomic");
++    auto incompatibleTga=load("rgb24.tga");
++    incompatibleTga->pPalette=static_cast<SGPPaletteEntry*>(MemAlloc(sizeof(SGPPaletteEntry)*256));
++    incompatibleTga->pui16BPPPalette=static_cast<UINT16*>(MemAlloc(sizeof(UINT16)*256));
++    check(incompatibleTga->pPalette && incompatibleTga->pui16BPPPalette,
++          "TGA compatibility sentinel palette");
++    std::memset(incompatibleTga->pPalette,0x3c,sizeof(SGPPaletteEntry)*256);
++    std::fill_n(incompatibleTga->pui16BPPPalette,256,UINT16(0x5aa5));
++    incompatibleTga->fFlags|=IMAGE_PALETTE;
++    std::strcpy(incompatibleTga->ImageFile,"rgb16.tga");
++    const auto incompatibleTgaBefore=state(incompatibleTga.get());
++    check(!LoadImageData(incompatibleTga.get(),IMAGE_BITMAPDATA),
++          "retained TGA section rejects incompatible depth");
++    check(unchanged(incompatibleTga.get(),incompatibleTgaBefore),
++          "incompatible TGA replacement is atomic");
+     auto sprite = load("sprite.sti");
+     check(bool(sprite), "CreateImage actual STCI compressed sprite");
+     ETRLEData copy{};
+@@ -195,22 +567,50 @@ void errorsAndOwnership()
+ }
+ int main(int argc, char** argv)
+ {
++    bool mounted=false;
+     try
+     {
+-        if (argc != 2) throw std::runtime_error("expected generated resource fixture directory");
+-        const auto root = std::filesystem::canonical(argv[1]);
++#ifdef P710_TEST_RUST_PCX_TGA
++        const bool abi=argc==3 && std::string(argv[1])=="--abi";
++        const bool dispatch=argc==3 && std::string(argv[1])=="--dispatch";
++        if ((!abi && !dispatch && argc!=2) || ((abi || dispatch) && argc!=3))
++            throw std::runtime_error("expected [--abi|--dispatch] generated resource fixture directory");
++        const auto root=std::filesystem::canonical(argv[abi||dispatch ? 2 : 1]);
++#else
++        if (argc!=2) throw std::runtime_error("expected generated resource fixture directory");
++        const auto root=std::filesystem::canonical(argv[1]);
++#endif
+         check(std::filesystem::is_regular_file(root / "resource_manifest.json"), "synthetic fixture manifest");
+         ConfigureRGB565ImageFormat();
++#ifdef P710_TEST_RUST_PCX_TGA
++        if (abi)
++        {
++            rasterAbi(root);
++            std::cout << "PASS: " << checks << " PCX/TGA Rust ABI checks\n";
++            return 0;
++        }
++#endif
+         mount(root);
+-        chooser(); pcx(); tga(); errorsAndOwnership();
++        mounted=true;
++#ifdef P710_TEST_RUST_PCX_TGA
++        if (dispatch) rasterDispatch();
++        else
++#endif
++        { chooser(); pcx(); tga(); errorsAndOwnership(); }
+         shutdown();
+-        std::cout << "PASS: " << checks << " production resource/ownership checks\n";
++        mounted=false;
++#ifdef P710_TEST_RUST_PCX_TGA
++        if (dispatch) std::cout << "PASS: " << checks << " PCX/TGA Rust dispatch checks\n";
++        else
++#endif
++            std::cout << "PASS: " << checks << " production resource/ownership checks digest="
++                      << digest << '\n';
+         return 0;
+     }
+     catch (const std::exception& error)
+     {
+         std::cerr << "FAIL after " << checks << " checks: " << error.what() << '\n';
+-        shutdown();
++        if (mounted) shutdown();
+         return 1;
+     }
+ }
+diff --git a/tests/native-core/native_surface_resource_tests.cpp b/tests/native-core/native_surface_resource_tests.cpp
+index be0d93a..a1c9cf8 100644
+--- a/tests/native-core/native_surface_resource_tests.cpp
++++ b/tests/native-core/native_surface_resource_tests.cpp
+@@ -173,11 +173,18 @@ void loadedResources()
+     }
+     const auto pcx=file("padded.pcx"); expect(pcx,3,2,{0xf800,0x07e0,0x001f,0,0,0});
+     check(DeleteVideoSurfaceFromIndex(pcx),"delete PCX");
+-    for (const auto* name : {"rgb16.tga","rgb24.tga","top.tga","right.tga","top_right.tga"})
++    for (const auto* name : {"rgb16.tga","rgb24.tga","top.tga","right.tga","top_right.tga",
++             "mapped.tga","map_fields_ignored.tga","trailing.tga"})
+     {
+         const auto id=file(name); expect(id,3,2,{0xf800,0x07e0,0xffe0,0x001f,0xffff,0});
+         check(DeleteVideoSurfaceFromIndex(id),"delete TGA");
+     }
++    for (const auto* name : {"rgb16_high.tga","rgb16_high_right.tga",
++             "rgb16_high_top.tga","rgb16_high_top_right.tga"})
++    {
++        const auto id=file(name); expect(id,3,2,{0,0xffff,0xffff,0x0001,0x2474,0});
++        check(DeleteVideoSurfaceFromIndex(id),"delete high-bit TGA");
++    }
+     for (const auto* name : {"rgb16.sti","rgb16_zlib.sti","rgb24.sti","rgb24_zlib.sti","rgb32.sti","rgb32_zlib.sti"})
+     {
+         const auto id=file(name); expect(id,3,2,{0,0xf800,0x07e0,0x001f,0xffff,0xffe0});

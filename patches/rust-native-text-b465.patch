@@ -1,0 +1,387 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 695b99f..806d7a6 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -17,12 +17,14 @@ option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
++option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+-    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT)
++    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
++    P710_RUST_NATIVE_TEXT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -277,7 +279,7 @@ endif()
+ if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_text_ffi)
+ endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+diff --git a/sgp/NativeText.cpp b/sgp/NativeText.cpp
+index ea43948..89f9f2d 100644
+--- a/sgp/NativeText.cpp
++++ b/sgp/NativeText.cpp
+@@ -1,8 +1,12 @@
+ 
+ #include "native_text.h"
++#ifdef P710_RUST_NATIVE_TEXT
++#include "ja2_text.h"
++#endif
+ #include <vfs/Core/vfs_string.h>
+ #include <algorithm>
+ #include <climits>
++#include <cstdint>
+ #include <cstring>
+ #include <cwchar>
+ #include <string>
+@@ -37,11 +41,69 @@ struct ToUtf8 {
+     using output = char;
+     std::string operator()(const std::wstring& text) const { return vfs::String::as_utf8(text); }
+ };
++#ifdef P710_RUST_NATIVE_TEXT
++bool aliases(const void* source, std::size_t sourceBytes,
++             const void* destination, std::size_t destinationBytes) noexcept
++{
++    if (!sourceBytes || !destinationBytes || !destination) return false;
++    const auto sourceStart = reinterpret_cast<std::uintptr_t>(source);
++    const auto destinationStart = reinterpret_cast<std::uintptr_t>(destination);
++    if (sourceBytes > UINTPTR_MAX - sourceStart ||
++        destinationBytes > UINTPTR_MAX - destinationStart) return true;
++    return sourceStart < destinationStart + destinationBytes &&
++        destinationStart < sourceStart + sourceBytes;
++}
++
++bool wideBytes(std::size_t units, std::size_t& bytes) noexcept
++{
++    if (units > SIZE_MAX / sizeof(wchar_t)) return false;
++    bytes = units * sizeof(wchar_t);
++    return true;
++}
++#endif
+ }
+ int sgp::Utf8ToNativeWide(const char* source, int length, wchar_t* destination, std::size_t capacity) noexcept
+-{ return copyText(source, length, destination, capacity, ToWide{}); }
++{
++#ifdef P710_RUST_NATIVE_TEXT
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    if (!source || length < -1 || length == 0 || (!destination && capacity)) return 0;
++    const bool terminate = length == -1;
++    const std::size_t count = terminate ? std::char_traits<char>::length(source) :
++        static_cast<std::size_t>(length);
++    std::size_t destinationBytes;
++    if (!wideBytes(capacity, destinationBytes) ||
++        aliases(source, count, destination, destinationBytes))
++        return copyText(source, length, destination, capacity, ToWide{});
++    const Ja2TextDecodeResult result = ja2_text_utf8_to_native_wide(
++        reinterpret_cast<const std::uint8_t*>(source), count,
++        reinterpret_cast<std::uint8_t*>(destination), capacity, terminate);
++    if (result.status != JA2_TEXT_OK || result.length > static_cast<std::uint32_t>(INT_MAX)) return 0;
++    return static_cast<int>(result.length);
++#else
++    return copyText(source, length, destination, capacity, ToWide{});
++#endif
++}
+ int sgp::NativeWideToUtf8(const wchar_t* source, int length, char* destination, std::size_t capacity) noexcept
+-{ return copyText(source, length, destination, capacity, ToUtf8{}); }
++{
++#ifdef P710_RUST_NATIVE_TEXT
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    if (!source || length < -1 || length == 0 || (!destination && capacity)) return 0;
++    const bool terminate = length == -1;
++    const std::size_t count = terminate ? std::char_traits<wchar_t>::length(source) :
++        static_cast<std::size_t>(length);
++    std::size_t sourceBytes;
++    if (!wideBytes(count, sourceBytes) ||
++        aliases(source, sourceBytes, destination, capacity))
++        return copyText(source, length, destination, capacity, ToUtf8{});
++    const Ja2TextDecodeResult result = ja2_text_native_wide_to_utf8(
++        reinterpret_cast<const std::uint8_t*>(source), count,
++        reinterpret_cast<std::uint8_t*>(destination), capacity, terminate);
++    if (result.status != JA2_TEXT_OK || result.length > static_cast<std::uint32_t>(INT_MAX)) return 0;
++    return static_cast<int>(result.length);
++#else
++    return copyText(source, length, destination, capacity, ToUtf8{});
++#endif
++}
+ 
+ bool sgp::Utf8FieldToNativeWide(const char* source, std::size_t fieldBytes,
+                               wchar_t* destination, std::size_t capacity) noexcept
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index d455896..56b8a47 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -16,6 +16,7 @@ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
++option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -34,7 +35,7 @@ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+-    P710_STCI_DEFLATE_COMPARE)
++    P710_RUST_NATIVE_TEXT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -44,7 +45,7 @@ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+   include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT OR P710_RUST_NATIVE_TEXT)
+   include("${P710_RUST_WORKSPACE}/cmake/Text.cmake")
+ endif()
+ if(P710_RUST_PALETTE)
+@@ -200,12 +201,27 @@ if(P710_VFS)
+   add_library(p710_text STATIC "${P710_SOURCE_ROOT}/sgp/NativeText.cpp")
+   target_include_directories(p710_text PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_text PUBLIC bfVFS)
++  if(P710_RUST_NATIVE_TEXT)
++    add_dependencies(p710_text p710_rust_text_header)
++    target_compile_definitions(p710_text PRIVATE P710_RUST_NATIVE_TEXT)
++    target_link_libraries(p710_text PRIVATE ja2_text_ffi)
++  endif()
+   target_link_libraries(p710_fileman_services PUBLIC p710_text)
+   add_executable(p710_native_text_tests native_text_tests.cpp)
+   target_link_libraries(p710_native_text_tests PRIVATE p710_text bfVFS)
++  if(P710_RUST_NATIVE_TEXT)
++    target_compile_definitions(p710_native_text_tests PRIVATE P710_TEST_RUST_NATIVE_TEXT)
++    target_link_libraries(p710_native_text_tests PRIVATE ja2_text_ffi)
++    target_link_options(p710_native_text_tests PRIVATE
++      "LINKER:--wrap=ja2_text_utf8_to_native_wide"
++      "LINKER:--wrap=ja2_text_native_wide_to_utf8")
++  endif()
+   list(APPEND P710_NATIVE_TARGETS p710_text p710_native_text_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_text_tests)
+   add_test(NAME text.native_unicode_resources COMMAND p710_native_text_tests)
++  if(P710_RUST_NATIVE_TEXT)
++    add_test(NAME text.native_unicode_rust_dispatch COMMAND p710_native_text_tests --dispatch)
++  endif()
+   add_library(p710_ini OBJECT "${P710_SOURCE_ROOT}/Utils/INIReader.cpp")
+   target_include_directories(p710_ini PUBLIC "${P710_SOURCE_ROOT}/Utils" "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_ini PUBLIC bfVFS)
+diff --git a/tests/native-core/native_text_tests.cpp b/tests/native-core/native_text_tests.cpp
+index 1df08c9..a3a0051 100644
+--- a/tests/native-core/native_text_tests.cpp
++++ b/tests/native-core/native_text_tests.cpp
+@@ -1,18 +1,165 @@
+ #include "native_text.h"
+ #include "native_crt.h"
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++#include "ja2_text.h"
++#endif
++#include <algorithm>
+ #include <array>
+ #include <climits>
+-#include <cstring>
++#include <cstdint>
+ #include <iostream>
+ #include <stdexcept>
+ #include <string>
++#include <vector>
+ namespace {
+ unsigned checks = 0;
+ void check(bool value, const char* message) { ++checks; if (!value) throw std::runtime_error(message); }
++
++void appendScalar(std::string& output, std::uint32_t scalar)
++{
++    if (scalar <= 0x7f) output.push_back(static_cast<char>(scalar));
++    else if (scalar <= 0x7ff) {
++        output.push_back(static_cast<char>(0xc0 | (scalar >> 6)));
++        output.push_back(static_cast<char>(0x80 | (scalar & 0x3f)));
++    } else if (scalar <= 0xffff) {
++        output.push_back(static_cast<char>(0xe0 | (scalar >> 12)));
++        output.push_back(static_cast<char>(0x80 | ((scalar >> 6) & 0x3f)));
++        output.push_back(static_cast<char>(0x80 | (scalar & 0x3f)));
++    } else {
++        output.push_back(static_cast<char>(0xf0 | (scalar >> 18)));
++        output.push_back(static_cast<char>(0x80 | ((scalar >> 12) & 0x3f)));
++        output.push_back(static_cast<char>(0x80 | ((scalar >> 6) & 0x3f)));
++        output.push_back(static_cast<char>(0x80 | (scalar & 0x3f)));
++    }
++}
++
++std::uint64_t digest(const std::string& text)
++{
++    std::uint64_t value = 1469598103934665603ull;
++    for (char byte : text) {
++        value ^= static_cast<unsigned char>(byte);
++        value *= 1099511628211ull;
++    }
++    return value;
++}
++
++std::uint64_t checkEveryScalar()
++{
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    std::vector<wchar_t> scalars;
++    std::string encoded;
++    scalars.reserve(0x110000 - 0x800);
++    encoded.reserve(4 * scalars.capacity());
++    for (std::uint32_t scalar = 0; scalar <= 0x10ffff; ++scalar) {
++        if (scalar >= 0xd800 && scalar <= 0xdfff) continue;
++        scalars.push_back(static_cast<wchar_t>(scalar));
++        appendScalar(encoded, scalar);
++    }
++    check(encoded.size() <= static_cast<std::size_t>(INT_MAX), "all-scalar UTF8 extent fits API");
++    check(scalars.size() <= static_cast<std::size_t>(INT_MAX), "all-scalar wide extent fits API");
++    check(sgp::Utf8ToNativeWide(encoded.data(), static_cast<int>(encoded.size()), nullptr, 0) ==
++          static_cast<int>(scalars.size()), "all-scalar wide query");
++    std::vector<wchar_t> wide(scalars.size() + 2, L'#');
++    check(sgp::Utf8ToNativeWide(encoded.data(), static_cast<int>(encoded.size()), wide.data() + 1,
++          scalars.size()) == static_cast<int>(scalars.size()), "all-scalar UTF8 to native wide");
++    check(std::equal(scalars.begin(), scalars.end(), wide.begin() + 1) &&
++          wide.front() == L'#' && wide.back() == L'#', "all-scalar native values and guards");
++    check(sgp::NativeWideToUtf8(scalars.data(), static_cast<int>(scalars.size()), nullptr, 0) ==
++          static_cast<int>(encoded.size()), "all-scalar UTF8 query");
++    std::vector<char> roundtrip(encoded.size() + 2, '#');
++    check(sgp::NativeWideToUtf8(scalars.data(), static_cast<int>(scalars.size()), roundtrip.data() + 1,
++          encoded.size()) == static_cast<int>(encoded.size()), "all-scalar native wide to UTF8");
++    check(std::equal(encoded.begin(), encoded.end(), roundtrip.begin() + 1) &&
++          roundtrip.front() == '#' && roundtrip.back() == '#', "all-scalar UTF8 bytes and guards");
++    return digest(encoded);
++}
++
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++enum class DispatchAction { Forward, SyntheticUtf8ToWide, SyntheticWideToUtf8 };
++DispatchAction dispatchAction = DispatchAction::Forward;
++unsigned utf8ToWideCalls = 0;
++unsigned wideToUtf8Calls = 0;
++#endif
++}
++
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++extern "C" Ja2TextDecodeResult __real_ja2_text_utf8_to_native_wide(
++    const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t, std::uint32_t);
++extern "C" Ja2TextDecodeResult __real_ja2_text_native_wide_to_utf8(
++    const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t, std::uint32_t);
++
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_utf8_to_native_wide(
++    const std::uint8_t* source, std::size_t sourceBytes, std::uint8_t* destination,
++    std::size_t capacity, std::uint32_t terminate)
++{
++    ++utf8ToWideCalls;
++    if (dispatchAction == DispatchAction::SyntheticUtf8ToWide)
++        return {JA2_TEXT_OK, 7};
++    return __real_ja2_text_utf8_to_native_wide(
++        source, sourceBytes, destination, capacity, terminate);
++}
++
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_native_wide_to_utf8(
++    const std::uint8_t* source, std::size_t sourceUnits, std::uint8_t* destination,
++    std::size_t capacity, std::uint32_t terminate)
++{
++    ++wideToUtf8Calls;
++    if (dispatchAction == DispatchAction::SyntheticWideToUtf8)
++        return {JA2_TEXT_OK, 7};
++    return __real_ja2_text_native_wide_to_utf8(
++        source, sourceUnits, destination, capacity, terminate);
++}
++
++int runDispatch()
++{
++    std::array<wchar_t, 4> wide; wide.fill(L'#');
++    check(sgp::Utf8ToNativeWide("A", -1, wide.data(), 2) == 2 &&
++          wide[0] == L'A' && wide[1] == 0 && utf8ToWideCalls == 1,
++          "UTF8 to wide dispatch forwards exactly once");
++    std::array<char, 8> narrow; narrow.fill('#');
++    check(sgp::NativeWideToUtf8(L"A", -1, narrow.data(), 2) == 2 &&
++          narrow[0] == 'A' && narrow[1] == 0 && wideToUtf8Calls == 1,
++          "wide to UTF8 dispatch forwards exactly once");
++
++    const auto wideBefore = wide;
++    dispatchAction = DispatchAction::SyntheticUtf8ToWide;
++    check(sgp::Utf8ToNativeWide("A", -1, wide.data(), wide.size()) == 7 &&
++          wide == wideBefore && utf8ToWideCalls == 2,
++          "UTF8 to wide dispatch consumes the Rust result");
++    dispatchAction = DispatchAction::SyntheticWideToUtf8;
++    const auto narrowBefore = narrow;
++    check(sgp::NativeWideToUtf8(L"A", -1, narrow.data(), narrow.size()) == 7 &&
++          narrow == narrowBefore && wideToUtf8Calls == 2,
++          "wide to UTF8 dispatch consumes the Rust result");
++    dispatchAction = DispatchAction::Forward;
++
++    const unsigned utf8CallsBeforeAlias = utf8ToWideCalls;
++    std::array<wchar_t, 8> shared{};
++    auto* sharedBytes = reinterpret_cast<char*>(shared.data());
++    sharedBytes[0] = 'A';
++    check(sgp::Utf8ToNativeWide(sharedBytes, 1, shared.data(), 2) == 1 &&
++          shared[0] == L'A' &&
++          utf8ToWideCalls == utf8CallsBeforeAlias, "UTF8 alias uses the defined C++ fallback");
++    const unsigned wideCallsBeforeAlias = wideToUtf8Calls;
++    const wchar_t letter = L'A';
++    shared[0] = letter;
++    check(sgp::NativeWideToUtf8(shared.data(), 1, sharedBytes, sizeof(shared)) == 1 &&
++          sharedBytes[0] == 'A' && wideToUtf8Calls == wideCallsBeforeAlias,
++          "wide alias uses the defined C++ fallback");
++    std::cout << "PASS: " << checks << " native Unicode dispatch assertions; calls="
++              << utf8ToWideCalls << '/' << wideToUtf8Calls << '\n';
++    return 0;
+ }
+-int main()
++#endif
++
++int main(int argc, char** argv)
+ {
+     try {
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++        if (argc == 2 && std::string(argv[1]) == "--dispatch") return runDispatch();
++#else
++        (void)argc; (void)argv;
++#endif
+         const std::string input = "A\xc3\xa9\xe4\xb8\xad\xf0\x9f\x98\x80";
+         const std::wstring expected = L"A\u00e9\u4e2d\U0001f600";
+         const int need = static_cast<int>(expected.size() + 1);
+@@ -43,6 +190,10 @@ int main()
+         check(sgp::Utf8ToNativeWide(embedded, 3, wide.data(), 3) == 3 && wide[0] == L'A' && wide[1] == 0 && wide[2] == L'B', "explicit byte length preserves embedded NUL");
+         const auto explicitBefore = wide;
+         check(!sgp::Utf8ToNativeWide("\xed\xa0\x80", -1, wide.data(), wide.size()) && wide == explicitBefore, "UTF8 encoded surrogate rejected");
++        check(!sgp::Utf8ToNativeWide("\xf4\x90\x80\x80", -1, wide.data(), wide.size()) && wide == explicitBefore, "UTF8 above Unicode range rejected");
++        std::array<wchar_t, 2> emptyWide{L'#', L'#'};
++        check(sgp::Utf8ToNativeWide("", -1, emptyWide.data(), 1) == 1 &&
++              emptyWide[0] == 0 && emptyWide[1] == L'#', "empty UTF8 string writes one terminator");
+         check(sgp::NativeWideToUtf8(expected.c_str(), -1, nullptr, 0) == static_cast<int>(input.size() + 1), "UTF8 byte-count query");
+         std::array<char, 32> utf8; utf8.fill('#');
+         check(sgp::NativeWideToUtf8(expected.c_str(), -1, utf8.data() + 1, input.size() + 1) == static_cast<int>(input.size() + 1), "native wide to UTF8");
+@@ -51,6 +202,17 @@ int main()
+         check(!sgp::NativeWideToUtf8(expected.c_str(), -1, utf8.data(), 1) && utf8 == utf8Before, "narrow capacity failure unchanged");
+         const wchar_t bad[] = {0xd800, 0};
+         check(!sgp::NativeWideToUtf8(bad, -1, utf8.data(), utf8.size()) && utf8 == utf8Before, "native wide surrogate rejected");
++        const wchar_t tooHigh[] = {0x110000, 0};
++        check(!sgp::NativeWideToUtf8(tooHigh, -1, utf8.data(), utf8.size()) && utf8 == utf8Before, "native wide value above Unicode range rejected");
++        const wchar_t embeddedWide[] = {L'A', 0, L'B'};
++        std::array<char, 4> embeddedUtf8; embeddedUtf8.fill('#');
++        check(sgp::NativeWideToUtf8(embeddedWide, 3, embeddedUtf8.data(), 3) == 3 &&
++              embeddedUtf8 == std::array<char, 4>{'A', 0, 'B', '#'},
++              "explicit wide length preserves embedded NUL");
++        std::array<char, 2> emptyUtf8{'#', '#'};
++        check(sgp::NativeWideToUtf8(L"", -1, emptyUtf8.data(), 1) == 1 &&
++              emptyUtf8[0] == 0 && emptyUtf8[1] == '#', "empty wide string writes one terminator");
++        const std::uint64_t allScalarDigest = checkEveryScalar();
+         std::vector<unsigned char> wire{0xa5};
+         check(sgp::NativeWideToUtf16LE(expected.c_str(), 6, wire) &&
+               wire == std::vector<unsigned char>({0x41,0,0xe9,0,0x2d,0x4e,0x3d,0xd8,0,0xde,0,0}),
+@@ -91,7 +253,8 @@ int main()
+         check(std::wstring(wcstok(tokens, L",")) == L"one" &&
+               std::wstring(wcstok(nullptr, L",")) == L"two" &&
+               wcstok(nullptr, L",") == nullptr, "legacy wide tokenization state");
+-        std::cout << "PASS: " << checks << " native UTF8/resource-text and CRT assertions\n";
++        std::cout << "PASS: " << checks << " native UTF8/resource-text and CRT assertions; digest=0x"
++                  << std::hex << allScalarDigest << std::dec << '\n';
+         return 0;
+     } catch (const std::exception& error) { std::cerr << "FAIL after " << checks << ": " << error.what() << '\n'; return 1; }
+ }

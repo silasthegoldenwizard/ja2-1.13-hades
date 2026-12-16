@@ -1,0 +1,309 @@
+diff --git a/Tactical/Items.cpp b/Tactical/Items.cpp
+index 35341bf81c63685e3581f24c53ea6c56533a10c3..bc8cecf5d7b5ed5513172bb8e4f19b573814ffa9 100644
+--- a/Tactical/Items.cpp
++++ b/Tactical/Items.cpp
+@@ -7949,8 +7949,10 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 	// start consuming from the last kit in, so we end up with fewer fuller kits rather than
+ 	// lots of half-empty ones.
+ 	INT32		bLoop;
+-	UINT16 usOriginalPoints = usPoints;
+-	const UINT16 usDrainPercent = (UINT16)__max( 0, 100 - Item[pObj->usItem].percentstatusdrainreduction );
++	const UINT16 usOriginalPoints = usPoints;
++	// Removing the last kit clears usItem before campaign consumption is recorded.
++	const UINT16 usKitItem = pObj->usItem;
++	const UINT16 usDrainPercent = (UINT16)__max( 0, 100 - Item[usKitItem].percentstatusdrainreduction );
+ 
+ 	for (bLoop = pObj->ubNumberOfObjects - 1; bLoop >= 0; bLoop--)
+ 	{
+@@ -7965,22 +7967,15 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 		}
+ 
+ 		// SANDRO - revisited this code, make the percentstatusdrainreduction count always
+-		if( (usPoints * usDrainPercent / 100) < (*pObj)[bLoop]->data.objectStatus )
++		const INT32 iStatusDrain = ( (UINT32)usPoints * usDrainPercent ) / 100;
++		if ( iStatusDrain < (*pObj)[bLoop]->data.objectStatus )
+ 		{
+-			(*pObj)[bLoop]->data.objectStatus -= (INT8)(usPoints * usDrainPercent / 100);
+-
+-			// Flugente: campaign stats
+-			if ( Item[pObj->usItem].foodtype || ItemIsCanteen(pObj->usItem))
+-				gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_FOOD, (FLOAT)(usOriginalPoints * Item[pObj->usItem].ubWeight / 100.0) );
+-			else if (ItemIsMedical(pObj->usItem) || Item[pObj->usItem].drugtype)
+-				gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_MEDICAL, (FLOAT)(usOriginalPoints * Item[pObj->usItem].ubWeight / 100.0) );
+-			else if (ItemIsToolkit(pObj->usItem) || HasItemFlag(pObj->usItem, CLEANING_KIT) )
+-				gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_REPAIR, (FLOAT)(usOriginalPoints * Item[pObj->usItem].ubWeight / 100.0) );
+-
+-			return( usOriginalPoints );
++			(*pObj)[bLoop]->data.objectStatus -= iStatusDrain;
++			usPoints = 0;
++			break;
+ 		}
+ 		// Flugente: we no longer destroy canteens upon emtptying them - as we can now refill them
+-		else if (ItemIsCanteen(pObj->usItem) == TRUE )
++		else if (ItemIsCanteen(usKitItem) == TRUE )
+ 		{
+ 			// consume this kit totally
+ 			const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+@@ -7994,9 +7989,7 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 			const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+ 				(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus ), usDrainPercent );
+ 			usPoints -= __min( usPoints, usAvailablePoints );
+-			(*pObj)[bLoop]->data.objectStatus = 0;
+-
+-			pObj->ubNumberOfObjects--;
++			pObj->RemoveObjectAtIndex(bLoop);
+ 		}
+ 		/*
+ 		// SANDRO - heh, this is not very right solution.. in second case, the percentstatusdrainreduction should be taken into account too
+@@ -8020,13 +8013,14 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 		}*/
+ 	}
+ 
+-	// Flugente: campaign stats
+-	if ( Item[pObj->usItem].foodtype || ItemIsCanteen(pObj->usItem))
+-		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_FOOD, (FLOAT)((usOriginalPoints -  usPoints) * Item[pObj->usItem].ubWeight / 100.0) );
+-	else if (ItemIsMedical(pObj->usItem) || Item[pObj->usItem].drugtype)
+-		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_MEDICAL, (FLOAT)((usOriginalPoints -  usPoints) * Item[pObj->usItem].ubWeight / 100.0) );
+-	else if (ItemIsToolkit(pObj->usItem) || HasItemFlag(pObj->usItem, CLEANING_KIT) )
+-		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_REPAIR, (FLOAT)((usOriginalPoints -  usPoints) * Item[pObj->usItem].ubWeight / 100.0) );
++	const UINT16 usUsedPoints = usOriginalPoints - usPoints;
++	const FLOAT consumedWeight = (FLOAT)((UINT32)usUsedPoints * Item[usKitItem].ubWeight / 100.0);
++	if ( Item[usKitItem].foodtype || ItemIsCanteen(usKitItem) )
++		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_FOOD, consumedWeight);
++	else if ( ItemIsMedical(usKitItem) || Item[usKitItem].drugtype )
++		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_MEDICAL, consumedWeight);
++	else if ( ItemIsToolkit(usKitItem) || HasItemFlag(usKitItem, CLEANING_KIT) )
++		gCampaignStats.AddConsumption(CAMPAIGN_CONSUMED_REPAIR, consumedWeight);
+ 
+ 	// check if pocket/hand emptied..update inventory, then update panel
+ 	if( pObj->exists() == false )
+@@ -8038,7 +8032,7 @@ UINT16 UseKitPoints( OBJECTTYPE * pObj, UINT16 usPoints, SOLDIERTYPE *pSoldier )
+ 		DirtyMercPanelInterface(  pSoldier, DIRTYLEVEL2 );
+ 	}
+ 
+-	return( usOriginalPoints -  usPoints );
++	return( usUsedPoints );
+ }
+ 
+ #ifdef PATHAI_VISIBLE_DEBUG
+@@ -14717,9 +14711,10 @@ BOOLEAN UseTotalMedicalKitPoints( SOLDIERTYPE * pSoldier, UINT16 usPointsToConsu
+ 					continue;
+ 				}
+ 
+-				if( (usPointsToConsume * usDrainPercent / 100) < (*pObj)[bLoop]->data.objectStatus )
++				const INT32 iStatusDrain = ( (UINT32)usPointsToConsume * usDrainPercent ) / 100;
++				if ( iStatusDrain < (*pObj)[bLoop]->data.objectStatus )
+ 				{
+-					(*pObj)[bLoop]->data.objectStatus -= (INT8)(usPointsToConsume * usDrainPercent / 100);
++					(*pObj)[bLoop]->data.objectStatus -= iStatusDrain;
+ 					usPointsToConsume = 0;
+ 					break;
+ 				}
+@@ -14729,9 +14724,7 @@ BOOLEAN UseTotalMedicalKitPoints( SOLDIERTYPE * pSoldier, UINT16 usPointsToConsu
+ 					const UINT16 usAvailablePoints = UsableKitPointsFromStatus(
+ 						(UINT16)__max( 0, (INT32)(*pObj)[bLoop]->data.objectStatus ), usDrainPercent );
+ 					usPointsToConsume -= __min( usPointsToConsume, usAvailablePoints );
+-					(*pObj)[bLoop]->data.objectStatus = 0;
+-
+-					pObj->ubNumberOfObjects--;
++					pObj->RemoveObjectAtIndex(bLoop);
+ 				}
+ 			}
+ 			// check if pocket/hand emptied..update inventory, then update panel
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e5a0b1f31851ced23364581abf89f702f3a47c65..db2665b390e380d8db4ae334464455a3acdd73b0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1242,6 +1242,13 @@ add_executable(p710_native_item_ammo_callback_tests
+ target_link_libraries(p710_native_item_ammo_callback_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME inventory.original_ammo_cursor_completion COMMAND p710_native_item_ammo_callback_tests)
++add_executable(p710_native_kit_stack_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_kit_stack_tests.cpp")
++target_link_libraries(p710_native_kit_stack_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(mode direct aggregate accounting)
++  add_test(NAME inventory.original_kit_stack_${mode} COMMAND p710_native_kit_stack_tests ${mode})
++endforeach()
+ add_test(NAME inventory.original_direct_magazine_shortcut
+   COMMAND "${Python3_EXECUTABLE}" -B
+     "${P710_ENGINE_ROOT}/tests/native-core/check_direct_magazine_shortcut.py"
+diff --git a/tests/native-core/native_kit_stack_tests.cpp b/tests/native-core/native_kit_stack_tests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..71236496b655b2e2d61254de48046383febe77f0
+--- /dev/null
++++ b/tests/native-core/native_kit_stack_tests.cpp
+@@ -0,0 +1,173 @@
++#include "Overhead.h"
++#include "CampaignStats.h"
++#include "Interface.h"
++#include "Items.h"
++
++#include <cstdint>
++#include <initializer_list>
++#include <iostream>
++#include <string_view>
++
++namespace {
++constexpr UINT16 kit = 402;
++unsigned checks = 0;
++unsigned failures = 0;
++
++void check(bool ok, const char* message)
++{
++    ++checks;
++    if (!ok)
++    {
++        ++failures;
++        std::cerr << "FAIL: " << message << '\n';
++    }
++}
++
++bool append(OBJECTTYPE& stack, INT16 status, UINT16 item = kit)
++{
++    OBJECTTYPE extra;
++    extra.usItem = item;
++    extra.ubNumberOfObjects = 1;
++    extra[0]->data.objectStatus = status;
++    return stack.ForceAddObjectsToStack(extra) == 0 && !extra.exists();
++}
++
++bool matches(const OBJECTTYPE& stack, std::initializer_list<INT16> statuses, UINT16 item = kit)
++{
++    if (statuses.size() == 0)
++    {
++        // OBJECTTYPE keeps one placeholder so callers can access slot zero after removal.
++        return !stack.exists() && stack.usItem == NOTHING && stack.ubNumberOfObjects == 0 &&
++               stack.objectStack.size() == 1;
++    }
++    if (stack.usItem != item || stack.ubNumberOfObjects != statuses.size() ||
++        stack.objectStack.size() != statuses.size())
++        return false;
++    unsigned index = 0;
++    for (INT16 status : statuses)
++        if (stack[index++]->data.objectStatus != status)
++            return false;
++    return true;
++}
++
++void checkStack(SOLDIERTYPE& soldier, bool aggregate)
++{
++    auto& stack = soldier.inv[HANDPOS];
++    auto consume = [&](UINT16 requested, UINT16 used) {
++        if (aggregate)
++            check(UseTotalMedicalKitPoints(&soldier, requested) == (requested == used),
++                  "aggregate use reports whether the request was satisfied");
++        else
++            check(UseKitPoints(&stack, requested, &soldier) == used, "direct use returns supplied points");
++    };
++
++    check(append(stack, 50) && append(stack, 20) && matches(stack, {50, 20}), "initial stack");
++    consume(25, 25);
++    check(matches(stack, {50}), "the exhausted tail is physically removed");
++    check(append(stack, 75) && matches(stack, {50, 75}), "the appended kit occupies the next slot");
++    consume(10, 10);
++    check(matches(stack, {50, 67}), "partial use drains the appended kit first");
++
++    stack.initialize();
++    check(append(stack, 50) && append(stack, 20) && append(stack, 8), "three-kit stack");
++    consume(40, 40);
++    check(matches(stack, {46}), "two exhausted kits are removed before draining the first kit");
++    fInterfacePanelDirty = 0;
++    consume(100, 57);
++    check(matches(stack, {}) && fInterfacePanelDirty == DIRTYLEVEL2, "last kit clears and refreshes the slot");
++    check(append(stack, 75) && matches(stack, {75}), "the empty slot can be reused");
++
++    stack.initialize();
++    bool built = append(stack, 50);
++    for (unsigned i = 0; i < 128; ++i)
++        built = built && append(stack, 4);
++    check(built && stack.ubNumberOfObjects == 129, "stack beyond the signed byte range");
++    consume(640, 640);
++    check(matches(stack, {50}), "all 128 tails are removed without wrapping the stack index");
++
++    if (aggregate)
++    {
++        constexpr UINT16 otherKit = 403;
++        Item[otherKit].usItemClass = IC_MEDKIT;
++        Item[otherKit].usItemFlag2 = ITEM_medicalkit | ITEM_medical;
++        Item[otherKit].percentstatusdrainreduction = 50;
++        auto& next = soldier.inv[SECONDHANDPOS];
++        check(append(next, 60, otherKit) && append(next, 20, otherKit), "second pocket");
++        consume(102, 102);
++        check(matches(stack, {}) && matches(next, {60}, otherKit),
++              "the second pocket uses its own rate for the remaining forty points");
++        next.initialize();
++    }
++
++    stack.initialize();
++    Item[kit].percentstatusdrainreduction = 0;
++    check(append(stack, 200), "kit status above the signed byte range");
++    consume(128, 128);
++    check(matches(stack, {72}), "partial use does not narrow the drain to a signed byte");
++
++    stack.initialize();
++    Item[kit].percentstatusdrainreduction = INT16_MIN;
++    check(append(stack, 50) && append(stack, 20), "two kits with maximum status drain");
++    consume(UINT16_MAX, 0);
++    check(matches(stack, {}), "neither kit supplies a whole point at maximum status drain");
++}
++
++void checkAccounting(SOLDIERTYPE& soldier)
++{
++    auto& stack = soldier.inv[HANDPOS];
++    auto& stats = gCampaignStats.usConsumed;
++    stats[CAMPAIGN_CONSUMED_MEDICAL] = 0;
++    stats[CAMPAIGN_CONSUMED_REPAIR] = 0;
++    stats[CAMPAIGN_CONSUMED_FOOD] = 0;
++    check(append(stack, 50) && UseKitPoints(&stack, 100, &soldier) == 62 && matches(stack, {}),
++          "the final medical kit supplies the rounded available points");
++    check(stats[CAMPAIGN_CONSUMED_MEDICAL] == 124.0f, "the final kit retains its category and weight");
++
++    Item[kit].usItemClass = IC_KIT;
++    Item[kit].usItemFlag2 = ITEM_toolkit;
++    Item[kit].percentstatusdrainreduction = 0;
++    check(append(stack, 30) && append(stack, 20), "two kits with normal drain");
++    check(UseKitPoints(&stack, 25, &soldier) == 25 && matches(stack, {25}),
++          "normal drain consumes the tail and part of the first kit");
++    check(stats[CAMPAIGN_CONSUMED_REPAIR] == 50.0f, "a partial request is counted once");
++    check(UseKitPoints(&stack, 25, &soldier) == 25 && matches(stack, {}),
++          "exact depletion removes the last kit");
++    check(stats[CAMPAIGN_CONSUMED_REPAIR] == 100.0f, "exact depletion still counts toward repair");
++
++    Item[kit].usItemFlag2 = ITEM_canteen;
++    check(append(stack, 21) && UseKitPoints(&stack, 100, &soldier) == 20 && matches(stack, {1}),
++          "an emptied canteen remains refillable");
++    check(stats[CAMPAIGN_CONSUMED_FOOD] == 40.0f && stats[CAMPAIGN_CONSUMED_MEDICAL] == 124.0f &&
++          stats[CAMPAIGN_CONSUMED_REPAIR] == 100.0f, "consumption stays in its own category");
++
++    stack.initialize();
++    Item[kit].usItemFlag2 = ITEM_toolkit;
++    Item[kit].ubWeight = 40000;
++    Item[kit].percentstatusdrainreduction = 100;
++    stats[CAMPAIGN_CONSUMED_REPAIR] = 0;
++    check(append(stack, 50) && UseKitPoints(&stack, 60000, &soldier) == 60000 && matches(stack, {50}),
++          "full drain reduction preserves the kit for a large request");
++    check(stats[CAMPAIGN_CONSUMED_REPAIR] == 24000000.0f, "the weight product fits before division");
++}
++}
++
++int main(int argc, char** argv)
++{
++    SOLDIERTYPE soldier;
++    soldier.initialize();
++    soldier.bTeam = gbPlayerNum = OUR_TEAM;
++    Item[kit].usItemClass = IC_MEDKIT;
++    Item[kit].usItemFlag2 = ITEM_medicalkit | ITEM_medical;
++    Item[kit].ubWeight = 200;
++    Item[kit].percentstatusdrainreduction = 20;
++
++    const std::string_view mode = argc == 2 ? argv[1] : "";
++    if (mode == "direct" || mode == "aggregate")
++        checkStack(soldier, mode == "aggregate");
++    else if (mode == "accounting")
++        checkAccounting(soldier);
++    else
++        return 2;
++    std::cout << mode << ": " << checks << " kit checks, failures=" << failures << '\n';
++    return failures != 0;
++}

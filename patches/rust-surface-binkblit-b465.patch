@@ -1,0 +1,557 @@
+diff --git b/Utils/NativeBinkBlit.inc b/Utils/NativeBinkBlit.inc
+new file mode 100644
+index 0000000..b1f12f0
+--- /dev/null
++++ b/Utils/NativeBinkBlit.inc
+@@ -0,0 +1,43 @@
++#ifdef P710_RUST_SURFACE
++#include "NativeSurfaceOps.h"
++#endif
++
++namespace {
++bool draw(const BINKFLIC& f,const NativeVideoDecoder::Frame& frame) {
++    UINT32 pitch=0; auto* pixels=LockVideoSurface(FRAME_BUFFER,&pitch);
++    if(!pixels) { lastError="Movie framebuffer is unavailable or already locked"; return false; }
++    sgp::NativeSurfaceView view{};
++#ifdef P710_RUST_SURFACE
++    sgp::surface_ops::MovieCopy result{1, 0, 0};
++    if (sgp::LockedNativeSurfaceView(pixels, &view) && view.pitch == pitch) {
++        result = sgp::surface_ops::Movie(
++            {view.data, view.bytes, view.pitch, view.width, view.height, 16},
++            {frame.pixels, frame.bytes, frame.pitch, frame.width, frame.height, 16},
++            f.uiLeft, f.uiTop);
++    }
++    if (result.status != 0) {
++        UnLockVideoSurface(FRAME_BUFFER);
++        lastError = "Movie requires a real locked RGB565 framebuffer";
++        return false;
++    }
++    const auto width = result.width;
++    const auto height = result.height;
++#else
++    const bool valid=sgp::LockedNativeSurfaceView(pixels,&view) && view.pitch==pitch && view.width && view.height &&
++        view.pitch>=view.width*2 && view.bytes>=static_cast<std::size_t>(view.height-1)*view.pitch+view.width*2 &&
++        frame.pixels && frame.width && frame.height && frame.pitch>=frame.width*2 &&
++        frame.bytes>=static_cast<std::size_t>(frame.height-1)*frame.pitch+frame.width*2;
++    if(!valid) { UnLockVideoSurface(FRAME_BUFFER); lastError="Movie requires a real locked RGB565 framebuffer"; return false; }
++
++
++    const UINT32 width=f.uiLeft<view.width?std::min(frame.width,view.width-f.uiLeft):0;
++    const UINT32 height=f.uiTop<view.height?std::min(frame.height,view.height-f.uiTop):0;
++    if(width && height) for(UINT32 y=0;y<height;++y)
++        std::memcpy(view.data+static_cast<std::size_t>(f.uiTop+y)*view.pitch+static_cast<std::size_t>(f.uiLeft)*2,
++                    frame.pixels+static_cast<std::size_t>(y)*frame.pitch,static_cast<std::size_t>(width)*2);
++#endif
++    UnLockVideoSurface(FRAME_BUFFER);
++    if(width && height) InvalidateRegion(f.uiLeft,f.uiTop,f.uiLeft+width,f.uiTop+height);
++    return true;
++}
++}
+diff --git a/Utils/NativeCinematicsBink.cpp b/Utils/NativeCinematicsBink.cpp
+index 5dfc5d2..26679c9 100644
+--- a/Utils/NativeCinematicsBink.cpp
++++ b/Utils/NativeCinematicsBink.cpp
+@@ -16,26 +16,4 @@ bool draw(const BINKFLIC&, const NativeVideoDecoder::Frame&);
+ }
+ 
+ #include "NativeBinkPlay.inc"
+-
+-namespace {
+-bool draw(const BINKFLIC& f,const NativeVideoDecoder::Frame& frame) {
+-    UINT32 pitch=0; auto* pixels=LockVideoSurface(FRAME_BUFFER,&pitch);
+-    if(!pixels) { lastError="Movie framebuffer is unavailable or already locked"; return false; }
+-    sgp::NativeSurfaceView view{};
+-    const bool valid=sgp::LockedNativeSurfaceView(pixels,&view) && view.pitch==pitch && view.width && view.height &&
+-        view.pitch>=view.width*2 && view.bytes>=static_cast<std::size_t>(view.height-1)*view.pitch+view.width*2 &&
+-        frame.pixels && frame.width && frame.height && frame.pitch>=frame.width*2 &&
+-        frame.bytes>=static_cast<std::size_t>(frame.height-1)*frame.pitch+frame.width*2;
+-    if(!valid) { UnLockVideoSurface(FRAME_BUFFER); lastError="Movie requires a real locked RGB565 framebuffer"; return false; }
+-
+-
+-    const UINT32 width=f.uiLeft<view.width?std::min(frame.width,view.width-f.uiLeft):0;
+-    const UINT32 height=f.uiTop<view.height?std::min(frame.height,view.height-f.uiTop):0;
+-    if(width && height) for(UINT32 y=0;y<height;++y)
+-        std::memcpy(view.data+static_cast<std::size_t>(f.uiTop+y)*view.pitch+static_cast<std::size_t>(f.uiLeft)*2,
+-                    frame.pixels+static_cast<std::size_t>(y)*frame.pitch,static_cast<std::size_t>(width)*2);
+-    UnLockVideoSurface(FRAME_BUFFER);
+-    if(width && height) InvalidateRegion(f.uiLeft,f.uiTop,f.uiLeft+width,f.uiTop+height);
+-    return true;
+-}
+-}
++#include "NativeBinkBlit.inc"
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 12c7364..a748046 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -146,6 +146,7 @@ add_library(p710_native_runtime STATIC
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
+ if(P710_RUST_SURFACE)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/NativeCinematicsBink.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SURFACE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SURFACE)
+ endif()
+ if(P710_RUST_PLATFORM)
+diff --git a/sgp/NativeSurfaceOps.cpp b/sgp/NativeSurfaceOps.cpp
+index 756ed95..519881f 100644
+--- a/sgp/NativeSurfaceOps.cpp
++++ b/sgp/NativeSurfaceOps.cpp
+@@ -100,6 +100,17 @@ std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
+         x, y, imageWidth, imageHeight, rect(clip), table, tableWords);
+ }
+ 
++MovieCopy Movie(MutableSurface destination, Surface source, std::uint32_t left, std::uint32_t top)
++{
++    const auto result = ja2_blt_surface_movie(destination.data,
++        layout(destination.bytes, destination.pitch, destination.width,
++               destination.height, destination.depth),
++        source.data,
++        layout(source.bytes, source.pitch, source.width, source.height, source.depth),
++        left, top);
++    return {result.status, result.width, result.height};
++}
++
+ std::int32_t Smk(MutableSurface destination, const std::uint8_t* source,
+                  std::size_t sourceBytes, std::uint32_t width, std::uint32_t height,
+                  std::uint32_t left, std::uint32_t top, std::uint32_t screenWidth,
+diff --git a/sgp/NativeSurfaceOps.h b/sgp/NativeSurfaceOps.h
+index d9ab2af..0f67676 100644
+--- a/sgp/NativeSurfaceOps.h
++++ b/sgp/NativeSurfaceOps.h
+@@ -53,6 +53,14 @@ std::int32_t ShadowImage(MutableSurface destination, std::int32_t x,
+                          std::int32_t y, std::uint32_t imageWidth,
+                          std::uint32_t imageHeight, Rect clip,
+                          const std::uint16_t* table, std::size_t tableWords);
++struct MovieCopy
++{
++    std::int32_t status;
++    std::uint32_t width;
++    std::uint32_t height;
++};
++
++MovieCopy Movie(MutableSurface destination, Surface source, std::uint32_t left, std::uint32_t top);
+ std::int32_t Smk(MutableSurface destination, const std::uint8_t* source,
+                  std::size_t sourceBytes, std::uint32_t width, std::uint32_t height,
+                  std::uint32_t left, std::uint32_t top, std::uint32_t screenWidth,
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 15aa33e..354e40d 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -547,6 +547,20 @@ if(P710_IMAGES)
+       target_link_libraries(p710_native_surface_image_tests PRIVATE ja2_blit_ffi)
+       target_link_options(p710_native_surface_image_tests PRIVATE "LINKER:--wrap=ja2_blt_surface_image")
+     endif()
++    add_executable(p710_native_binkblit_tests native_binkblit_tests.cpp)
++    target_link_libraries(p710_native_binkblit_tests PRIVATE p710_render p710_resources
++      p710_images p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_binkblit_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_binkblit_tests)
++    add_test(NAME rendering.native_binkblit_matrix COMMAND p710_native_binkblit_tests --matrix)
++    if(P710_RUST_SURFACE)
++      add_dependencies(p710_native_binkblit_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_binkblit_tests PRIVATE P710_TEST_RUST_SURFACE P710_RUST_SURFACE)
++      target_link_libraries(p710_native_binkblit_tests PRIVATE ja2_blit_ffi)
++      target_link_options(p710_native_binkblit_tests PRIVATE "LINKER:--wrap=ja2_blt_surface_movie")
++      add_test(NAME rendering.native_binkblit_abi COMMAND p710_native_binkblit_tests --abi)
++      add_test(NAME rendering.native_binkblit_dispatch COMMAND p710_native_binkblit_tests --dispatch)
++    endif()
+     add_executable(p710_native_smkblit_tests native_smkblit_tests.cpp)
+     target_link_libraries(p710_native_smkblit_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+diff --git b/tests/native-core/native_binkblit_tests.cpp b/tests/native-core/native_binkblit_tests.cpp
+new file mode 100644
+index 0000000..5ffabee
+--- /dev/null
++++ b/tests/native-core/native_binkblit_tests.cpp
+@@ -0,0 +1,392 @@
++#include "native_surface.h"
++#include "../../Utils/NativeCinematicsBink.h"
++#include "native_video_decoder.h"
++#ifdef P710_TEST_RUST_SURFACE
++#include "ja2_blit.h"
++#endif
++
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace { std::string lastError; }
++
++namespace {
++using U8 = std::uint8_t;
++using U32 = std::uint32_t;
++using U64 = std::uint64_t;
++using Bytes = std::vector<U8>;
++
++constexpr U32 sw = 35, sh = 21, movedLeft = 18, movedTop = 10;
++constexpr U32 outside = UINT32_MAX;
++#ifdef P710_TEST_RUST_SURFACE
++constexpr U32 rgb565 = 2;
++static_assert(sizeof(Ja2MovieCopy) == 12 && offsetof(Ja2MovieCopy, status) == 0 &&
++              offsetof(Ja2MovieCopy, width) == 4 && offsetof(Ja2MovieCopy, height) == 8);
++#endif
++std::size_t checks = 0;
++
++void check(bool ok, const char* where, const char* what)
++{
++    if (!ok) {
++        std::fprintf(stderr, "FAIL: %s: %s\n", where, what);
++        throw std::runtime_error("check failed");
++    }
++    ++checks;
++}
++
++struct FrameLock {
++    UINT32 pitch = 0;
++    BYTE* data = LockVideoSurface(FRAME_BUFFER, &pitch);
++    FrameLock() = default;
++    FrameLock(const FrameLock&) = delete;
++    FrameLock& operator=(const FrameLock&) = delete;
++    ~FrameLock() { if (data) UnLockVideoSurface(FRAME_BUFFER); }
++};
++
++struct Damage {
++    unsigned count = 0;
++    std::array<INT32, 4> rect{};
++    bool unlocked = false;
++} damage;
++}
++
++void InvalidateRegion(INT32 l, INT32 t, INT32 r, INT32 b)
++{
++    ++damage.count;
++    damage.rect = {l, t, r, b};
++    const FrameLock probe;
++    damage.unlocked = probe.data != nullptr;
++}
++
++#include "../../Utils/NativeBinkBlit.inc"
++
++namespace {
++enum class Route { matrix, observe, reject, move, shrink };
++#ifdef P710_TEST_RUST_SURFACE
++struct Trace {
++    Route route = Route::matrix;
++    unsigned calls = 0, forwards = 0;
++    U8* dst = nullptr;
++    const U8* src = nullptr;
++    Ja2SurfaceLayout dl{}, sl{};
++    U32 left = 0, top = 0;
++    Ja2MovieCopy real{}, returned{};
++} trace;
++
++bool same(Ja2SurfaceLayout a, Ja2SurfaceLayout b)
++{
++    return a.bytes == b.bytes && a.pitch_bytes == b.pitch_bytes &&
++           a.width == b.width && a.height == b.height && a.format == b.format;
++}
++#endif
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++extern "C" Ja2MovieCopy __real_ja2_blt_surface_movie(
++    U8*, Ja2SurfaceLayout, const U8*, Ja2SurfaceLayout, U32, U32);
++
++extern "C" Ja2MovieCopy __wrap_ja2_blt_surface_movie(
++    U8* dst, Ja2SurfaceLayout dl, const U8* src, Ja2SurfaceLayout sl, U32 l, U32 t)
++{
++    ++trace.calls;
++    trace.dst = dst; trace.src = src; trace.dl = dl; trace.sl = sl;
++    trace.left = l; trace.top = t;
++    // Gezielter Fehler ohne Aufruf des Kopierers und ohne Schreibzugriff.
++    if (trace.route == Route::reject) return (trace.returned = {3, 2, 1});
++    if (trace.route == Route::move) { l = movedLeft; t = movedTop; }
++    ++trace.forwards;
++    trace.real = __real_ja2_blt_surface_movie(dst, dl, src, sl, l, t);
++    trace.returned = trace.real;
++    if (trace.route == Route::shrink && trace.real.status == 0) {
++        trace.returned.width = 2;
++        trace.returned.height = 1;
++    }
++    return trace.returned;
++}
++#endif
++
++namespace {
++struct Surfaces {
++    bool bound = false;
++    Surfaces() { check(InitializeVideoSurfaceManager(), "setup", "manager"); }
++    ~Surfaces()
++    {
++        if (bound) sgp::ReleaseReservedVideoSurfaces();
++        ShutdownVideoSurfaceManager();
++    }
++    static UINT32 make(UINT16 w, UINT16 h)
++    {
++        VSURFACE_DESC d{};
++        d.fCreateFlags = VSURFACE_CREATE_DEFAULT;
++        d.usWidth = w; d.usHeight = h; d.ubBitDepth = 16;
++        UINT32 id = 0;
++        check(AddVideoSurface(&d, &id) != 0, "setup", "AddVideoSurface");
++        return id;
++    }
++    void bind()
++    {
++        const UINT32 ids[]{make(sw, sh), make(sw, sh), make(sw, sh), make(2, 2)};
++        bound = sgp::BindReservedVideoSurfaces(ids);
++        check(bound, "setup", "reserved surfaces");
++    }
++};
++
++Bytes pattern(std::size_t n, unsigned seed)
++{
++    Bytes v(n);
++    for (std::size_t i = 0; i < n; ++i)
++        v[i] = static_cast<U8>(seed + 37u * i + i / 7u);
++    return v;
++}
++
++U32 extent(U32 start, U32 dst, U32 src)
++{
++    return U64(start) < dst ? static_cast<U32>(std::min<U64>(U64(dst) - start, src)) : 0;
++}
++
++void reference(Bytes& dst, U32 dw, U32 dh, U32 dp, const Bytes& src,
++               U32 w, U32 h, U32 sp, U32 left, U32 top)
++{
++    for (U64 y = 0; y < dh; ++y) {
++        if (y < top || y - top >= h) continue;
++        for (U64 x = 0; x < dw; ++x) {
++            if (x < left || x - left >= w) continue;
++            const U64 d = y * dp + 2 * x;
++            const U64 s = (y - top) * sp + 2 * (x - left);
++            dst.at(d) = src.at(s);
++            dst.at(d + 1) = src.at(s + 1);
++        }
++    }
++}
++
++enum class Result : U32 { ok, busy, invalid };
++constexpr const char* errors[]{
++    "test sentinel",
++    "Movie framebuffer is unavailable or already locked",
++    "Movie requires a real locked RGB565 framebuffer"
++};
++struct Case {
++    const char* name;
++    U32 w, h, pitch, left, top;
++    std::size_t bytes;
++    Result result = Result::ok;
++    bool null = false;
++};
++constexpr Case cases[]{
++    {"odd pitch and padding", 7, 5, 17, 3, 4, 85},
++    {"clip right and bottom", 8, 7, 19, 32, 19, 130},
++    {"clip right only", 8, 3, 16, 33, 7, 48},
++    {"clip bottom only", 8, 3, 16, 7, 20, 48},
++    {"off left unsigned", 8, 3, 16, outside, 7, 48},
++    {"off top unsigned", 8, 3, 16, 7, outside, 48},
++    {"both coordinates out", 8, 3, 16, sw, sh, 48},
++    {"edge pixel", 3, 4, 7, sw-1, sh-1, 27},
++    {"exact minimum", 7, 5, 17, 0, 0, 82},
++    {"single row", 5, 1, 31, 9, 9, 10},
++    {"single pixel", 1, 1, 3, 0, 0, 2},
++    {"short last row", 7, 5, 17, 0, 0, 81, Result::invalid},
++    {"short pitch", 7, 5, 13, 0, 0, 90, Result::invalid},
++    {"zero width", 0, 5, 17, 0, 0, 85, Result::invalid},
++    {"zero height", 7, 0, 17, 0, 0, 85, Result::invalid},
++    {"zero capacity", 1, 1, 2, 0, 0, 0, Result::invalid},
++    {"null pixels", 7, 5, 17, 0, 0, 85, Result::invalid, true},
++    {"invalid even offscreen", 7, 5, 17, outside, outside, 81, Result::invalid},
++    {"prelocked", 7, 5, 17, 3, 4, 85, Result::busy},
++    {"prelocked and invalid", 7, 5, 17, 0, 0, 0, Result::busy, true}
++};
++
++void writeBytes(const void* data, std::size_t size)
++{
++    check(std::fwrite(data, 1, size, stdout) == size, "record", "write");
++}
++void word(U64 n)
++{
++    U8 b[8];
++    for (auto& byte : b) { byte = static_cast<U8>(n); n >>= 8; }
++    writeBytes(b, sizeof b);
++}
++
++void run(const Case& c, bool record = false, Route route = Route::matrix)
++{
++    const auto expect = route == Route::reject ? Result::invalid : c.result;
++    auto source = pattern(std::max<std::size_t>(1, c.bytes), 153);
++    const auto original = source;
++    NativeVideoDecoder::Frame frame{};
++    frame.pixels = c.null ? nullptr : source.data();
++    frame.width = c.w; frame.height = c.h; frame.pitch = c.pitch; frame.bytes = c.bytes;
++    BINKFLIC f{};
++    f.uiLeft = c.left; f.uiTop = c.top;
++
++    sgp::NativeSurfaceView view{};
++    Bytes expected;
++    {
++        const FrameLock lock;
++        check(lock.data && sgp::LockedNativeSurfaceView(lock.data, &view),
++              c.name, "real locked view");
++        check(view.data == lock.data && view.pitch == lock.pitch &&
++              view.width == sw && view.height == sh && view.pitch >= 2 * sw &&
++              view.bytes >= U64(sh - 1) * view.pitch + 2 * sw, c.name, "view layout");
++        expected = pattern(view.bytes, 41);
++        std::copy(expected.begin(), expected.end(), view.data);
++    }
++
++    const U32 l = route == Route::move ? movedLeft : c.left;
++    const U32 t = route == Route::move ? movedTop : c.top;
++    const U32 w = extent(l, sw, c.w), h = extent(t, sh, c.h);
++    if (expect == Result::ok) reference(expected, sw, sh, view.pitch, original,
++                                       c.w, c.h, c.pitch, l, t);
++    const U32 iw = route == Route::shrink ? 2 : w;
++    const U32 ih = route == Route::shrink ? 1 : h;
++
++    damage = {};
++    lastError = errors[0];
++#ifdef P710_TEST_RUST_SURFACE
++    trace = {};
++    trace.route = route;
++#endif
++    bool ok;
++    if (expect == Result::busy) {
++        const FrameLock held;
++        check(held.data != nullptr, c.name, "prelock");
++        ok = draw(f, frame);
++        const FrameLock probe;
++        check(!probe.data, c.name, "caller's lock still held");
++    } else {
++        ok = draw(f, frame);
++    }
++
++    check(ok == (expect == Result::ok), c.name, "return");
++    const U32 error = lastError == errors[0] ? 0u : lastError == errors[1] ? 1u :
++                      lastError == errors[2] ? 2u : outside;
++    check(error == static_cast<U32>(expect), c.name, "lastError");
++    const bool repaint = ok && iw && ih;
++    check(damage.count == (repaint ? 1u : 0u), c.name, "invalidation count");
++    if (repaint) {
++        const std::array<INT32, 4> rect{static_cast<INT32>(c.left), static_cast<INT32>(c.top),
++            static_cast<INT32>(c.left + iw), static_cast<INT32>(c.top + ih)};
++        check(damage.rect == rect && damage.unlocked, c.name, "rectangle after unlock");
++    }
++    check(source == original, c.name, "entire source unchanged");
++#ifdef P710_TEST_RUST_SURFACE
++    if (route != Route::matrix) {
++        const bool called = expect != Result::busy;
++        const bool forwarded = called && route != Route::reject;
++        check(trace.calls == unsigned(called) && trace.forwards == unsigned(forwarded),
++              c.name, "ABI calls and forwards");
++        if (called) {
++            check(trace.dst == view.data && trace.src == frame.pixels &&
++                  same(trace.dl, {view.bytes, view.pitch, sw, sh, rgb565}) &&
++                  same(trace.sl, {c.bytes, c.pitch, c.w, c.h, rgb565}) &&
++                  trace.left == c.left && trace.top == c.top, c.name, "ABI arguments");
++            const int status = route == Route::reject ? 3 : expect == Result::invalid ? 2 : 0;
++            check(trace.returned.status == status, c.name, "ABI status");
++            if (ok) check(trace.real.width == w && trace.real.height == h &&
++                          trace.returned.width == iw && trace.returned.height == ih,
++                          c.name, "ABI dimensions");
++        }
++    }
++#endif
++    const FrameLock readback;
++    sgp::NativeSurfaceView actual{};
++    check(readback.data && sgp::LockedNativeSurfaceView(readback.data, &actual) &&
++          actual.bytes == expected.size() && actual.pitch == view.pitch &&
++          actual.width == sw && actual.height == sh && actual.data == readback.data,
++          c.name, "readback after unlock");
++    check(std::equal(expected.begin(), expected.end(), actual.data), c.name, "entire destination");
++    if (record) {
++        word(ok); word(error); word(damage.count); word(damage.unlocked);
++        if (damage.count) for (INT32 x : damage.rect) word(static_cast<U32>(x));
++        word(actual.width); word(actual.height); word(actual.pitch); word(actual.bytes);
++        writeBytes(actual.data, actual.bytes);
++    }
++}
++
++#ifdef P710_TEST_RUST_SURFACE
++void abi()
++{
++    constexpr Ja2SurfaceLayout d{76, 15, 6, 5, rgb565}, s{30, 11, 4, 3, rgb565};
++    enum class Ptr { normal, nullDst, nullSrc, alias, overlap };
++    const auto test = [&](const char* name, Ja2SurfaceLayout dl, Ja2SurfaceLayout sl,
++                          U32 l, U32 t, int status, U32 w, U32 h, Ptr p = Ptr::normal) {
++        auto dst = pattern(d.bytes + 8, 41), src = pattern(s.bytes + 8, 153);
++        auto expected = dst;
++        const auto original = src;
++        U8* dp = p == Ptr::nullDst ? nullptr : dst.data();
++        const U8* sp = p == Ptr::nullSrc ? nullptr : p == Ptr::alias ? dst.data() :
++                       p == Ptr::overlap ? dst.data() + 2 : src.data();
++        const auto got = __real_ja2_blt_surface_movie(dp, dl, sp, sl, l, t);
++        check(got.status == status, name, "status");
++        check(got.width == w && got.height == h, name, "dimensions");
++        if (status == 0) {
++            reference(expected, dl.width, dl.height, dl.pitch_bytes, original,
++                      sl.width, sl.height, sl.pitch_bytes, l, t);
++        }
++        check(dst == expected && src == original, name, "all bytes / no partial write");
++    };
++    test("ABI full", d, s, 1, 1, 0, 4, 3);
++    test("ABI width limited", d, s, 5, 1, 0, 1, 3);
++    test("ABI height limited", d, s, 1, 4, 0, 4, 1);
++    test("ABI both limited", d, s, 4, 4, 0, 2, 1);
++    test("ABI zero width only", d, s, outside, 4, 0, 0, 1);
++    test("ABI zero height only", d, s, 5, outside, 0, 1, 0);
++    test("ABI null destination", d, s, 0, 0, 2, 0, 0, Ptr::nullDst);
++    test("ABI null source", d, s, 0, 0, 2, 0, 0, Ptr::nullSrc);
++    test("ABI short destination", {71, 15, 6, 5, rgb565}, s, 0, 0, 2, 0, 0);
++    test("ABI short source", d, {29, 11, 4, 3, rgb565}, 5, 4, 2, 0, 0);
++    test("ABI bad destination pitch", {76, 11, 6, 5, rgb565}, s, 0, 0, 2, 0, 0);
++    test("ABI bad source pitch", d, {30, 7, 4, 3, rgb565}, 0, 0, 2, 0, 0);
++    test("ABI indexed destination", {76, 15, 6, 5, 1}, s, 0, 0, 3, 0, 0);
++    test("ABI indexed source", d, {30, 11, 4, 3, 1}, 0, 0, 3, 0, 0);
++    test("ABI exact alias", d, s, 0, 0, 5, 0, 0, Ptr::alias);
++    test("ABI overlap", d, s, 0, 0, 5, 0, 0, Ptr::overlap);
++}
++
++void dispatch()
++{
++    for (const auto& c : cases) run(c, false, Route::observe);
++    const Case control{"dispatch control", 7, 5, 17, 3, 4, 82};
++    run(control, false, Route::reject);
++    run({"dispatch moved copy", 22, 14, 45, 3, 4, 629}, false, Route::move);
++    run(control, false, Route::shrink);
++}
++#endif
++}
++
++int main(int argc, char** argv)
++{
++    const std::string mode = argc == 2 ? argv[1] : "";
++    try {
++#ifdef P710_TEST_RUST_SURFACE
++        if (mode == "--abi") {
++            abi();
++            std::printf("PASS: %zu movie abi checks\n", checks);
++            return 0;
++        }
++        if (mode == "--dispatch") {
++            Surfaces surfaces;
++            surfaces.bind();
++            dispatch();
++            std::printf("PASS: %zu movie dispatch checks\n", checks);
++            return 0;
++        }
++#endif
++        const bool record = mode == "--record";
++        if (!record && mode != "--matrix") return 2;
++        Surfaces surfaces;
++        surfaces.bind();
++        // Auf MBT1 folgen die Fallzahl, u64-LE-Felder und vollständige Zielpuffer.
++        if (record) { writeBytes("MBT1", 4); word(sizeof cases / sizeof *cases); }
++        for (const auto& c : cases) run(c, record);
++        if (!record) std::printf("PASS: %zu movie matrix checks\n", checks);
++        return std::fflush(stdout) == 0 ? 0 : 1;
++    } catch (const std::exception&) {
++        return 1;
++    }
++}

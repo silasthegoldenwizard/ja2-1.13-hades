@@ -1,0 +1,639 @@
+diff --git a/Strategic/Scheduling.cpp b/Strategic/Scheduling.cpp
+index 4ff62c0..9d99470 100644
+--- a/Strategic/Scheduling.cpp
++++ b/Strategic/Scheduling.cpp
+@@ -1,6 +1,24 @@
+ 	#include "FileMan.h"
+ 	#include "types.h"
+ 	#include "Scheduling.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++
++static_assert(MAX_SCHEDULE_ACTIONS == 4 && SCHEDULE_ACTION_NONE == 0 &&
++	SCHEDULE_ACTION_LOCKDOOR == 1 && SCHEDULE_ACTION_UNLOCKDOOR == 2 &&
++	SCHEDULE_ACTION_LEAVESECTOR == 6 && SCHEDULE_ACTION_ENTERSECTOR == 7 &&
++	SCHEDULE_ACTION_SLEEP == 9);
++
++static Ja2ScheduleActions ScheduleActions(const SCHEDULENODE& node)
++{
++	return {{node.ubAction[0], node.ubAction[1], node.ubAction[2], node.ubAction[3]}};
++}
++
++static Ja2ScheduleTimes ScheduleTimes(const SCHEDULENODE& node)
++{
++	return {{node.usTime[0], node.usTime[1], node.usTime[2], node.usTime[3]}};
++}
++#endif
+ #if !defined(_WIN32)
+ #include <cstddef>
+ #endif
+@@ -400,7 +418,11 @@ BOOLEAN LoadSchedulesFromSave(CHAR8** ppBuffer)
+ 	}
+ 
+ 	//Hack problem with schedules getting misaligned.
++#ifdef P710_RUST_SAVE
++	ubRealNum = ja2_save_schedule_load(ubNum, gfSchedulesHosed);
++#else
+ 	ubRealNum = gfSchedulesHosed ? ubNum + 256 : ubNum;
++#endif
+ 	if (!LoadBufferContainsElements(*ppBuffer, ubRealNum, sizeof(SCHEDULENODE), 0,
+ 		"Schedule Nodes"))
+ 	{
+@@ -672,7 +694,11 @@ BOOLEAN SaveSchedules(HWFILE hFile, FLOAT dMajorMapVersion, UINT8 ubMinorMapVers
+ 			iNum++;
+ 		curr = curr->next;
+ 	}
++#ifdef P710_RUST_SAVE
++	UINT8 ubNum = ja2_save_schedule_count(iNum);
++#else
+ 	UINT8 ubNum = (UINT8)((iNum >= 32) ? 32 : iNum);
++#endif
+ 	UINT32 uiBytesWritten;
+ 	FileWrite(hFile, &ubNum, sizeof(ubNum), &uiBytesWritten);
+ 	if(uiBytesWritten != sizeof(ubNum))
+@@ -700,7 +726,12 @@ BOOLEAN SaveSchedules(HWFILE hFile, FLOAT dMajorMapVersion, UINT8 ubMinorMapVers
+ //Happily, the fields with no times actually are the highest.
+ BOOLEAN SortSchedule( SCHEDULENODE *pSchedule )
+ {
++#ifdef P710_RUST_SAVE
++	INT32 index, iBestIndex;
++	const auto order = ja2_save_schedule_order(ScheduleTimes(*pSchedule));
++#else
+ 	INT32 index, i, iBestIndex;
++#endif
+ 	UINT16 usTime;
+ 	UINT16 usData1;
+ 	UINT16 usData2;
+@@ -711,6 +742,9 @@ BOOLEAN SortSchedule( SCHEDULENODE *pSchedule )
+ 	index = 0;
+ 	while( index < 3 )
+ 	{
++#ifdef P710_RUST_SAVE
++		iBestIndex = order.best[index];
++#else
+ 		usTime = 0xffff;
+ 		iBestIndex = index;
+ 		for( i = index; i < MAX_SCHEDULE_ACTIONS; i++ )
+@@ -721,6 +755,7 @@ BOOLEAN SortSchedule( SCHEDULENODE *pSchedule )
+ 				iBestIndex = i;
+ 			}
+ 		}
++#endif
+ 		if( iBestIndex != index )
+ 		{ //we will swap the best index with the current index.
+ 			fSorted = TRUE;
+@@ -1285,6 +1320,22 @@ BOOLEAN ExtractScheduleEntryAndExitInfo( SOLDIERTYPE * pSoldier, UINT32 * puiEnt
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const auto slots = ja2_save_schedule_pair(ScheduleActions(*pSchedule), 0);
++	for (iLoop = 0; iLoop < MAX_SCHEDULE_ACTIONS; ++iLoop)
++	{
++		if (iLoop == slots.first)
++		{
++			fFoundEntryTime = TRUE;
++			*puiEntryTime = pSchedule->usTime[iLoop];
++		}
++		else if (iLoop == slots.second)
++		{
++			fFoundExitTime = TRUE;
++			*puiExitTime = pSchedule->usTime[iLoop];
++		}
++	}
++#else
+ 	for ( iLoop = 0; iLoop < MAX_SCHEDULE_ACTIONS; iLoop++ )
+ 	{
+ 		if ( pSchedule->ubAction[ iLoop ] == SCHEDULE_ACTION_ENTERSECTOR )
+@@ -1298,6 +1349,7 @@ BOOLEAN ExtractScheduleEntryAndExitInfo( SOLDIERTYPE * pSoldier, UINT32 * puiEnt
+ 			*puiExitTime = pSchedule->usTime[ iLoop ];
+ 		}
+ 	}
++#endif
+ 
+ 	if ( fFoundEntryTime && fFoundExitTime )
+ 	{
+@@ -1330,6 +1382,22 @@ BOOLEAN ExtractScheduleDoorLockAndUnlockInfo( SOLDIERTYPE * pSoldier, UINT32 * p
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const auto slots = ja2_save_schedule_pair(ScheduleActions(*pSchedule), 1);
++	for (iLoop = 0; iLoop < MAX_SCHEDULE_ACTIONS; ++iLoop)
++	{
++		if (iLoop == slots.first)
++		{
++			fFoundOpeningTime = TRUE;
++			*puiOpeningTime = pSchedule->usTime[iLoop];
++		}
++		else if (iLoop == slots.second)
++		{
++			fFoundClosingTime = TRUE;
++			*puiClosingTime = pSchedule->usTime[iLoop];
++		}
++	}
++#else
+ 	for ( iLoop = 0; iLoop < MAX_SCHEDULE_ACTIONS; iLoop++ )
+ 	{
+ 		if ( pSchedule->ubAction[ iLoop ] == SCHEDULE_ACTION_UNLOCKDOOR )
+@@ -1343,6 +1411,7 @@ BOOLEAN ExtractScheduleDoorLockAndUnlockInfo( SOLDIERTYPE * pSoldier, UINT32 * p
+ 			*puiClosingTime = pSchedule->usTime[ iLoop ];
+ 		}
+ 	}
++#endif
+ 
+ 	if ( fFoundOpeningTime && fFoundClosingTime )
+ 	{
+@@ -1358,6 +1427,9 @@ BOOLEAN ExtractScheduleDoorLockAndUnlockInfo( SOLDIERTYPE * pSoldier, UINT32 * p
+ 
+ BOOLEAN GetEarliestMorningScheduleEvent( SCHEDULENODE *pSchedule, UINT32 * puiTime )
+ {
++#ifdef P710_RUST_SAVE
++	*puiTime = ja2_save_schedule_morning(ScheduleTimes(*pSchedule));
++#else
+ 	INT32			iLoop;
+ 	*puiTime = 100000;
+ 
+@@ -1368,6 +1440,7 @@ BOOLEAN GetEarliestMorningScheduleEvent( SCHEDULENODE *pSchedule, UINT32 * puiTi
+ 			*puiTime = pSchedule->usTime[ iLoop ];
+ 		}
+ 	}
++#endif
+ 
+ 	if ( *puiTime == 100000 )
+ 	{
+@@ -1381,6 +1454,14 @@ BOOLEAN GetEarliestMorningScheduleEvent( SCHEDULENODE *pSchedule, UINT32 * puiTi
+ 
+ BOOLEAN ScheduleHasMorningNonSleepEntries( SCHEDULENODE *pSchedule )
+ {
++#ifdef P710_RUST_SAVE
++	const auto events = ScheduleActions(*pSchedule);
++	Ja2ScheduleTimes input{};
++	for (int i = 0; i < MAX_SCHEDULE_ACTIONS; ++i)
++		if (events.actions[i] != SCHEDULE_ACTION_NONE && events.actions[i] != SCHEDULE_ACTION_SLEEP)
++			input.times[i] = pSchedule->usTime[i];
++	return ja2_save_schedule_awake(input, events);
++#else
+ 	INT8			bLoop;
+ 
+ 	for ( bLoop = 0; bLoop < MAX_SCHEDULE_ACTIONS; bLoop++ )
+@@ -1394,10 +1475,14 @@ BOOLEAN ScheduleHasMorningNonSleepEntries( SCHEDULENODE *pSchedule )
+ 		}
+ 	}
+ 	return( FALSE );
++#endif
+ }
+ 
+ INT8 GetEmptyScheduleEntry( SCHEDULENODE *pSchedule )
+ {
++#ifdef P710_RUST_SAVE
++	return ja2_save_schedule_empty(ScheduleActions(*pSchedule));
++#else
+ 	INT8			bLoop;
+ 
+ 	for ( bLoop = 0; bLoop < MAX_SCHEDULE_ACTIONS; bLoop++ )
+@@ -1409,6 +1494,7 @@ INT8 GetEmptyScheduleEntry( SCHEDULENODE *pSchedule )
+ 	}
+ 
+ 	return( -1 );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f216e6a..1ac538e 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -319,6 +319,7 @@ if(P710_RUST_SAVE)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Utils/message.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+@@ -598,6 +599,16 @@ add_executable(p710_native_schedule_save_tests
+ target_link_libraries(p710_native_schedule_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_schedule_lifecycle COMMAND p710_native_schedule_save_tests)
++add_test(NAME save.schedule_matrix COMMAND p710_native_schedule_save_tests --schedule)
++target_link_options(p710_native_schedule_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_schedule_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_schedule_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS load count order pair morning awake empty)
++    target_link_options(p710_native_schedule_save_tests PRIVATE "LINKER:--wrap=ja2_save_schedule_${symbol}")
++  endforeach()
++  add_test(NAME save.schedule_dispatch COMMAND p710_native_schedule_save_tests --schedule-dispatch)
++endif()
+ add_executable(p710_native_facility_runtime_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_facility_runtime_tests.cpp")
+ target_link_libraries(p710_native_facility_runtime_tests PRIVATE
+diff --git a/tests/native-core/native_schedule_save_tests.cpp b/tests/native-core/native_schedule_save_tests.cpp
+index 5889f60..35be8e8 100644
+--- a/tests/native-core/native_schedule_save_tests.cpp
++++ b/tests/native-core/native_schedule_save_tests.cpp
+@@ -4,6 +4,16 @@
+ #include <cstdint>
+ #include <iostream>
+ #include <vector>
++#include <algorithm>
++#include <cstring>
++#include "Soldier Control.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++BOOLEAN GetEarliestMorningScheduleEvent(SCHEDULENODE*, UINT32*);
++BOOLEAN ScheduleHasMorningNonSleepEntries(SCHEDULENODE*);
++INT8 GetEmptyScheduleEntry(SCHEDULENODE*);
+ 
+ extern BOOLEAN gfSchedulesHosed;
+ 
+@@ -70,8 +80,385 @@ std::size_t listLength()
+ }
+ }
+ 
+-int main()
++namespace {
++bool scheduleRecording = false;
++std::uint64_t scheduleDigest = UINT64_C(14695981039346656037);
++
++void scheduleEq(UINT32 actual, UINT32 expected, const char* what)
++{
++    check(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        scheduleDigest = (scheduleDigest ^ value) * UINT64_C(1099511628211);
++        if (scheduleRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++}
++
++namespace {
++bool smCapturing = false;
++std::size_t smShortAt = 0;
++struct SmWrite { UINT32 size; UINT8 value; };
++std::vector<SmWrite> smWrites;
++}
++
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f, const void* p, UINT32 n, UINT32* written) {
++    if (!smCapturing) return __real__Z9FileWritejPKvjPj(f, p, n, written);
++    UINT8 value{};
++    const auto* bytes = static_cast<const unsigned char*>(p);
++    if (n == 1) value = bytes[0];
++    if (n == sizeof(SCHEDULENODE)) {
++        value = static_cast<const SCHEDULENODE*>(p)->ubScheduleID;
++    }
++    smWrites.push_back({n, value});
++    *written = n - (n != 0 && smWrites.size() == smShortAt);
++    return 1;
++}
++
++namespace {
++void smNodeEq(const SCHEDULENODE& a, const SCHEDULENODE& b) {
++    for (int i = 0; i < 4; ++i) {
++        scheduleEq(a.usTime[i], b.usTime[i], "time");
++        scheduleEq(a.usData1[i], b.usData1[i], "data1");
++        scheduleEq(a.usData2[i], b.usData2[i], "data2");
++        scheduleEq(a.ubAction[i], b.ubAction[i], "action");
++    }
++    scheduleEq(a.ubScheduleID, b.ubScheduleID, "ID");
++    scheduleEq(a.usFlags, b.usFlags, "flags");
++}
++
++void smQueries(SCHEDULENODE& n) {
++    UINT32 earliest = 100000, got = 42;
++    bool awake = false;
++    int empty = -1;
++    for (int i = 0; i < 4; ++i) {
++        if (n.usTime[i] < 720) {
++            earliest = std::min(earliest, UINT32(n.usTime[i]));
++            awake |= n.ubAction[i] != 0 && n.ubAction[i] != 9;
++        }
++        if (empty == -1 && n.ubAction[i] == 0) empty = i;
++    }
++    scheduleEq(GetEarliestMorningScheduleEvent(&n, &got) != 0, earliest != 100000, "morning result");
++    scheduleEq(got, earliest, "morning time");
++    scheduleEq(ScheduleHasMorningNonSleepEntries(&n) != 0, awake, "awake");
++    scheduleEq(UINT32(GetEmptyScheduleEntry(&n)), UINT32(empty), "empty slot");
++}
++
++void smPairs(SOLDIERTYPE& soldier, SCHEDULENODE* match) {
++    for (bool doors : {false, true}) {
++        auto extract = doors ? ExtractScheduleDoorLockAndUnlockInfo : ExtractScheduleEntryAndExitInfo;
++        UINT32 first = 0, second = 0, alias = 0, a = 42, b = 42, c = 42;
++        bool foundFirst = false, foundSecond = false;
++        if (match) {
++            for (int i = 0; i < 4; ++i) {
++                const auto action = match->ubAction[i];
++                if (action == (doors ? 2 : 7)) {
++                    first = alias = match->usTime[i];
++                    foundFirst = true;
++                }
++                if (action == (doors ? 1 : 6)) {
++                    second = alias = match->usTime[i];
++                    foundSecond = true;
++                }
++            }
++        }
++        const bool both = foundFirst && foundSecond;
++        scheduleEq(extract(&soldier, &a, &b) != 0, both, "pair result");
++        scheduleEq(a, first, "pair first");
++        scheduleEq(b, second, "pair second");
++        scheduleEq(extract(&soldier, &c, &c) != 0, both, "aliased pair result");
++        scheduleEq(c, alias, "aliased pair time");
++    }
++}
++
++bool smSave(SCHEDULENODE* head, std::size_t shortAt = 0) {
++    gpScheduleList = head;
++    smWrites.clear();
++    smShortAt = shortAt;
++    smCapturing = true;
++    const bool ok = SaveSchedules(1, FLOAT(99), UINT8(99)) != 0;
++    smCapturing = false;
++    gpScheduleList = nullptr;
++    return ok;
++}
++
++void smSaveEq(unsigned count, std::size_t calls) {
++    scheduleEq(smWrites.size(), calls, "write calls");
++    for (std::size_t i = 0; i < smWrites.size(); ++i) {
++        scheduleEq(smWrites[i].size, i ? sizeof(SCHEDULENODE) : 1, "write size");
++        scheduleEq(smWrites[i].value, i ? 2 * i - 1 : count, "saved ID or count");
++    }
++}
++
++void scheduleMatrix() {
++    const UINT16 times[] = {0, 1, 719, 720, 65535};
++    const UINT8 actions[] = {0, 1, 2, 6, 7, 9, 255};
++    for (unsigned code = 0; code < 625; ++code) {
++        SCHEDULENODE n{};
++        n.ubScheduleID = 37;
++        n.usFlags = 0xa55a;
++        for (unsigned i = 0, digits = code; i < 4; ++i, digits /= 5) {
++            n.usTime[i] = times[digits % 5];
++            n.ubAction[i] = actions[(2 * i) % 7];
++            n.usData1[i] = 0xabcd1000u + i;
++            n.usData2[i] = 0xfedc2000u + i;
++        }
++        smQueries(n);
++        const auto original = n;
++        unsigned order[] = {0, 1, 2, 3};
++        bool displaced[4]{}, changed = false;
++        for (auto* pos = order; pos != order + 3; ++pos) {
++            auto* best = std::min_element(pos, order + 4, [&](unsigned a, unsigned b) {
++                return original.usTime[a] < original.usTime[b];
++            });
++            if (best != pos) {
++                displaced[*pos] = changed = true;
++                std::iter_swap(pos, best);
++            }
++        }
++        auto expected = original;
++        for (unsigned i = 0; i < 4; ++i) {
++            const auto j = order[i];
++            const UINT32 mask = displaced[j] ? 0xffffu : 0xffffffffu;
++            expected.usTime[i] = original.usTime[j];
++            expected.ubAction[i] = original.ubAction[j];
++            expected.usData1[i] = original.usData1[j] & mask;
++            expected.usData2[i] = original.usData2[j] & mask;
++        }
++        scheduleEq(SortSchedule(&n) != 0, changed, "sort changed");
++        smNodeEq(n, expected);
++    }
++
++    {
++        static SOLDIERTYPE soldier{};
++        SCHEDULENODE decoy{}, n{};
++        decoy.ubScheduleID = 11;
++        decoy.next = &n;
++        n.ubScheduleID = 12;
++        n.usTime[0] = 0;
++        n.usTime[1] = 65535;
++        n.usTime[2] = 719;
++        n.usTime[3] = 1;
++        gpScheduleList = &decoy;
++        soldier.ubScheduleID = 13;
++        smPairs(soldier, nullptr);
++        soldier.ubScheduleID = n.ubScheduleID;
++        for (unsigned code = 0; code < 2401; ++code) {
++            for (unsigned i = 0, digits = code; i < 4; ++i, digits /= 7)
++                n.ubAction[i] = actions[digits % 7];
++            smQueries(n);
++            smPairs(soldier, &n);
++        }
++        gpScheduleList = nullptr;
++        smPairs(soldier, nullptr);
++    }
++
++    for (unsigned count : {0u, 1u, 31u, 32u, 33u}) {
++        std::vector<SCHEDULENODE> nodes(2 * count + 1, SCHEDULENODE{});
++        for (std::size_t i = 0; i < nodes.size(); ++i) {
++            nodes[i].ubScheduleID = UINT8(i);
++            nodes[i].usFlags = i % 2 ? 0 : SCHEDULE_FLAGS_TEMPORARY;
++            if (i + 1 < nodes.size()) nodes[i].next = &nodes[i + 1];
++        }
++        const auto capped = std::min(32u, count);
++        scheduleEq(smSave(nodes.data()), 1, "save result");
++        smSaveEq(capped, capped + 1);
++        if (count == 1) {
++            for (std::size_t at : {1u, 2u}) {
++                scheduleEq(smSave(nodes.data(), at), 0, "short write result");
++                smSaveEq(capped, at);
++            }
++        }
++    }
++
++    SCHEDULENODE record{};
++    record.ubScheduleID = 19;
++    record.usTime[0] = 65535;
++    record.usTime[1] = 719;
++    record.usData1[1] = 0x12345678u;
++    record.usData2[2] = 0x87654321u;
++    record.ubAction[3] = 255;
++    for (unsigned count : {0u, 1u, 31u, 32u, 255u, 256u, 257u, 511u}) {
++        auto bytes = scheduleList(std::vector<SCHEDULENODE>(count, record));
++        std::size_t consumed = 0;
++        gfSchedulesHosed = count >= 256;
++        gfBufferLoadFailed = 0;
++        gubScheduleID = 0;
++        scheduleEq(load(bytes, consumed) != 0, 1, "full load result");
++        scheduleEq(consumed, 1 + count * sizeof(SCHEDULENODE), "full load consumed");
++        scheduleEq(gfBufferLoadFailed != 0, 0, "full load failure flag");
++        scheduleEq(listLength(), count, "full load length");
++        scheduleEq(gubScheduleID, UINT8(count + 1), "next schedule ID");
++        auto* node = gpScheduleList;
++        for (unsigned i = 0; i < count && node; ++i, node = node->next)
++            smNodeEq(*node, record);
++        if (count) {
++            auto* const published = gpScheduleList;
++            bytes.pop_back();
++            consumed = 0;
++            gfSchedulesHosed = count >= 256;
++            gfBufferLoadFailed = 0;
++            scheduleEq(load(bytes, consumed) != 0, 0, "truncated load result");
++            scheduleEq(consumed, 1, "truncated load consumed");
++            scheduleEq(gfBufferLoadFailed != 0, 1, "truncated load failure flag");
++            check(gpScheduleList == published, "truncated load replaced published list");
++            scheduleEq(listLength(), count, "retained list length");
++        }
++        DestroyAllSchedulesWithoutDestroyingEvents();
++        gfSchedulesHosed = gfBufferLoadFailed = 0;
++        gubScheduleID = 0;
++    }
++}
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++enum SmExport { SmLoad, SmCount, SmOrder, SmPair, SmMorning, SmAwake, SmEmpty, SmExports };
++unsigned smCalls[SmExports]{};
++int smOverride = -1;
++
++bool smFake(SmExport which) {
++    ++smCalls[which];
++    return smOverride == which;
++}
++}
++
++extern "C" {
++std::uint32_t __real_ja2_save_schedule_load(std::uint8_t, std::uint8_t);
++std::uint8_t __real_ja2_save_schedule_count(std::uint32_t);
++Ja2ScheduleOrder __real_ja2_save_schedule_order(Ja2ScheduleTimes);
++Ja2SchedulePair __real_ja2_save_schedule_pair(Ja2ScheduleActions, std::uint8_t);
++std::uint32_t __real_ja2_save_schedule_morning(Ja2ScheduleTimes);
++std::uint8_t __real_ja2_save_schedule_awake(Ja2ScheduleTimes, Ja2ScheduleActions);
++std::int8_t __real_ja2_save_schedule_empty(Ja2ScheduleActions);
++
++std::uint32_t __wrap_ja2_save_schedule_load(std::uint8_t count, std::uint8_t hosed) {
++    const auto value = __real_ja2_save_schedule_load(count, hosed);
++    return smFake(SmLoad) ? 0 : value;
++}
++std::uint8_t __wrap_ja2_save_schedule_count(std::uint32_t count) {
++    const auto value = __real_ja2_save_schedule_count(count);
++    return smFake(SmCount) ? 0 : value;
++}
++Ja2ScheduleOrder __wrap_ja2_save_schedule_order(Ja2ScheduleTimes input) {
++    const auto value = __real_ja2_save_schedule_order(input);
++    return smFake(SmOrder) ? Ja2ScheduleOrder{{0, 1, 2}} : value;
++}
++Ja2SchedulePair __wrap_ja2_save_schedule_pair(Ja2ScheduleActions input, std::uint8_t doors) {
++    const auto value = __real_ja2_save_schedule_pair(input, doors);
++    return smFake(SmPair) ? Ja2SchedulePair{-1, -1} : value;
++}
++std::uint32_t __wrap_ja2_save_schedule_morning(Ja2ScheduleTimes input) {
++    const auto value = __real_ja2_save_schedule_morning(input);
++    return smFake(SmMorning) ? 100000 : value;
++}
++std::uint8_t __wrap_ja2_save_schedule_awake(Ja2ScheduleTimes input, Ja2ScheduleActions events) {
++    const auto value = __real_ja2_save_schedule_awake(input, events);
++    return smFake(SmAwake) ? 0 : value;
++}
++std::int8_t __wrap_ja2_save_schedule_empty(Ja2ScheduleActions input) {
++    const auto value = __real_ja2_save_schedule_empty(input);
++    return smFake(SmEmpty) ? -1 : value;
++}
++}
++
++namespace {
++void scheduleDispatch() {
++    std::fill_n(smCalls, SmExports, 0u);
++    for (int which = 0; which < SmExports; ++which) {
++        for (bool fake : {false, true}) {
++            smOverride = fake ? which : -1;
++            const auto before = smCalls[which];
++            SCHEDULENODE n{};
++            n.ubScheduleID = 1;
++            n.usTime[0] = 2;
++            n.usTime[1] = 1;
++            n.usTime[2] = 720;
++            n.usTime[3] = 65535;
++            n.ubAction[0] = 7;
++            n.ubAction[1] = 6;
++            switch (which) {
++            case SmLoad: {
++                auto bytes = scheduleList({n});
++                std::size_t consumed = 0;
++                gfSchedulesHosed = gfBufferLoadFailed = 0;
++                gubScheduleID = 0;
++                scheduleEq(load(bytes, consumed) != 0, 1, "dispatch load result");
++                scheduleEq(consumed, fake ? 1 : bytes.size(), "dispatch load consumed");
++                scheduleEq(listLength(), fake ? 0 : 1, "dispatch load length");
++                scheduleEq(gubScheduleID, fake ? 1 : 2, "dispatch next ID");
++                DestroyAllSchedulesWithoutDestroyingEvents();
++                gfSchedulesHosed = gfBufferLoadFailed = 0;
++                gubScheduleID = 0;
++                break;
++            }
++            case SmCount:
++                scheduleEq(smSave(&n), 1, "dispatch save result");
++                smSaveEq(fake ? 0 : 1, fake ? 1 : 2);
++                break;
++            case SmOrder: {
++                auto expected = n;
++                if (!fake) {
++                    std::iter_swap(expected.usTime, expected.usTime + 1);
++                    std::iter_swap(expected.ubAction, expected.ubAction + 1);
++                }
++                scheduleEq(SortSchedule(&n) != 0, !fake, "dispatch sort changed");
++                smNodeEq(n, expected);
++                break;
++            }
++            case SmPair: {
++                static SOLDIERTYPE soldier{};
++                soldier.ubScheduleID = n.ubScheduleID;
++                gpScheduleList = &n;
++                smPairs(soldier, fake ? nullptr : &n);
++                n.ubAction[0] = 2;
++                n.ubAction[1] = 1;
++                smPairs(soldier, fake ? nullptr : &n);
++                gpScheduleList = nullptr;
++                break;
++            }
++            case SmMorning: {
++                UINT32 earliest = 42;
++                scheduleEq(GetEarliestMorningScheduleEvent(&n, &earliest) != 0, !fake, "dispatch morning result");
++                scheduleEq(earliest, fake ? 100000 : 1, "dispatch morning time");
++                break;
++            }
++            case SmAwake:
++                scheduleEq(ScheduleHasMorningNonSleepEntries(&n) != 0, !fake, "dispatch awake");
++                break;
++            case SmEmpty:
++                scheduleEq(UINT32(GetEmptyScheduleEntry(&n)), UINT32(fake ? -1 : 2), "dispatch empty");
++                break;
++            }
++            scheduleEq(smCalls[which] - before, which == SmPair ? 8 : 1, "schedule ABI calls");
++            smOverride = -1;
++        }
++    }
++}
++}
++#endif
++
++int main(int argc, char** argv)
+ {
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--schedule-dispatch")) {
++            scheduleDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " schedule dispatch checks\n";
++            return 0;
++        }
++#endif
++        scheduleRecording = !std::strcmp(argv[1], "--schedule-record");
++        if (scheduleRecording || !std::strcmp(argv[1], "--schedule")) {
++            scheduleMatrix();
++            if (failures || !std::cout) return 1;
++            if (!scheduleRecording)
++                std::cout << "PASS: " << checks << " schedule checks digest=0x" << std::hex << scheduleDigest << "\n";
++            return 0;
++        }
++    }
+     DestroyAllSchedulesWithoutDestroyingEvents();
+     gfSchedulesHosed = FALSE;
+ 

@@ -1,0 +1,396 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index 2aceaef..0c5b366 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -968,8 +968,112 @@ void UpdateClock()
+ 
+ 
+ 
++#ifdef P710_RUST_EVENTS
++namespace
++{
++struct ClockPiece
++{
++	const char* label;
++	UINT32 size;
++};
++
++constexpr ClockPiece clockPieces[] = {
++	{"TimeCompressMode", 4},
++	{"gubClockResolution", 1},
++	{"gfGamePaused", 1},
++	{"gfTimeInterrupt", 1},
++	{"fSuperCompression", 1},
++	{"guiGameClock", 4},
++	{"guiGameSecondsPerRealSecond", 4},
++	{"ubAmbientLightLevel", 1},
++	{"guiEnvTime", 4},
++	{"guiEnvDay", 4},
++	{"gubEnvLightValue", 1},
++	{"guiTimeOfLastEventQuery", 4},
++	{"gfLockPauseState", 1},
++	{"gfPauseDueToPlayerGamePause", 1},
++	{"gfResetAllPlayerKnowsEnemiesFlags", 1},
++	{"gfTimeCompressionOn", 1},
++	{"guiPreviousGameClock", 4},
++	{"guiLockPauseStateLastReasonId", 4},
++	{"gubUnusedTimePadding", 20},
++};
++
++constexpr UINT32 ClockBytes()
++{
++	UINT32 size = 0;
++	for (const auto& piece : clockPieces) size += piece.size;
++	return size;
++}
++
++static_assert(sizeof(BOOLEAN) == 1 && TIME_PADDINGBYTES == 20);
++static_assert(ClockBytes() == 62 && sizeof(Ja2EventClockBytes) == ClockBytes());
++static_assert(sizeof(Ja2EventClockFields) == 64);
++
++Ja2EventClockFields ClockFields(BOOLEAN paused, BOOLEAN locked)
++{
++	Ja2EventClockFields fields{};
++	fields.mode = giTimeCompressMode;
++	fields.resolution = gubClockResolution;
++	fields.paused = paused;
++	fields.interrupt = gfTimeInterrupt;
++	fields.super_mode = fSuperCompression;
++	fields.clock = guiGameClock;
++	fields.rate = guiGameSecondsPerRealSecond;
++	fields.ambient = ubAmbientLightLevel;
++	fields.env_time = guiEnvTime;
++	fields.env_day = guiEnvDay;
++	fields.env_light = gubEnvLightValue;
++	fields.query = guiTimeOfLastEventQuery;
++	fields.locked = locked;
++	fields.by_player = gfPauseDueToPlayerGamePause;
++	fields.clear_flags = gfResetAllPlayerKnowsEnemiesFlags;
++	fields.compressed = gfTimeCompressionOn;
++	fields.previous = guiPreviousGameClock;
++	fields.reason = guiLockPauseStateLastReasonId;
++	memcpy(fields.padding, gubUnusedTimePadding, TIME_PADDINGBYTES);
++	return fields;
++}
++
++void ApplyClockFields(const Ja2EventClockFields& fields)
++{
++	giTimeCompressMode = fields.mode;
++	gubClockResolution = fields.resolution;
++	gfGamePaused = fields.paused;
++	gfTimeInterrupt = fields.interrupt;
++	fSuperCompression = fields.super_mode;
++	guiGameClock = fields.clock;
++	guiGameSecondsPerRealSecond = fields.rate;
++	ubAmbientLightLevel = fields.ambient;
++	guiEnvTime = fields.env_time;
++	guiEnvDay = fields.env_day;
++	gubEnvLightValue = fields.env_light;
++	guiTimeOfLastEventQuery = fields.query;
++	gfLockPauseState = fields.locked;
++	gfPauseDueToPlayerGamePause = fields.by_player;
++	gfResetAllPlayerKnowsEnemiesFlags = fields.clear_flags;
++	gfTimeCompressionOn = fields.compressed;
++	guiPreviousGameClock = fields.previous;
++	guiLockPauseStateLastReasonId = fields.reason;
++	memcpy(gubUnusedTimePadding, fields.padding, TIME_PADDINGBYTES);
++}
++}
++#endif
++
+ BOOLEAN SaveGameClock( HWFILE hFile, BOOLEAN fGamePaused, BOOLEAN fLockPauseState )
+ {
++#ifdef P710_RUST_EVENTS
++	const auto data = ja2_event_clock_encode(ClockFields(fGamePaused, fLockPauseState));
++	UINT32 offset = 0;
++	for (const auto& piece : clockPieces)
++	{
++		UINT32 written = 0;
++		FileWrite(hFile, data.bytes + offset, piece.size, &written);
++		if (written != piece.size) return FALSE;
++		offset += piece.size;
++	}
++	return TRUE;
++#else
+ 	UINT32	uiNumBytesWritten=0;
+ 
+ 	FileWrite( hFile, &giTimeCompressMode, sizeof( INT32 ), &uiNumBytesWritten );
+@@ -1049,11 +1153,22 @@ BOOLEAN SaveGameClock( HWFILE hFile, BOOLEAN fGamePaused, BOOLEAN fLockPauseStat
+ 	if( uiNumBytesWritten != TIME_PADDINGBYTES )
+ 		return(FALSE);
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN LoadGameClock(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_EVENTS
++	auto data = ja2_event_clock_encode(ClockFields(gfGamePaused, gfLockPauseState));
++	UINT32 offset = 0;
++	for (const auto& piece : clockPieces)
++	{
++		LoadDataFromBuffer(data.bytes + offset, *ppBuffer, piece.size, piece.label);
++		offset += piece.size;
++	}
++	ApplyClockFields(ja2_event_clock_decode(data));
++#else
+     LoadDataFromBuffer(&giTimeCompressMode, *ppBuffer, sizeof(INT32), "TimeCompressMode");
+     LoadDataFromBuffer(&gubClockResolution, *ppBuffer, sizeof(UINT8), "gubClockResolution");
+     LoadDataFromBuffer(&gfGamePaused, *ppBuffer, sizeof(BOOLEAN), "gfGamePaused");
+@@ -1073,6 +1188,7 @@ BOOLEAN LoadGameClock(CHAR8** ppBuffer)
+     LoadDataFromBuffer(&guiPreviousGameClock, *ppBuffer, sizeof(UINT32), "guiPreviousGameClock");
+     LoadDataFromBuffer(&guiLockPauseStateLastReasonId, *ppBuffer, sizeof(UINT32), "guiLockPauseStateLastReasonId");
+     LoadDataFromBuffer(&gubUnusedTimePadding, *ppBuffer, TIME_PADDINGBYTES, "gubUnusedTimePadding");
++#endif
+ 
+ 	if ( gfBufferLoadFailed )
+ 	{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e2d14a5..865a3cf 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -554,16 +554,19 @@ target_link_libraries(p710_native_event_time_tests PRIVATE
+ add_test(NAME events.schedule COMMAND p710_native_event_time_tests)
+ add_test(NAME events.world COMMAND p710_native_event_time_tests --world)
+ add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
++target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++add_test(NAME events.wire COMMAND p710_native_event_time_tests --wire)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+   add_test(NAME events.world_dispatch COMMAND p710_native_event_time_tests --world-dispatch)
+   add_test(NAME events.tick_dispatch COMMAND p710_native_event_time_tests --tick-dispatch)
++  add_test(NAME events.wire_dispatch COMMAND p710_native_event_time_tests --wire-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index b27b663..9a108db 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -19,6 +19,9 @@ extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
+ extern BOOLEAN gfProcessingGameEvents;
+ extern UINT32 guiGameSecondsPerRealSecond, guiEnvDay;
+ extern BOOLEAN gfTimeCompressionOn;
++extern UINT32 guiEnvTime, guiLockPauseStateLastReasonId;
++extern UINT8 ubAmbientLightLevel, gubEnvLightValue, gubUnusedTimePadding[20];
++extern BOOLEAN gfTimeInterrupt, fSuperCompression, gfLockPauseState, gfResetAllPlayerKnowsEnemiesFlags;
+ extern UINT32 guiBaseJA2Clock, guiPreviousGameClock, guiTimeOfLastEventQuery, guiCurrentScreen;
+ extern UINT32 guiTimesThisSecondProcessed;
+ extern UINT8 gubClockResolution;
+@@ -647,9 +650,208 @@ void tickDispatch() {
+     check(tickCalls == 3 && finishCalls == 1, "inactive dispatch");
+ }
+ #endif
++using ClockBuffer = std::array<UINT8, 62>;
++constexpr UINT32 clockWidths[]{4,1,1,1,1,4,4,1,4,4,1,4,1,1,1,1,4,4,20};
++struct ClockOutput {
++    ClockBuffer bytes{};
++    unsigned writes = 0, reject = 19, used = 0;
++    bool valid = true;
++};
++ClockOutput clockOutput;
++constexpr HWFILE clockHandle = 0x5a31u;
++
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 size, UINT32* written) {
++    if (file != clockHandle) return __real__Z9FileWritejPKvjPj(file, src, size, written);
++    auto& out = clockOutput;
++    if (out.writes >= 19 || out.writes > out.reject || size != clockWidths[out.writes] ||
++        !src || !written || out.used + size > out.bytes.size()) {
++        out.valid = false;
++        return FALSE;
++    }
++    const bool fail = out.writes++ == out.reject;
++    *written = size - (fail ? 1u : 0u);
++    std::memcpy(out.bytes.data() + out.used, src, *written);
++    out.used += *written;
++    return !fail;
++}
++
++void saveClock(const ClockBuffer& expected, unsigned reject = 19) {
++    clockOutput = {};
++    clockOutput.reject = reject;
++    const auto ok = SaveGameClock(clockHandle, expected[5], expected[30]);
++    check((ok != 0) == (reject == 19) && clockOutput.valid, "clock write");
++    const unsigned calls = reject < 19 ? reject + 1 : 19;
++    unsigned used = 0;
++    for (unsigned i = 0; i < calls; ++i) used += clockWidths[i];
++    if (reject < 19) --used;
++    check(clockOutput.writes == calls && clockOutput.used == used, "short clock write");
++    check(std::equal(expected.begin(), expected.begin() + used, clockOutput.bytes.begin()), "clock payload");
++    record32(clockOutput.writes);
++    record32(clockOutput.used);
++    for (auto byte : clockOutput.bytes) record32(byte);
++}
++
++ClockBuffer clockGlobals() {
++    ClockBuffer bytes{};
++    std::memcpy(bytes.data() + 0, &giTimeCompressMode, 4);
++    bytes[4] = gubClockResolution;
++    bytes[5] = gfGamePaused;
++    bytes[6] = gfTimeInterrupt;
++    bytes[7] = fSuperCompression;
++    std::memcpy(bytes.data() + 8, &guiGameClock, 4);
++    std::memcpy(bytes.data() + 12, &guiGameSecondsPerRealSecond, 4);
++    bytes[16] = ubAmbientLightLevel;
++    std::memcpy(bytes.data() + 17, &guiEnvTime, 4);
++    std::memcpy(bytes.data() + 21, &guiEnvDay, 4);
++    bytes[25] = gubEnvLightValue;
++    std::memcpy(bytes.data() + 26, &guiTimeOfLastEventQuery, 4);
++    bytes[30] = gfLockPauseState;
++    bytes[31] = gfPauseDueToPlayerGamePause;
++    bytes[32] = gfResetAllPlayerKnowsEnemiesFlags;
++    bytes[33] = gfTimeCompressionOn;
++    std::memcpy(bytes.data() + 34, &guiPreviousGameClock, 4);
++    std::memcpy(bytes.data() + 38, &guiLockPauseStateLastReasonId, 4);
++    std::memcpy(bytes.data() + 42, gubUnusedTimePadding, 20);
++    return bytes;
++}
++
++void loadClock(const ClockBuffer& input, unsigned available, bool failed = false) {
++    std::array<CHAR8, 69> storage{};
++    std::memcpy(storage.data() + 3, input.data(), input.size());
++    const auto original = storage;
++    const UINT32 oldDay = guiDay, oldHour = guiHour, oldMinute = guiMin;
++    auto expected = clockGlobals();
++    unsigned consumed = 0, target = 0;
++    for (const auto width : clockWidths) {
++        if (consumed + width <= available) {
++            std::memcpy(expected.data() + target, input.data() + consumed, width);
++            consumed += width;
++        }
++        target += width;
++    }
++    gpLoadBufferStart = storage.data();
++    giLoadBufferSize = static_cast<INT32>(available + 3);
++    gfBufferLoadFailed = failed;
++    auto* cursor = storage.data() + 3;
++    const auto result = LoadGameClock(&cursor);
++    const bool complete = available >= input.size() && !failed;
++    check((result != 0) == complete && bool(gfBufferLoadFailed) != complete, "clock load result");
++    check(cursor == storage.data() + 3 + consumed && storage == original, "clock load extent");
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++    const auto actual = clockGlobals();
++    check(actual == expected, "clock fields");
++    if (complete) {
++        check(guiDay == guiGameClock / 86400 && guiHour == guiGameClock / 3600 % 24 &&
++              guiMin == guiGameClock / 60 % 60, "clock after load");
++    } else {
++        check(guiDay == oldDay && guiHour == oldHour && guiMin == oldMinute, "failed clock fields");
++    }
++    record32(result);
++    record32(consumed);
++    for (auto byte : actual) record32(byte);
++}
++
++void wireMatrix() {
++    ClockBuffer original{}, data{};
++    for (unsigned i = 0; i < data.size(); ++i) {
++        original[i] = static_cast<UINT8>(i + 1);
++        data[i] = static_cast<UINT8>(255 - i);
++    }
++    for (unsigned available = 0; available <= 66; ++available) {
++        loadClock(original, original.size());
++        loadClock(data, available);
++        saveClock(clockGlobals());
++    }
++    loadClock(original, original.size(), true);
++    auto changed = original;
++    changed[5] = 0xfe;
++    changed[30] = 0xfd;
++    for (unsigned reject = 0; reject <= 19; ++reject) {
++        saveClock(changed, reject);
++        check(clockGlobals() == original, "save does not publish overrides");
++    }
++    for (unsigned bit = 0; bit < 62*8; ++bit) {
++        ClockBuffer value{};
++        value[bit/8] = static_cast<UINT8>(1u << (bit%8));
++        loadClock(value, value.size());
++        saveClock(value);
++    }
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventClockFields) == 64 && offsetof(Ja2EventClockFields, padding) == 42);
++static_assert(sizeof(Ja2EventClockBytes) == 62);
++unsigned encodes = 0, decodes = 0;
++bool changeEncoding = false, changeDecoding = false;
++extern "C" {
++Ja2EventClockBytes __real_ja2_event_clock_encode(Ja2EventClockFields);
++Ja2EventClockBytes __wrap_ja2_event_clock_encode(Ja2EventClockFields fields) {
++    ++encodes;
++    auto data = __real_ja2_event_clock_encode(fields);
++    if (changeEncoding) {
++        data.bytes[0] ^= 0x80;
++        data.bytes[61] ^= 0x40;
++    }
++    return data;
++}
++Ja2EventClockFields __real_ja2_event_clock_decode(Ja2EventClockBytes);
++Ja2EventClockFields __wrap_ja2_event_clock_decode(Ja2EventClockBytes data) {
++    ++decodes;
++    auto fields = __real_ja2_event_clock_decode(data);
++    if (changeDecoding) {
++        fields.clock = 90061;
++        fields.padding[19] = 0x7f;
++        fields.locked = 0xfe;
++    }
++    return fields;
++}
++}
++
++void wireDispatch() {
++    ClockBuffer blank{};
++    loadClock(blank, blank.size());
++    check(encodes == 1 && decodes == 1, "wire load dispatch");
++    changeEncoding = true;
++    auto changed = blank;
++    changed[0] = 0x80;
++    changed[61] = 0x40;
++    saveClock(changed);
++    check(encodes == 2 && decodes == 1, "wire save dispatch");
++    changeEncoding = false;
++    changeDecoding = true;
++    std::array<CHAR8, 62> bytes{};
++    auto* cursor = bytes.data();
++    gpLoadBufferStart = cursor;
++    giLoadBufferSize = static_cast<INT32>(bytes.size());
++    check(LoadGameClock(&cursor) && cursor == bytes.data() + bytes.size(), "wire decode");
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    check(guiGameClock == 90061 && guiHour == 1 && guiMin == 1 && guiDay == 1 &&
++          gfLockPauseState == 0xfe && gubUnusedTimePadding[19] == 0x7f, "wire decode publication");
++    check(encodes == 3 && decodes == 2, "wire decode dispatch");
++    changeDecoding = false;
++}
++#endif
+ }
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--wire") || !std::strcmp(argv[1], "--wire-record"))) {
++            recording = !std::strcmp(argv[1], "--wire-record");
++            wireMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " wire checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--wire-dispatch")) {
++            wireDispatch();
++            std::cout << "PASS: " << checks << " wire dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--tick") || !std::strcmp(argv[1], "--tick-record"))) {
+             recording = !std::strcmp(argv[1], "--tick-record");
+             tickMatrix();

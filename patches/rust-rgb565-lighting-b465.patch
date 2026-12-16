@@ -1,0 +1,347 @@
+diff --git a/sgp/ImagePalette.cpp b/sgp/ImagePalette.cpp
+index 779b8e8..4018f47 100644
+--- a/sgp/ImagePalette.cpp
++++ b/sgp/ImagePalette.cpp
+@@ -9,7 +9,7 @@
+ #include "himage.h"
+ #include "vobject_types.h"
+ #ifdef P710_RUST_PALETTE
+-#include "ja2_palette.h"
++#include "NativePaletteFormat.h"
+ #endif
+ #ifdef _WIN32
+ #include "DEBUG.H"
+@@ -28,13 +28,6 @@ INT16	gusBlueShift = 0;
+ INT16	gusGreenShift = 0;
+ 
+ #ifdef P710_RUST_PALETTE
+-static bool UseRustRGB565Palette()
+-{
+-	return gusAlphaMask == 0 && gusRedMask == 0xf800 && gusGreenMask == 0x07e0 &&
+-		gusBlueMask == 0x001f && gusRedShift == 8 && gusGreenShift == 3 &&
+-		gusBlueShift == -3;
+-}
+-
+ static_assert(std::is_standard_layout_v<Ja2PaletteColors> &&
+ 	std::is_trivially_copyable_v<Ja2PaletteColors>);
+ static_assert(sizeof(Ja2PaletteColors) == 1024 && alignof(Ja2PaletteColors) == 4 &&
+diff --git a/sgp/NativePaletteFormat.h b/sgp/NativePaletteFormat.h
+new file mode 100644
+index 0000000..acab478
+--- /dev/null
++++ b/sgp/NativePaletteFormat.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include "himage.h"
++#include "ja2_palette.h"
++
++inline bool UseRustRGB565Palette()
++{
++	return gusAlphaMask == 0 && gusRedMask == 0xf800 && gusGreenMask == 0x07e0 &&
++		gusBlueMask == 0x001f && gusRedShift == 8 && gusGreenShift == 3 &&
++		gusBlueShift == -3;
++}
+diff --git a/sgp/ShadingTables.cpp b/sgp/ShadingTables.cpp
+index be92d59..af4e71b 100644
+--- a/sgp/ShadingTables.cpp
++++ b/sgp/ShadingTables.cpp
+@@ -4,6 +4,36 @@
+ #include <cassert>
+ #include <cstdlib>
+ #include <cstring>
++#ifdef P710_RUST_PALETTE
++#include "NativePaletteFormat.h"
++#include <cfenv>
++#include <cstdint>
++#include <type_traits>
++#ifdef __SSE__
++#include <xmmintrin.h>
++#endif
++
++static bool BuildRustLightingTable(UINT16 (&table)[65536], FLOAT factor)
++{
++	static_assert(std::is_same_v<UINT16, std::uint16_t> && std::is_same_v<FLOAT, float>);
++	static_assert(sizeof(Ja2PaletteWords::values) == 256 * sizeof(UINT16));
++	if (!UseRustRGB565Palette() || !(factor >= 0.0f && factor <= 1.0f) ||
++		std::fegetround() != FE_TONEAREST)
++		return false;
++#ifdef __SSE__
++	// On x86 the SSE rounding control can differ from the x87 control word.
++	if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST)
++		return false;
++#endif
++
++	for (unsigned high = 0; high < 256; ++high)
++	{
++		const auto block = ja2_palette_rgb565_lighting_block(static_cast<std::uint8_t>(high), factor);
++		std::memcpy(&table[high * 256], block.values, sizeof(block.values));
++	}
++	return true;
++}
++#endif
+ 
+ BOOLEAN ShadesCalculateTables(SGPPaletteEntry *p8BPPPalette);
+ BOOLEAN ShadesCalculatePalette(SGPPaletteEntry *pSrcPalette, SGPPaletteEntry *pDestPalette, UINT16 usRed, UINT16 usGreen, UINT16 usBlue, BOOLEAN fMono);
+@@ -134,6 +164,13 @@ void FindIndecies(SGPPaletteEntry *source, SGPPaletteEntry *map, UINT8 *table)
+ 
+ void BuildShadeTable(void)
+ {
++#ifdef P710_RUST_PALETTE
++	if (BuildRustLightingTable(ShadeTable, guiShadePercent))
++	{
++		std::memset(White16BPPPalette, 0xff, sizeof(White16BPPPalette));
++		return;
++	}
++#endif
+ 	UINT16 red, green, blue;
+ 	UINT16 index = 0;
+ 
+@@ -166,6 +203,10 @@ void BuildIntensityTable(void)
+ 	UINT16 red, green, blue = 0;
+ 	UINT16 index = 0;
+ 	FLOAT	dShadedPercent = (FLOAT)0.80;
++#ifdef P710_RUST_PALETTE
++	if (BuildRustLightingTable(IntensityTable, dShadedPercent))
++		return;
++#endif
+ 
+ 
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 47302ca..cbbed2c 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -343,6 +343,23 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/VideoObjectCore.cpp" "${P710_SOURCE_ROOT}/sgp/ShadingTables.cpp")
+     target_include_directories(p710_resources PUBLIC "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_resources PUBLIC p710_images bfVFS PNG::PNG EXPAT::EXPAT)
++    add_executable(p710_native_lighting_tests native_lighting_tests.cpp)
++    target_link_libraries(p710_native_lighting_tests PRIVATE p710_resources p710_images
++      p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_lighting_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_lighting_tests)
++    add_test(NAME images.lighting_tables COMMAND p710_native_lighting_tests)
++    if(P710_RUST_PALETTE)
++      add_dependencies(p710_resources p710_rust_palette_header)
++      set_property(SOURCE "${P710_SOURCE_ROOT}/sgp/ShadingTables.cpp"
++        APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
++      target_link_libraries(p710_resources PRIVATE ja2_palette_ffi)
++      target_compile_definitions(p710_native_lighting_tests PRIVATE P710_TEST_RUST_PALETTE)
++      target_link_libraries(p710_native_lighting_tests PRIVATE ja2_palette_ffi)
++      target_link_options(p710_native_lighting_tests PRIVATE
++        "LINKER:--wrap=ja2_palette_rgb565_lighting_block")
++      add_test(NAME images.lighting_rust_dispatch COMMAND p710_native_lighting_tests --dispatch)
++    endif()
+     foreach(slice resource png object)
+       if(slice STREQUAL "resource")
+         set(driver image_resource_tests.cpp)
+diff --git a/tests/native-core/native_lighting_tests.cpp b/tests/native-core/native_lighting_tests.cpp
+new file mode 100644
+index 0000000..4824741
+--- /dev/null
++++ b/tests/native-core/native_lighting_tests.cpp
+@@ -0,0 +1,203 @@
++#include "shading.h"
++
++#include <algorithm>
++#include <array>
++#include <cfenv>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <iomanip>
++#include <iostream>
++#include <stdexcept>
++#include <string_view>
++#ifdef __SSE__
++#include <xmmintrin.h>
++#endif
++
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++
++static unsigned calls;
++static bool replaceResult;
++static bool validArguments = true;
++static float expectedFactor;
++extern "C" Ja2PaletteWords __real_ja2_palette_rgb565_lighting_block(std::uint8_t, float);
++
++static UINT16 sentinel(unsigned pixel, float factor)
++{
++    return static_cast<UINT16>(pixel ^ (factor == 0.8f ? 0xe7d2 : 0x53bd));
++}
++
++extern "C" Ja2PaletteWords __wrap_ja2_palette_rgb565_lighting_block(std::uint8_t high, float factor)
++{
++    validArguments &= high == calls && factor == expectedFactor;
++    ++calls;
++    Ja2PaletteWords block = __real_ja2_palette_rgb565_lighting_block(high, factor);
++    if (replaceResult)
++        for (unsigned low = 0; low < 256; ++low)
++            block.values[low] = sentinel(high * 256u + low, factor);
++    return block;
++}
++#endif
++
++namespace {
++using Table = std::array<UINT16, 65536>;
++std::uint64_t digest = UINT64_C(0xcbf29ce484222325);
++unsigned tables;
++
++void check(bool condition, const char* message)
++{
++    if (!condition)
++        throw std::runtime_error(message);
++}
++
++void originalGrid(Table& expected, float factor)
++{
++    const auto pixel = [](UINT32 red, UINT32 green, UINT32 blue) {
++        return Get16BPPColor(red | (green << 8) | (blue << 16));
++    };
++    const auto scale = [factor](UINT16 channel) {
++        return static_cast<UINT8>(channel * factor);
++    };
++    for (UINT16 red = 0; red < 256; red += 4)
++        for (UINT16 green = 0; green < 256; green += 4)
++            for (UINT16 blue = 0; blue < 256; blue += 4)
++            {
++                const auto index = pixel(red, green, blue);
++                expected[index] = pixel(scale(red), scale(green), scale(blue));
++            }
++}
++
++void tableCase(bool intensity, float factor, bool useRust)
++{
++    Table expected;
++    auto& output = intensity ? IntensityTable : ShadeTable;
++    auto& other = intensity ? ShadeTable : IntensityTable;
++    for (unsigned i = 0; i < expected.size(); ++i)
++    {
++        other[i] = static_cast<UINT16>(i ^ 0x7531u);
++        expected[i] = output[i] = static_cast<UINT16>(i ^ 0xacf5u);
++    }
++    for (unsigned i = 0; i < 256; ++i)
++        White16BPPPalette[i] = static_cast<UINT16>(i);
++    originalGrid(expected, factor);
++#ifdef P710_TEST_RUST_PALETTE
++    calls = 0;
++    expectedFactor = factor;
++    if (replaceResult && useRust)
++        for (unsigned i = 0; i < expected.size(); ++i)
++            expected[i] = sentinel(i, factor);
++#else
++    (void)useRust;
++#endif
++    const int rounding = std::fegetround();
++    const float previousFactor = guiShadePercent;
++    if (intensity)
++        BuildIntensityTable();
++    else
++        SetShadeTablePercent(factor);
++    check(std::fegetround() == rounding, "changed rounding mode");
++    check(guiShadePercent == (intensity ? previousFactor : factor), "wrong shade percentage");
++#ifdef P710_TEST_RUST_PALETTE
++    check(validArguments, "incorrect block index or single-precision factor");
++    check(calls == (useRust ? 256u : 0u), "unexpected Rust block count");
++#endif
++    check(std::memcmp(output, expected.data(), sizeof(output)) == 0, "table differs from original grid");
++    for (unsigned i = 0; i < expected.size(); ++i)
++    {
++        check(other[i] == static_cast<UINT16>(i ^ 0x7531u), "other table overwritten");
++        for (const unsigned shift : {0u, 8u})
++        {
++            digest ^= (output[i] >> shift) & 255u;
++            digest *= UINT64_C(0x100000001b3);
++        }
++    }
++    for (unsigned i = 0; i < 256; ++i)
++        check(White16BPPPalette[i] == (intensity ? i : 0xffffu), "wrong white palette");
++    ++tables;
++}
++
++void bothTables(bool useRust)
++{
++    tableCase(false, 0.48f, useRust);
++    tableCase(true, 0.80f, useRust);
++}
++
++void compare()
++{
++    check(guiShadePercent == 0.48f, "initial shading factor");
++    tableCase(false, guiShadePercent, true);
++    check(ShadeTable[0] == 0 && ShadeTable[1] == 1 && ShadeTable[4] == 2 &&
++          ShadeTable[0x0320] == 0x0180 && ShadeTable[0xffff] == 0x7bcf, "shade literals");
++    tableCase(true, 0.8f, true);
++    check(IntensityTable[0xffff] == 0xce59, "intensity literal");
++    for (const float factor : {0.0f, 0.2f, 0.5f, 0.99999994f, 1.0f})
++        tableCase(false, factor, true);
++
++    // Every product still truncates to a value representable as UINT8.
++    tableCase(false, -1.0f / 512.0f, false);
++    tableCase(false, 1.0f + 1.0f / 128.0f, false);
++    for (const int mode : {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO})
++    {
++        check(std::fesetround(mode) == 0, "set rounding mode");
++        bothTables(false);
++    }
++    check(std::fesetround(FE_TONEAREST) == 0, "restore rounding mode");
++#ifdef __SSE__
++    const unsigned originalMode = _MM_GET_ROUNDING_MODE();
++    _MM_SET_ROUNDING_MODE(_MM_ROUND_DOWN);
++    check(_MM_GET_ROUNDING_MODE() == _MM_ROUND_DOWN, "isolated SSE rounding mode");
++    bothTables(false);
++    check(_MM_GET_ROUNDING_MODE() == _MM_ROUND_DOWN, "SSE rounding mode changed");
++    _MM_SET_ROUNDING_MODE(originalMode);
++#endif
++    for (unsigned field = 0; field < 7; ++field)
++    {
++        ConfigureRGB565ImageFormat();
++        switch (field)
++        {
++            case 0: gusAlphaMask = 0x8000; break;
++            case 1: gusRedMask = 0x7800; break;
++            case 2: gusGreenMask = 0x03e0; break;
++            case 3: gusBlueMask = 0x000f; break;
++            case 4: gusRedShift = 7; break;
++            case 5: gusGreenShift = 2; break;
++            case 6: gusBlueShift = -4; break;
++        }
++        bothTables(false);
++    }
++    ConfigureRGB565ImageFormat();
++    bothTables(true);
++    std::cout << "PASS: " << tables << " RGB565 lighting tables, " << tables * 65536u
++              << " words; digest=0x" << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
++}
++}
++
++int main(int argc, char** argv)
++{
++    try
++    {
++        ConfigureRGB565ImageFormat();
++        check(std::fegetround() == FE_TONEAREST, "initial rounding mode");
++#ifdef P710_TEST_RUST_PALETTE
++        if (argc == 2 && std::string_view(argv[1]) == "--dispatch")
++        {
++            replaceResult = true;
++            bothTables(true);
++            check(tables == 2, "both tables must consume altered results");
++            std::cout << "PASS: 512 substituted blocks consumed by shade and intensity tables\n";
++            return 0;
++        }
++#else
++        (void)argv;
++#endif
++        check(argc == 1, "unexpected arguments");
++        compare();
++        return 0;
++    }
++    catch (const std::exception& e)
++    {
++        std::cerr << "FAIL: " << e.what() << '\n';
++        return 1;
++    }
++}

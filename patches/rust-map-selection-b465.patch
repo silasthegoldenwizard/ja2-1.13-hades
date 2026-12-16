@@ -1,0 +1,549 @@
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+index 37208a6..e09e18c 100644
+--- a/Strategic/Map Screen Interface.cpp	
++++ b/Strategic/Map Screen Interface.cpp	
+@@ -52,6 +52,9 @@
+ 	#include "Render Fun.h"
+ 	#include "personnel.h"
+ 	#include "mapscreen.h"
++#ifdef P710_RUST_MAP
++	#include "ja2_map.h"
++#endif
+ 
+ #include "connect.h"
+ #include "BufferMan.h"
+@@ -452,12 +455,35 @@ void InitalizeVehicleAndCharacterList( void )
+ 	memset(&gCharactersList, 0, sizeof( gCharactersList ));
+ }
+ 
++#ifdef P710_RUST_MAP
++static_assert(sizeof(fSelectedListOfMercsForMapScreen) == sizeof(Ja2MapEntries::values));
++
++static Ja2MapEntries ReadMapSelection()
++{
++	Ja2MapEntries entries;
++	memcpy(entries.values, fSelectedListOfMercsForMapScreen, sizeof(entries.values));
++	return entries;
++}
++
++enum class MapSelection : UINT8 { Set, Clear, Toggle, Range, Only };
++
++static void ApplyMapSelection(MapSelection action, INT16 first, INT16 last = 0)
++{
++	const auto result = ja2_map_select(static_cast<UINT8>(action), first, last, ReadMapSelection());
++	memcpy(fSelectedListOfMercsForMapScreen, result.values, sizeof(result.values));
++}
++#endif
++
+ void SetEntryInSelectedCharacterList( INT16 bEntry )
+ {
+ 	Assert( ( bEntry >= 0 ) && ( bEntry < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) );
+ 
+ 	// set this entry to selected
++#ifdef P710_RUST_MAP
++	ApplyMapSelection(MapSelection::Set, bEntry);
++#else
+ 	fSelectedListOfMercsForMapScreen[ bEntry ] = TRUE;
++#endif
+ }
+ 
+ void ResetEntryForSelectedList( INT16 bEntry )
+@@ -465,13 +491,23 @@ void ResetEntryForSelectedList( INT16 bEntry )
+ 	Assert( ( bEntry >= 0 ) && ( bEntry < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) );
+ 
+ 	// set this entry to selected
++#ifdef P710_RUST_MAP
++	ApplyMapSelection(MapSelection::Clear, bEntry);
++#else
+ 	fSelectedListOfMercsForMapScreen[ bEntry ] = FALSE;
++#endif
+ }
+ 
+ void ResetSelectedListForMapScreen( void )
+ {
+     // WDS - make number of mercenaries, etc. be configurable
+ 	// set all the entries int he selected list to false
++#ifdef P710_RUST_MAP
++	const bool keep = bSelectedInfoChar >= 0 && bSelectedInfoChar < (CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS) &&
++	                  gCharactersList[bSelectedInfoChar].fValid == TRUE;
++	ApplyMapSelection(MapSelection::Only, keep ? bSelectedInfoChar : -1);
++	gSelectedSoldiers.clear();
++#else
+ 	memset( fSelectedListOfMercsForMapScreen, FALSE, sizeof(fSelectedListOfMercsForMapScreen) );
+ 	gSelectedSoldiers.clear();
+ 
+@@ -481,6 +517,7 @@ void ResetSelectedListForMapScreen( void )
+ 		// then keep him selected
+ 		SetEntryInSelectedCharacterList( bSelectedInfoChar );
+ 	}
++#endif
+ }
+ 
+ BOOLEAN IsEntryInSelectedListSet( INT16 bEntry )
+@@ -497,11 +534,18 @@ void ToggleEntryInSelectedList( INT16 bEntry )
+ 	Assert( ( bEntry >= 0 ) && ( bEntry < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) );
+ 
+ 	// toggle the value in the selected list
++#ifdef P710_RUST_MAP
++	ApplyMapSelection(MapSelection::Toggle, bEntry);
++#else
+ 	fSelectedListOfMercsForMapScreen[ bEntry ] = !( fSelectedListOfMercsForMapScreen[ bEntry ] );
++#endif
+ }
+ 
+ void BuildSelectedListFromAToB( INT16 bA, INT16 bB )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapSelection(MapSelection::Range, bA, bB);
++#else
+ 	INT16 bStart =0, bEnd = 0;
+ 
+ 	// run from a to b..set slots as selected
+@@ -523,10 +567,14 @@ void BuildSelectedListFromAToB( INT16 bA, INT16 bB )
+ 	{
+ 		SetEntryInSelectedCharacterList( bStart );
+ 	}
++#endif
+ }
+ 
+ BOOLEAN MultipleCharacterListEntriesSelected( void )
+ {
++#ifdef P710_RUST_MAP
++	return ja2_map_counts(ReadMapSelection(), giMAXIMUM_NUMBER_OF_PLAYER_SLOTS).multiple;
++#else
+ 	UINT8 ubSelectedCnt = 0;
+ 
+ 	// check if more than one person is selected in the selected list
+@@ -539,6 +587,7 @@ BOOLEAN MultipleCharacterListEntriesSelected( void )
+ 	}
+ 
+ 	return ( ubSelectedCnt > 1 );
++#endif
+ }
+ 
+ void ResetAssignmentsForMercsTrainingUnpaidSectorsInSelectedList( UINT8 ubMilitiaType )
+@@ -2425,6 +2474,13 @@ void RandomMercInGroupSaysQuote( GROUP *pGroup, UINT16 usQuoteNum )
+ 
+ INT32 GetNumberOfPeopleInCharacterList( void )
+ {
++#ifdef P710_RUST_MAP
++	Ja2MapEntries entries{};
++	if (giMAXIMUM_NUMBER_OF_PLAYER_SLOTS > (CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS)) return 0;
++	for (UINT16 i = 0; i < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; ++i)
++		entries.values[i] = gCharactersList[i].fValid;
++	return ja2_map_counts(entries, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS).total;
++#else
+ 	INT32 iCounter = 0, iCount = 0;
+ 
+ 	// get the number of valid mercs in the mapscreen character list
+@@ -2438,6 +2494,7 @@ INT32 GetNumberOfPeopleInCharacterList( void )
+ 	}
+ 
+ 	return( iCount );
++#endif
+ }
+ 
+ 
+@@ -2584,6 +2641,34 @@ BOOLEAN MapscreenCanPassItemToCharNum( INT32 iNewCharSlot )
+ 
+ 
+ 
++#ifdef P710_RUST_MAP
++enum class MapWalk : UINT8 { Next, First, Last, Previous };
++
++static void SelectMapCharacter(MapWalk direction)
++{
++	if (fShowDescriptionFlag == TRUE) return;
++	if (GetSelectedDestChar() != -1 || fPlotForHelicopter || fPlotForMilitia)
++		AbortMovementPlottingMode();
++
++	const auto walk = ja2_map_walk(static_cast<UINT8>(direction), bSelectedInfoChar, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS);
++	if (walk.count > (CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS)) return;
++	for (UINT16 i = 0; i < walk.count; ++i)
++	{
++		const auto row = walk.order[i];
++		if (row >= giMAXIMUM_NUMBER_OF_PLAYER_SLOTS || row >= (CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS)) return;
++		if (gCharactersList[row].fValid && ValidSelectableCharForNextOrPrev(row))
++		{
++			ChangeSelectedInfoChar(static_cast<INT16>(row), TRUE);
++			break;
++		}
++	}
++}
++
++void GoToNextCharacterInList() { SelectMapCharacter(MapWalk::Next); }
++void GoToFirstCharacterInList() { SelectMapCharacter(MapWalk::First); }
++void GoToLastCharacterInList() { SelectMapCharacter(MapWalk::Last); }
++void GoToPrevCharacterInList() { SelectMapCharacter(MapWalk::Previous); }
++#else
+ void GoToNextCharacterInList( void )
+ {
+ 	INT32 iCounter = 0, iCount = 0;
+@@ -2718,6 +2803,7 @@ void GoToPrevCharacterInList( void )
+ 		}
+ 	}
+ }
++#endif
+ 
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5afc3e6..3733622 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -269,6 +269,7 @@ if(P710_RUST_MAP)
+   include("${P710_RUST_WORKSPACE}/cmake/Map.cmake")
+   get_target_property(_p710_map_include ja2_map_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set(_p710_map_sources
++    "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Border.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/mapscreen.cpp")
+@@ -624,11 +625,14 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z23SetAllAutoFacesInactivev"
+   "LINKER:--wrap=_Z29ResetSelectedListForMapScreenv"
+   "LINKER:--wrap=_Z19GetLengthOfMercPathP11SOLDIERTYPE"
+-  "LINKER:--wrap=_Z31GetLastSectorIdInCharactersPathP11SOLDIERTYPE")
++  "LINKER:--wrap=_Z31GetLastSectorIdInCharactersPathP11SOLDIERTYPE"
++  "LINKER:--wrap=_Z16InItemStackPopupv"
++  "LINKER:--wrap=_Z22ChangeSelectedInfoCharsh")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
+ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
+ add_test(NAME strategic.map_roster COMMAND p710_native_map_filter_tests --roster)
++add_test(NAME strategic.map_selection COMMAND p710_native_map_filter_tests --selection)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+@@ -639,9 +643,13 @@ if(P710_RUST_MAP)
+     "LINKER:--wrap=ja2_map_sort_mode"
+     "LINKER:--wrap=ja2_map_sort_pair"
+     "LINKER:--wrap=ja2_map_sort_location"
+-    "LINKER:--wrap=ja2_map_sort_expiry")
++    "LINKER:--wrap=ja2_map_sort_expiry"
++    "LINKER:--wrap=ja2_map_select"
++    "LINKER:--wrap=ja2_map_counts"
++    "LINKER:--wrap=ja2_map_walk")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
+   add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
++  add_test(NAME strategic.map_selection_dispatch COMMAND p710_native_map_filter_tests --selection-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index c9edfe2..b694f01 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -457,9 +457,9 @@ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...)
+     e.message = text == e.training ? 1u : (text == e.empty ? 2u : 3u);
+ }
+ 
+-static bool rosterRequest;
++static bool rosterRequest, selectionActive;
+ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
+-    if (rosterRequest) return -1;
++    if (rosterRequest || selectionActive) return -1;
+     if (displayProbe) { displayProbe->effect(1); return displayProbe->dest; }
+     check(fmEffects != nullptr, "destination query outside filter case");
+     auto& e = *fmEffects;
+@@ -1212,8 +1212,10 @@ extern "C" void __wrap__Z23SetAllAutoFacesInactivev() {
+     rosterObserve(rosterInactive);
+ }
+ 
++extern "C" void __real__Z29ResetSelectedListForMapScreenv();
+ extern "C" void __wrap__Z29ResetSelectedListForMapScreenv() {
+-    rosterObserve(rosterReset);
++    if (rosterCurrent) rosterObserve(rosterReset);
++    else __real__Z29ResetSelectedListForMapScreenv();
+ }
+ 
+ extern "C" INT32 __wrap__Z19GetLengthOfMercPathP11SOLDIERTYPE(SOLDIERTYPE* s) {
+@@ -1348,7 +1350,288 @@ void rosterDispatch() {
+ }
+ #endif
+ 
++extern BOOLEAN fSelectedListOfMercsForMapScreen[260];
++extern BOOLEAN fShowInventoryFlag, fShowDescriptionFlag;
++extern MOUSE_REGION gMPanelRegion;
++namespace {
++int selectionRow, selectionChecks, selectionChanges, selectionSkip;
++void selectionSetup(INT16 current, UINT16 slots, int skip) {
++    bSelectedInfoChar = current;
++    giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = slots;
++    selectionActive = true;
++    selectionRow = -1;
++    selectionChecks = selectionChanges = 0;
++    selectionSkip = skip;
++    fShowDescriptionFlag = fMapInventoryItem = fShowInventoryFlag = FALSE;
++    gMPanelRegion.Cursor = 0;
++    fPlotForHelicopter = fPlotForMilitia = FALSE;
++}
++}
++extern "C" BOOLEAN __real__Z16InItemStackPopupv();
++extern "C" void __real__Z22ChangeSelectedInfoCharsh(INT16, BOOLEAN);
++extern "C" BOOLEAN __wrap__Z16InItemStackPopupv() {
++    if (!selectionActive) return __real__Z16InItemStackPopupv();
++    return ++selectionChecks <= selectionSkip;
++}
++extern "C" void __wrap__Z22ChangeSelectedInfoCharsh(INT16 row, BOOLEAN reset) {
++    if (!selectionActive) return __real__Z22ChangeSelectedInfoCharsh(row, reset);
++    check(reset == TRUE, "navigation reset");
++    ++selectionChanges;
++    selectionRow = row;
++}
++
++namespace {
++using SelectionFlags = std::array<BOOLEAN, 260>;
++
++SelectionFlags selectionSeed() {
++    const std::array<BOOLEAN, 4> raw{0, 1, 2, 255};
++    SelectionFlags expected{};
++    for (int i = 0; i < 260; ++i)
++        fSelectedListOfMercsForMapScreen[i] = expected[i] = raw[i % 4];
++    return expected;
++}
++
++void selectionState(const SelectionFlags& expected) {
++    for (int i = 0; i < 260; ++i) {
++        const auto actual = fSelectedListOfMercsForMapScreen[i];
++        record32(static_cast<UINT32>(actual));
++        check(actual == expected[i], "selection byte");
++    }
++}
++
++void selectionMutations(int slots) {
++    for (int i = 0; i < slots; ++i) {
++        if (i >= 4 && i != slots - 1) continue;
++        const auto row = static_cast<INT16>(i);
++        for (int op = 0; op < 3; ++op) {
++            auto expected = selectionSeed();
++            const auto raw = IsEntryInSelectedListSet(row);
++            record32(static_cast<UINT32>(raw));
++            check(raw == expected[i], "selection getter is raw");
++            if (op == 0) SetEntryInSelectedCharacterList(row);
++            if (op == 1) ResetEntryForSelectedList(row);
++            if (op == 2) ToggleEntryInSelectedList(row);
++            expected[i] = static_cast<BOOLEAN>(op == 0 || (op == 2 && expected[i] == 0));
++            selectionState(expected);
++        }
++    }
++}
++
++void selectionRange(int a, int b) {
++    auto expected = selectionSeed();
++    for (int i = 0; i < 260; ++i)
++        if ((a <= i && i <= b) || (b <= i && i <= a)) expected[i] = 1;
++    BuildSelectedListFromAToB(static_cast<INT16>(a), static_cast<INT16>(b));
++    selectionState(expected);
++}
++
++void selectionReset(int current, BOOLEAN valid) {
++    selectionSeed();
++    for (int i = 0; i <= 260; ++i) gCharactersList[i].fValid = 1;
++    bSelectedInfoChar = static_cast<INT16>(current);
++    if (current >= 0) gCharactersList[current].fValid = valid;
++    gSelectedSoldiers.push_back(nullptr);
++    ResetSelectedListForMapScreen();
++    SelectionFlags expected{};
++    if (current >= 0 && valid == 1) expected[current] = 1;
++    selectionState(expected);
++    record32(static_cast<UINT32>(gSelectedSoldiers.size()));
++    check(gSelectedSoldiers.empty(), "reset clears selected soldiers");
++}
++
++void selectionCounts(int slots, int selected, int valid) {
++    const std::array<BOOLEAN, 3> other{0, 2, 255};
++    SelectionFlags expected{};
++    for (int i = 0; i < 260; ++i) {
++        expected[i] = i < selected || i >= slots ? 1 : other[(i - selected) % 3];
++        fSelectedListOfMercsForMapScreen[i] = expected[i];
++        gCharactersList[i].fValid =
++            i >= slots || i >= slots - valid ? 1 : other[i % 3];
++    }
++    gCharactersList[260].fValid = 1;
++    const auto multiple = MultipleCharacterListEntriesSelected();
++    const auto people = GetNumberOfPeopleInCharacterList();
++    record32(static_cast<UINT32>(multiple));
++    record32(static_cast<UINT32>(people));
++    check(multiple == (selected % 256 > 1), "wrapped exact-one selection count");
++    check(people == valid, "active exact-one validity count");
++    selectionState(expected);
++}
++
++struct SelectionWalk {
++    std::array<INT16, 260> rows{};
++    int size = 0;
++    int attempts = 0;
++};
++
++SelectionWalk selectionWalk(int cmd, int current, int slots) {
++    SelectionWalk walk;
++    if (slots > 260 || cmd < 0 || cmd > 3) return walk;
++    if ((cmd == 0 || cmd == 3) && (current < -1 || current > slots)) return walk;
++    walk.attempts = cmd == 2 ? (slots > 0 ? slots - 1 : 0) : slots;
++    for (int step = 0; step < walk.attempts; ++step) {
++        int row = step;
++        if (cmd == 0) {
++            if (current == slots - 1) row = step == 0 ? slots : step - 1;
++            else row = ((current == slots ? 0 : current + 1) + step) % slots;
++        } else if (cmd == 2) {
++            row = slots - 1 - step;
++        } else if (cmd == 3) {
++            const int start = current <= 0 ? slots : current - 1;
++            row = (start + slots + 1 - step) % (slots + 1);
++        }
++        if (row < slots) walk.rows[walk.size++] = static_cast<INT16>(row);
++    }
++    return walk;
++}
++
++void selectionNavigation(int slots) {
++    const std::array<void (*)(), 4> run{
++        GoToNextCharacterInList, GoToFirstCharacterInList,
++        GoToLastCharacterInList, GoToPrevCharacterInList
++    };
++    const std::array<int, 5> currents{-1, 0, slots - 1, slots, slots / 2};
++    const std::array<BOOLEAN, 3> nonzero{1, 2, 255};
++    for (int pattern = 0; pattern < 3; ++pattern) {
++        SelectionFlags valid{};
++        for (int i = 0; i < slots; ++i) {
++            if (pattern == 0) valid[i] = nonzero[i % 3];
++            if (pattern == 1) valid[i] = i % 4 == 1 ? 255 : (i % 7 == 3 ? 2 : 0);
++            if (pattern == 2 && i == 0) valid[i] = 2;
++        }
++        for (int i = 0; i <= 260; ++i)
++            gCharactersList[i].fValid = i < slots ? valid[i] : static_cast<BOOLEAN>(i == slots);
++        for (int c = 0; c < (slots == 0 ? 2 : 5); ++c) {
++            for (int cmd = 0; cmd < 4; ++cmd) {
++                const auto walk = selectionWalk(cmd, currents[c], slots);
++                for (int skip : std::array<int, 3>{0, 1, 260}) {
++                    int row = -1, checks = 0;
++                    for (int i = 0; i < walk.size; ++i) {
++                        const int candidate = walk.rows[i];
++                        if (valid[candidate] != 0 && ++checks > skip) {
++                            row = candidate;
++                            break;
++                        }
++                    }
++                    selectionSetup(static_cast<INT16>(currents[c]), static_cast<UINT16>(slots), skip);
++                    run[cmd]();
++                    record32(static_cast<UINT32>(selectionRow));
++                    record32(static_cast<UINT32>(selectionChecks));
++                    record32(static_cast<UINT32>(selectionChanges));
++                    check(selectionRow == row, "navigation order");
++                    check(selectionChecks == checks, "navigation eligibility checks");
++                    check(selectionChanges == (row != -1), "navigation changes");
++                }
++            }
++        }
++    }
++}
++
++void selectionMatrix() {
++    for (int slots : std::array<int, 5>{0, 1, 2, 5, 260}) {
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = static_cast<UINT16>(slots);
++        selectionMutations(slots);
++        if (slots > 0) selectionRange(0, 0);
++        if (slots > 1) {
++            selectionRange(slots - 1, slots - 1);
++            selectionRange(0, slots - 1);
++            selectionRange(slots - 1, 0);
++        }
++        if (slots > 3) {
++            selectionRange(1, slots - 2);
++            selectionRange(slots - 2, 1);
++        }
++        for (BOOLEAN valid : std::array<BOOLEAN, 3>{1, 2, 0}) {
++            selectionReset(-1, valid);
++            if (slots > 0) selectionReset(0, valid);
++            if (slots > 1) selectionReset(slots - 1, valid);
++        }
++        for (int n : std::array<int, 12>{0, 1, 2, 3, 4, 5, 255, 256, 257, 258, 259, 260})
++            if (n <= slots) selectionCounts(slots, n, slots - n);
++        selectionNavigation(slots);
++    }
++}
++}
++
++#ifdef P710_RUST_MAP
++namespace {
++int selectCalls, countsCalls, walkCalls;
++bool alterSelection;
++}
++extern "C" Ja2MapEntries __real_ja2_map_select(UINT8, INT16, INT16, Ja2MapEntries);
++extern "C" Ja2MapCounts __real_ja2_map_counts(Ja2MapEntries, UINT16);
++extern "C" Ja2MapWalk __real_ja2_map_walk(UINT8, INT16, UINT16);
++extern "C" Ja2MapEntries __wrap_ja2_map_select(UINT8 command, INT16 first, INT16 last, Ja2MapEntries input) {
++    auto output = __real_ja2_map_select(command, first, last, input);
++    if (alterSelection) {
++        check(command == selectCalls && first == 1 && (command != 3 || last == 3), "select arguments");
++        output.values[259] = static_cast<UINT8>(++selectCalls);
++    }
++    return output;
++}
++extern "C" Ja2MapCounts __wrap_ja2_map_counts(Ja2MapEntries input, UINT16 slots) {
++    auto result = __real_ja2_map_counts(input, slots);
++    if (alterSelection) {
++        check(slots == 5 && result.total == (countsCalls ? 5 : 1), "count arguments");
++        ++countsCalls;
++        return {3, 1};
++    }
++    return result;
++}
++extern "C" Ja2MapWalk __wrap_ja2_map_walk(UINT8 command, INT16 current, UINT16 slots) {
++    auto result = __real_ja2_map_walk(command, current, slots);
++    if (alterSelection) {
++        check(command == walkCalls % 4 && current == 1 && slots == 5, "walk arguments");
++        ++walkCalls;
++        result.order[0] = walkCalls == 5 ? 5 : 3;
++        result.count = walkCalls == 6 ? 261 : 1;
++    }
++    return result;
++}
++void selectionDispatch() {
++    static_assert(sizeof(Ja2MapEntries) == 260 && sizeof(Ja2MapWalk) == 522);
++    selectionSetup(1, 5, 0);
++    for (int i = 0; i < 5; ++i) gCharactersList[i].fValid = TRUE;
++    alterSelection = true;
++    SetEntryInSelectedCharacterList(1);
++    check(fSelectedListOfMercsForMapScreen[259] == 1, "set mutation");
++    ResetEntryForSelectedList(1);
++    check(fSelectedListOfMercsForMapScreen[259] == 2, "clear mutation");
++    ToggleEntryInSelectedList(1);
++    check(fSelectedListOfMercsForMapScreen[259] == 3, "toggle mutation");
++    BuildSelectedListFromAToB(1, 3);
++    check(fSelectedListOfMercsForMapScreen[259] == 4, "range mutation");
++    ResetSelectedListForMapScreen();
++    check(fSelectedListOfMercsForMapScreen[259] == 5, "reset mutation");
++    check(MultipleCharacterListEntriesSelected() == TRUE && GetNumberOfPeopleInCharacterList() == 3,
++          "counts mutation");
++    void (*commands[])() = {GoToNextCharacterInList, GoToFirstCharacterInList,
++                            GoToLastCharacterInList, GoToPrevCharacterInList};
++    for (int i = 0; i < 6; ++i) {
++        selectionSetup(1, 5, 0);
++        commands[i % 4]();
++        check(selectionRow == (i < 4 ? 3 : -1) && selectionChecks == (i < 4 ? 1 : 0), "walk mutation");
++    }
++    fShowDescriptionFlag = TRUE;
++    GoToFirstCharacterInList();
++    check(walkCalls == 6 && countsCalls == 2 && selectCalls == 5, "selection call counts");
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--selection-dispatch")) {
++        selectionDispatch();
++        std::cout << "PASS: " << checks << " selection dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--selection-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--selection"))) {
++        selectionMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " selection checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--roster-dispatch")) {
+         rosterDispatch();

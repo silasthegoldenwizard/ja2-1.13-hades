@@ -1,0 +1,632 @@
+diff --git a/Strategic/Strategic Status.cpp b/Strategic/Strategic Status.cpp
+index bfd7bca..d196b1f 100644
+--- a/Strategic/Strategic Status.cpp	
++++ b/Strategic/Strategic Status.cpp	
+@@ -16,6 +16,11 @@
+ 
+ #include "GameInitOptionsScreen.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++static_assert(CHAR_TRAIT_AGGRESSIVE == 7 && CHAR_TRAIT_PACIFIST == 10 && CHAR_TRAIT_COWARD == 13);
++static_assert(DIF_LEVEL_MEDIUM == 2 && NEW_SECTORS_EQUAL_TO_ACTIVITY == 4);
++#endif
+ 
+ STRATEGIC_STATUS	gStrategicStatus;
+ 
+@@ -64,6 +69,10 @@ BOOLEAN LoadStrategicStatusFromSaveGame(CHAR8 **ppBuffer)
+ 
+ UINT8 CalcDeathRate(void)
+ {
++#ifdef P710_RUST_EVENTS
++	static_assert(DEATH_RATE_SEVERITY == 1.0f);
++	return ja2_event_loss_rate(gStrategicStatus.ubMercDeaths, gStrategicStatus.uiManDaysPlayed);
++#else
+ 	UINT32 uiDeathRate = 0;
+ 
+ 	// give the player a grace period of 1 day
+@@ -74,11 +83,16 @@ UINT8 CalcDeathRate(void)
+ 	}
+ 
+ 	return((UINT8) uiDeathRate);
++#endif
+ }
+ 
+ 
+ void ModifyPlayerReputation(INT8 bRepChange)
+ {
++#ifdef P710_RUST_EVENTS
++	gStrategicStatus.ubBadReputation = ja2_event_reputation(gStrategicStatus.ubBadReputation,
++		gReputationSettings.bValues[bRepChange]);
++#else
+ 	INT32 iNewBadRep;
+ 	INT8 bRepChangeValue = gReputationSettings.bValues[bRepChange];
+ 	// subtract, so that a negative reputation change results in an increase in bad reputation
+@@ -89,6 +103,7 @@ void ModifyPlayerReputation(INT8 bRepChange)
+ 	iNewBadRep = __min( 100, iNewBadRep );
+ 
+ 	gStrategicStatus.ubBadReputation = (UINT8) iNewBadRep;
++#endif
+ }
+ 
+ 
+@@ -103,6 +118,9 @@ BOOLEAN MercThinksDeathRateTooHigh( UINT8 ubProfileID )
+ 		return(FALSE);
+ 	}
+ 
++#ifdef P710_RUST_EVENTS
++	return ja2_event_exceeds(CalcDeathRate(), bDeathRateTolerance);
++#else
+ 	if (CalcDeathRate() > bDeathRateTolerance)
+ 	{
+ 		// too high - sorry
+@@ -111,6 +129,7 @@ BOOLEAN MercThinksDeathRateTooHigh( UINT8 ubProfileID )
+ 		
+ 	// within tolerance
+ 	return(FALSE);
++#endif
+ }
+ 
+ 
+@@ -119,6 +138,9 @@ BOOLEAN MercThinksBadReputationTooHigh( UINT8 ubProfileID )
+ 	INT8	bRepTolerance = gMercProfiles[ ubProfileID ].bReputationTolerance;
+ 
+ 	// if he couldn't care less what it is
++#ifdef P710_RUST_EVENTS
++	return ja2_event_exceeds(gStrategicStatus.ubBadReputation, bRepTolerance);
++#else
+ 	if (bRepTolerance == 101)
+ 	{
+ 		// then obviously it CAN'T be too high...
+@@ -133,12 +155,17 @@ BOOLEAN MercThinksBadReputationTooHigh( UINT8 ubProfileID )
+ 	
+ 	// within tolerance
+ 	return(FALSE);
++#endif
+ }
+ 
+ 
+ // only meaningful for already hired mercs
+ BOOLEAN MercThinksHisMoraleIsTooLow( SOLDIERTYPE *pSoldier )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_low_morale(pSoldier->aiData.bMorale,
++		gMercProfiles[pSoldier->ubProfile].bReputationTolerance);
++#else
+ 	INT8	bRepTolerance;
+ 	INT8	bMoraleTolerance;
+ 
+@@ -163,21 +190,34 @@ BOOLEAN MercThinksHisMoraleIsTooLow( SOLDIERTYPE *pSoldier )
+ 
+ 	// within tolerance
+ 	return(FALSE);
++#endif
+ }
+ 
+ BOOLEAN MercIsOwedTooMuchMoney( UINT8 ubProfileID )
+ {
+ 	// merc complains if he he actually receives pay and did not get paid long enough
++#ifdef P710_RUST_EVENTS
++	const auto& profile = gMercProfiles[ubProfileID];
++	return ja2_event_debt(profile.sSalary, profile.iBalance, gMoraleSettings.bValues[MORALE_OWED_MONEY_DAYS]);
++#else
+ 	if( gMercProfiles[ ubProfileID ].sSalary > 0 && gMercProfiles[ ubProfileID ].iBalance >= gMercProfiles[ ubProfileID ].sSalary * gMoraleSettings.bValues[MORALE_OWED_MONEY_DAYS])
+ 	{
+ 		return(TRUE);
+ 	}
+ 	
+ 	return(FALSE);
++#endif
+ }
+ 
+ BOOLEAN MercThinksPlayerIsInactiveTooLong( UINT8 ubProfileID )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_inactive(gMercProfiles[ubProfileID].bCharacterTrait,
++		gMoraleSettings.bValues[MORALE_PLAYER_INACTIVE_DAYS],
++		gMoraleSettings.bValues[MORALE_PLAYER_INACTIVE_DAYS_PACIFIST_BONUS],
++		gMoraleSettings.bValues[MORALE_PLAYER_INACTIVE_DAYS_AGGRESSIVE_BONUS],
++		gStrategicStatus.ubNumberOfDaysOfInactivity);
++#else
+ 	UINT8 ubTolerance = gMoraleSettings.bValues[MORALE_PLAYER_INACTIVE_DAYS];
+ 	if ( gMercProfiles[ubProfileID].bCharacterTrait == CHAR_TRAIT_PACIFIST || gMercProfiles[ubProfileID].bCharacterTrait == CHAR_TRAIT_COWARD )
+ 	{
+@@ -197,19 +237,30 @@ BOOLEAN MercThinksPlayerIsInactiveTooLong( UINT8 ubProfileID )
+ 	}
+ 	
+ 	return(FALSE);
++#endif
+ }
+ 
+ void UpdateLastDayOfPlayerActivity( UINT16 usDay )
+ {
++#ifdef P710_RUST_EVENTS
++	const auto activity = ja2_event_activity(gStrategicStatus.usLastDayOfPlayerActivity,
++		gStrategicStatus.ubNumberOfDaysOfInactivity, usDay);
++	gStrategicStatus.usLastDayOfPlayerActivity = activity.last;
++	gStrategicStatus.ubNumberOfDaysOfInactivity = activity.idle;
++#else
+ 	if ( usDay > gStrategicStatus.usLastDayOfPlayerActivity )
+ 	{
+ 		gStrategicStatus.usLastDayOfPlayerActivity = usDay;
+ 		gStrategicStatus.ubNumberOfDaysOfInactivity = 0;
+ 	}
++#endif
+ }
+ 
+ UINT8 LackOfProgressTolerance( void )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_patience(gGameOptions.ubDifficultyLevel, gStrategicStatus.ubHighestProgress);
++#else
+ UINT8 iTolerance;
+ 
+ 	if ( gGameOptions.ubDifficultyLevel == DIF_LEVEL_HARD || gGameOptions.ubDifficultyLevel == DIF_LEVEL_INSANE )
+@@ -231,6 +282,7 @@ UINT8 iTolerance;
+ 			iTolerance = 1;
+ 			
+ 	return( 6 - iTolerance + gStrategicStatus.ubHighestProgress / 42 );
++#endif
+ 
+ 	//return( 6 - gGameOptions.ubDifficultyLevel + gStrategicStatus.ubHighestProgress / 42 );
+ 	
+@@ -385,7 +437,12 @@ void HandleEnricoEmail(void)
+ 	// reset # of new sectors visited 'today'
+ 	// grant some leeway for the next day, could have started moving
+ 	// at night...
++#ifdef P710_RUST_EVENTS
++	gStrategicStatus.ubNumNewSectorsVisitedToday =
++		ja2_event_carry_visits(gStrategicStatus.ubNumNewSectorsVisitedToday);
++#else
+ 	gStrategicStatus.ubNumNewSectorsVisitedToday = __min( gStrategicStatus.ubNumNewSectorsVisitedToday, NEW_SECTORS_EQUAL_TO_ACTIVITY ) / 3;
++#endif
+ }
+ 
+ void TrackEnemiesKilled( UINT8 ubKilledHow, UINT8 ubSoldierClass )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 152cba3..8aee05c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -259,6 +259,7 @@ if(P710_RUST_EVENTS)
+   include("${P710_RUST_WORKSPACE}/cmake/Events.cmake")
+   get_target_property(_p710_event_include ja2_event_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" "${P710_ENGINE_ROOT}/Strategic/Game Clock.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Strategic Status.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_EVENTS)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_event_include}")
+@@ -754,11 +755,17 @@ add_test(NAME events.advance COMMAND p710_native_event_time_tests --advance)
+ add_test(NAME events.queue COMMAND p710_native_event_time_tests --queue)
+ add_test(NAME events.overlay COMMAND p710_native_event_time_tests --overlay)
+ add_test(NAME events.speed COMMAND p710_native_event_time_tests --speed)
++add_test(NAME events.standing COMMAND p710_native_event_time_tests --standing)
++target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z31CurrentPlayerProgressPercentagev"
++  "LINKER:--wrap=_Z31HighestPlayerProgressPercentagev"
++  "LINKER:--wrap=_Z32HasAnyMineBeenAttackedByMonstersv")
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode player_pause pause_mask clock_rect pause_box time_request compression)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode player_pause pause_mask clock_rect pause_box time_request compression
++      loss_rate reputation exceeds low_morale debt inactive activity patience carry_visits)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+@@ -771,6 +778,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.queue_dispatch COMMAND p710_native_event_time_tests --queue-dispatch)
+   add_test(NAME events.overlay_dispatch COMMAND p710_native_event_time_tests --overlay-dispatch)
+   add_test(NAME events.speed_dispatch COMMAND p710_native_event_time_tests --speed-dispatch)
++  add_test(NAME events.standing_dispatch COMMAND p710_native_event_time_tests --standing-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 3f0fb35..e4e846a 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -3,6 +3,12 @@
+ #include "BufferMan.h"
+ #include "Overhead.h"
+ #include "GameSettings.h"
++#include "Strategic Status.h"
++#include "Soldier Profile.h"
++#include "Morale.h"
++#include <algorithm>
++
++extern UINT8 LackOfProgressTolerance();
+ #include "screenids.h"
+ #include "Map Screen Interface.h"
+ #include "Interface Control.h"
+@@ -2373,8 +2379,390 @@ void controlDispatch() {
+ }
+ #endif
+ }
++namespace {
++bool standingQuery;
++}
++
++extern "C" {
++UINT8 __real__Z31CurrentPlayerProgressPercentagev();
++UINT8 __wrap__Z31CurrentPlayerProgressPercentagev() {
++    return standingQuery ? 0 : __real__Z31CurrentPlayerProgressPercentagev();
++}
++UINT8 __real__Z31HighestPlayerProgressPercentagev();
++UINT8 __wrap__Z31HighestPlayerProgressPercentagev() {
++    return standingQuery ? 0 : __real__Z31HighestPlayerProgressPercentagev();
++}
++BOOLEAN __real__Z32HasAnyMineBeenAttackedByMonstersv();
++BOOLEAN __wrap__Z32HasAnyMineBeenAttackedByMonstersv() {
++    return standingQuery ? 0 : __real__Z32HasAnyMineBeenAttackedByMonstersv();
++}
++}
++
++namespace {
++void standingCarry() {
++    standingQuery = true;
++    gStrategicStatus.usLastDayOfPlayerActivity = 0xffff;
++    guiDay = 1;
++    gStrategicStatus.usEnricoEmailFlags = 0;
++    HandleEnricoEmail();
++    standingQuery = false;
++}
++}
++
++namespace {
++void standingOutput(UINT32 expected, UINT32 actual, const char* label)
++{
++    check(expected == actual, label);
++    record32(actual);
++}
++
++SOLDIERTYPE& standingMember()
++{
++    static SOLDIERTYPE member{};
++    member.ubProfile = 0;
++    return member;
++}
++}
++
++void standingMatrix()
++{
++    auto& status = gStrategicStatus;
++    auto& profile = gMercProfiles[0];
++    auto& morale = gMoraleSettings.bValues;
++    auto& member = standingMember();
++
++    constexpr std::array<UINT32, 23> dayCounts{
++        0u, 1u, 2u, 3u, 7u, 10u, 42u, 99u, 100u, 101u, 127u,
++        255u, 256u, 257u, 65535u, 65536u, 65537u, 16777215u,
++        16777216u, 16777217u, 2147483648u, 4294967294u, 4294967295u
++    };
++    for (const UINT32 days : dayCounts) {
++        status.uiManDaysPlayed = days;
++        for (int losses = 0; losses <= 255; ++losses) {
++            status.ubMercDeaths = static_cast<UINT8>(losses);
++            const float rate = days == 0 ? 0.0f :
++                (static_cast<float>(losses) * 100.0f) / static_cast<float>(days);
++            standingOutput(static_cast<UINT8>(static_cast<UINT32>(rate)),
++                           CalcDeathRate(), "death rate");
++        }
++    }
++
++    for (int delta = -128; delta <= 127; ++delta) {
++        gReputationSettings.bValues[0] = static_cast<INT8>(delta);
++        for (int previous = 0; previous <= 255; ++previous) {
++            status.ubBadReputation = static_cast<UINT8>(previous);
++            ModifyPlayerReputation(0);
++            standingOutput(std::max(0, std::min(100, previous - delta)),
++                           status.ubBadReputation, "reputation update");
++        }
++    }
++
++    status.uiManDaysPlayed = 100;
++    for (int tolerance = -128; tolerance <= 127; ++tolerance) {
++        profile.bDeathRate = static_cast<INT8>(tolerance);
++        profile.bReputationTolerance = static_cast<INT8>(tolerance);
++        for (int value = 0; value <= 255; ++value) {
++            status.ubMercDeaths = static_cast<UINT8>(value);
++            status.ubBadReputation = static_cast<UINT8>(value);
++            const bool expected = tolerance != 101 && value > tolerance;
++            standingOutput(expected, MercThinksDeathRateTooHigh(0), "rate tolerance");
++            standingOutput(expected, MercThinksBadReputationTooHigh(0),
++                           "reputation tolerance");
++        }
++        for (int level = -128; level <= 127; ++level) {
++            member.aiData.bMorale = static_cast<INT8>(level);
++            standingOutput(tolerance != 101 && level < (100 - tolerance) / 2,
++                           MercThinksHisMoraleIsTooLow(&member), "low morale");
++        }
++    }
++
++    constexpr std::array<INT16, 8> salaries{-32768, -32767, -1, 0, 1, 2, 32766, 32767};
++    for (const INT16 salary : salaries) {
++        profile.sSalary = salary;
++        for (int days = -128; days <= 127; ++days) {
++            morale[MORALE_OWED_MONEY_DAYS] = static_cast<INT8>(days);
++            const INT32 target = static_cast<INT32>(salary) * days;
++            const std::array<INT32, 8> balances{
++                -2147483647 - 1, target - 1, target, target + 1, -1, 0, 1, 2147483647
++            };
++            for (const INT32 balance : balances) {
++                profile.iBalance = balance;
++                standingOutput(salary > 0 && balance >= target,
++                               MercIsOwedTooMuchMoney(0), "owed money");
++            }
++        }
++    }
++
++    constexpr std::array<INT8, 7> traits{-128, 0, 7, 10, 12, 13, 127};
++    constexpr std::array<INT8, 7> bonuses{-128, -127, -1, 0, 1, 126, 127};
++    for (const INT8 trait : traits) {
++        profile.bCharacterTrait = trait;
++        for (int base = -128; base <= 127; ++base) {
++            morale[MORALE_PLAYER_INACTIVE_DAYS] = static_cast<INT8>(base);
++            for (const INT8 peace : bonuses) {
++                morale[MORALE_PLAYER_INACTIVE_DAYS_PACIFIST_BONUS] = peace;
++                for (const INT8 aggressive : bonuses) {
++                    morale[MORALE_PLAYER_INACTIVE_DAYS_AGGRESSIVE_BONUS] = aggressive;
++                    const int bonus = trait == 7 ? aggressive :
++                        (trait == 10 || trait == 13 ? peace : 0);
++                    const int threshold = static_cast<UINT8>(
++                        std::max(0, static_cast<int>(static_cast<UINT8>(base)) + bonus));
++                    const std::array<int, 9> elapsedCases{
++                        0, 1, 127, 128, 254, 255, std::max(0, threshold - 1),
++                        threshold, std::min(255, threshold + 1)
++                    };
++                    for (const int elapsed : elapsedCases) {
++                        status.ubNumberOfDaysOfInactivity = static_cast<UINT8>(elapsed);
++                        standingOutput(threshold != 0 && elapsed >= threshold,
++                                       MercThinksPlayerIsInactiveTooLong(0), "inactivity");
++                    }
++                }
++            }
++        }
++    }
++
++    constexpr std::array<UINT16, 8> activityDays{0, 1, 2, 255, 256, 32768, 65534, 65535};
++    constexpr std::array<UINT8, 4> idleCases{0, 1, 128, 255};
++    for (const UINT16 previous : activityDays) {
++        for (const UINT16 day : activityDays) {
++            for (const UINT8 idle : idleCases) {
++                status.usLastDayOfPlayerActivity = previous;
++                status.ubNumberOfDaysOfInactivity = idle;
++                UpdateLastDayOfPlayerActivity(day);
++                standingOutput(std::max(previous, day), status.usLastDayOfPlayerActivity,
++                               "activity day");
++                standingOutput(day > previous ? 0 : idle, status.ubNumberOfDaysOfInactivity,
++                               "activity idle");
++            }
++        }
++    }
++
++    constexpr std::array<UINT8, 8> difficulties{0, 1, 2, 3, 4, 5, 6, 255};
++    for (const UINT8 difficulty : difficulties) {
++        gGameOptions.ubDifficultyLevel = difficulty;
++        for (int progress = 0; progress <= 255; ++progress) {
++            status.ubHighestProgress = static_cast<UINT8>(progress);
++            standingOutput(progress / 42 + (difficulty == 2 ? 4 : 5),
++                           LackOfProgressTolerance(), "progress tolerance");
++        }
++    }
++
++    for (int visits = 0; visits <= 255; ++visits) {
++        status.ubNumNewSectorsVisitedToday = static_cast<UINT8>(visits);
++        standingCarry();
++        standingOutput(std::min(visits, 4) / 3, status.ubNumNewSectorsVisitedToday,
++                       "visit carry");
++    }
++}
++
++#ifdef P710_RUST_EVENTS
++namespace {
++enum class StandingExport : unsigned {
++    Loss, Reputation, Exceeds, Morale, Debt, Inactive, Activity, Patience, Carry, PassThrough
++};
++
++constexpr unsigned standingIndex(StandingExport entry)
++{
++    return static_cast<unsigned>(entry);
++}
++
++std::array<unsigned, standingIndex(StandingExport::PassThrough)> standingCalls{};
++StandingExport standingSelected = StandingExport::PassThrough;
++
++template<class T>
++T standingResult(StandingExport entry, T actual, T alternate)
++{
++    ++standingCalls[standingIndex(entry)];
++    return standingSelected == entry ? alternate : actual;
++}
++
++UINT8 standingFlip(StandingExport entry, UINT8 actual)
++{
++    return standingResult(entry, actual, static_cast<UINT8>(actual == 0));
++}
++
++template<class F>
++void standingRoute(StandingExport selected, F exercise,
++                   StandingExport companion = StandingExport::PassThrough)
++{
++    for (const bool forced : std::array{false, true}) {
++        const auto before = standingCalls;
++        standingSelected = forced ? selected : StandingExport::PassThrough;
++        exercise(forced);
++        standingSelected = StandingExport::PassThrough;
++        for (unsigned index = 0; index < standingCalls.size(); ++index) {
++            const unsigned expected =
++                index == standingIndex(selected) || index == standingIndex(companion);
++            check(standingCalls[index] - before[index] == expected, "standing ABI calls");
++        }
++    }
++}
++
++using StandingActivity = decltype(ja2_event_activity(UINT16{}, UINT8{}, UINT16{}));
++}
++
++extern "C" {
++decltype(ja2_event_loss_rate) __real_ja2_event_loss_rate;
++decltype(ja2_event_reputation) __real_ja2_event_reputation;
++decltype(ja2_event_exceeds) __real_ja2_event_exceeds;
++decltype(ja2_event_low_morale) __real_ja2_event_low_morale;
++decltype(ja2_event_debt) __real_ja2_event_debt;
++decltype(ja2_event_inactive) __real_ja2_event_inactive;
++decltype(ja2_event_activity) __real_ja2_event_activity;
++decltype(ja2_event_patience) __real_ja2_event_patience;
++decltype(ja2_event_carry_visits) __real_ja2_event_carry_visits;
++
++UINT8 __wrap_ja2_event_loss_rate(UINT8 losses, UINT32 days)
++{
++    return standingResult(StandingExport::Loss, __real_ja2_event_loss_rate(losses, days),
++                          UINT8{77});
++}
++
++UINT8 __wrap_ja2_event_reputation(UINT8 previous, INT8 delta)
++{
++    return standingResult(StandingExport::Reputation,
++                          __real_ja2_event_reputation(previous, delta), UINT8{88});
++}
++
++UINT8 __wrap_ja2_event_exceeds(UINT8 value, INT8 tolerance)
++{
++    return standingFlip(StandingExport::Exceeds, __real_ja2_event_exceeds(value, tolerance));
++}
++
++UINT8 __wrap_ja2_event_low_morale(INT8 level, INT8 tolerance)
++{
++    return standingFlip(StandingExport::Morale, __real_ja2_event_low_morale(level, tolerance));
++}
++
++UINT8 __wrap_ja2_event_debt(INT16 salary, INT32 balance, INT8 days)
++{
++    return standingFlip(StandingExport::Debt, __real_ja2_event_debt(salary, balance, days));
++}
++
++UINT8 __wrap_ja2_event_inactive(INT8 trait, INT8 base, INT8 peace, INT8 aggressive, UINT8 elapsed)
++{
++    return standingFlip(StandingExport::Inactive,
++                        __real_ja2_event_inactive(trait, base, peace, aggressive, elapsed));
++}
++
++StandingActivity __wrap_ja2_event_activity(UINT16 previous, UINT8 idle, UINT16 day)
++{
++    return standingResult(StandingExport::Activity, __real_ja2_event_activity(previous, idle, day),
++                          StandingActivity{43, 9});
++}
++
++UINT8 __wrap_ja2_event_patience(UINT8 difficulty, UINT8 progress)
++{
++    return standingResult(StandingExport::Patience,
++                          __real_ja2_event_patience(difficulty, progress), UINT8{7});
++}
++
++UINT8 __wrap_ja2_event_carry_visits(UINT8 visits)
++{
++    return standingResult(StandingExport::Carry, __real_ja2_event_carry_visits(visits),
++                          UINT8{0});
++}
++}
++
++void standingDispatch()
++{
++    auto& status = gStrategicStatus;
++    auto& profile = gMercProfiles[0];
++    auto& morale = gMoraleSettings.bValues;
++    auto& member = standingMember();
++
++    status.ubMercDeaths = 25;
++    status.uiManDaysPlayed = 100;
++    standingRoute(StandingExport::Loss, [](bool forced) {
++        standingOutput(forced ? 77 : 25, CalcDeathRate(), "dispatch loss");
++    });
++
++    gReputationSettings.bValues[0] = -6;
++    standingRoute(StandingExport::Reputation, [&](bool forced) {
++        status.ubBadReputation = 17;
++        ModifyPlayerReputation(0);
++        standingOutput(forced ? 88 : 23, status.ubBadReputation, "dispatch reputation");
++    });
++
++    status.ubBadReputation = 60;
++    profile.bReputationTolerance = 50;
++    standingRoute(StandingExport::Exceeds, [](bool forced) {
++        standingOutput(!forced, MercThinksBadReputationTooHigh(0), "dispatch exceeds reputation");
++    });
++
++    profile.bDeathRate = 50;
++    const auto rateQuestion = [](bool forced) {
++        standingOutput(forced, MercThinksDeathRateTooHigh(0), "dispatch exceeds rate");
++    };
++    standingRoute(StandingExport::Exceeds, rateQuestion, StandingExport::Loss);
++    standingRoute(StandingExport::Loss, rateQuestion, StandingExport::Exceeds);
++
++    profile.bDeathRate = 101;
++    const unsigned lossBefore = standingCalls[standingIndex(StandingExport::Loss)];
++    standingOutput(false, MercThinksDeathRateTooHigh(0), "dispatch rate sentinel");
++    check(standingCalls[standingIndex(StandingExport::Loss)] == lossBefore,
++          "rate sentinel skips loss");
++
++    profile.bReputationTolerance = 20;
++    member.aiData.bMorale = 40;
++    standingRoute(StandingExport::Morale, [&](bool forced) {
++        standingOutput(forced, MercThinksHisMoraleIsTooLow(&member), "dispatch morale");
++    });
++
++    profile.sSalary = 100;
++    profile.iBalance = 999;
++    morale[MORALE_OWED_MONEY_DAYS] = 10;
++    standingRoute(StandingExport::Debt, [](bool forced) {
++        standingOutput(forced, MercIsOwedTooMuchMoney(0), "dispatch debt");
++    });
++
++    profile.bCharacterTrait = 7;
++    morale[MORALE_PLAYER_INACTIVE_DAYS] = 8;
++    morale[MORALE_PLAYER_INACTIVE_DAYS_PACIFIST_BONUS] = 2;
++    morale[MORALE_PLAYER_INACTIVE_DAYS_AGGRESSIVE_BONUS] = -3;
++    status.ubNumberOfDaysOfInactivity = 4;
++    standingRoute(StandingExport::Inactive, [](bool forced) {
++        standingOutput(forced, MercThinksPlayerIsInactiveTooLong(0), "dispatch inactivity");
++    });
++
++    standingRoute(StandingExport::Activity, [&](bool forced) {
++        status.usLastDayOfPlayerActivity = 41;
++        status.ubNumberOfDaysOfInactivity = 6;
++        UpdateLastDayOfPlayerActivity(42);
++        standingOutput(forced ? 43 : 42, status.usLastDayOfPlayerActivity, "dispatch activity day");
++        standingOutput(forced ? 9 : 0, status.ubNumberOfDaysOfInactivity, "dispatch activity idle");
++    });
++
++    gGameOptions.ubDifficultyLevel = 2;
++    status.ubHighestProgress = 84;
++    standingRoute(StandingExport::Patience, [](bool forced) {
++        standingOutput(forced ? 7 : 6, LackOfProgressTolerance(), "dispatch patience");
++    });
++
++    standingRoute(StandingExport::Carry, [&](bool forced) {
++        status.ubNumNewSectorsVisitedToday = 255;
++        standingCarry();
++        standingOutput(forced ? 0 : 1, status.ubNumNewSectorsVisitedToday, "dispatch carry");
++    });
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--standing") || !std::strcmp(argv[1], "--standing-record"))) {
++            recording = !std::strcmp(argv[1], "--standing-record");
++            standingMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " standing checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--standing-dispatch")) {
++            standingDispatch();
++            std::cout << "PASS: " << checks << " standing dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--route") || !std::strcmp(argv[1], "--route-record"))) {
+             recording = !std::strcmp(argv[1], "--route-record");
+             routeMatrix();

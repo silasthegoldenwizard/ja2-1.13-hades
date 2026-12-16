@@ -1,0 +1,315 @@
+diff --git a/sgp/FileManIO.cpp b/sgp/FileManIO.cpp
+index 2aef4a1..cdc732f 100644
+--- a/sgp/FileManIO.cpp
++++ b/sgp/FileManIO.cpp
+@@ -28,7 +28,9 @@ std::recursive_mutex mutex;
+ std::map<HWFILE, Entry> files;
+ #endif
+ std::uint64_t nextId = 1;
++#ifndef P710_RUST_FILEMAN
+ constexpr HWFILE invalidId = std::numeric_limits<HWFILE>::max();
++#endif
+ 
+ #ifdef P710_RUST_FILEMAN
+ Entry decodeEntry(const Ja2FileEntry& source) noexcept
+@@ -93,8 +95,8 @@ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+ 
+ #ifdef P710_RUST_FILEMAN
+     static_assert(FILE_ACCESS_READ==1 && FILE_ACCESS_WRITE==2 && FILE_ACCESS_READWRITE==3);
+-    const bool mayReadProfile=nextId<invalidId && (options & FILE_ACCESS_READWRITE)==FILE_ACCESS_READ;
+-    const auto mode=ja2_file_open(options,nextId,mayReadProfile && profile && profile[0]);
++    auto mode=ja2_file_open(options,nextId,profile ? JA2_FILE_PROFILE_UNREAD : 0);
++    if (mode==JA2_FILE_OPEN_PROBE) mode=ja2_file_open(options,nextId,profile && profile[0]);
+     if (mode==JA2_FILE_OPEN_DENIED) return 0;
+     const bool write=mode==JA2_FILE_OPEN_FIRST_WRITABLE;
+     const bool named=mode==JA2_FILE_OPEN_NAMED_READ;
+@@ -111,14 +113,17 @@ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+     try
+     {
+         file = fileman::OpenBackend(request);
+-        if (!file.context || !file.operations) return 0;
+-        const HWFILE id = static_cast<HWFILE>(nextId++);
+ #ifdef P710_RUST_FILEMAN
+-        if (!ja2_file_register(id,file.context,file.operations,write)) throw std::bad_alloc{};
++        const auto result=ja2_file_publish(nextId,file.context,file.operations,write);
++        nextId=result.next;
++        if (result.status==JA2_FILE_NO_MEMORY) throw std::bad_alloc{};
++        return result.id;
+ #else
++        if (!file.context || !file.operations) return 0;
++        const HWFILE id = static_cast<HWFILE>(nextId++);
+         files.emplace(id, Entry{file, write});
+-#endif
+         return id;
++#endif
+     }
+     catch (...)
+     {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 9763f30..e5c445c 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -157,6 +157,7 @@ target_link_libraries(p710_native_fileman_tests PRIVATE p710_fileman)
+ add_executable(p710_native_fileman_rules_tests native_fileman_rules_tests.cpp)
+ target_include_directories(p710_native_fileman_rules_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+ target_link_libraries(p710_native_fileman_rules_tests PRIVATE Threads::Threads)
++add_test(NAME fileman.open_cycle COMMAND p710_native_fileman_rules_tests --open-cycle)
+ add_test(NAME fileman.cycle COMMAND p710_native_fileman_rules_tests --cycle)
+ add_test(NAME fileman.lifetime COMMAND p710_native_fileman_rules_tests --lifetime)
+ add_test(NAME fileman.rule_matrix COMMAND p710_native_fileman_rules_tests --matrix)
+@@ -166,7 +167,7 @@ if(P710_RUST_FILEMAN)
+     target_compile_definitions(${target} PRIVATE P710_RUST_FILEMAN)
+     target_link_libraries(${target} PUBLIC ja2_file_ffi)
+   endforeach()
+-  foreach(symbol IN ITEMS open begin_io finish_io seek position size eof register lookup remove contains invalidate pop)
++  foreach(symbol IN ITEMS open begin_io finish_io seek position size eof publish lookup remove contains invalidate pop)
+     target_link_options(p710_native_fileman_rules_tests PRIVATE "LINKER:--wrap=ja2_file_${symbol}")
+   endforeach()
+   add_test(NAME fileman.lifetime_dispatch COMMAND p710_native_fileman_rules_tests --lifetime-dispatch)
+diff --git a/tests/native-core/native_fileman_rules_tests.cpp b/tests/native-core/native_fileman_rules_tests.cpp
+index 0b77d2d..cb0c1b1 100644
+--- a/tests/native-core/native_fileman_rules_tests.cpp
++++ b/tests/native-core/native_fileman_rules_tests.cpp
+@@ -458,7 +458,170 @@ void matrix() {
+ }
+ }
+ 
++namespace open_cycle {
++namespace {
++enum class Mode { normal, backendError, noOperations, noContext, closeOther, nested };
++struct BackendError {};
++struct Context { UINT32 size; };
++
++char path[] = "id-cycle";
++Context original{101}, replacement{202}, boundary{303};
++Context* selected = &original;
++Mode mode = Mode::normal;
++HWFILE other{};
++unsigned backendCalls{};
++std::array<UINT32, 4> closed{};
++std::array<Context, 4> nested{{{401}, {402}, {403}, {404}}};
++std::array<HWFILE, 4> returned{};
++unsigned depth{};
++std::size_t closeCount{};
++
++void closeContext(void* context) noexcept
++{
++    if (closeCount < closed.size())
++        closed[closeCount] = static_cast<Context*>(context)->size;
++    ++closeCount;
++}
++
++std::uint64_t contextSize(void* context) noexcept
++{
++    return static_cast<Context*>(context)->size;
++}
++
++const fileman::Operations operations{
++    closeContext, contextSize, nullptr, nullptr, nullptr, nullptr, nullptr
++};
++
++HWFILE openMock()
++{
++    return FileOpen(path, FILE_ACCESS_READ, FALSE, nullptr);
++}
++}
++
++fileman::BackendFile backend()
++{
++    ++backendCalls;
++    switch (mode) {
++    case Mode::backendError: throw BackendError{};
++    case Mode::noOperations: return {selected, nullptr};
++    case Mode::noContext: return {nullptr, &operations};
++    case Mode::closeOther: FileClose(other); break;
++    case Mode::nested: {
++        const auto level = depth;
++        if (level + 1 < nested.size()) {
++            ++depth;
++            returned[depth] = openMock();
++            --depth;
++        }
++        return {&nested[level], &operations};
++    }
++    case Mode::normal: break;
++    }
++    return {selected, &operations};
++}
++
++void matrix()
++{
++    const struct Cleanup {
++        decltype(nextId) saved;
++        ~Cleanup() noexcept
++        {
++            fileman::CloseAll();
++            nextId = saved;
++        }
++    } cleanup{nextId};
++
++    backendCalls = 0;
++    closeCount = 0;
++    closed.fill(0);
++    nextId = 1;
++    selected = &original;
++    mode = Mode::normal;
++
++    other = openMock();
++    check(other == 1 && nextId == 2 && backendCalls == 1, "initial open");
++    check(FileGetSize(other) == original.size, "initial mapping");
++
++    selected = &replacement;
++    unsigned expectedCalls = 1;
++    for (const Mode failure : std::array<Mode, 3>{
++             Mode::backendError, Mode::noOperations, Mode::noContext}) {
++        mode = failure;
++        const auto rejected = openMock();
++        ++expectedCalls;
++        check(rejected == 0 && nextId == 2 && backendCalls == expectedCalls,
++              "backend failure must not consume an ID");
++        check(closeCount == 0 && FileGetSize(other) == original.size,
++              "backend failure must not disturb the live handle");
++    }
++
++    mode = Mode::closeOther;
++    const auto fresh = openMock();
++    check(fresh == 2 && nextId == 3 && backendCalls == 5, "close during open");
++    check(closeCount == 1 && closed[0] == original.size &&
++              FileGetSize(fresh) == replacement.size, "close isolation");
++    FileClose(other);
++    check(closeCount == 1, "old handle already closed");
++    fileman::CloseAll();
++    check(closeCount == 2 && closed[1] == replacement.size, "replacement cleanup");
++
++    constexpr UINT32 reserved = std::numeric_limits<UINT32>::max();
++    nextId = reserved - 1u;
++    selected = &boundary;
++    mode = Mode::normal;
++    const auto last = openMock();
++    check(last == reserved - 1u && FileGetSize(last) == boundary.size &&
++              nextId == reserved && backendCalls == 6, "last valid handle");
++
++    const auto exhausted = openMock();
++    check(exhausted == 0 && nextId == reserved && backendCalls == 6,
++          "exhaustion bypasses backend");
++    fileman::CloseAll();
++    const auto stillExhausted = openMock();
++    check(stillExhausted == 0 && nextId == reserved && backendCalls == 6,
++          "cleanup does not recycle IDs");
++    fileman::CloseAll();
++    check(closeCount == 3 &&
++              closed == std::array<UINT32, 4>{original.size, replacement.size,
++                                             boundary.size},
++          "exact close sequence");
++    record32(backendCalls);
++    record64(nextId);
++    for (auto v : closed) record32(v);
++
++    closeCount = 0;
++    closed.fill(0);
++    selected = &original;
++    nextId = 1;
++    const auto held = openMock();
++    check(held == 1 && backendCalls == 7, "entry before nested opens");
++    nextId = reserved - 1u;
++    mode = Mode::nested;
++    returned[0] = openMock();
++    check(depth == 0 && backendCalls == 11, "four nested calls");
++    check(nextId == std::uint64_t{reserved} + 3, "post-backend counter");
++    const std::array<HWFILE, 4> expected{1, 0, reserved, reserved-1};
++    const std::array<UINT32, 4> sizes{original.size, nested[1].size, nested[2].size, nested[3].size};
++    for (std::size_t n = 0; n < returned.size(); ++n) {
++        const auto id = returned[n];
++        const auto size = FileGetSize(id);
++        record32(id);
++        record32(size);
++        check(id == expected[n] && size == sizes[n], "nested handle and retained duplicate");
++    }
++    check(!openMock() && backendCalls == 11 && closeCount == 0, "nested exhaustion");
++    fileman::CloseAll();
++    check(closeCount == closed.size() && closed == std::array<UINT32, 4>{
++              nested[1].size, original.size, nested[3].size, nested[2].size},
++          "shutdown after nested opens");
++    record32(backendCalls);
++    record64(nextId);
++    for (auto v : closed) record32(v);
++}
++}
++
+ fileman::BackendFile fileman::OpenBackend(const fileman::OpenRequest& r) {
++    if (!std::strcmp(r.filename,"id-cycle")) return open_cycle::backend();
+     if (!std::strcmp(r.filename,"io-cycle")) return io_cycle::backend();
+     if (!std::strcmp(r.filename,"lifecycle")) return lifecycle::backend();
+     probe::hit(probe::Open);
+@@ -707,7 +870,7 @@ void dispatch() {
+     check(!FileWrite(writer,bytes,1,&n) && !n && !calls[Write],"write transfer decision");
+     check(!FileWrite(writer,bytes,2,&n) && n==1 && calls[Write]==1,"write count decision");
+     FileClose(writer);
+-    check(routes==std::array<unsigned,7>{2,4,2,1,1,1,2},"Rust calls");
++    check(routes==std::array<unsigned,7>{3,4,2,1,1,1,2},"Rust calls");
+ }
+ }
+ #endif
+@@ -715,7 +878,8 @@ void dispatch() {
+ #ifdef P710_RUST_FILEMAN
+ namespace registry_test {
+ static_assert(sizeof(Ja2FileEntry)==24 && offsetof(Ja2FileEntry,write)==16 && offsetof(Ja2FileEntry,last)==17);
+-extern "C" UINT32 __real_ja2_file_register(UINT32,void*,const void*,UINT8);
++static_assert(sizeof(Ja2FilePublication)==16 && offsetof(Ja2FilePublication,status)==12);
++extern "C" Ja2FilePublication __real_ja2_file_publish(std::uint64_t,void*,const void*,UINT8);
+ extern "C" Ja2FileEntry __real_ja2_file_lookup(UINT32);
+ extern "C" Ja2FileEntry __real_ja2_file_remove(UINT32);
+ extern "C" UINT32 __real_ja2_file_contains(void*);
+@@ -725,12 +889,19 @@ std::array<unsigned,6> routed{};
+ unsigned alternateCloses=0;
+ void alternate(void*) { ++alternateCloses; }
+ const fileman::Operations hooks{alternate,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
+-bool refuse=false, flip=false, substitute=false;
++bool refuse=false, flip=false, substitute=false, redirect=false;
+ std::size_t invalidated=0;
+ 
+-extern "C" UINT32 __wrap_ja2_file_register(UINT32 id,void* context,const void* operations,UINT8 write) {
++extern "C" Ja2FilePublication __wrap_ja2_file_publish(std::uint64_t next,void* context,
++                                                      const void* operations,UINT8 write) {
+     ++routed[0];
+-    return refuse ? 0u : __real_ja2_file_register(id,context,operations,write);
++    if(refuse) return {next+1, 0, JA2_FILE_NO_MEMORY};
++    if (redirect) {
++        auto result=__real_ja2_file_publish(next+2,context,operations,write);
++        result.next+=4;
++        return result;
++    }
++    return __real_ja2_file_publish(next,context,operations,write);
+ }
+ extern "C" Ja2FileEntry __wrap_ja2_file_lookup(UINT32 id) {
+     auto entry=__real_ja2_file_lookup(id);
+@@ -785,6 +956,16 @@ void dispatch() {
+     fileman::CloseAll();
+     check(c==6 && alternateCloses==2 && probe::calls[probe::Close]==2,"shutdown uses returned operations");
+     check(routed==std::array<unsigned,6>{6,1,1,2,1,2},"registry call counts");
++    substitute=false;
++    redirect=true;
++    const auto changed=FileOpen(probe::path,1,FALSE);
++    redirect=false;
++    check(changed==9 && nextId==14,"publication result and independent next ID");
++    probe::size=123;
++    check(FileGetSize(changed)==123,"redirected ID in registry");
++    const auto following=FileOpen(probe::path,1,FALSE);
++    check(following==14 && nextId==15,"next publication uses previous result");
++    fileman::CloseAll();
+ }
+ }
+ #endif
+@@ -792,6 +973,12 @@ void dispatch() {
+ int main(int argc,char** argv) {
+     try {
+         if(argc!=2) return 2;
++        if(!std::strcmp(argv[1],"--open-cycle") || !std::strcmp(argv[1],"--open-cycle-record")) {
++            recording=!std::strcmp(argv[1],"--open-cycle-record");
++            open_cycle::matrix();
++            if(!recording) std::cout<<"PASS: "<<checks<<" open cycle checks digest=0x"<<std::hex<<digest<<"\n";
++            return std::cout ? 0 : 1;
++        }
+         if(!std::strcmp(argv[1],"--cycle") || !std::strcmp(argv[1],"--cycle-record")) {
+             recording=!std::strcmp(argv[1],"--cycle-record");
+             io_cycle::matrix();

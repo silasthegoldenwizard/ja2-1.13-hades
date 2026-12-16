@@ -1,0 +1,180 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+index a9c3ebb..b7459a6 100644
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -1553,7 +1553,9 @@ BOOLEAN SaveMapScreenMessagesToSaveGameFile( HWFILE hFile )
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32	uiCount;
+ 	UINT32	uiSizeOfString;
++#ifndef P710_RUST_SAVE
+ 	StringSaveStruct StringSave{};
++#endif
+ 
+ 
+ 	//	write to the begining of the message list
+@@ -1618,6 +1620,12 @@ BOOLEAN SaveMapScreenMessagesToSaveGameFile( HWFILE hFile )
+ 			}
+ 
+ 			// Create	the saved string struct
++#ifdef P710_RUST_SAVE
++			const auto& row = *gMapScreenMessageList[uiCount];
++			const auto wire = ja2_save_message_encode({row.uiFont, row.uiTimeOfLastUpdate, row.uiFlags,
++			                                          row.usColor, row.fBeginningOfNewString, 0});
++			FileWrite(hFile, wire.bytes, sizeof(wire.bytes), &uiNumBytesWritten);
++#else
+ 			StringSave.uiFont = gMapScreenMessageList[ uiCount ]->uiFont;
+ 			StringSave.usColor = gMapScreenMessageList[ uiCount ]->usColor;
+ 			StringSave.fBeginningOfNewString = gMapScreenMessageList[ uiCount ]->fBeginningOfNewString;
+@@ -1627,6 +1635,7 @@ BOOLEAN SaveMapScreenMessagesToSaveGameFile( HWFILE hFile )
+ 
+ 			//Write the rest of the message information to the saved game file
+ 			FileWrite( hFile, &StringSave, sizeof( StringSaveStruct ), &uiNumBytesWritten );
++#endif
+ 			if( uiNumBytesWritten != sizeof( StringSaveStruct ) )
+ 			{
+ 				return(FALSE);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fd1379a..df23d61 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1034,13 +1034,14 @@ add_test(NAME save.message_written COMMAND p710_native_map_message_save_tests --
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_message_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_message_save_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS length decode push range scroll plan age_line start_y count_begin line_y resume quote_expired display)
++  foreach(symbol IN ITEMS length decode encode push range scroll plan age_line start_y count_begin line_y resume quote_expired display)
+     target_link_options(p710_native_map_message_save_tests PRIVATE "LINKER:--wrap=ja2_save_message_${symbol}")
+   endforeach()
+   add_test(NAME save.display_dispatch COMMAND p710_native_map_message_save_tests --display-dispatch)
+   add_test(NAME save.scroll_dispatch COMMAND p710_native_map_message_save_tests --scroll-dispatch)
+   add_test(NAME save.route_dispatch COMMAND p710_native_map_message_save_tests --route-dispatch)
+   add_test(NAME save.message_dispatch COMMAND p710_native_map_message_save_tests --msg-dispatch)
++  add_test(NAME save.written_dispatch COMMAND p710_native_map_message_save_tests --written-dispatch)
+ endif()
+ add_test(NAME saves.original_vehicle_path_lifecycle COMMAND p710_native_vehicle_save_tests)
+ add_test(NAME save.vehicle_matrix COMMAND p710_native_vehicle_save_tests --vehicle)
+diff --git a/tests/native-core/native_map_message_save_tests.cpp b/tests/native-core/native_map_message_save_tests.cpp
+index e60d374..c2cd642 100644
+--- a/tests/native-core/native_map_message_save_tests.cpp
++++ b/tests/native-core/native_map_message_save_tests.cpp
+@@ -461,8 +461,98 @@ void messageMatrix() {
+ static_assert(sizeof(Ja2MessageWire) == 28 && alignof(Ja2MessageWire) == 1);
+ static_assert(sizeof(Ja2Message) == 16 && offsetof(Ja2Message, begin) == 14);
+ static_assert(sizeof(Ja2MessageRing) == 2 && offsetof(Ja2MessageRing, end) == 1);
+-enum class Alter { None, Length, Decode, Push, Range, Scroll };
++enum class Alter { None, Length, Decode, Push, Range, Scroll, Encode };
+ Alter alter = Alter::None;
++
++static_assert(sizeof(Ja2MessageWire) == 28);
++
++constexpr std::array<unsigned, 3> encodeSlots{0, 3, 255};
++
++struct EncodeCall {
++    Ja2Message input;
++    Ja2MessageWire original;
++};
++
++std::array<EncodeCall, encodeSlots.size()> encodeCalls{};
++unsigned encoded = 0;
++unsigned encodeBase = 0;
++
++constexpr uint8_t encodePattern(std::size_t row, std::size_t byte) noexcept {
++    return static_cast<uint8_t>(0x20u + 28u * row + byte);
++}
++
++extern "C" Ja2MessageWire __real_ja2_save_message_encode(Ja2Message);
++
++extern "C" Ja2MessageWire __wrap_ja2_save_message_encode(Ja2Message message) {
++    const auto call = encoded++;
++    auto result = __real_ja2_save_message_encode(message);
++    if (alter == Alter::Encode) {
++        const auto row = call - encodeBase;
++        if (row < encodeCalls.size()) {
++            encodeCalls[row] = {message, result};
++            for (std::size_t byte = 0; byte < 28; ++byte) {
++                result.bytes[byte] = encodePattern(row, byte);
++            }
++        }
++    }
++    return result;
++}
++
++void writtenDispatch() {
++    auto b = messageData(0xff);
++    load(b, b.size() - 1);
++
++    b.pop_back();
++    b[2] = 255;
++    auto expected = b;
++    auto expectedReal = b;
++
++    encodeBase = encoded;
++    alter = Alter::Encode;
++    auto actual = save(41);
++    alter = Alter::None;
++    check(encoded - encodeBase == encodeSlots.size(), "Wrong encode count");
++
++    std::size_t pos = 3;
++    std::size_t row = 0;
++    for (unsigned slot = 0; slot < 256; ++slot) {
++        const auto textBytes = get32(b, pos);
++        pos += 4;
++        if (textBytes == 0) continue;
++
++        check(row < encodeSlots.size() && slot == encodeSlots[row], "Wrong fixture slot");
++        pos += textBytes;
++
++        const auto& call = encodeCalls[row];
++        check(call.input.font == 0x81234500u + slot &&
++              call.input.time == 0xfedcba00u + slot &&
++              call.input.flags == 0x80000000u + slot &&
++              call.input.color == 0xf300u + slot &&
++              call.input.begin == 0x81u &&
++              call.input.reserved == 0, "Wrong encode input");
++
++        for (std::size_t byte = 0; byte < 28; ++byte) {
++            const auto pattern = encodePattern(row, byte);
++            check(pattern != 0 && pattern != call.original.bytes[byte], "Unchanged wire byte");
++            expected[pos + byte] = pattern;
++            if ((byte >= 12 && byte < 24) || byte == 27) expectedReal.at(pos + byte) = 0;
++            check(call.original.bytes[byte] == expectedReal.at(pos + byte), "Wrong real byte");
++        }
++
++        pos += 28;
++        ++row;
++    }
++
++    check(row == encodeSlots.size() && pos == b.size(), "Wrong fixture size");
++    check(actual == expected, "Wrong wrapped file");
++
++    const auto normalBase = encoded;
++    const auto restored = save(41);
++    check(encoded - normalBase == encodeSlots.size(), "Wrong normal encode count");
++    check(restored == expectedReal, "Wrong real file");
++
++    FreeGlobalMessageList();
++}
+ unsigned lengths = 0, decoded = 0, pushes = 0, ranges = 0, scrolls = 0;
+ extern "C" {
+ uint32_t __real_ja2_save_message_length(uint32_t);
+@@ -1554,6 +1644,9 @@ int main(int argc, char** argv) {
+             if (argc == 2 && (!std::strcmp(argv[1], "--written") || !std::strcmp(argv[1], "--written-record"))) {
+                 recording = !std::strcmp(argv[1], "--written-record");
+                 writtenMatrix();
++#ifdef P710_RUST_SAVE
++                if (encoded != 1032) throw std::runtime_error("written dispatch count");
++#endif
+                 if (!recording)
+                     std::cout << "PASS: " << checks << " written checks digest=0x" << std::hex << digest << "\n";
+                 ShutdownFileManager();
+@@ -1570,6 +1663,10 @@ int main(int argc, char** argv) {
+                     std::cout << "PASS: " << checks << " msg checks digest=0x" << std::hex << digest << "\n";
+             }
+ #ifdef P710_RUST_SAVE
++            else if (argc == 2 && !std::strcmp(argv[1], "--written-dispatch")) {
++                writtenDispatch();
++                std::cout << "PASS: " << checks << " written dispatch checks\n";
++            }
+             else if (argc == 2 && !std::strcmp(argv[1], "--msg-dispatch")) {
+                 messageDispatch();
+                 std::cout << "PASS: " << checks << " msg dispatch checks\n";

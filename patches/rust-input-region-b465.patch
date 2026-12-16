@@ -1,0 +1,478 @@
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index 889e383..a98b6a4 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -330,6 +330,18 @@ void update(bool moved,UINT16 type) {
+         }
+         break;
+     }
++#ifdef P710_RUST_INPUT
++    const auto plan=ja2_input_region({MSYS_CurrentMX,MSYS_CurrentMY,buttons,wheel},
++        {target->RegionTopLeftX,target->RegionTopLeftY,clicked ? target->IDNumber : UINT16{0},
++         clickedId,static_cast<UINT8>(clicked),static_cast<UINT8>((target->uiFlags & MSYS_FASTHELP)!=0)},
++        buttonEvent(type));
++    target->uiFlags |= MSYS_MOUSE_IN_AREA;
++    target->MouseXPos=MSYS_CurrentMX; target->MouseYPos=MSYS_CurrentMY;
++    target->RelativeXPos=plan.relative_x; target->RelativeYPos=plan.relative_y;
++    if (plan.allowed) { target->ButtonState=plan.buttons; target->WheelState=plan.wheel; wheel=0; }
++    if (plan.reset_help) resetHelp(target);
++    if (plan.release_if_enabled && enabled(target)) clicked=false;
++#else
+     const bool allowed=!clicked || clickedId==target->IDNumber;
+     target->uiFlags |= MSYS_MOUSE_IN_AREA;
+     target->MouseXPos=MSYS_CurrentMX; target->MouseYPos=MSYS_CurrentMY;
+@@ -341,14 +353,27 @@ void update(bool moved,UINT16 type) {
+     if (action.mask && (target->uiFlags & MSYS_FASTHELP)) resetHelp(target);
+     const bool clickButton=(action.mask & (MSYS_LEFT_BUTTON|MSYS_RIGHT_BUTTON))!=0;
+     if (!allowed && enabled(target) && clickButton && action.direction<0) clicked=false;
++#endif
+     if (enabled(target) && moved && (target->uiFlags & MSYS_MOVE_CALLBACK) && target->MovementCallback)
+         if (!call(target,target->MovementCallback,MSYS_CALLBACK_REASON_MOVE)) return;
++#ifdef P710_RUST_INPUT
++    if (plan.allowed) {
++        const bool active=enabled(target);
++        const bool buttonFlag=(target->uiFlags & MSYS_BUTTON_CALLBACK)!=0;
++        const auto callback=active && buttonFlag ? target->ButtonCallback : nullptr;
++        const auto button=ja2_input_region_button(plan,active,buttonFlag,callback!=nullptr);
++        if (button.effect==1) { clicked=true; clickedId=target->IDNumber; }
++        if (button.effect==2) clicked=false;
++        if (button.reason && callback && !call(target,callback,button.reason)) return;
++    }
++#else
+     if (allowed && enabled(target) && (target->uiFlags & MSYS_BUTTON_CALLBACK) && target->ButtonCallback) {
+         INT32 reason=action.reason;
+         if (clickButton && action.direction>0) { clicked=true; clickedId=target->IDNumber; }
+         if (clickButton && action.direction<0) clicked=false;
+         if (reason && !call(target,target->ButtonCallback,reason)) return;
+     }
++#endif
+     if (valid(target,targetGeneration)) MSYS_PrevRegion=target;
+ }
+ bool supported(UINT16 type) { return sgp::IsNativeGameMouseEvent(type); }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index f3cad86..644df78 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1038,15 +1038,18 @@ if(P710_IMAGES)
+       p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_native_game_mouse_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_mouse_tests)
++    add_test(NAME input.region_matrix COMMAND p710_native_game_mouse_tests --region)
+     add_test(NAME input.pointer_matrix COMMAND p710_native_game_mouse_tests --pointer)
+     target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=_Z15PlayButtonSoundii")
+     add_test(NAME input.gui_matrix COMMAND p710_native_game_mouse_tests --gui)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_game_mouse_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_game_mouse_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS action replay motion gui_press gui_sound gui_cancel gui_leave gui_anchor)
++      foreach(symbol IN ITEMS action replay motion region region_button gui_press gui_sound gui_cancel gui_leave gui_anchor)
+         target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
++      add_test(NAME input.region_abi COMMAND p710_native_game_mouse_tests --region-abi)
++      add_test(NAME input.region_dispatch COMMAND p710_native_game_mouse_tests --region-dispatch)
+       add_test(NAME input.pointer_abi COMMAND p710_native_game_mouse_tests --pointer-abi)
+       add_test(NAME input.pointer_dispatch COMMAND p710_native_game_mouse_tests --pointer-dispatch)
+       add_test(NAME input.gui_abi COMMAND p710_native_game_mouse_tests --gui-abi)
+diff --git a/tests/native-core/native_game_mouse_tests.cpp b/tests/native-core/native_game_mouse_tests.cpp
+index 8e23031..dde999b 100644
+--- a/tests/native-core/native_game_mouse_tests.cpp
++++ b/tests/native-core/native_game_mouse_tests.cpp
+@@ -110,6 +110,370 @@ bool replay(UINT16 type,UINT16 x,UINT16 y) {
+     return sgp::DispatchNativeMouseEvent(e);
+ }
+ 
++#ifdef P710_RUST_INPUT
++
++extern "C" Ja2RegionPlan __real_ja2_input_region(
++    Ja2InputPointer, Ja2RegionTarget, Ja2InputAction);
++extern "C" Ja2RegionButton __real_ja2_input_region_button(
++    Ja2RegionPlan, std::uint8_t, std::uint8_t, std::uint8_t);
++
++namespace {
++enum class RegionMode { normal, payload, release, veto, retain };
++RegionMode regionOverride = RegionMode::normal;
++unsigned regionPlanCalls = 0, regionButtonCalls = 0;
++Ja2RegionTarget regionLastTarget{};
++Ja2RegionPlan regionRealPlan{};
++Ja2RegionButton regionRealButton{};
++constexpr std::int16_t regionX = -1234, regionY = 2345, regionWheel = -73;
++constexpr std::uint16_t regionButtons = 0x8193;
++
++std::int16_t regionRelative(std::int16_t regionPos, std::int16_t regionOrigin)
++{
++    const auto regionBits = static_cast<std::uint16_t>(
++        static_cast<std::int32_t>(regionPos) - regionOrigin);
++    return static_cast<std::int16_t>(
++        regionBits < 0x8000 ? regionBits : static_cast<std::int32_t>(regionBits) - 65536);
++}
++}
++
++extern "C" Ja2RegionPlan __wrap_ja2_input_region(
++    Ja2InputPointer regionPointer, Ja2RegionTarget regionTarget, Ja2InputAction regionAction)
++{
++    auto regionPlan = __real_ja2_input_region(regionPointer, regionTarget, regionAction);
++    ++regionPlanCalls;
++    regionLastTarget = regionTarget;
++    regionRealPlan = regionPlan;
++    if (regionOverride == RegionMode::payload) {
++        regionPlan.relative_x = regionX;
++        regionPlan.relative_y = regionY;
++        regionPlan.buttons = regionButtons;
++        regionPlan.wheel = regionWheel;
++    } else if (regionOverride == RegionMode::veto) {
++        regionPlan.allowed = 0;
++        regionPlan.reset_help = 0;
++    } else if (regionOverride == RegionMode::retain) {
++        regionPlan.release_if_enabled = 0;
++    }
++    return regionPlan;
++}
++
++extern "C" Ja2RegionButton __wrap_ja2_input_region_button(
++    Ja2RegionPlan regionPlan, std::uint8_t regionEnabled,
++    std::uint8_t regionFlag, std::uint8_t regionCallback)
++{
++    auto regionButton = __real_ja2_input_region_button(
++        regionPlan, regionEnabled, regionFlag, regionCallback);
++    ++regionButtonCalls;
++    regionRealButton = regionButton;
++    if (regionOverride == RegionMode::release) {
++        regionButton.reason = MSYS_CALLBACK_REASON_LBUTTON_UP;
++        regionButton.effect = 2;
++    }
++    return regionButton;
++}
++
++void regionAbi()
++{
++    static_assert(sizeof(Ja2RegionTarget) == 10 && alignof(Ja2RegionTarget) == 2 &&
++        offsetof(Ja2RegionTarget, left) == 0 && offsetof(Ja2RegionTarget, top) == 2 &&
++        offsetof(Ja2RegionTarget, id) == 4 && offsetof(Ja2RegionTarget, clicked_id) == 6 &&
++        offsetof(Ja2RegionTarget, clicked) == 8 && offsetof(Ja2RegionTarget, fast_help) == 9);
++    static_assert(sizeof(Ja2RegionPlan) == 16 && alignof(Ja2RegionPlan) == 4 &&
++        offsetof(Ja2RegionPlan, reason) == 0 && offsetof(Ja2RegionPlan, relative_x) == 4 &&
++        offsetof(Ja2RegionPlan, relative_y) == 6 && offsetof(Ja2RegionPlan, buttons) == 8 &&
++        offsetof(Ja2RegionPlan, wheel) == 10 && offsetof(Ja2RegionPlan, allowed) == 12 &&
++        offsetof(Ja2RegionPlan, reset_help) == 13 &&
++        offsetof(Ja2RegionPlan, release_if_enabled) == 14 && offsetof(Ja2RegionPlan, effect) == 15);
++    static_assert(sizeof(Ja2RegionButton) == 8 && alignof(Ja2RegionButton) == 4 &&
++        offsetof(Ja2RegionButton, reason) == 0 && offsetof(Ja2RegionButton, effect) == 4);
++
++    constexpr auto regionMin = std::numeric_limits<std::int16_t>::min();
++    constexpr auto regionMax = std::numeric_limits<std::int16_t>::max();
++    constexpr std::array<std::int16_t, 5> regionCoords{regionMin, -1, 0, 1, regionMax};
++    constexpr std::array<std::uint8_t, 3> regionBools{0, 1, 255};
++    const auto regionBefore = regionPlanCalls;
++    unsigned regionCases = 0;
++    for (std::size_t regionI = 0; regionI < regionCoords.size(); ++regionI)
++    for (std::size_t regionJ = 0; regionJ < regionCoords.size(); ++regionJ)
++    for (unsigned regionM = 0; regionM != 34; ++regionM)
++    for (auto regionDir : regionCoords)
++    for (auto regionClicked : regionBools)
++    for (auto regionHelp : regionBools)
++    for (bool regionSame : {false, true}) {
++        const auto regionMask = static_cast<std::uint16_t>(
++            regionM < 32 ? regionM : regionM == 32 ? 0x8000 : 0xffff);
++        const auto regionPx = regionCoords[regionI], regionL = regionCoords[regionJ];
++        const auto regionPy = regionCoords[4 - regionI], regionT = regionCoords[4 - regionJ];
++        const std::int32_t regionReason = regionMask == 0 ? 0 :
++            regionDir < 0 ? 8 : regionDir > 0 ? 4 : 512;
++        const auto regionPlan = ja2_input_region(
++            {regionPx, regionPy, 0xa591, regionMin},
++            {regionL, regionT, 0xffff, static_cast<std::uint16_t>(regionSame ? 0xffff : 17),
++             regionClicked, regionHelp},
++            {regionMask, regionDir, regionReason, regionM & 1u ? 0xffffffffu : 0u});
++        ++regionCases;
++        const bool regionAllowed = !regionClicked || regionSame;
++        const bool regionClick = (regionMask & 3u) != 0;
++        check(regionPlan.relative_x == regionRelative(regionPx, regionL) &&
++              regionPlan.relative_y == regionRelative(regionPy, regionT), "relative wrap");
++        check(regionPlan.allowed == regionAllowed &&
++              regionPlan.reset_help == (regionMask != 0 && regionHelp != 0) &&
++              regionPlan.release_if_enabled == (!regionAllowed && regionClick && regionDir < 0),
++              "region policy");
++        check(regionPlan.buttons == (regionAllowed ? 0xa591 : 0) &&
++              regionPlan.wheel == (regionAllowed ? regionMin : 0), "region payload");
++        check(regionPlan.reason == regionReason &&
++              regionPlan.effect == (regionAllowed && regionClick ? (regionDir > 0 ? 1 : regionDir < 0 ? 2 : 0) : 0),
++              "region action");
++    }
++    check(regionPlanCalls - regionBefore == regionCases, "plan ABI wrapped");
++
++    const auto regionButtonBefore = regionButtonCalls;
++    regionCases = 0;
++    for (unsigned regionEffect = 0; regionEffect != 256; ++regionEffect)
++    for (unsigned regionByte = 0; regionByte != 256; ++regionByte)
++    for (unsigned regionGate = 0; regionGate != 4; ++regionGate) {
++        std::array<std::uint8_t, 4> regionGates{255, 129, 2, 1};
++        regionGates[regionGate] = static_cast<std::uint8_t>(regionByte);
++        Ja2RegionPlan regionPlan{};
++        regionPlan.allowed = regionGates[0];
++        regionPlan.effect = static_cast<std::uint8_t>(regionEffect);
++        regionPlan.reason = (regionByte + regionGate) % 2 ? 0 :
++            std::numeric_limits<std::int32_t>::min();
++        const auto regionButton = ja2_input_region_button(
++            regionPlan, regionGates[1], regionGates[2], regionGates[3]);
++        ++regionCases;
++        check(regionButton.reason == (regionByte ? regionPlan.reason : 0) &&
++              regionButton.effect == (regionByte && regionEffect <= 2 ? regionEffect : 0),
++              "button gates and effect");
++    }
++    check(regionButtonCalls - regionButtonBefore == regionCases, "button ABI wrapped");
++}
++
++void regionDispatch()
++{
++    Region regionA, regionB;
++    define(regionA, 101, 4, 31, 31, nullptr);
++    define(regionB, 202, 40, 71, 31, nullptr);
++    MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS, 9, 6, false, false);
++
++    const auto regionSend = [](RegionMode regionModeValue, UINT16 regionType,
++                               UINT16 regionPosX, UINT16 regionPosY,
++                               BOOLEAN regionLeft, BOOLEAN regionRight) {
++        trace.clear();
++        const auto regionP = regionPlanCalls, regionBCount = regionButtonCalls;
++        regionOverride = regionModeValue;
++        MSYS_SGP_Mouse_Handler_Hook(regionType, regionPosX, regionPosY, regionLeft, regionRight);
++        regionOverride = RegionMode::normal;
++        check(regionPlanCalls == regionP + 1 && regionButtonCalls == regionBCount + 1,
++              "handler used each wrapped ABI once");
++    };
++
++    regionSend(RegionMode::normal, LEFT_BUTTON_DOWN, 9, 6, true, false);
++    check(trace.size() == 1 && trace[0].tag == 101 &&
++          trace[0].reason == MSYS_CALLBACK_REASON_LBUTTON_DWN &&
++          regionRealButton.effect == 1, "normal down captures first region");
++
++    regionSend(RegionMode::payload, MOUSE_WHEEL_UP, 9, 6, true, false);
++    check(regionLastTarget.id == regionA.IDNumber && regionLastTarget.clicked &&
++          regionLastTarget.clicked_id == regionA.IDNumber && regionRealPlan.allowed,
++          "first region owns capture");
++    check(regionRealPlan.relative_x != regionX && regionRealPlan.relative_y != regionY &&
++          regionRealPlan.buttons != regionButtons && regionRealPlan.wheel != regionWheel,
++          "payload override differs from real plan");
++    check(regionA.MouseXPos == 9 && regionA.MouseYPos == 6 &&
++          regionA.RelativeXPos == regionX && regionA.RelativeYPos == regionY &&
++          regionA.ButtonState == regionButtons && regionA.WheelState == regionWheel,
++          "handler publishes forced payload on first region");
++
++    regionSend(RegionMode::release, RIGHT_BUTTON_REPEAT, 9, 6, true, true);
++    check(regionLastTarget.clicked && regionLastTarget.clicked_id == regionA.IDNumber &&
++          regionRealButton.reason == MSYS_CALLBACK_REASON_RBUTTON_REPEAT &&
++          regionRealButton.effect == 0, "repeat would preserve capture");
++    check(trace.size() == 1 && trace[0].tag == 101 &&
++          trace[0].reason == MSYS_CALLBACK_REASON_LBUTTON_UP, "forced callback reason");
++
++    regionSend(RegionMode::normal, LEFT_BUTTON_UP, 47, 7, false, false);
++    check(!regionLastTarget.clicked && regionRealPlan.allowed &&
++          trace.size() == 1 && trace[0].tag == 202 &&
++          trace[0].reason == MSYS_CALLBACK_REASON_LBUTTON_UP &&
++          trace[0].x == 47 && trace[0].y == 7, "forced release admits next message to second region");
++
++    regionB.uiFlags |= MSYS_FASTHELP;
++    regionB.FastHelpTimer = 21;
++    regionB.ButtonState = 27;
++    regionB.WheelState = -14;
++    const auto plans = regionPlanCalls, decisions = regionButtonCalls;
++    trace.clear();
++    regionOverride = RegionMode::veto;
++    MSYS_SGP_Mouse_Handler_Hook(LEFT_BUTTON_DOWN, 47, 7, true, false);
++    regionOverride = RegionMode::normal;
++    check(regionRealPlan.allowed && regionRealPlan.reset_help && regionRealPlan.effect == 1 &&
++          regionPlanCalls == plans + 1 && regionButtonCalls == decisions, "plan veto skips button decision");
++    check(trace.empty() && (regionB.uiFlags & MSYS_FASTHELP) && regionB.FastHelpTimer == 21 &&
++          regionB.ButtonState == 27 && regionB.WheelState == -14, "plan veto preserves help and payload");
++
++    regionSend(RegionMode::normal, LEFT_BUTTON_DOWN, 9, 6, true, false);
++    trace.clear();
++    regionOverride = RegionMode::retain;
++    MSYS_SGP_Mouse_Handler_Hook(LEFT_BUTTON_UP, 47, 7, false, false);
++    regionOverride = RegionMode::normal;
++    check(!regionRealPlan.allowed && regionRealPlan.release_if_enabled && trace.empty(),
++          "blocked release would normally clear capture");
++    MSYS_SGP_Mouse_Handler_Hook(RIGHT_BUTTON_REPEAT, 47, 7, false, true);
++    check(regionLastTarget.clicked && regionLastTarget.clicked_id == regionA.IDNumber &&
++          !regionRealPlan.allowed && trace.empty() && regionButtonCalls == decisions + 1,
++          "forced retention keeps blocking other region");
++}
++
++#endif
++
++enum class RegionEdit { none, disable, clearFlag, removeCallback, swap, changeId, reuse, reenter };
++RegionEdit regionEdit = RegionEdit::none;
++unsigned swapped = 0;
++void regionAlternate(MOUSE_REGION* r, INT32 why) {
++    ++swapped;
++    record(r,why);
++}
++void regionMove(MOUSE_REGION* r, INT32 why) {
++    record(r,why);
++    if (why != MSYS_CALLBACK_REASON_MOVE) return;
++    const auto edit = regionEdit;
++    regionEdit = RegionEdit::none;
++    switch (edit) {
++    case RegionEdit::none: break;
++    case RegionEdit::disable: r->uiFlags &= ~static_cast<UINT32>(MSYS_REGION_ENABLED); break;
++    case RegionEdit::clearFlag: r->uiFlags &= ~static_cast<UINT32>(MSYS_BUTTON_CALLBACK); break;
++    case RegionEdit::removeCallback: r->ButtonCallback = nullptr; break;
++    case RegionEdit::swap: r->ButtonCallback=regionAlternate; break;
++    case RegionEdit::changeId: r->IDNumber = 901; break;
++    case RegionEdit::reuse:
++        MSYS_RemoveRegion(r);
++        define(*r,99,0,15);
++        break;
++    case RegionEdit::reenter:
++        MSYS_SGP_Mouse_Handler_Hook(RIGHT_BUTTON_DOWN,20,7,FALSE,TRUE);
++        break;
++    }
++}
++
++void regionMatrix(bool binary) {
++    std::uint64_t digest=14695981039346656037ULL;
++    const auto word=[&](auto v) {
++        const auto value=static_cast<std::uint32_t>(v);
++        digest=(digest ^ value)*1099511628211ULL;
++        if (binary) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++    };
++    Region a,b;
++    const auto reset=[&]() {
++        sgp::CancelNativeMouseInput();
++        MSYS_RemoveRegion(&a); MSYS_RemoveRegion(&b);
++        define(a,41,0,15,31,regionMove); define(b,42,16,31,31,regionMove);
++        swapped=0;
++        regionEdit=RegionEdit::none;
++    };
++    const auto step=[&](UINT16 kind, UINT16 x, UINT16 y, BOOLEAN left=FALSE, BOOLEAN right=FALSE) {
++        trace.clear();
++        MSYS_SGP_Mouse_Handler_Hook(kind,x,y,left,right);
++        word(kind); word(x); word(y); word(left); word(right);
++        word(MSYS_CurrentMX); word(MSYS_CurrentMY);
++        word(MSYS_PrevRegion == &a); word(MSYS_PrevRegion == &b);
++        word(MSYS_CurrRegion == &a); word(MSYS_CurrRegion == &b);
++        for (auto* r : {&a,&b}) {
++            word(r->IDNumber); word(r->uiFlags); word(r->MouseXPos); word(r->MouseYPos);
++            word(r->RelativeXPos); word(r->RelativeYPos); word(r->ButtonState); word(r->WheelState);
++            word(r->FastHelpRect); word(r->FastHelpTimer);
++        }
++        word(swapped); word(trace.size());
++        for (const auto& v : trace) {
++            word(v.tag); word(v.reason); word(v.x); word(v.y); word(v.wheel); word(v.buttons);
++        }
++    };
++    for (auto edit : {RegionEdit::none, RegionEdit::disable, RegionEdit::clearFlag,
++                      RegionEdit::removeCallback, RegionEdit::swap, RegionEdit::changeId,
++                      RegionEdit::reuse, RegionEdit::reenter}) {
++        reset();
++        step(MOUSE_POS,4,4);
++        regionEdit=edit;
++        const auto generation=sgp::NativeMouseRegionGeneration(&a);
++        step(LEFT_BUTTON_DOWN,5,4,TRUE);
++        const bool sent=edit==RegionEdit::none || edit==RegionEdit::swap ||
++                        edit==RegionEdit::changeId || edit==RegionEdit::reenter;
++        check(trace.size()==(sent ? 2u : 1u) && trace.front().reason==MSYS_CALLBACK_REASON_MOVE,
++              "callback gates after movement");
++        if (sent) check(trace.back().reason==MSYS_CALLBACK_REASON_LBUTTON_DWN,"press after move");
++        check(swapped==(edit==RegionEdit::swap ? 1u : 0u),"fresh button callback");
++        if (edit==RegionEdit::reuse) {
++            check(generation!=sgp::NativeMouseRegionGeneration(&a) && MSYS_PrevRegion!=&a,
++                  "replacement ends dispatch");
++            step(RIGHT_BUTTON_REPEAT,5,4,FALSE,TRUE);
++            check(!trace.empty() && trace.back().tag==99 && trace.back().reason==MSYS_CALLBACK_REASON_RBUTTON_REPEAT,"replacement accepts next event");
++        }
++        if (edit==RegionEdit::changeId) {
++            step(LEFT_BUTTON_UP,5,4);
++            check(a.IDNumber==901 && trace.size()==1 && trace.front().reason==MSYS_CALLBACK_REASON_LBUTTON_UP,
++                  "capture uses fresh region ID");
++        }
++        if (edit==RegionEdit::reenter)
++            check(MSYS_CurrentMX==5 && MSYS_CurrentMY==4 && a.ButtonState==1,"reentrant input suppressed");
++        if (!sent) {
++            step(RIGHT_BUTTON_DOWN,20,4,FALSE,TRUE);
++            check(!trace.empty() && trace.back().tag==42 && trace.back().reason==MSYS_CALLBACK_REASON_RBUTTON_DWN,
++                  "no stale capture");
++        }
++    }
++    reset();
++    step(LEFT_BUTTON_DOWN,3,2,TRUE);
++    b.WheelState=-11; b.ButtonState=29;
++    step(MOUSE_WHEEL_UP,21,6,TRUE);
++    check(b.RelativeXPos==5 && b.RelativeYPos==6 && b.WheelState==-11 && b.ButtonState==29,
++          "blocked wheel preserves fields");
++    b.uiFlags |= MSYS_FASTHELP;
++    step(LEFT_BUTTON_UP,21,6);
++    check(!(b.uiFlags & MSYS_FASTHELP) && trace.empty() && b.WheelState==-11,"blocked up drops help");
++    step(RIGHT_BUTTON_DOWN,21,6,FALSE,TRUE);
++    check(b.WheelState==1 && trace.size()==1 && trace.front().wheel==1,"wheel released to other region");
++    step(RIGHT_BUTTON_UP,21,6);
++    check(!b.WheelState && trace.size()==1 && !trace.front().wheel,"wheel consumed once");
++
++    reset();
++    step(LEFT_BUTTON_DOWN,3,2,TRUE);
++    b.uiFlags |= MSYS_ALLOW_DISABLED_FASTHELP;
++    MSYS_DisableRegion(&b);
++    step(LEFT_BUTTON_UP,21,6);
++    MSYS_EnableRegion(&b);
++    step(RIGHT_BUTTON_DOWN,21,6,FALSE,TRUE);
++    check(trace.empty() && b.ButtonState==0,"disabled foreign release preserves capture");
++    step(RIGHT_BUTTON_UP,21,6);
++    step(LEFT_BUTTON_DOWN,21,6,TRUE);
++    check(trace.size()==1 && trace.front().reason==MSYS_CALLBACK_REASON_LBUTTON_DWN,"enabled release clears capture");
++
++    reset();
++    check(MSYS_GrabMouse(&a)==MSYS_GRABBED_OK,"grab for extreme coordinates");
++    a.RegionTopLeftX=32767; a.RegionTopLeftY=-32768;
++    step(MOUSE_POS,32768,32767);
++    check(a.RelativeXPos==1 && a.RelativeYPos==-1,"wrapped signed offsets");
++    a.RegionTopLeftX=-32768; a.RegionTopLeftY=32767;
++    step(MOUSE_POS,32767,32768);
++    check(a.RelativeXPos==-1 && a.RelativeYPos==1,"opposite wrapped offsets");
++    MSYS_ReleaseMouse(&a);
++    reset();
++    constexpr UINT16 kinds[]={MOUSE_POS,LEFT_BUTTON_DOWN,LEFT_BUTTON_UP,LEFT_BUTTON_REPEAT,
++        RIGHT_BUTTON_DOWN,RIGHT_BUTTON_UP,RIGHT_BUTTON_REPEAT,MIDDLE_BUTTON_DOWN,MIDDLE_BUTTON_UP,
++        MIDDLE_BUTTON_REPEAT,X1_BUTTON_DOWN,X1_BUTTON_UP,X1_BUTTON_REPEAT,X2_BUTTON_DOWN,X2_BUTTON_UP,
++        X2_BUTTON_REPEAT,MOUSE_WHEEL_UP,MOUSE_WHEEL_DOWN};
++    std::uint32_t seed=0x75a7be59u;
++    for (unsigned i=0;i<2048;++i) {
++        seed=1664525u*seed+1013904223u;
++        step(kinds[(seed>>8)%std::size(kinds)],seed%32u,(seed>>5)%20u,(seed>>17)&1u,(seed>>18)&1u);
++    }
++#ifdef P710_RUST_INPUT
++    if (regionPlanCalls!=2082 || regionButtonCalls!=1510)
++        throw std::runtime_error("region plan/button dispatch counts");
++#endif
++    if (!binary) std::cout<<"PASS: "<<checks<<" region checks digest=0x"<<std::hex<<digest<<"\n";
++}
++
+ void pointerMatrix() {
+     constexpr UINT16 events[]={
+         LEFT_BUTTON_DOWN, LEFT_BUTTON_UP, LEFT_BUTTON_REPEAT,
+@@ -769,6 +1133,27 @@ void cleanup() {
+ int main(int argc,char** argv) {
+     try {
+         if (argc==2) {
++            const bool regionRecord=!std::strcmp(argv[1],"--region-record");
++            if (regionRecord || !std::strcmp(argv[1],"--region")) {
++                check(MSYS_Init()!=0,"init mouse regions");
++                regionMatrix(regionRecord);
++                MSYS_Shutdown();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[1],"--region-abi")) {
++                regionAbi();
++                std::cout<<"PASS: "<<checks<<" region ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--region-dispatch")) {
++                check(MSYS_Init()!=0,"init region dispatch");
++                regionDispatch();
++                MSYS_Shutdown();
++                std::cout<<"PASS: "<<checks<<" region dispatch checks\n";
++                return 0;
++            }
++#endif
+             guiRecord=!std::strcmp(argv[1],"--gui-record");
+             if (guiRecord || !std::strcmp(argv[1],"--gui")) {
+                 guiObserve=true;

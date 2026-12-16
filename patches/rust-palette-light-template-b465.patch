@@ -1,0 +1,734 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 6c15c04..57df420 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -33,6 +33,8 @@
+ 
+ #ifdef P710_RUST_PALETTE
+ #include "ja2_palette.h"
++#include <exception>
++#include <cstddef>
+ #include <cstdlib>
+ #endif
+ 
+@@ -3762,6 +3764,7 @@ UINT8 ubRayDim = 100;
+ #endif
+ }
+ 
++#ifndef P710_RUST_PALETTE
+ /****************************************************************************************
+ 	LightCalcRect
+ 
+@@ -3835,6 +3838,8 @@ LIGHT_NODE *pLight;
+ }
+ 
+ 
++#endif
++
+ /****************************************************************************************
+ 	LightSave
+ 
+@@ -3878,6 +3883,220 @@ BOOLEAN LightSave(INT32 iLight, STR pFilename)
+ 	if the file wasn't loaded.
+ 
+ ***************************************************************************************/
++template<class Block>
++static bool PrepareLightName(Block& name, STR source, INT32 slot)
++{
++    const size_t capacity = strlen(source) + 1;
++    if (capacity > UINT32_MAX || !name.reserve(capacity) || pLightList[slot])
++        return false;
++    const size_t size = strlen(source) + 1;
++    if (size > capacity) return false;
++    memcpy(name.p, source, size);
++    return true;
++}
++
++#ifdef P710_RUST_PALETTE
++namespace light_template_bridge {
++using Read = Ja2LightTemplateRead;
++using Node = Ja2LightTemplateNode;
++using Batch = Ja2LightTemplateBatch;
++using Point = Ja2LightTemplatePoint;
++using Rect = Ja2LightTemplateRect;
++using Proj = Ja2LightTemplateProjection;
++using Host = Ja2LightTemplateHost;
++
++static_assert(sizeof(LIGHT_NODE) == 6 && alignof(LIGHT_NODE) == 2 &&
++              offsetof(LIGHT_NODE, iDX) == 0 && offsetof(LIGHT_NODE, iDY) == 2 &&
++              offsetof(LIGHT_NODE, uiFlags) == 4 && offsetof(LIGHT_NODE, ubLight) == 5);
++static_assert(sizeof(Read) == 8 && alignof(Read) == 4 && offsetof(Read, got) == 0 &&
++              offsetof(Read, raw) == 4 && offsetof(Read, status) == 6 && offsetof(Read, reserved) == 7);
++static_assert(sizeof(Node) == 6 && alignof(Node) == 2 && offsetof(Node, dx) == 0 &&
++              offsetof(Node, dy) == 2 && offsetof(Node, light) == 4 && offsetof(Node, reserved) == 5);
++static_assert(sizeof(Batch) == 192 && alignof(Batch) == 2 && offsetof(Batch, nodes) == 0);
++static_assert(sizeof(Point) == 4 && alignof(Point) == 2 &&
++              offsetof(Point, x) == 0 && offsetof(Point, y) == 2);
++static_assert(sizeof(Rect) == 16 && alignof(Rect) == 2 && offsetof(Rect, left) == 0 &&
++              offsetof(Rect, top) == 2 && offsetof(Rect, right) == 4 && offsetof(Rect, bottom) == 6 &&
++              offsetof(Rect, width) == 8 && offsetof(Rect, height) == 10 &&
++              offsetof(Rect, x_offset) == 12 && offsetof(Rect, y_offset) == 14);
++static_assert(sizeof(Proj) == 26 && alignof(Proj) == 2 && offsetof(Proj, cell) == 0 &&
++              offsetof(Proj, fields) == 4 && offsetof(Proj, node_count) == 20 &&
++              offsetof(Proj, ray_count) == 22 && offsetof(Proj, slot) == 24 && offsetof(Proj, phase) == 25);
++static_assert(sizeof(Host) == 64 && alignof(Host) == 8 && offsetof(Host, context) == 0 &&
++              offsetof(Host, open) == 8 && offsetof(Host, read) == 16 && offsetof(Host, close) == 24 &&
++              offsetof(Host, copy_name) == 32 && offsetof(Host, nodes) == 40 &&
++              offsetof(Host, project) == 48 && offsetof(Host, finish) == 56);
++static_assert(sizeof(pLightList) / sizeof(pLightList[0]) == 32 && sizeof(UINT16) == 2);
++static_assert(CELL_X_SIZE == 10 && CELL_Y_SIZE == 10 && WORLD_TILE_X == 40 && WORLD_TILE_Y == 20);
++
++static void need(bool ok) noexcept { if (!ok) std::abort(); }
++
++struct LightCtx {
++    struct File {
++        HWFILE h{};
++        void close() {
++            const auto old = h;
++            h = 0;
++            FileClose(old);
++        }
++        ~File() { if (h) { try { close(); } catch (...) {} } }
++        bool read(PTR dst, UINT32 bytes, UINT32& got) {
++            try { return FileRead(h, dst, bytes, &got) != 0; }
++            catch (...) { h = 0; throw; } // FileMan hat bereits geschlossen.
++        }
++    } file;
++    struct Block {
++        PTR p = nullptr;
++        bool full = false;
++        ~Block() { if (p) MemFree(p); }
++        bool reserve(size_t n) { return (p = MemAlloc(n)) != nullptr; }
++        PTR release() noexcept { const auto old = p; p = nullptr; return old; }
++    } nodes, rays, name;
++
++    explicit LightCtx(STR n) noexcept : filename(n) {}
++    LightCtx(const LightCtx&) = delete;
++    LightCtx& operator=(const LightCtx&) = delete;
++
++    STR filename;
++    std::exception_ptr error;
++    uint16_t nc = 0, rc = 0;
++    unsigned next = 0, seen = 0, phase = 0, slot = 32;
++
++    static LightCtx& get(void* p) noexcept {
++        need(p != nullptr);
++        return *static_cast<LightCtx*>(p);
++    }
++    static uint8_t open(void* p) noexcept {
++        auto& c = get(p);
++        need(c.filename && c.next == 0);
++        c.next = 1;
++        try { return (c.file.h = FileOpen(c.filename, FILE_ACCESS_READ, FALSE)) != 0; }
++        catch (...) { c.error = std::current_exception(); return 0; }
++    }
++    static Read read(void* p, uint8_t kind, uint32_t bytes, uint32_t alloc) noexcept {
++        auto& c = get(p);
++        need(!c.error && c.file.h && kind >= 1 && kind <= 4 && kind == c.next);
++        ++c.next;
++        Read r{};
++        UINT32 got = 0;
++        try {
++            if (kind == 1 || kind == 3) {
++                need(bytes == sizeof(r.raw) && alloc == 0);
++                r.status = c.file.read(&r.raw, bytes, got);
++                (kind == 1 ? c.nc : c.rc) = r.raw;
++            } else {
++                auto& b = kind == 2 ? c.nodes : c.rays;
++                const uint32_t stride = kind == 2 ? sizeof(LIGHT_NODE) : sizeof(UINT16);
++                need(bytes == stride * (kind == 2 ? c.nc : c.rc) &&
++                     alloc == (bytes ? bytes : stride) && !b.p);
++                if (!b.reserve(alloc)) return Read{0, 0, 2, 0};
++                r.status = c.file.read(b.p, bytes, got);
++                b.full = r.status == 1 && got == bytes;
++            }
++            r.got = got;
++            return r;
++        } catch (...) {
++            c.error = std::current_exception();
++            return Read{0, 0, 2, 0};
++        }
++    }
++    static uint8_t close(void* p) noexcept {
++        auto& c = get(p);
++        // Bei einer Ausnahme bleiben Reihenfolge und Freigabe den Destruktoren überlassen.
++        if (c.error) return 0;
++        need(c.file.h != 0);
++        try { c.file.close(); return 1; }
++        catch (...) { c.error = std::current_exception(); return 0; }
++    }
++    static uint8_t copy_name(void* p, uint8_t slot) noexcept {
++        auto& c = get(p);
++        need(slot < MAX_LIGHT_TEMPLATES && !c.error && !c.file.h && c.filename && c.nodes.full && c.rays.full && !c.name.p);
++        try {
++            c.slot = slot;
++            return PrepareLightName(c.name, c.filename, slot);
++        } catch (...) { c.error = std::current_exception(); return 0; }
++    }
++    static Batch batch(void* p, uint16_t first, uint8_t count) noexcept {
++        auto& c = get(p);
++        need(c.name.p && c.nodes.p && c.phase == 0 && first == c.seen &&
++             count > 0 && count <= 32 && unsigned(first) + count <= c.nc);
++        Batch b{};
++        const auto* src = static_cast<const LIGHT_NODE*>(c.nodes.p) + first;
++        for (unsigned i = 0; i < count; ++i)
++            b.nodes[i] = Node{src[i].iDX, src[i].iDY, src[i].ubLight, 0};
++        c.seen += count;
++        return b;
++    }
++    static Point project(void* p, Proj q) noexcept {
++        auto& c = get(p);
++        need(q.phase >= 1 && q.phase <= 4 && q.phase == c.phase + 1);
++        c.phase = q.phase;
++        if (q.phase == 1) {
++            need(q.slot == c.slot && q.slot < 32 && q.node_count == c.nc && q.ray_count == c.rc &&
++                 c.seen == c.nc && c.nodes.p && c.rays.p && c.name.p && !pLightList[q.slot]);
++            const auto s = c.slot;
++            usTemplateSize[s] = c.nc;
++            usRaySize[s] = c.rc;
++            pLightRayList[s] = static_cast<UINT16*>(c.rays.release());
++            pLightNames[s] = static_cast<STR>(c.name.release());
++            pLightList[s] = static_cast<LIGHT_NODE*>(c.nodes.release());
++        } else {
++            const auto s = c.slot;
++            need(s < 32);
++            const auto& f = q.fields;
++            if (q.phase == 2) {
++                LightMapLeft[s] = f.left;
++                LightMapTop[s] = f.top;
++                LightMapRight[s] = f.right;
++                LightMapBottom[s] = f.bottom;
++                LightHeight[s] = f.height;
++                LightYOffset[s] = f.y_offset;
++            } else if (q.phase == 3) {
++                LightHeight[s] = f.height;
++            } else {
++                LightWidth[s] = f.width;
++                LightXOffset[s] = f.x_offset;
++            }
++        }
++        Point r{};
++        FromCellToScreenCoordinates(q.cell.x, q.cell.y, &r.x, &r.y);
++        return r;
++    }
++    static void finish(void* p, Rect r) noexcept {
++        auto& c = get(p);
++        const auto s = c.slot;
++        need(c.phase == 4 && s < 32);
++        LightHeight[s] = r.height;
++        LightWidth[s] = r.width;
++        LightXOffset[s] = r.x_offset;
++        LightYOffset[s] = r.y_offset;
++        c.phase = 5;
++    }
++};
++}
++
++INT32 LightLoad(STR pFilename)
++{
++    using namespace light_template_bridge;
++    uint32_t occupied = 0;
++    for (unsigned i = 0; i < MAX_LIGHT_TEMPLATES; ++i)
++        if (pLightList[i]) occupied |= uint32_t{1} << i;
++    LightCtx c(pFilename);
++    Ja2LightTemplateHost host{};
++    host.context = &c;
++    host.open = LightCtx::open;
++    host.read = LightCtx::read;
++    host.close = LightCtx::close;
++    host.copy_name = LightCtx::copy_name;
++    host.nodes = LightCtx::batch;
++    host.project = LightCtx::project;
++    host.finish = LightCtx::finish;
++    const auto result = ja2_palette_light_template(occupied, uint8_t(pFilename != nullptr), host);
++    if (c.error) std::rethrow_exception(c.error);
++    need(result == -1 ? c.phase == 0 : c.phase == 5 && result == static_cast<int32_t>(c.slot));
++    return result;
++}
++#else
+ INT32 LightLoad(STR pFilename)
+ {
+ 	if (!pFilename) return -1;
+@@ -3945,8 +4164,7 @@ INT32 LightLoad(STR pFilename)
+ 	}();
+ 
+ 	file.close();
+-	if (!prepared || !name.reserve(strlen(pFilename) + 1)) return -1;
+-	strcpy(static_cast<STR>(name.p), pFilename);
++	if (!prepared || !PrepareLightName(name, pFilename, slot)) return -1;
+ 
+ 	usTemplateSize[slot] = nodeCount;
+ 	usRaySize[slot] = rayCount;
+@@ -3957,6 +4175,8 @@ INT32 LightLoad(STR pFilename)
+ 	return slot;
+ }
+ 
++#endif
++
+ /****************************************************************************************
+ 	LightLoadCachedTemplate
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index a845af1..c6b191c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2706,6 +2706,8 @@ if(P710_SANITIZERS)
+     -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
+ add_test(NAME images.light_ray COMMAND p710_native_light_ray_tests --matrix)
++add_test(NAME images.light_templates COMMAND p710_native_light_ray_tests --templates)
++add_test(NAME images.light_templates_guard COMMAND p710_native_light_ray_tests --template-guard)
+ add_test(NAME images.light_ray_guards COMMAND p710_native_light_ray_tests --guards)
+ set_tests_properties(images.light_ray_guards PROPERTIES TIMEOUT 20)
+ if(P710_RUST_PALETTE)
+@@ -2713,8 +2715,11 @@ if(P710_RUST_PALETTE)
+   target_compile_definitions(p710_native_light_ray_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_light_ray_tests PRIVATE ja2_palette_ffi)
+   target_link_options(p710_native_light_ray_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_light_template"
+     "LINKER:--wrap=ja2_palette_light_ray")
+   add_test(NAME images.light_ray_abi COMMAND p710_native_light_ray_tests --abi)
++  add_test(NAME images.light_templates_abi COMMAND p710_native_light_ray_tests --template-abi)
++  add_test(NAME images.light_templates_dispatch COMMAND p710_native_light_ray_tests --template-dispatch)
+   add_test(NAME images.light_ray_dispatch COMMAND p710_native_light_ray_tests --dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_light_ray_tests.cpp b/tests/native-core/native_light_ray_tests.cpp
+index d134253..de9a6b6 100644
+--- a/tests/native-core/native_light_ray_tests.cpp
++++ b/tests/native-core/native_light_ray_tests.cpp
+@@ -9,6 +9,7 @@
+ #ifdef P710_TEST_RUST_PALETTE
+ #define P710_RUST_PALETTE
+ #endif
++#include <new>
+ #include <tuple>
+ #include <vector>
+ #include "MemMan.h"
+@@ -24,18 +25,21 @@ struct Script {
+     std::vector<unsigned char> data;
+     std::size_t pos = 0;
+     unsigned opens = 0, reads = 0, closes = 0, invalidated = 0;
++    unsigned throwAt = 0;
+     unsigned allocs = 0, frees = 0, oom = 0, readFault = 0, shortRead = 0;
+     bool open = false, missing = false, closeFault = false;
+ } io;
+-std::array<void*, 3> live{};
++std::array<void*, 6> live{};
+ void (*observe)() = nullptr;
+ void tick() { if (observe) observe(); }
+ void* alloc(std::size_t n)
+ {
+     tick();
+     if (++io.allocs == io.oom) return nullptr;
++    if (io.allocs == io.throwAt) throw std::bad_alloc{};
+     auto p = std::malloc(n);
+     LHT(p);
++    std::memset(p,0xa5,n);
+     for (auto& q : live) if (!q) { q = p; return p; }
+     LHT(false);
+     return nullptr;
+@@ -533,8 +537,10 @@ void FileClose(HWFILE h)
+     io.open = false; ++io.closes;
+     if (io.closeFault) throw Fault::Close;
+ }
++namespace tpltest { void projection(INT16, INT16); }
+ void FromCellToScreenCoordinates(INT16 x, INT16 y, INT16* sx, INT16* sy)
+ {
++    tpltest::projection(x, y);
+     *sx = INT16(2*x - 2*y);
+     *sy = INT16(x + y);
+ }
+@@ -695,10 +701,392 @@ void faults()
+ }
+ } // namespace loadtest
+ 
++namespace tpltest {
++using raytest::H;
++using raytest::row;
++using Rect = std::array<INT16, 8>;
++using Point = std::array<INT16, 2>;
++constexpr int slots = MAX_LIGHT_TEMPLATES;
++static_assert(slots == 32);
++unsigned cases;
++
++struct Fixture {
++    char name[16] = "template.lht";
++    std::vector<LIGHT_NODE> nodes;
++    std::vector<H> rays;
++    int l = 99999, t = 99999, r = -99999, b = -99999;
++    Fixture(unsigned n, unsigned m, bool dark = false, bool extreme = false)
++        : nodes(n), rays(m)
++    {
++        for (unsigned i = 0; i < n; ++i) {
++            auto& v = nodes[i];
++            v = {INT16(int(i % 13) - 8), INT16(int(i % 11) - 3),
++                 0x80 | LIGHT_NODE_DRAWN, UINT8(dark || i % 7 == 6 ? 0 : 1 + i % 255)};
++            if (i == 32) { v.iDX = -201; v.iDY = 303; }
++            if (i == 64) { v.iDX = 401; v.iDY = -503; }
++            if (i + 1 == n && i > 64) { v.iDX = -601; v.iDY = 703; v.ubLight = dark ? 0 : 255; }
++            if (extreme) { v.iDX = i ? 32767 : -32768; v.iDY = i ? -32768 : 32767; }
++            if (!v.ubLight) continue;
++            if (v.iDX < l) l = v.iDX;
++            if (v.iDX > r) r = v.iDX;
++            if (v.iDY < t) t = v.iDY;
++            if (v.iDY > b) b = v.iDY;
++        }
++        for (unsigned i = 0; i < m; ++i)
++            rays[i] = H((i % 3 == 0 ? raytest::M : 0) |
++                        (i & 1 ? raytest::Back : 0) | (n ? (i % n) & 0x3fff : 0));
++    }
++    void image() const {
++        auto& io = loadtest::io;
++        loadtest::clean(); io = {};
++        const auto put = [&](const void* p, std::size_t bytes) {
++            if (!bytes) return;
++            auto* s = static_cast<const unsigned char*>(p);
++            io.data.insert(io.data.end(), s, s + bytes);
++        };
++        const H n = H(nodes.size()), m = H(rays.size());
++        put(&n, sizeof n); put(nodes.data(), n * sizeof(LIGHT_NODE));
++        put(&m, sizeof m); put(rays.data(), m * sizeof(H));
++    }
++};
++
++Point screen(Point p) { return {INT16(2 * p[0] - 2 * p[1]), INT16(p[0] + p[1])}; }
++struct Geometry {
++    Point cell[4];
++    Rect before[5];
++    Geometry(const Fixture& f, Rect initial = {}, int delta = 0) {
++        const auto c = [](int x, int y) { return Point{INT16(x * CELL_X_SIZE), INT16(y * CELL_Y_SIZE)}; };
++        cell[0] = c(f.l,f.t); cell[1] = c(f.r,f.b); cell[2] = c(f.l,f.b); cell[3] = c(f.r,f.t);
++        const auto y0 = screen(cell[0])[1], y1 = INT16(screen(cell[1])[1] + delta);
++        const auto x2 = screen(cell[2])[0], x3 = screen(cell[3])[0];
++        before[0] = initial;
++        before[1] = {INT16(f.l),INT16(f.t),INT16(f.r),INT16(f.b),INT16(-y0),initial[5],initial[6],y0};
++        before[2] = before[1]; before[2][4] = INT16(int(y1) - y0);
++        before[3] = before[2]; before[3][5] = INT16(-x2); before[3][6] = x2;
++        before[4] = before[3]; auto& q = before[4];
++        q[4] = INT16(q[4] + 2 * WORLD_TILE_X); q[5] = INT16(int(x3) - x2 + 3 * WORLD_TILE_Y);
++        q[6] = INT16(x2 - 2 * WORLD_TILE_X); q[7] = INT16(y0 - 2 * WORLD_TILE_Y);
++    }
++};
++void fields(unsigned tag, unsigned phase, const Rect& r) {
++    row(tag, phase, H(r[0]), H(r[1]), H(r[2]), H(r[3]));
++    row(tag, phase, H(r[4]), H(r[5]), H(r[6]), H(r[7]));
++}
++void payload(int s, const Fixture& f) {
++    CHECK(pLightList[s] && pLightRayList[s] && pLightNames[s]);
++    CHECK(!std::strcmp(pLightNames[s], f.name));
++    CHECK(usTemplateSize[s] == f.nodes.size() && usRaySize[s] == f.rays.size());
++}
++struct Watch {
++    int slot;
++    const Fixture& f;
++    Geometry g;
++    unsigned phase = 0;
++};
++Watch* watch = nullptr;
++void projection(INT16 x, INT16 y) {
++    if (!watch) return;
++    auto& w = *watch;
++    const auto i = w.phase++;
++    CHECK(i < 4 && (Point{x,y} == w.g.cell[i]));
++    payload(w.slot, w.f);
++    const auto r = loadtest::rect(w.slot);
++    CHECK(r == w.g.before[i]);
++    const auto p = screen({x,y});
++    row(41, i + 1, H(x), H(y), H(p[0]), H(p[1]));
++    fields(42, i + 1, r);
++}
++
++void run(Fixture f, std::uint32_t mask = 0, bool named = true, int delta = 0, bool reject = false) {
++    using State = decltype(loadtest::state(0));
++    std::array<State, slots> prior, armed;
++    LIGHT_NODE keep[slots]{};
++    H rays[slots]{};
++    char names[slots][5]{};
++    int s = -1;
++    for (int i = 0; i < slots; ++i) {
++        prior[i] = loadtest::state(i);
++        CHECK(!pLightList[i] && !pLightRayList[i] && !pLightNames[i]);
++        CHECK(!usTemplateSize[i] && !usRaySize[i]);
++        if (mask & (std::uint32_t(1) << i)) {
++            keep[i] = {0,0,0,1}; rays[i] = raytest::M;
++            std::memcpy(names[i], "held", 5);
++            pLightList[i] = &keep[i]; pLightRayList[i] = &rays[i]; pLightNames[i] = names[i];
++            usTemplateSize[i] = usRaySize[i] = 1;
++        } else if (s < 0) s = i;
++        armed[i] = loadtest::state(i);
++    }
++    CHECK(LightGetFree() == s);
++    loadtest::clean();
++    loadtest::Script saved;
++    std::swap(saved, loadtest::io);
++    f.image();
++    const bool ok = named && s >= 0 && !reject;
++    const Rect initial = s < 0 ? Rect{} : loadtest::rect(s);
++    Watch w{s,f,Geometry(f,initial,delta)};
++    CHECK(!watch);
++    if (ok) watch = &w;
++    row(40, mask, named, H(f.nodes.size()), H(f.rays.size()), H(s));
++    const int got = LightLoad(named ? f.name : nullptr);
++    watch = nullptr; ++cases;
++    CHECK(got == (ok ? s : -1));
++    auto& io = loadtest::io;
++    CHECK(w.phase == (ok ? 4u : 0u));
++    CHECK(io.opens == unsigned(ok) && io.closes == unsigned(ok) && !io.invalidated);
++    CHECK(io.reads == 4u * ok && io.allocs == 3u * ok && !io.frees);
++    row(43, H(got), w.phase, io.reads, io.allocs, H(s));
++    if (ok) {
++        payload(s, f);
++        CHECK(io.pos == io.data.size() && loadtest::rect(s) == w.g.before[4]);
++        fields(44, 0, loadtest::rect(s));
++        for (unsigned i = 0; i < f.nodes.size(); ++i) {
++            const auto& a = pLightList[s][i]; const auto& b = f.nodes[i];
++            CHECK(a.iDX == b.iDX && a.iDY == b.iDY && a.uiFlags == b.uiFlags && a.ubLight == b.ubLight);
++            row(45, i, H(a.iDX), H(a.iDY), a.uiFlags, a.ubLight);
++        }
++        for (unsigned i = 0; i < f.rays.size(); ++i) {
++            CHECK(pLightRayList[s][i] == f.rays[i]); row(46, i, pLightRayList[s][i]);
++        }
++        CHECK(LightDelete(s) && io.frees == 3 && LightGetFree() == s);
++        CHECK(!pLightList[s] && !pLightRayList[s] && !pLightNames[s] && !usTemplateSize[s] && !usRaySize[s]);
++        std::tie(LightMapLeft[s],LightMapTop[s],LightMapRight[s],LightMapBottom[s],
++                 LightHeight[s],LightWidth[s],LightXOffset[s],LightYOffset[s]) =
++            std::make_tuple(initial[0],initial[1],initial[2],initial[3],initial[4],initial[5],initial[6],initial[7]);
++    }
++    for (int i = 0; i < slots; ++i) {
++        CHECK(loadtest::state(i) == armed[i]);
++        if (mask & (std::uint32_t(1) << i)) {
++            CHECK(!keep[i].iDX && !keep[i].iDY && !keep[i].uiFlags && keep[i].ubLight == 1);
++            CHECK(rays[i] == raytest::M && !std::strcmp(names[i], "held"));
++        }
++        std::tie(pLightList[i],pLightRayList[i],pLightNames[i],usTemplateSize[i],usRaySize[i],std::ignore) = prior[i];
++    }
++    loadtest::clean();
++    std::swap(saved, io);
++}
++
++void matrix() {
++    for (int i = 0; i < slots; ++i) {
++        LightMapLeft[i] = -21; LightMapTop[i] = -22;
++        LightMapRight[i] = 23; LightMapBottom[i] = 24;
++        LightHeight[i] = 25; LightWidth[i] = 26;
++        LightXOffset[i] = 27; LightYOffset[i] = -28;
++    }
++    for (unsigned n : {0u,1u,31u,32u,33u,63u,64u,65u,65535u}) run({n,n});
++    run({0,65}); run({65,0}); run({65,33,true}); run({2,1,false,true});
++    for (unsigned i = 0; i < slots; ++i) run({3,5}, (std::uint32_t(1) << i) - 1);
++    for (auto m : {0xaaaaaaaau,0x55555555u,0x80000000u,0xffffffffu}) run({3,5}, m);
++    run({3,5}, 0, false); run({3,5}, 0xffffffffu, false);
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++using Req = Ja2LightTemplateProjection;
++using Host = Ja2LightTemplateHost;
++static_assert(sizeof(Ja2LightTemplateRead) == 8 && sizeof(Ja2LightTemplateNode) == 6);
++static_assert(sizeof(Ja2LightTemplateBatch) == 192 && sizeof(Req) == 26);
++static_assert(offsetof(Req, fields) == 4 && offsetof(Req, node_count) == 20 &&
++              offsetof(Req, ray_count) == 22 && offsetof(Req, slot) == 24 && offsetof(Req, phase) == 25);
++Rect unpack(Ja2LightTemplateRect r) { return {r.left,r.top,r.right,r.bottom,r.height,r.width,r.x_offset,r.y_offset}; }
++
++struct Abi {
++    Fixture f;
++    unsigned slot, fail, how, step = 0, next = 0, phase = 0, closed = 0, named = 0, done = 0;
++    static Abi& self(void* p) { CHECK(p); return *static_cast<Abi*>(p); }
++    Host host() {
++        return {this,
++            [](void* p) -> UINT8 { auto& a = self(p); CHECK(++a.step == 1); return a.fail == 1 ? 2 : 1; },
++            [](void* p, UINT8 kind, std::uint32_t bytes, std::uint32_t alloc) -> Ja2LightTemplateRead {
++                auto& a = self(p); CHECK(++a.step == unsigned(kind) + 1 && kind >= 1 && kind <= 4);
++                const H n = H(a.f.nodes.size()), m = H(a.f.rays.size());
++                const std::uint32_t sizes[]{2, std::uint32_t(n * sizeof(LIGHT_NODE)), 2, std::uint32_t(m * sizeof(H))};
++                CHECK(bytes == sizes[kind-1]);
++                CHECK(alloc == (kind == 2 ? (bytes ? bytes : sizeof(LIGHT_NODE)) :
++                                kind == 4 ? (bytes ? bytes : sizeof(H)) : 0));
++                if (a.fail == a.step) return {0,0,UINT8(a.how == 2 ? 2 : a.how == 1),UINT8(a.how == 1)};
++                return {bytes, kind == 1 ? n : kind == 3 ? m : H(0), 1, 0};
++            },
++            [](void* p) -> UINT8 { auto& a = self(p); CHECK(a.step == 5 || a.step == a.fail);
++                CHECK(++a.closed == 1); return a.fail == 6 ? 2 : 1; },
++            [](void* p, UINT8 slot) -> UINT8 { auto& a = self(p); CHECK(slot == a.slot && a.step == 5 && a.closed == 1);
++                CHECK(++a.named == 1); return a.fail == 7 ? 2 : 1; },
++            [](void* p, H first, UINT8 count) -> Ja2LightTemplateBatch {
++                auto& a = self(p); CHECK(a.named == 1 && !a.fail && !a.phase && first == a.next);
++                CHECK(a.next < a.f.nodes.size());
++                const auto left = a.f.nodes.size() - a.next; CHECK(count == (left < 32 ? left : 32));
++                Ja2LightTemplateBatch b{};
++                for (unsigned i = 0; i < count; ++i) {
++                    const auto& v = a.f.nodes[a.next++]; b.nodes[i] = {v.iDX,v.iDY,v.ubLight,0};
++                }
++                return b;
++            },
++            [](void* p, Req r) -> Ja2LightTemplatePoint {
++                auto& a = self(p); const Geometry g(a.f); const auto i = a.phase++;
++                CHECK(a.named == 1 && !a.fail && a.next == a.f.nodes.size() && i < 4 && r.phase == i+1);
++                CHECK((Point{r.cell.x,r.cell.y} == g.cell[i]));
++                CHECK(r.slot == (i ? 0u : a.slot) && r.node_count == (i ? 0u : a.f.nodes.size()) &&
++                      r.ray_count == (i ? 0u : a.f.rays.size()));
++                Rect want{}; const auto& q = g.before[i];
++                if (i == 1) want = q;
++                if (i == 2) want[4] = q[4];
++                if (i == 3) { want[5] = q[5]; want[6] = q[6]; }
++                CHECK(unpack(r.fields) == want);
++                const auto v = screen(g.cell[i]); return {v[0],v[1]};
++            },
++            [](void* p, Ja2LightTemplateRect r) { auto& a = self(p);
++                CHECK(a.phase == 4 && ++a.done == 1 && unpack(r) == Geometry(a.f).before[4]); }};
++    }
++};
++
++void abi() {
++    for (unsigned n : {0u,1u,31u,32u,33u,63u,64u,65u,65535u}) {
++        Abi a{{n,n,false,n == 1},31,0,0};
++        CHECK(ja2_palette_light_template(0x7fffffffu,1,a.host()) == 31 && a.done == 1); ++cases;
++    }
++    for (auto mask : {0u, 0xffffffffu}) for (unsigned invalid = 0; invalid < 10; ++invalid) {
++        Abi a{{3,5},0,0,0}; auto h = a.host();
++        if (invalid == 2) h.context = nullptr;
++        if (invalid == 3) h.finish = nullptr;
++        if (invalid == 4) h.open = nullptr;
++        if (invalid == 5) h.read = nullptr;
++        if (invalid == 6) h.close = nullptr;
++        if (invalid == 7) h.copy_name = nullptr;
++        if (invalid == 8) h.nodes = nullptr;
++        if (invalid == 9) h.project = nullptr;
++        CHECK(ja2_palette_light_template(mask, UINT8(invalid == 1 ? 2 : invalid == 0 ? mask != 0 : 1), h) == -1);
++        CHECK(!a.step && !a.closed && !a.named && !a.phase && !a.done); ++cases;
++    }
++    for (const auto f : {Point{1,0},Point{3,0},Point{3,1},Point{5,2},Point{6,0},Point{7,0}}) {
++        Abi a{{33,65},0,unsigned(f[0]),unsigned(f[1])};
++        CHECK(ja2_palette_light_template(0,1,a.host()) == -1 && !a.next && !a.phase && !a.done);
++        CHECK(a.step == (a.fail < 6 ? a.fail : 5) && a.named == unsigned(a.fail == 7));
++        if (a.fail == 1) CHECK(!a.closed);
++        if (a.fail > 1) CHECK(a.closed == 1);
++        ++cases;
++    }
++}
++
++struct Wrap { bool edit, reject; unsigned hits = 0, edits = 0; decltype(Host::project) project = nullptr; };
++Wrap* wrap = nullptr;
++extern "C" std::int32_t __real_ja2_palette_light_template(std::uint32_t, std::uint8_t, Host);
++extern "C" std::int32_t __wrap_ja2_palette_light_template(std::uint32_t mask, std::uint8_t name, Host h) {
++    auto* w = wrap;
++    if (!w || w->hits || mask != 1 || name != 1) return __real_ja2_palette_light_template(mask,name,h);
++    ++w->hits;
++    if (w->reject) return -1;
++    if (w->edit) {
++        CHECK(h.project); w->project = h.project;
++        h.project = [](void* p, Req r) {
++            auto v = wrap->project(p,r);
++            if (r.phase == 2) { CHECK(++wrap->edits == 1); v.y = INT16(v.y + 7); }
++            return v;
++        };
++    }
++    const auto real = __real_ja2_palette_light_template(mask,name,h);
++    CHECK(real == 1);
++    return real;
++}
++void dispatch() {
++    for (int mode : {0,1,2}) {
++        Wrap w{mode == 1, mode == 2};
++        CHECK(!wrap); wrap = &w;
++        run({65,33},1,true,w.edit ? 7 : 0,w.reject);
++        wrap = nullptr; CHECK(w.hits == 1 && w.edits == unsigned(w.edit));
++    }
++}
++#endif
++
++void occupiedDuringLoad() {
++    using namespace loadtest;
++    image(paint);
++    static Script inner;
++    observe = [] {
++        observe = nullptr;
++        std::swap(inner, io);
++        image({3,0,2,0});
++        CHECK(LightLoad(loadtest::path) == 0);
++        std::swap(inner, io);
++    };
++    CHECK(LightLoad(loadtest::path) == -1);
++    CHECK(!observe && io.closes == 1 && io.allocs == 3 && io.frees == 3);
++    CHECK(inner.closes == 1 && inner.allocs == 3 && !inner.frees);
++    CHECK(usTemplateSize[0] == 3 && !usRaySize[0] && LightGetFree() == 1);
++    CHECK(pLightList[0] && pLightRayList[0] && pLightList[0][0].ubLight == 15);
++    CHECK(!std::strcmp(pLightNames[0],loadtest::path));
++    std::swap(inner, io);
++    CHECK(LightDelete(0) && io.frees == 3 && LightGetFree() == 0);
++    clean();
++    run({3,5});
++}
++void changedName() {
++    using namespace loadtest;
++    char saved[sizeof loadtest::path];
++    std::memcpy(saved,loadtest::path,sizeof saved);
++    for (bool grow : {false,true}) {
++        image(paint);
++        if (grow) loadtest::path[1] = 0;
++        observe = [] {
++            if (io.closes && io.allocs == 2) {
++                observe = nullptr;
++                loadtest::path[1] = loadtest::path[1] ? 0 : 'o';
++            }
++        };
++        CHECK(LightLoad(loadtest::path) == (grow ? -1 : 0));
++        CHECK(!observe && io.closes == 1 && io.allocs == 3);
++        if (!grow) {
++            CHECK(!std::strcmp("l",pLightNames[0]) && UINT8(pLightNames[0][2]) == 0xa5);
++            CHECK(LightDelete(0));
++        }
++        CHECK(io.frees == 3 && LightGetFree() == 0);
++        std::memcpy(loadtest::path,saved,sizeof saved);
++        clean();
++    }
++}
++void exceptionalAllocation() {
++    using namespace loadtest;
++    for (unsigned n : {1u,2u,3u}) {
++        image(paint);
++        io.throwAt = n;
++        io.closeFault = n < 3;
++        bool caught = false;
++        try { LightLoad(loadtest::path); } catch (const std::bad_alloc&) { caught = true; }
++        CHECK(caught && io.closes == 1 && io.allocs == n && io.frees == n-1);
++        CHECK(emptySlot());
++        clean();
++    }
++}
++} // namespace tpltest
++
+ int main(int argc, char** argv) {
+     using namespace raytest;
+     if (argc != 2) return 2;
+     const char* mode = argv[1];
++    if (!std::strcmp(mode,"--templates") || !std::strcmp(mode,"--template-record")) {
++        snapshot = true;
++        binary = !std::strcmp(mode,"--template-record");
++        tpltest::matrix();
++        if (binary) CHECK(std::fflush(stdout) == 0);
++        else std::printf("PASS: %u light templates digest=0x%016llx bytes=%zu\n", tpltest::cases, static_cast<unsigned long long>(digest), bytes);
++        return 0;
++    }
++    if (!std::strcmp(mode,"--template-guard")) {
++        tpltest::occupiedDuringLoad();
++        tpltest::changedName();
++        tpltest::exceptionalAllocation();
++        std::puts("PASS: light template slot, names and allocation exceptions");
++        return 0;
++    }
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(mode,"--template-abi")) {
++        tpltest::abi();
++        std::printf("PASS: %u light template ABI checks\n", tpltest::cases);
++        return 0;
++    }
++    if (!std::strcmp(mode,"--template-dispatch")) {
++        tpltest::dispatch();
++        std::printf("PASS: %u light template dispatch checks\n", tpltest::cases);
++        return 0;
++    }
++#endif
+     if (!std::strcmp(mode,"--guards")) {
+         guards();
+         const auto bounds = calls;

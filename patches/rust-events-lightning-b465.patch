@@ -1,0 +1,691 @@
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index 522aafc..2c73b4d 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -868,6 +868,94 @@ UINT8 gubLastTeamLightning;
+ void BeginTeamTurn( UINT8 ubTeam );
+ 
+ 
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++static_assert(sizeof(Ja2LightningState) == 76 && sizeof(Ja2LightningSnapshot) == 108);
++static_assert(MAX_DELAYED_SOUNDS == 10 && WEATHER_FORECAST_THUNDERSHOWERS == 2);
++static_assert(sizeof(ubLightningTable) == 3 * sizeof(Ja2LightningPattern));
++
++static Ja2LightningState& LightningPlayback()
++{
++    static auto state = ja2_event_lightning_initial();
++    return state;
++}
++
++extern "C" {
++static Ja2LightningSnapshot ReadLightning() noexcept
++{
++    auto state = LightningPlayback();
++    state.progress = gfLightningInProgress;
++    state.seen = gfHaveSeenSomeone;
++    state.real_ambient = ubRealAmbientLightLevel;
++    state.requested = gfTurnBasedDoLightning;
++    state.turn_end = gfTurnBasedLightningEnd;
++    state.was_turn_based = gfWasTurnBasedWhenLightningBegin;
++    state.last_team = gubLastTeamLightning;
++    return {state, GetJA2Clock(), guiMinLightningInterval, guiMaxLightningInterval,
++            guiMinDLInterval, guiMaxDLInterval, guiProlongLightningIfSeenSomeone,
++            guiChanceToDoLightningBetweenTurns, gfPauseDueToPlayerGamePause,
++            static_cast<UINT8>(IS_TURNBASED), ubAmbientLightLevel, 0};
++}
++
++static void WriteLightning(Ja2LightningState state) noexcept
++{
++    LightningPlayback() = state;
++    gfLightningInProgress = state.progress;
++    gfHaveSeenSomeone = state.seen;
++    ubRealAmbientLightLevel = state.real_ambient;
++    gfTurnBasedDoLightning = state.requested;
++    gfTurnBasedLightningEnd = state.turn_end;
++    gfWasTurnBasedWhenLightningBegin = state.was_turn_based;
++    gubLastTeamLightning = state.last_team;
++}
++
++static UINT32 InvokeLightning(UINT8 op, UINT32 arg) noexcept
++{
++    switch (op)
++    {
++        case 0: return DrawWeatherRandom(arg);
++        case 1: AllTeamsLookForAll(FALSE); break;
++        case 2: BeginTeamTurn(static_cast<UINT8>(arg)); break;
++        case 3: PlayJA2Ambient(LIGHTNING_1 + arg, HIGHVOLUME, 1); break;
++        case 4: LightAddBaseLevel(0, static_cast<UINT8>(arg)); break;
++        case 5: LightSetBaseLevel(static_cast<UINT8>(arg)); break;
++        case 6: RenderSetShadows(TRUE); break;
++        case 7: SetRenderFlags(RENDER_FLAG_FULL); break;
++        default: std::abort();
++    }
++    return 0;
++}
++
++static Ja2LightningPattern ReadLightningPattern(UINT32 strike) noexcept
++{
++    if (strike >= 3) std::abort();
++    Ja2LightningPattern result{};
++    for (unsigned i = 0; i < 10; ++i)
++    {
++        result.cells[2 * i] = ubLightningTable[strike][i][0];
++        result.cells[2 * i + 1] = ubLightningTable[strike][i][1];
++    }
++    return result;
++}
++}
++
++static Ja2LightningHost LightningCallbacks() noexcept
++{
++    return {ReadLightning, WriteLightning, InvokeLightning, ReadLightningPattern};
++}
++
++void EnvDoLightning(void)
++{
++    if (ja2_event_lightning_tick(LightningCallbacks()) != 0) std::abort();
++}
++
++BOOLEAN LightningEndOfTurn(UINT8 ubTeam)
++{
++    const auto weather = SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather;
++    const auto result = ja2_event_lightning_turn(LightningCallbacks(), weather, ubTeam);
++    if (result > 1) std::abort();
++    return result;
++}
++#else
+ void EnvDoLightning(void)
+ {
+ 	static UINT32 uiCount=10, uiIndex=0, uiStrike=0, uiFrameNext=0;
+@@ -1023,6 +1111,8 @@ BOOLEAN LightningEndOfTurn( UINT8 ubTeam )
+ 	return TRUE;
+ }
+ 
++#endif
++
+ UINT8 GetTimeOfDayAmbientLightLevel()
+ {
+ 	if (!is_networked)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f6d4efe..e488096 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2577,6 +2577,32 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.atmosphere_dispatch COMMAND p710_native_atmosphere_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_lightning_tests "${P710_ENGINE_ROOT}/tests/native-core/native_lightning_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_lightning_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_lightning_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_lightning_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_lightning_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_lightning_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME events.lightning COMMAND p710_native_lightning_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_lightning_tests p710_rust_audio_header)
++endif()
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_lightning_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_lightning_tests PRIVATE P710_RUST_EVENTS)
++  target_link_libraries(p710_native_lightning_tests PRIVATE ja2_event_ffi)
++  target_link_options(p710_native_lightning_tests PRIVATE
++    "LINKER:--wrap=ja2_event_lightning_initial" "LINKER:--wrap=ja2_event_lightning_tick"
++    "LINKER:--wrap=ja2_event_lightning_turn")
++  add_test(NAME events.lightning_abi COMMAND p710_native_lightning_tests --abi)
++  add_test(NAME events.lightning_dispatch COMMAND p710_native_lightning_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_lightning_tests.cpp b/tests/native-core/native_lightning_tests.cpp
+new file mode 100644
+index 0000000..c1330ef
+--- /dev/null
++++ b/tests/native-core/native_lightning_tests.cpp
+@@ -0,0 +1,540 @@
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#include "sgp.h"
++#include "environment.h"
++#include "lighting.h"
++#include "renderworld.h"
++#include "Game Clock.h"
++#include "GameSettings.h"
++#include "Campaign Types.h"
++#include "Campaign.h"
++#include "Overhead.h"
++#include "Ambient Control.h"
++#include "Sound Control.h"
++#include "random.h"
++#include "opplist.h"
++#include "strategicmap.h"
++
++std::vector<SECTORINFO> SectorInfo(256);
++INT16 gWorldSectorX = 2, gWorldSectorY = 3;
++BOOLEAN gfPauseDueToPlayerGamePause = FALSE;
++UINT8 ubAmbientLightLevel = 0;
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++TacticalStatusType gTacticalStatus{};
++UINT32 guiBaseJA2Clock = 0;
++
++extern void EnvDoLightning();
++extern BOOLEAN LightningEndOfTurn(UINT8);
++extern UINT32 guiMinLightningInterval, guiMaxLightningInterval;
++extern UINT32 guiMinDLInterval, guiMaxDLInterval;
++extern UINT32 guiProlongLightningIfSeenSomeone, guiChanceToDoLightningBetweenTurns;
++extern BOOLEAN gfLightningInProgress, gfHaveSeenSomeone, gfTurnBasedDoLightning;
++extern BOOLEAN gfTurnBasedLightningEnd, gfWasTurnBasedWhenLightningBegin;
++extern UINT8 ubRealAmbientLightLevel, gubLastTeamLightning;
++
++namespace {
++using U = std::uint32_t;
++using Row = std::array<U, 6>;
++constexpr U top = UINT32_MAX;
++enum Tag : U {
++    Call = 1, Return, ClockFlagsAmbient, PauseRealSeen, ProgressRequestEnd,
++    WasTeamChance, FrameRangeSource, DelayRangeProlong, Weather,
++    OldRng, NewRng, Audio, Look, Add, Set, Shadows, Render, Begin, CallbackReturn
++};
++enum Kind : U { Tick = 1, RequestLightning };
++enum Edit : U { None, ChangeFrameMin, ChangeDelayMinAndClock, RaiseChance, See, AskAgain };
++
++struct Event {
++    Tag tag;
++    U a = 0, b = 0, c = 0;
++    Edit edit = None;
++};
++
++bool record;
++U checks, step, depth;
++std::uint64_t digest = 0xcbf29ce484222325ULL;
++const char* scenario = "startup";
++const Event* script;
++std::size_t count, cursor;
++
++void check(bool ok, const char* expr, int line)
++{
++    if (!ok) {
++        std::fprintf(stderr,
++            "FAIL lightning: %s step=%u depth=%u event=%zu/%zu clock=%u line=%d: %s\n",
++            scenario, unsigned(step), unsigned(depth), cursor, count,
++            unsigned(guiBaseJA2Clock), line, expr);
++        std::exit(1);
++    }
++    ++checks;
++}
++#define CHECK(x) check(bool(x), #x, __LINE__)
++
++void emit(Tag tag, U a = 0, U b = 0, U c = 0)
++{
++    const Row row{tag, step, depth, a, b, c};
++    unsigned char bytes[24];
++    unsigned i = 0;
++    for (U word : row)
++        for (unsigned shift = 0; shift < 32; shift += 8) {
++            const auto byte = static_cast<unsigned char>(word >> shift);
++            bytes[i++] = byte;
++            digest = (digest ^ byte) * 0x100000001b3ULL;
++        }
++    if (record && std::fwrite(bytes, 1, sizeof bytes, stdout) != sizeof bytes) {
++        std::perror("lightning trace");
++        std::exit(1);
++    }
++}
++
++SECTORINFO& here() { return SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)]; }
++
++void state()
++{
++    emit(ClockFlagsAmbient, guiBaseJA2Clock, gTacticalStatus.uiFlags, ubAmbientLightLevel);
++    emit(PauseRealSeen, gfPauseDueToPlayerGamePause, ubRealAmbientLightLevel, gfHaveSeenSomeone);
++    emit(ProgressRequestEnd, gfLightningInProgress, gfTurnBasedDoLightning, gfTurnBasedLightningEnd);
++    emit(WasTeamChance, gfWasTurnBasedWhenLightningBegin, gubLastTeamLightning,
++         guiChanceToDoLightningBetweenTurns);
++    emit(FrameRangeSource, guiMinLightningInterval, guiMaxLightningInterval,
++         gGameExternalOptions.fNewRandom);
++    emit(DelayRangeProlong, guiMinDLInterval, guiMaxDLInterval, guiProlongLightningIfSeenSomeone);
++    emit(Weather, here().usWeather, gWorldSectorX, gWorldSectorY);
++}
++
++U invoke(Kind kind, UINT8 team = 0)
++{
++    ++depth;
++    emit(Call, kind, team);
++    state();
++    U result = 0;
++    if (kind == RequestLightning)
++        result = LightningEndOfTurn(team);
++    else
++        EnvDoLightning();
++    emit(Return, kind, team, result);
++    state();
++    --depth;
++    return result;
++}
++
++Event take(Tag tag, U a, U b = 0, U c = 0)
++{
++    emit(tag, a, b, c);
++    state();
++    CHECK(cursor < count);
++    const Event e = script[cursor];
++    const bool rng = tag == OldRng || tag == NewRng;
++    if (e.tag != tag || e.a != a || (!rng && e.b != b) || e.c != c) {
++        std::fprintf(stderr, "expected (%u,%u,%u,%u), got (%u,%u,%u,%u)\n",
++            unsigned(e.tag), unsigned(e.a), unsigned(rng ? 0 : e.b), unsigned(e.c),
++            unsigned(tag), unsigned(a), unsigned(b), unsigned(c));
++        CHECK(false);
++    }
++    ++cursor;
++    return e;
++}
++
++void done(Tag tag, U result = 0)
++{
++    emit(CallbackReturn, tag, result);
++    state();
++}
++
++U randomStub(Tag source, U limit)
++{
++    const Event e = take(source, limit);
++    CHECK(limit ? e.b < limit : e.b == 0);
++    switch (e.edit) {
++    case None: break;
++    case ChangeFrameMin: guiMinLightningInterval = 1; break;
++    case ChangeDelayMinAndClock: guiMinDLInterval = 2; guiBaseJA2Clock = 80; break;
++    case RaiseChance: guiChanceToDoLightningBetweenTurns = 20; break;
++    default: CHECK(false);
++    }
++    done(source, e.b);
++    return e.b;
++}
++
++constexpr U audioHandle = 0x12345678;
++constexpr Event old(U n, U r, Edit edit = None) { return {OldRng, n, r, 0, edit}; }
++constexpr Event fresh(U n, U r, Edit edit = None) { return {NewRng, n, r, 0, edit}; }
++constexpr Event audio(U variant) { return {Audio, LIGHTNING_1 + variant, HIGHVOLUME, 1}; }
++constexpr Event lightAdd(U n) { return {Add, 0, n}; }
++constexpr Event redraw{Render, RENDER_FLAG_FULL}, shadow{Shadows, TRUE}, look{Look, FALSE};
++constexpr Event see{Look, FALSE, 0, 0, See};
++
++void run(const char* name, U time, std::initializer_list<Event> events,
++         Kind kind = Tick, UINT8 team = 0, U result = 0)
++{
++    scenario = name;
++    ++step;
++    guiBaseJA2Clock = time;
++    script = events.begin();
++    count = events.size();
++    cursor = 0;
++    CHECK(invoke(kind, team) == result);
++    CHECK(cursor == count);
++    script = nullptr;
++}
++}
++
++UINT32 GetRndNum(UINT32 limit) { return randomStub(OldRng, limit); }
++UINT32 NewRandom(UINT32 limit) { return randomStub(NewRng, limit); }
++
++UINT32 PlayJA2Ambient(UINT32 sound, UINT32 volume, UINT32 repetitions)
++{
++    take(Audio, sound, volume, repetitions);
++    done(Audio, audioHandle);
++    return audioHandle;
++}
++
++BOOLEAN LightAddBaseLevel(UINT32 target, UINT8 delta)
++{
++    take(Add, target, delta);
++    done(Add, TRUE);
++    return TRUE;
++}
++
++BOOLEAN LightSetBaseLevel(UINT8 level)
++{
++    take(Set, level);
++    done(Set, TRUE);
++    return TRUE;
++}
++
++void RenderSetShadows(BOOLEAN on) { take(Shadows, on); done(Shadows); }
++void SetRenderFlags(UINT32 flags) { take(Render, flags); done(Render); }
++
++void AllTeamsLookForAll(UINT8 mode)
++{
++    const Event e = take(Look, mode);
++    if (e.edit == See) {
++        CHECK(gfLightningInProgress && gfWasTurnBasedWhenLightningBegin);
++        CHECK(!gfHaveSeenSomeone && gfTurnBasedLightningEnd);
++        gfHaveSeenSomeone = TRUE;
++    }
++    done(Look);
++}
++
++void BeginTeamTurn(UINT8 team)
++{
++    const Event e = take(Begin, team);
++    CHECK(gfTurnBasedLightningEnd && !gfLightningInProgress && !gfHaveSeenSomeone);
++    if (e.edit == AskAgain) {
++        CHECK(depth == 1);
++        CHECK(invoke(RequestLightning, 9) == TRUE);
++        CHECK(!gfTurnBasedDoLightning && gubLastTeamLightning == team);
++    }
++    done(Begin);
++}
++
++namespace {
++void suite()
++{
++    gfPauseDueToPlayerGamePause = TRUE;
++    run("initial zero slots before pause", top,
++        {old(2,0), audio(0), old(2,1), audio(1), old(2,1), audio(1),
++         old(2,0), audio(0), old(2,1), audio(1), old(2,0), audio(0),
++         old(2,0), audio(0), old(2,1), audio(1), old(2,0), audio(0),
++         old(2,1), audio(1)});
++    CHECK(!gfLightningInProgress && !gfHaveSeenSomeone);
++    gfPauseDueToPlayerGamePause = FALSE;
++    run("rewind to zero", 0, {});
++    run("initial 15 ms gate", 15, {});
++
++    guiMinLightningInterval = 0;
++    guiMaxLightningInterval = 1;
++    guiMinDLInterval = 0;
++    guiMaxDLInterval = 1;
++    ubAmbientLightLevel = 12;
++    run("16 ms: select pattern 1; frame minimum sampled before RNG", 16,
++        {old(3,1), old(60,1,ChangeFrameMin)});
++    CHECK(guiMinLightningInterval == 1 && !gfLightningInProgress);
++    run("15 ms after accepted tick", 31, {});
++    run("pattern 1 onset; delay base clock and minimum sampled before RNG", 32,
++        {look,old(1000,16,ChangeDelayMinAndClock), look, lightAdd(11), shadow, redraw});
++    CHECK(guiBaseJA2Clock == 80 && guiMinDLInterval == 2);
++    CHECK(gfLightningInProgress && ubRealAmbientLightLevel == 12);
++    run("deadline equality at 48: no thunder", 48, {{Set,12}, redraw});
++    run("15 ms gate despite overdue thunder", 63, {});
++    gfPauseDueToPlayerGamePause = TRUE;
++    run("overdue thunder before pause", 64, {old(2,1), audio(1)});
++    CHECK(gfLightningInProgress);
++    gfPauseDueToPlayerGamePause = FALSE;
++    run("pattern 1 offset 2", 80, {});
++    run("pattern 1 offset 3", 96, {lightAdd(6), shadow, redraw});
++    run("pattern 1 offset 4", 112, {{Set,12}, redraw});
++    run("pattern 1 offset 5", 128, {lightAdd(11), shadow, redraw});
++    run("pattern 1 offset 6", 144, {{Set,12}, redraw});
++    run("pattern 1 offset 7", 160, {lightAdd(6), shadow, redraw});
++    run("pattern 1 offset 8", 176, {{Set,12}, redraw});
++    run("pattern 1 offset 9", 192, {});
++
++    guiMinLightningInterval = guiMaxLightningInterval = 0;
++    run("end pattern 1; zero range produces zero next frame", 208, {old(3,2), old(0,0)});
++    CHECK(!gfLightningInProgress && !gfHaveSeenSomeone);
++    run("zero frame skips onset; previous visibility expires", 224, {look});
++    CHECK(!gfLightningInProgress && ubRealAmbientLightLevel == 12);
++    run("pattern 2 offset 2 without onset", 240, {lightAdd(11), shadow, redraw});
++    run("pattern 2 offset 3", 256, {{Set,12}, redraw});
++
++    gTacticalStatus.uiFlags = TURNBASED | INCOMBAT;
++    here().usWeather = WEATHER_FORECAST_NORMAL;
++    run("clear weather bypasses RNG", 272, {}, RequestLightning, 4, TRUE);
++    here().usWeather = WEATHER_FORECAST_THUNDERSHOWERS;
++    guiChanceToDoLightningBetweenTurns = 20;
++    run("chance equality refuses request", 272, {old(100,20)}, RequestLightning, 5, TRUE);
++    CHECK(!gfTurnBasedDoLightning && !gfTurnBasedLightningEnd);
++
++    gGameExternalOptions.fNewRandom = TRUE;
++    guiChanceToDoLightningBetweenTurns = 0;
++    guiMaxLightningInterval = 1;
++    guiMinDLInterval = 0;
++    guiProlongLightningIfSeenSomeone = 1;
++    ubAmbientLightLevel = 0;
++    run("chance read after RNG; request repairs zero frame; ambient zero", top-31,
++        {fresh(100,19,RaiseChance), fresh(1000,48), see, lightAdd(255), shadow, redraw},
++        RequestLightning, 7, FALSE);
++    CHECK(gfLightningInProgress && gfHaveSeenSomeone && gfWasTurnBasedWhenLightningBegin);
++    CHECK(!gfTurnBasedDoLightning && gfTurnBasedLightningEnd && gubLastTeamLightning == 7);
++    CHECK(ubRealAmbientLightLevel == 0);
++    run("pending end refuses another successful draw", top-31,
++        {fresh(100,0)}, RequestLightning, 8, TRUE);
++    CHECK(gubLastTeamLightning == 7);
++    run("wrapped thunder deadline 16 compares overdue before wrap", top-15,
++        {fresh(2,0), audio(0)});
++    run("clock rollover", 0, {});
++    run("post-rollover 15 ms gate", 15, {});
++    for (U t = 16; t <= 128; t += 16)
++        run("ambient zero: no further light changes", t, {});
++    run("seen target prolongs turn-based visibility", 144, {fresh(3,0), fresh(60,3)});
++    CHECK(!gfLightningInProgress && !gfHaveSeenSomeone && gfTurnBasedLightningEnd);
++    run("visibility deadline equality at 1144", 1144, {});
++    run("overdue visibility still gated at 15 ms", 1159, {});
++    run("visibility expires; BeginTeamTurn attempts reentry before end flag clears", 1160,
++        {look, {Begin,7,0,0,AskAgain}, fresh(100,0)});
++    CHECK(!gfTurnBasedLightningEnd && !gfTurnBasedDoLightning);
++
++    gGameExternalOptions.fNewRandom = FALSE;
++    run("same-clock request queues without advancing", 1160, {old(100,0)}, RequestLightning, 9, FALSE);
++    CHECK(gfTurnBasedDoLightning && !gfLightningInProgress && !gfTurnBasedLightningEnd);
++    ubAmbientLightLevel = 4;
++    guiMaxDLInterval = 0;
++    run("queued request starts; zero delay range", 1176,
++        {old(0,0), look, lightAdd(3), shadow, redraw});
++    CHECK(!gfTurnBasedDoLightning && gfLightningInProgress && gfTurnBasedLightningEnd);
++    CHECK(gubLastTeamLightning == 9 && ubRealAmbientLightLevel == 4);
++    run("zero-delay sound becomes due on next real tick", 1192,
++        {old(2,1), audio(1), {Set,4}, redraw});
++}
++}
++
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#include <cstddef>
++
++extern "C" {
++Ja2LightningState __real_ja2_event_lightning_initial();
++std::uint8_t __real_ja2_event_lightning_tick(Ja2LightningHost);
++std::uint8_t __real_ja2_event_lightning_turn(Ja2LightningHost, U, std::uint8_t);
++}
++
++namespace {
++constexpr U dispatchTime = 80;
++bool dispatchProbe, counterfactual;
++U initialCalls, tickCalls, turnCalls, draws, initialTimer;
++Ja2LightningSnapshot probe{};
++std::vector<char> flow;
++
++extern "C" Ja2LightningSnapshot lightningProbeRead()
++{
++    if (!counterfactual) flow.push_back('R');
++    return probe;
++}
++extern "C" void lightningProbeWrite(Ja2LightningState s)
++{
++    if (!counterfactual) {
++        flow.push_back('W');
++        CHECK(s.padding[0] == 0 && s.padding[1] == 0 && s.padding[2] == 0);
++    }
++    probe.state = s;
++}
++extern "C" U lightningProbeInvoke(std::uint8_t op, U arg)
++{
++    if (counterfactual) {
++        if (op == 0) ++draws;
++    } else {
++        CHECK(probe.state.last_update == 80 && probe.state.turn_end == 0x81);
++        CHECK(probe.state.seen == 0x82);
++        if (op == 1) {
++            CHECK(arg == 0 && probe.state.visibility_until == 0);
++            flow.push_back('L');
++        } else {
++            CHECK(op == 2 && arg == 9 && probe.state.visibility_until == top);
++            flow.push_back('B');
++        }
++    }
++    return 0;
++}
++extern "C" Ja2LightningPattern lightningProbePattern(U)
++{
++    flow.push_back('P');
++    return {};
++}
++}
++
++extern "C" Ja2LightningState __wrap_ja2_event_lightning_initial()
++{
++    auto s = __real_ja2_event_lightning_initial();
++    if (dispatchProbe) {
++        CHECK(++initialCalls == 1 && s.count == 10 && s.last_update == top);
++        initialTimer = s.last_update;
++        s.last_update = dispatchTime;
++    }
++    return s;
++}
++
++extern "C" std::uint8_t __wrap_ja2_event_lightning_tick(Ja2LightningHost h)
++{
++    if (!dispatchProbe) return __real_ja2_event_lightning_tick(h);
++    CHECK(++tickCalls == 1);
++    CHECK(h.read && h.write && h.invoke && h.pattern);
++    const auto s = h.read();
++    CHECK(initialCalls == 1);
++    CHECK(s.now == dispatchTime && s.state.last_update == dispatchTime);
++    CHECK(s.state.count == 10 && s.state.visibility_until == top);
++    CHECK(s.ambient == 9 && !s.paused && !s.turn_based);
++    CHECK(s.min_interval == 1 && s.max_interval == 4);
++    CHECK(s.min_delay == 1 && s.max_delay == 4 && s.prolong == 23 && s.chance == 31);
++    auto edited = s.state;
++    edited.last_team = 37;
++    h.write(edited);
++    CHECK(h.read().state.last_team == 37 && gubLastTeamLightning == 37);
++    h.write(s.state);
++    CHECK(h.read().state.last_team == s.state.last_team);
++    for (U strike = 0; strike < 3; ++strike) {
++        const auto a = h.pattern(strike), b = h.pattern(strike);
++        CHECK(std::memcmp(a.cells, b.cells, sizeof(a.cells)) == 0);
++        bool lit = false;
++        for (unsigned i = 1; i < sizeof(a.cells); i += 2) lit |= a.cells[i] != 0;
++        CHECK(lit);
++    }
++    // Dieselben Eingaben mit unverändertem Init-Timer, aber ohne Spiel-Effekte.
++    probe = s;
++    probe.state.last_update = initialTimer;
++    counterfactual = true;
++    Ja2LightningHost shadow{lightningProbeRead, lightningProbeWrite,
++                           lightningProbeInvoke, h.pattern};
++    CHECK(__real_ja2_event_lightning_tick(shadow) == 0 && draws > 0);
++    counterfactual = false;
++    CHECK(h.invoke(0, 19) == 7 && cursor == count);
++    const auto result = __real_ja2_event_lightning_tick(h);
++    CHECK(result == 0 && h.read().state.count == s.state.count && cursor == count);
++    return result;
++}
++
++extern "C" std::uint8_t __wrap_ja2_event_lightning_turn(Ja2LightningHost h, U w,
++                                                     std::uint8_t team)
++{
++    const auto result = __real_ja2_event_lightning_turn(h, w, team);
++    if (!dispatchProbe || w != 0) return result;
++    CHECK(++turnCalls == 1 && team == 9 && result == 1);
++    return static_cast<std::uint8_t>(!result);
++}
++
++void verifyAbi()
++{
++    scenario = "lightning ABI";
++    using S = Ja2LightningState;
++    using N = Ja2LightningSnapshot;
++    using H = Ja2LightningHost;
++#define L_OFF(T, f, n) CHECK(offsetof(T, f) == (n))
++    CHECK(sizeof(S) == 76 && alignof(S) == 4 && sizeof(N) == 108 && alignof(N) == 4);
++    L_OFF(S,count,0); L_OFF(S,index,4); L_OFF(S,strike,8); L_OFF(S,next_frame,12);
++    L_OFF(S,last_update,16); L_OFF(S,visibility_until,20); L_OFF(S,sounds,24);
++    L_OFF(S,level,64); L_OFF(S,previous_level,65); L_OFF(S,progress,66); L_OFF(S,seen,67);
++    L_OFF(S,real_ambient,68); L_OFF(S,requested,69); L_OFF(S,turn_end,70);
++    L_OFF(S,was_turn_based,71); L_OFF(S,last_team,72); L_OFF(S,padding,73);
++    L_OFF(N,state,0); L_OFF(N,now,76); L_OFF(N,min_interval,80); L_OFF(N,max_interval,84);
++    L_OFF(N,min_delay,88); L_OFF(N,max_delay,92); L_OFF(N,prolong,96); L_OFF(N,chance,100);
++    L_OFF(N,paused,104); L_OFF(N,turn_based,105); L_OFF(N,ambient,106); L_OFF(N,padding,107);
++    L_OFF(Ja2LightningPattern,cells,0); CHECK(sizeof(Ja2LightningPattern) == 20);
++    constexpr auto p = sizeof(decltype(H::read));
++    L_OFF(H,read,0); L_OFF(H,write,p); L_OFF(H,invoke,2*p); L_OFF(H,pattern,3*p);
++    CHECK(sizeof(H) == 4*p);
++#undef L_OFF
++    const auto s = ja2_event_lightning_initial();
++    CHECK(s.count == 10 && s.last_update == top && s.visibility_until == top);
++    CHECK(!s.index && !s.strike && !s.next_frame && !s.level && !s.previous_level);
++    CHECK(!s.progress && !s.seen && !s.real_ambient && !s.requested &&
++          !s.turn_end && !s.was_turn_based && !s.last_team);
++    for (auto n : s.sounds) CHECK(n == 0);
++    for (auto n : s.padding) CHECK(n == 0);
++    const H h{lightningProbeRead, lightningProbeWrite, lightningProbeInvoke, lightningProbePattern};
++    for (H bad : {H{nullptr,h.write,h.invoke,h.pattern}, H{h.read,nullptr,h.invoke,h.pattern},
++                  H{h.read,h.write,nullptr,h.pattern}, H{h.read,h.write,h.invoke,nullptr}}) {
++        CHECK(ja2_event_lightning_tick(bad) == 1 && flow.empty());
++        CHECK(ja2_event_lightning_turn(bad, 0, 9) == 2 && flow.empty());
++    }
++    probe.state = s;
++    probe.now = 80;
++    probe.paused = 2; probe.turn_based = 0x80;
++    probe.state.visibility_until = 0; probe.state.turn_end = 0x81;
++    probe.state.seen = 0x82; probe.state.last_team = 9; probe.state.padding[0] = 0xff;
++    CHECK(ja2_event_lightning_tick(h) == 0);
++    CHECK(flow.size() == 8 && std::memcmp(flow.data(), "RWLRWBRW", 8) == 0);
++    CHECK(probe.state.visibility_until == top && !probe.state.turn_end && probe.state.seen == 0x82);
++    state();
++}
++
++void verifyDispatch()
++{
++    dispatchProbe = true;
++    here().usWeather = 0;
++    ubAmbientLightLevel = 9;
++    gGameExternalOptions.fNewRandom = FALSE;
++    guiMinLightningInterval = guiMinDLInterval = 1;
++    guiMaxLightningInterval = guiMaxDLInterval = 4;
++    guiProlongLightningIfSeenSomeone = 23;
++    guiChanceToDoLightningBetweenTurns = 31;
++    run("dispatch: init and tick", dispatchTime, {old(19, 7)});
++    run("dispatch: inverted turn", dispatchTime, {}, RequestLightning, 9, FALSE);
++    CHECK(initialCalls == 1 && tickCalls == 1 && turnCalls == 1);
++    dispatchProbe = false;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 1;
++    const char* suffix = "";
++    record = std::strcmp(argv[1], "--record") == 0;
++    if (record || std::strcmp(argv[1], "--matrix") == 0) {
++        suite();
++#ifdef P710_RUST_EVENTS
++    } else if (std::strcmp(argv[1], "--abi") == 0) {
++        suffix = " ABI";
++        verifyAbi();
++    } else if (std::strcmp(argv[1], "--dispatch") == 0) {
++        suffix = " dispatch";
++        verifyDispatch();
++#endif
++    } else {
++        return 1;
++    }
++    if (!record)
++        std::printf("PASS: %u lightning%s checks digest=0x%016llx\n",
++                    unsigned(checks), suffix, static_cast<unsigned long long>(digest));
++    if (std::fflush(stdout) == EOF) {
++        std::perror("lightning output");
++        return 1;
++    }
++    return 0;
++}

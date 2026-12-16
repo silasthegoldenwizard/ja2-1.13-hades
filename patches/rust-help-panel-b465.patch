@@ -1,0 +1,285 @@
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index a1db2b7..5d03c7b 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -15,6 +15,10 @@
+ #include <utility>
+ #include <limits>
+ #include <vector>
++#ifdef P710_RUST_FONT
++#include "ja2_text.h"
++#include <iterator>
++#endif
+ 
+ void ReleaseAnchorMode();
+ extern BOOLEAN gfRenderHilights;
+@@ -80,12 +84,20 @@ bool drawScaledHelp(MOUSE_REGION* region,UINT32 width,UINT32 height) {
+     sgp::NativeTooltipLayout layout;
+     if (!sgp::LayoutNativeTooltipText(region->FastHelpText,height,layout)) return false;
+     const double scale=sgp::NativeTooltipScale();
++#ifdef P710_RUST_FONT
++    const auto box=ja2_text_font_panel(width,height,region->RegionTopLeftX,region->RegionTopLeftY,
++        layout.width,std::int64_t(GetNumberOfLinesInHeight(region->FastHelpText))*(layout.lineHeight+1),
++        static_cast<INT32>(10*scale),static_cast<INT32>(8*scale));
++    const int w=box.width,h=box.height,left=box.left,top=box.top;
++    if (left<0 || top<0 || w<4 || h<4 || std::int64_t(left)+w>width || std::int64_t(top)+h>height) return false;
++#else
+     const int w=static_cast<int>(std::clamp<std::int64_t>(std::int64_t(layout.width)+static_cast<INT32>(10*scale),4,width));
+     const int h=static_cast<int>(std::clamp<std::int64_t>(std::int64_t(GetNumberOfLinesInHeight(region->FastHelpText))*(layout.lineHeight+1)+static_cast<INT32>(8*scale),4,height));
+     int left=std::max(0,static_cast<int>(region->RegionTopLeftX)+static_cast<int>(10*scale));
+     if (left+w>=static_cast<int>(width)) left=std::max(0,static_cast<int>(width)-w-4);
+     int top=std::max(0,static_cast<int>(region->RegionTopLeftY)-h);
+     if (top+h>=static_cast<int>(height)) top=std::max(0,static_cast<int>(height)-h-10);
++#endif
+     HelpBackground replacement;
+     replacement.backing=helpBinding.backing;replacement.x=left;replacement.y=top;replacement.w=w;replacement.h=h;
+     replacement.before.resize(std::size_t(w)*std::size_t(h));
+@@ -93,6 +105,12 @@ bool drawScaledHelp(MOUSE_REGION* region,UINT32 width,UINT32 height) {
+     for (int row=0;row<h;++row)
+         std::memcpy(replacement.before.data()+std::size_t(row)*std::size_t(w),pixels+std::size_t(top+row)*pitch+std::size_t(left)*2,std::size_t(w)*2);
+     UnLockVideoSurface(replacement.backing);replacement.drawn=replacement.before;
++#ifdef P710_RUST_FONT
++    if (!ja2_text_font_frame(replacement.drawn.data(),replacement.drawn.size(),
++            static_cast<UINT32>(w),static_cast<UINT32>(h),ShadeTable,std::size(ShadeTable),
++            Get16BPPColor(FROMRGB(65,57,15)),
++            Get16BPPColor(FROMRGB(227,198,88)))) return false;
++#else
+     const auto put=[&](int x,int y,UINT16 color) { replacement.drawn[std::size_t(y)*std::size_t(w)+std::size_t(x)]=color; };
+     const auto rectangle=[&](int l,int t,int r,int b,UINT16 color) {
+         for (int x=l;x<=r;++x) { put(x,t,color);put(x,b,color); }
+@@ -103,6 +121,7 @@ bool drawScaledHelp(MOUSE_REGION* region,UINT32 width,UINT32 height) {
+     for (int y=2;y<=h-3;++y) for (int x=2;x<=w-3;++x) {
+         auto& pixel=replacement.drawn[std::size_t(y)*std::size_t(w)+std::size_t(x)];pixel=ShadeTable[ShadeTable[pixel]];
+     }
++#endif
+     if (!sgp::DrawNativeTooltipLayout(layout,reinterpret_cast<BYTE*>(replacement.drawn.data()),
+         replacement.drawn.size()*2,static_cast<UINT32>(w),static_cast<UINT32>(h),static_cast<UINT32>(w)*2,
+         static_cast<INT32>(5*scale),static_cast<INT32>(4*scale))) return false;
+@@ -142,11 +161,18 @@ bool drawHelp(MOUSE_REGION* region) {
+         x=std::min<int>(width-10,x+advance); bold=false;
+     }
+     maxWidth=std::max(maxWidth,x);
++#ifdef P710_RUST_FONT
++    const auto box=ja2_text_font_panel(width,height,region->RegionTopLeftX,region->RegionTopLeftY,
++        maxWidth,std::int64_t(y)+fontHeight+1,10,8);
++    const int w=box.width,h=box.height,left=box.left,top=box.top;
++    if (left<0 || top<0 || w<4 || h<4 || std::int64_t(left)+w>width || std::int64_t(top)+h>height) return false;
++#else
+     const int w=std::min<int>(width,maxWidth+10), h=y+fontHeight+9;
+     int left=std::max(0,static_cast<int>(region->RegionTopLeftX)+10);
+     if (left+w>=width) left=std::max(0,static_cast<int>(width)-w-4);
+     int top=std::max(0,static_cast<int>(region->RegionTopLeftY)-h);
+     if (top+h>=height) top=std::max(0,static_cast<int>(height)-h-10);
++#endif
+     HelpBackground replacement;
+     replacement.backing=helpBinding.backing; replacement.x=left; replacement.y=top; replacement.w=w; replacement.h=h;
+     replacement.before.resize(static_cast<std::size_t>(w)*static_cast<std::size_t>(h));
+@@ -159,6 +185,12 @@ bool drawHelp(MOUSE_REGION* region) {
+             pixels+static_cast<std::size_t>(top+row)*pitch+static_cast<std::size_t>(left)*2,static_cast<std::size_t>(w)*2);
+     UnLockVideoSurface(replacement.backing);
+     replacement.drawn=replacement.before;
++#ifdef P710_RUST_FONT
++    if (!ja2_text_font_frame(replacement.drawn.data(),replacement.drawn.size(),
++            static_cast<UINT32>(w),static_cast<UINT32>(h),ShadeTable,std::size(ShadeTable),
++            static_cast<UINT16>(((65>>3)<<11)|((57>>2)<<5)|(15>>3)),
++            static_cast<UINT16>(((227>>3)<<11)|((198>>2)<<5)|(88>>3)))) return false;
++#else
+     const auto put=[&](int px,int py,UINT16 color) {
+         replacement.drawn[static_cast<std::size_t>(py)*static_cast<std::size_t>(w)+static_cast<std::size_t>(px)]=color;
+     };
+@@ -173,6 +205,7 @@ bool drawHelp(MOUSE_REGION* region) {
+         auto& pixel=replacement.drawn[static_cast<std::size_t>(row)*static_cast<std::size_t>(w)+static_cast<std::size_t>(col)];
+         pixel=ShadeTable[ShadeTable[pixel]];
+     }
++#endif
+     FontScope scope;
+     auto temporary=scope.state;
+     temporary.region={0,0,w,h}; temporary.bpp=16; temporary.pitch=static_cast<UINT32>(w)*2; temporary.wrap=FALSE;
+@@ -317,12 +350,24 @@ bool RestoreNativeFastHelpBackground() {
+     }
+     UINT32 pitch=0; auto* pixels=LockVideoSurface(helpBackground.backing,&pitch);
+     if (!pixels) return false;
++#ifdef P710_RUST_FONT
++    sgp::NativeSurfaceView view;
++    const Ja2FontPanel box{helpBackground.x,helpBackground.y,helpBackground.w,helpBackground.h};
++    if (!sgp::LockedNativeSurfaceView(pixels,&view) || pitch!=view.pitch ||
++        !ja2_text_font_restore({view.data,view.bytes,view.width,view.height,view.pitch},box,
++            helpBackground.before.data(),helpBackground.before.size(),
++            helpBackground.drawn.data(),helpBackground.drawn.size())) {
++        UnLockVideoSurface(helpBackground.backing);
++        return false;
++    }
++#else
+     for (int y=0;y<helpBackground.h;++y) for (int x=0;x<helpBackground.w;++x) {
+         const auto index=static_cast<std::size_t>(y)*static_cast<std::size_t>(helpBackground.w)+static_cast<std::size_t>(x);
+         auto* p=pixels+static_cast<std::size_t>(helpBackground.y+y)*pitch+static_cast<std::size_t>(helpBackground.x+x)*2;
+         UINT16 current=0; std::memcpy(&current,p,2);
+         if (current==helpBackground.drawn[index]) std::memcpy(p,&helpBackground.before[index],2);
+     }
++#endif
+     UnLockVideoSurface(helpBackground.backing);
+     InvalidateRegion(helpBackground.x,helpBackground.y,helpBackground.x+helpBackground.w,helpBackground.y+helpBackground.h);
+     helpBackground={}; return true;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index b660095..eb541bb 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -874,14 +874,17 @@ if(P710_IMAGES)
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" "${P710_PACKAGED_REGULAR_FONT}" "${P710_PACKAGED_BOLD_FONT}")
+     add_test(NAME ui.font_markup_matrix COMMAND p710_native_fast_help_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --markup)
+-    set_tests_properties(ui.fast_help_contracts ui.font_markup_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
++    add_test(NAME ui.font_panel_matrix COMMAND p710_native_fast_help_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --panel)
++    set_tests_properties(ui.fast_help_contracts ui.font_markup_matrix ui.font_panel_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
+     if(P710_RUST_FONT)
+       add_dependencies(p710_native_fast_help_tests p710_rust_text_header)
+       target_compile_definitions(p710_native_fast_help_tests PRIVATE P710_TEST_RUST_FONT)
+       target_link_libraries(p710_native_fast_help_tests PRIVATE ja2_text_ffi)
+       target_link_options(p710_native_fast_help_tests PRIVATE
+-        "LINKER:--wrap=ja2_text_font_codes" "LINKER:--wrap=ja2_text_font_help")
+-      foreach(mode abi dispatch)
++        "LINKER:--wrap=ja2_text_font_codes" "LINKER:--wrap=ja2_text_font_help"
++        "LINKER:--wrap=ja2_text_font_panel" "LINKER:--wrap=ja2_text_font_frame" "LINKER:--wrap=ja2_text_font_restore")
++      foreach(mode abi dispatch panel_abi panel_dispatch)
+         add_test(NAME ui.font_markup_rust_${mode} COMMAND p710_native_fast_help_tests
+           "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --${mode})
+         set_tests_properties(ui.font_markup_rust_${mode} PROPERTIES FIXTURES_REQUIRED render_inputs)
+diff --git a/tests/native-core/native_fast_help_tests.cpp b/tests/native-core/native_fast_help_tests.cpp
+index 62c3c4e..832aee9 100644
+--- a/tests/native-core/native_fast_help_tests.cpp
++++ b/tests/native-core/native_fast_help_tests.cpp
+@@ -170,6 +170,114 @@ void markupAbi() {
+     check(result.ok && result.count==511 && result.positions[510]==510,"maximum length");
+ }
+ #endif
++void panelInit(UINT32 target, INT32 normal, INT32 bold) {
++    BuildShadeTable();
++    check(MSYS_Init()==1 && sgp::ConfigureNativeFastHelp(normal,bold,target),"panel init");
++    SetFastHelpDelay(0);
++    sgp::SetNativeFastHelpClockForTesting(clockHook);
++}
++void panelMatrix(UINT32 target, INT32 normal, INT32 bold) {
++    panelInit(target,normal,bold);
++    for (int x : {0,1,29,39,58}) for (int y : {0,5,14,30,44}) {
++        Region r; MSYS_DefineRegion(&r,x,y,x+4,y+3,31,MSYS_NO_CURSOR,nullptr,nullptr);
++        for (auto text : {L"A",L"A|B\nA",L"|B|A\n\nA",L"AAAAAAAAAAAAAAAAAAAA",L"A\nB\nA\nB\nA\nB\nA\nB\nA\nB\nA\nB"}) {
++            setText(r,text); hook(MOUSE_POS,x+1,y+1);
++            UINT32 pitch=0; auto* p=LockVideoSurface(target,&pitch);
++            check(p!=nullptr,"panel reset");
++            for (unsigned i=0;i<48*pitch;i++) p[i]=static_cast<BYTE>(x+7*y+19*i);
++            UnLockVideoSurface(target);
++            auto before=read(target); RenderFastHelp(); auto after=read(target);
++            check(visible(r) && before.bytes!=after.bytes,"painted help");
++            auto expected=before.bytes;
++            auto current=after.bytes;
++            unsigned edited=0;
++            for (unsigned row=0;row<48;row++) for (unsigned col=0;col<64;col++) {
++                if (pixel(before,col,row)==pixel(after,col,row) || (col+row)%3!=0) continue;
++                auto offset=row*pitch+2*col;
++                current[offset]^=0x5a;
++                expected[offset]=current[offset]; expected[offset+1]=current[offset+1]; ++edited;
++            }
++            p=LockVideoSurface(target,&pitch); check(p && edited>0,"newer drawing");
++            std::memcpy(p,current.data(),current.size()); UnLockVideoSurface(target);
++            check(sgp::RestoreNativeFastHelpBackground() && read(target).bytes==expected,"selective restore");
++            check(sgp::RestoreNativeFastHelpBackground() && read(target).bytes==expected,"second restore is empty");
++            for (auto v:after.bytes) { digest^=v; digest*=1099511628211ull; }
++            for (auto v:expected) { digest^=v; digest*=1099511628211ull; }
++        }
++    }
++    sgp::SetNativeFastHelpClockForTesting(nullptr);
++}
++#ifdef P710_TEST_RUST_FONT
++unsigned boxes=0,frames=0,restores=0;
++int forcePanel=0;
++extern "C" Ja2FontPanel __real_ja2_text_font_panel(uint32_t,uint32_t,int32_t,int32_t,int32_t,int64_t,int32_t,int32_t);
++extern "C" Ja2FontPanel __wrap_ja2_text_font_panel(uint32_t w,uint32_t h,int32_t x,int32_t y,int32_t tw,int64_t th,int32_t a,int32_t b) {
++    ++boxes;
++    if (forcePanel==1) return {};
++    auto result=__real_ja2_text_font_panel(w,h,x,y,tw,th,a,b);
++    if (forcePanel==4) result.left=0;
++    return result;
++}
++extern "C" uint32_t __real_ja2_text_font_frame(uint16_t*,size_t,uint32_t,uint32_t,const uint16_t*,size_t,uint16_t,uint16_t);
++extern "C" uint32_t __wrap_ja2_text_font_frame(uint16_t* p,size_t n,uint32_t w,uint32_t h,const uint16_t* s,size_t m,uint16_t d,uint16_t l) {
++    ++frames;
++    if (forcePanel==2) return 0;
++    return __real_ja2_text_font_frame(p,n,w,h,s,m,d,forcePanel==4?0x7391:l);
++}
++extern "C" uint32_t __real_ja2_text_font_restore(Ja2FontBacking,Ja2FontPanel,const uint16_t*,size_t,const uint16_t*,size_t);
++extern "C" uint32_t __wrap_ja2_text_font_restore(Ja2FontBacking b,Ja2FontPanel r,const uint16_t* a,size_t n,const uint16_t* c,size_t m) {
++    ++restores;
++    if (forcePanel==3) return 0;
++    return __real_ja2_text_font_restore(b,r,a,n,c,m);
++}
++void panelDispatch(UINT32 target,INT32 normal,INT32 bold) {
++    panelInit(target,normal,bold);
++    Region r; define(r); setText(r,L"A"); hook(MOUSE_POS);
++    const auto base=read(target);
++    forcePanel=1; RenderFastHelp();
++    check(boxes==1 && !frames && !visible(r) && read(target).bytes==base.bytes,"bad panel");
++    forcePanel=2; RenderFastHelp();
++    check(boxes==2 && frames==1 && !visible(r) && read(target).bytes==base.bytes,"bad frame");
++    forcePanel=4; RenderFastHelp(); auto shown=read(target);
++    check(boxes==3 && frames==2 && visible(r) && pixel(shown,0,8)==0x7391,"uses returned bounds and color");
++    forcePanel=3;
++    check(!sgp::RestoreNativeFastHelpBackground() && restores==1 &&
++          read(target).bytes==shown.bytes,"rejected restore retains backing and releases lock");
++    forcePanel=0;
++    check(sgp::RestoreNativeFastHelpBackground() && restores==2 &&
++          read(target).bytes==base.bytes,"retry restores identical original");
++    sgp::SetNativeFastHelpClockForTesting(nullptr);
++}
++void panelAbi() {
++    check(!ja2_text_font_panel(10,48,1,1,1,1,10,8).width,"small target");
++    const auto box=ja2_text_font_panel(64,48,38,48,6,8,10,8);
++    check(box.left==44 && box.top==22 && box.width==16 && box.height==16,"edge insets");
++    auto huge=ja2_text_font_panel(64,48,INT32_MAX,INT32_MIN,INT32_MAX,INT64_MAX,INT32_MAX,INT32_MAX);
++    check(huge.width==64 && huge.height==48 && !huge.left && !huge.top,"extended bounds");
++    std::vector<uint16_t> shades(65536), p(25,32768);
++    for (unsigned i=0;i<65536;i++) shades[i]=static_cast<UINT16>(i/2);
++    auto original=p;
++    check(!ja2_text_font_frame(p.data(),24,5,5,shades.data(),65536,1,2) &&
++          !ja2_text_font_frame(p.data(),25,5,5,shades.data(),65535,1,2) &&
++          !ja2_text_font_frame(shades.data(),25,5,5,shades.data(),65536,1,2) &&
++          p==original && shades[0]==0,"frame extents and alias");
++    check(ja2_text_font_frame(p.data(),25,5,5,shades.data(),65536,1,2) &&
++          p[0]==2 && p[4]==32768 && p[6]==1 && p[12]==8192 && p[24]==1,"shade twice");
++    alignas(UINT16) BYTE bytes[20]; std::memset(bytes,0x55,sizeof(bytes));
++    const auto unchanged=[&](){return std::all_of(bytes,bytes+20,[](BYTE v){return v==0x55;});};
++    Ja2FontBacking backing{bytes+1,13,3,2,7}; Ja2FontPanel r{1,0,2,2};
++    uint16_t before[]={1,2,3,4}, drawn[]={0x5555,0,0x5555,0x5555};
++    auto go=[&](){return ja2_text_font_restore(backing,r,before,4,drawn,4);};
++    backing.bytes=12; check(!go() && unchanged(),"last byte"); backing.bytes=13;
++    r.left=-1; check(!go() && unchanged(),"negative position"); r.left=2;
++    check(!go() && unchanged(),"outside"); r.left=1;
++    check(!ja2_text_font_restore(backing,r,before,3,drawn,4) && unchanged(),"short snapshot");
++    check(!ja2_text_font_restore(backing,r,reinterpret_cast<uint16_t*>(bytes+2),4,drawn,4) &&
++          unchanged(),"alias");
++    check(go() && bytes[0]==0x55 && bytes[1]==0x55 && bytes[3]==1 && bytes[5]==0x55 &&
++          bytes[7]==0x55 && bytes[10]==3 && bytes[12]==4 && bytes[14]==0x55,"odd rows and newer pixel");
++}
++#endif
+ void run(UINT32 target,INT32 regular,INT32 bold) {
+     BuildShadeTable(); check(ShadeTable[0xffff]==0x7bcf && ShadeTable[0x7bcf]==0x39c7,"literal source shade tables");
+     for (INT32 f:{regular,bold}) {
+@@ -411,14 +519,17 @@ int main(int argc,char** argv) {
+             const std::string mode=argv[2];
+             prepareMarkup(target,normal,bold);
+             if (mode=="--markup") markupMatrix(target);
++            else if (mode=="--panel") panelMatrix(target,normal,bold);
+ #ifdef P710_TEST_RUST_FONT
+             else if (mode=="--abi") markupAbi();
+             else if (mode=="--dispatch") markupDispatch(target);
++            else if (mode=="--panel_abi") panelAbi();
++            else if (mode=="--panel_dispatch") panelDispatch(target,normal,bold);
+ #endif
+             else throw std::runtime_error("unknown markup mode");
+             sgp::ClearNativeTooltipText(); DeleteVideoSurfaceFromIndex(target); cleanup();
+             std::cout<<"PASS: "<<checks<<" font markup "<<mode<<" checks";
+-            if (mode=="--markup") std::cout<<"; digest=0x"<<std::hex<<digest;
++            if (mode=="--markup" || mode=="--panel") std::cout<<"; digest=0x"<<std::hex<<digest;
+             std::cout<<'\n'; return 0;
+         }
+         run(target,normal,bold);

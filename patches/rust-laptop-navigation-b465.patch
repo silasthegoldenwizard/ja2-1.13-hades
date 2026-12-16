@@ -1,0 +1,567 @@
+diff --git a/Laptop/AimFacialIndex.cpp b/Laptop/AimFacialIndex.cpp
+index e6230f5..2a39428 100644
+--- a/Laptop/AimFacialIndex.cpp
++++ b/Laptop/AimFacialIndex.cpp
+@@ -5,6 +5,9 @@
+ 	#include "WCheck.h"
+ 	#include "stdio.h"
+ 	#include "aim.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 	#include "Soldier Profile.h"
+ 	#include "email.h"
+ 	#include "Text.h"
+@@ -88,6 +91,13 @@ void GameInitAimFacialIndex()
+ /// and currently displayed page.
+ static STR16 GetPageButtonText() 
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(AIM_FI_NUM_MUGSHOTS_X * AIM_FI_NUM_MUGSHOTS_Y == 40);
++	static_assert(LEFTARROW == 250 && RIGHTARROW == 251);
++	const auto index = ja2_laptop_page_label(MAX_NUMBER_MERCS, START_MERC);
++	Assert(index < 6);
++	return gszAimPages[index < 6 ? index : 5];
++#else
+ 	const int MERCS_PER_PAGE = AIM_FI_NUM_MUGSHOTS_X * AIM_FI_NUM_MUGSHOTS_Y;
+ 
+ 	int baseTextIndex;
+@@ -110,6 +120,7 @@ static STR16 GetPageButtonText()
+ 	int currentPage = START_MERC / MERCS_PER_PAGE;
+ 	int stringIndex = baseTextIndex + currentPage;
+ 	return gszAimPages[ stringIndex ];
++#endif
+ }
+ 
+ void BtnNewProfilesButtonCallback(GUI_BUTTON *btn,INT32 reason)
+@@ -132,6 +143,9 @@ void BtnNewProfilesButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 				gAimProfiles[i] = TRUE;
+ 			}
+ 
++#ifdef P710_RUST_LAPTOP
++			START_MERC = ja2_laptop_page(MAX_NUMBER_MERCS, START_MERC);
++#else
+ 			if ( START_MERC == 0 )
+ 			{
+ 				START_MERC = 40;
+@@ -147,6 +161,7 @@ void BtnNewProfilesButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 			{
+ 				START_MERC = 0;
+ 			}
++#endif
+ 
+ 			ExitAimFacialIndex();
+ 			EnterAimFacialIndex();
+@@ -361,6 +376,17 @@ BOOLEAN RenderAimFacialIndex()
+ 
+ void SelectMercFaceRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(MSYS_CALLBACK_REASON_INIT == 1 && MSYS_CALLBACK_REASON_LBUTTON_UP == 8 &&
++		MSYS_CALLBACK_REASON_RBUTTON_UP == 32);
++	const bool read = !(iReason & MSYS_CALLBACK_REASON_INIT) && (iReason & MSYS_CALLBACK_REASON_LBUTTON_UP);
++	const UINT8 slot = read ? static_cast<UINT8>(MSYS_GetRegionUserData(pRegion, 0)) : 0;
++	const auto result = ja2_laptop_face(iReason, 1, START_MERC, slot);
++	if (result.action == 1) {
++		guiCurrentLaptopMode = result.mode;
++		if (result.mode == LAPTOP_MODE_AIM_MEMBERS) gbCurrentIndex = result.start;
++	}
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 	}
+@@ -373,11 +399,16 @@ void SelectMercFaceRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	{
+ 		guiCurrentLaptopMode = LAPTOP_MODE_AIM_MEMBERS_SORTED_FILES;
+ 	}
++#endif
+ }
+ 
+ 
+ void SelectScreenRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto result = ja2_laptop_face(iReason, 0, START_MERC, 0);
++	if (result.action == 1) guiCurrentLaptopMode = result.mode;
++#else
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+ 	{
+ 	}
+@@ -385,6 +416,7 @@ void SelectScreenRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	{
+ 		guiCurrentLaptopMode = LAPTOP_MODE_AIM_MEMBERS_SORTED_FILES;
+ 	}
++#endif
+ }
+ 
+ 
+@@ -505,6 +537,20 @@ void HandleAimFacialIndexKeyBoardInput()
+ 	{//!HandleTextInput( &InputEvent ) &&
+ 		if( InputEvent.usEvent == KEY_DOWN )
+ 		{
++#ifdef P710_RUST_LAPTOP
++			static_assert(ENTER == 13 && BACKSPACE == 8);
++			const auto result = ja2_laptop_aim_key(LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX, InputEvent.usParam,
++				0, MAX_NUMBER_MERCS, START_MERC);
++			if (result.action == 1) guiCurrentLaptopMode = result.mode;
++			else if (result.action == 3)
++				HandleKeyBoardShortCutsForLapTop(InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState);
++			else if (result.action == 2) {
++				for (i = 0; i < MAX_NUMBER_MERCS; ++i) gAimProfiles[i] = TRUE;
++				START_MERC = result.start;
++				ExitAimFacialIndex();
++				EnterAimFacialIndex();
++			}
++#else
+ 			switch (InputEvent.usParam)
+ 			{
+ 				case BACKSPACE:
+@@ -580,6 +626,7 @@ void HandleAimFacialIndexKeyBoardInput()
+ 					HandleKeyBoardShortCutsForLapTop( InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState );
+ 					break;
+ 			}
++#endif
+ 		}
+ 	}
+ }
+diff --git a/Laptop/AimSort.cpp b/Laptop/AimSort.cpp
+index 005009e..2cf6db5 100644
+--- a/Laptop/AimSort.cpp
++++ b/Laptop/AimSort.cpp
+@@ -1181,6 +1181,14 @@ void HandleAimSortKeyBoardInput()
+ 	{//!HandleTextInput( &InputEvent ) &&
+ 		if( InputEvent.usEvent == KEY_DOWN )
+ 		{
++#ifdef P710_RUST_LAPTOP
++			static_assert(ENTER == 13 && BACKSPACE == 8);
++			const auto result = ja2_laptop_aim_key(LAPTOP_MODE_AIM_MEMBERS_SORTED_FILES, InputEvent.usParam,
++				0, 0, 0);
++			if (result.action == 1) guiCurrentLaptopMode = result.mode;
++			else if (result.action == 3)
++				HandleKeyBoardShortCutsForLapTop(InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState);
++#else
+ 			switch (InputEvent.usParam)
+ 			{
+ 				case BACKSPACE:
+@@ -1202,6 +1210,7 @@ void HandleAimSortKeyBoardInput()
+ 					HandleKeyBoardShortCutsForLapTop( InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState );
+ 					break;
+ 			}
++#endif
+ 		}
+ 	}
+ }
+diff --git a/Laptop/aim.cpp b/Laptop/aim.cpp
+index a808310..4e4312b 100644
+--- a/Laptop/aim.cpp
++++ b/Laptop/aim.cpp
+@@ -1,5 +1,12 @@
+ 	#include "laptop.h"
+ 	#include "aim.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++static_assert(LAPTOP_MODE_AIM == 11 && LAPTOP_MODE_AIM_MEMBERS == 12 &&
++	LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX == 13 && LAPTOP_MODE_AIM_MEMBERS_SORTED_FILES == 14 &&
++	LAPTOP_MODE_AIM_MEMBERS_ARCHIVES == 16 && LAPTOP_MODE_AIM_POLICIES == 17 &&
++	LAPTOP_MODE_AIM_HISTORY == 18 && LAPTOP_MODE_AIM_LINKS == 19);
++#endif
+ 	#include "Utilities.h"
+ 	#include "WCheck.h"
+ 	#include "Timer Control.h"
+@@ -1314,6 +1321,14 @@ void HandleAimKeyBoardInput()
+ 	{//!HandleTextInput( &InputEvent ) &&
+ 		if( InputEvent.usEvent == KEY_DOWN )
+ 		{
++#ifdef P710_RUST_LAPTOP
++			static_assert(ENTER == 13 && BACKSPACE == 8);
++			const auto result = ja2_laptop_aim_key(LAPTOP_MODE_AIM, InputEvent.usParam,
++				fFirstTimeIn, 0, 0);
++			if (result.action == 1) guiCurrentLaptopMode = result.mode;
++			else if (result.action == 3)
++				HandleKeyBoardShortCutsForLapTop(InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState);
++#else
+ 			switch (InputEvent.usParam)
+ 			{
+ 				case 'h':
+@@ -1335,6 +1350,7 @@ void HandleAimKeyBoardInput()
+ 					HandleKeyBoardShortCutsForLapTop( InputEvent.usEvent, InputEvent.usParam, InputEvent.usKeyState );
+ 					break;
+ 			}
++#endif
+ 		}
+ 	}
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fecea0c..0219dc4 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -266,8 +266,10 @@ endif()
+ if(P710_RUST_LAPTOP)
+   include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+@@ -610,6 +612,11 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=DequeueSpecificEvent"
++  "LINKER:--wrap=_Z17RemoveAimDefaultsv"
++  "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
++  "LINKER:--wrap=_Z32HandleKeyBoardShortCutsForLapToptjt"
++  "LINKER:--wrap=_Z17SpecifyButtonTextiPw"
+   "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx"
+   "LINKER:--wrap=_Z14GetVideoObjectPP12TAG_HVOBJECTj"
+   "LINKER:--wrap=_Z18BlitBufferToBufferjjtttt"
+@@ -620,17 +627,19 @@ add_test(NAME laptop.state COMMAND p710_native_laptop_state_tests)
+ add_test(NAME laptop.web COMMAND p710_native_laptop_state_tests --web)
+ add_test(NAME laptop.device COMMAND p710_native_laptop_state_tests --device)
+ add_test(NAME laptop.roster COMMAND p710_native_laptop_state_tests --roster)
++add_test(NAME laptop.nav COMMAND p710_native_laptop_state_tests --nav)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+   add_test(NAME laptop.web_dispatch COMMAND p710_native_laptop_state_tests --web-dispatch)
+   add_test(NAME laptop.device_dispatch COMMAND p710_native_laptop_state_tests --device-dispatch)
+   add_test(NAME laptop.roster_dispatch COMMAND p710_native_laptop_state_tests --roster-dispatch)
++  add_test(NAME laptop.nav_dispatch COMMAND p710_native_laptop_state_tests --nav-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index c0e0540..300cbd3 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,20 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "AimFacialIndex.h"
++#include "native_input.h"
++#include "native_buttons.h"
++
++extern BOOLEAN fFirstTimeIn, gAimProfiles[NUM_PROFILES];
++extern UINT8 gbCurrentIndex;
++extern CHAR16 (*gszAimPages)[20];
++extern void HandleAimKeyBoardInput();
++extern void HandleAimSortKeyBoardInput();
++extern void HandleAimFacialIndexKeyBoardInput();
++extern void SelectMercFaceRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectScreenRegionCallBack(MOUSE_REGION*, INT32);
++extern void BtnNewProfilesButtonCallback(GUI_BUTTON*, INT32);
++extern BOOLEAN RenderAimFacialIndex();
+ #include "aim.h"
+ #include "AimSort.h"
+ #include "Soldier Profile.h"
+@@ -598,6 +612,273 @@ void rosterMatrix() {
+             }
+ }
+ 
++struct NavExit {};
++struct NavLabel {};
++
++InputAtom navInput{};
++unsigned navTaken, navPassed, navReads;
++NativeUIPayload navData;
++STR16 navText;
++MOUSE_REGION navArea{};
++
++extern "C" BOOLEAN __wrap_DequeueSpecificEvent(InputAtom* input, UINT32 mask)
++{
++    check(mask == (KEY_DOWN | KEY_UP | KEY_REPEAT), "navigation event mask");
++    if (navTaken++) return FALSE;
++    *input = navInput;
++    return TRUE;
++}
++
++extern "C" void __wrap__Z17RemoveAimDefaultsv() { throw NavExit{}; }
++
++extern "C" NativeUIPayload __wrap__Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi(MOUSE_REGION* area, INT32 index)
++{
++    check(area == &navArea && index == 0, "portrait region");
++    ++navReads;
++    return navData;
++}
++
++extern "C" void __wrap__Z32HandleKeyBoardShortCutsForLapToptjt(UINT16 type, UINT32 key, UINT16 state)
++{
++    check(type == navInput.usEvent && key == navInput.usParam && state == navInput.usKeyState, "forwarded key");
++    ++navPassed;
++}
++
++extern "C" void __wrap__Z17SpecifyButtonTextiPw(INT32, STR16 text)
++{
++    navText = text;
++    throw NavLabel{};
++}
++
++void navReset(UINT8 count, UINT8 start)
++{
++    MAX_NUMBER_MERCS = count;
++    START_MERC = start;
++    std::fill_n(gAimProfiles, NUM_PROFILES, 3);
++    deviceUsed = 0;
++}
++
++void navFlags(bool redraw, UINT8 count)
++{
++    check(MAX_NUMBER_MERCS == count, "size changed");
++    for (unsigned i = 0; i < NUM_PROFILES; ++i)
++        check(gAimProfiles[i] == ((redraw && i < count) ? TRUE : 3), "profile flags");
++}
++
++std::array<UINT32, 4> navKey(UINT8 page, UINT32 key, UINT8 first, UINT8 count, UINT8 start, UINT16 type)
++{
++    navReset(count, start);
++    guiCurrentLaptopMode = page;
++    fFirstTimeIn = first;
++    navInput.usParam = key;
++    navInput.usEvent = type;
++    navInput.usKeyState = 0xa542;
++    navTaken = navPassed = 0;
++    bool redraw = false;
++    try {
++        if (page == 11) HandleAimKeyBoardInput();
++        else if (page == 14) HandleAimSortKeyBoardInput();
++        else HandleAimFacialIndexKeyBoardInput();
++    } catch (NavExit&) { redraw = true; }
++    check(navTaken == (redraw ? 1u : 2u) && fFirstTimeIn == first, "navigation consumed wrong input");
++    navFlags(redraw, count);
++    return {guiCurrentLaptopMode, START_MERC, redraw, navPassed};
++}
++
++UINT32 navLabel(UINT8 count, UINT8 start)
++{
++    navReset(count, start);
++    CHAR16 labels[6][20]{};
++    auto* saved = gszAimPages;
++    gszAimPages = labels;
++    navText = nullptr;
++    try { RenderAimFacialIndex(); } catch (NavLabel&) {}
++    gszAimPages = saved;
++    for (unsigned i = 0; i < 6; ++i)
++        if (navText == labels[i]) return i;
++    throw std::runtime_error("unknown page label");
++}
++
++std::array<UINT32, 2> navButton(UINT8 count, UINT8 start, bool pressed, INT32 reason)
++{
++    navReset(count, start);
++    GUI_BUTTON button{};
++    button.uiFlags = pressed ? BUTTON_CLICKED_ON : 0;
++    bool redraw = false;
++    try { BtnNewProfilesButtonCallback(&button, reason); } catch (NavExit&) { redraw = true; }
++    navFlags(redraw, count);
++    record32(button.uiFlags);
++    return {START_MERC, redraw};
++}
++
++std::array<UINT32, 2> navClick(bool portrait, INT32 reason, UINT8 start, UINT8 slot)
++{
++    guiCurrentLaptopMode = 13;
++    gbCurrentIndex = 237;
++    START_MERC = start;
++    navData = NativeUIPayload(0x100000000ULL + slot);
++    navReads = 0;
++    if (portrait) SelectMercFaceRegionCallBack(&navArea, reason);
++    else SelectScreenRegionCallBack(&navArea, reason);
++    check(navReads == unsigned(portrait && !(reason & 1) && (reason & 8)), "portrait data reads");
++    return {guiCurrentLaptopMode, gbCurrentIndex};
++}
++
++void navMatrix() {
++    const auto expect = [](const auto& got, const auto& want, const char* msg) {
++        for (std::size_t i = 0; i < got.size(); ++i) {
++            record32(got[i]);
++            check(got[i] == want[i], msg);
++        }
++    };
++    const auto next = [](UINT8 count, UINT8 start) -> UINT8 {
++        return start == 0 ? 40 : start == 40 && count > 80 ? 80 : 0;
++    };
++    const auto prev = [](UINT8 count, UINT8 start) -> UINT8 {
++        return start == 40 ? 0 : start == 0 && count > 80 ? 80 : 40;
++    };
++    const auto keyTest = [&](UINT8 page, UINT32 key, UINT8 first, UINT8 count,
++                             UINT8 start, UINT16 event) {
++        std::array<UINT32, 4> want{page, start, 0, 0};
++        if (event == 1) {
++            if (page == 11) {
++                switch (key) {
++                    case 'h': want[0] = 18; break;
++                    case 'l': want[0] = 19; break;
++                    case 'p': want[0] = 17; break;
++                    case 13: case 'e': case 'm':
++                        if (first == 0) want[0] = 14;
++                        break;
++                    default: want[3] = 1;
++                }
++            } else if (page == 14) {
++                switch (key) {
++                    case 8: case 'q': want[0] = 11; break;
++                    case 'a': want[0] = 16; break;
++                    case 'f': want[0] = 12; break;
++                    case 13: case 'e': case 'm': want[0] = 13; break;
++                    default: want[3] = 1;
++                }
++            } else {
++                switch (key) {
++                    case 8: case 'q': want[0] = 14; break;
++                    case 13: case 'e': want[0] = 12; break;
++                    case 250: case 'a':
++                        if (count > 40) {
++                            want[1] = prev(count, start);
++                            want[2] = 1;
++                        }
++                        break;
++                    case 251: case 'd':
++                        if (count > 40) {
++                            want[1] = next(count, start);
++                            want[2] = 1;
++                        }
++                        break;
++                    default: want[3] = 1;
++                }
++            }
++        }
++        expect(navKey(page, key, first, count, start, event), want, "navKey");
++    };
++
++    const std::array<UINT8, 7> counts{0, 40, 41, 80, 81, 120, 255};
++    const std::array<UINT8, 5> starts{0, 40, 80, 7, 255};
++    const std::array<UINT16, 3> events{1, 2, 4};
++    const std::array<UINT32, 10> extra{
++        0x200u, 0x400u, 0x800u, 0x1000u, 0x2000u,
++        0x1000006du, 0x80000008u, 0x800000fau, 0x800000fbu, UINT32_MAX
++    };
++    for (UINT8 page : std::array<UINT8, 3>{11, 13, 14})
++        for (UINT8 first = 0; first < 3; ++first)
++            for (UINT16 event : events) {
++                for (UINT32 key = 0; key < 0x200u; ++key)
++                    keyTest(page, key, first, 81, 40, event);
++                for (UINT32 key : extra)
++                    keyTest(page, key, first, 81, 40, event);
++            }
++
++    for (UINT8 count : counts)
++        for (UINT8 start : starts) {
++            for (UINT32 key : std::array<UINT32, 4>{250, 251, 'a', 'd'})
++                for (UINT16 event : events)
++                    keyTest(13, key, 0, count, start, event);
++            for (bool pressed : std::array{false, true})
++                for (INT32 reason : std::array<INT32, 6>{0, 4, 8, 12, 64, 72}) {
++                    const bool redraw = (reason & 8) && (pressed || (reason & 4));
++                    expect(navButton(count, start, pressed, reason),
++                       std::array<UINT32,2>{UINT32(redraw ? next(count, start) : start), redraw}, "navButton");
++                }
++        }
++
++    for (unsigned n = 0; n < 256; ++n) {
++        const unsigned pages = n > 80 ? 3 : n > 40 ? 2 : 1;
++        for (unsigned start = 0; start < pages * 40; ++start) {
++            const auto label = navLabel(n, start);
++            record32(label);
++            check(label == (n > 80 ? 2 : n > 40 ? 0 : 5) + start / 40, "page text");
++        }
++    }
++    for (bool face : {false, true})
++        for (UINT8 start : starts)
++            for (UINT8 slot : std::array<UINT8, 4>{0, 9, 39, 255})
++                for (int reason = 0; reason < 128; ++reason) {
++                    const bool open = face && !(reason & 1) && (reason & 8);
++                    const bool back = !(reason & 1) && (reason & 32);
++                    const std::array<UINT32, 2> wanted{open ? 12u : back ? 14u : 13u,
++                                                      open ? UINT32(UINT8(start + slot)) : 237u};
++                    expect(navClick(face, reason, start, slot), wanted, "face click");
++                }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2LaptopRoute __real_ja2_laptop_aim_key(UINT8, UINT32, UINT8, UINT8, UINT8);
++extern "C" UINT8 __real_ja2_laptop_page(UINT8, UINT8);
++extern "C" UINT8 __real_ja2_laptop_page_label(UINT8, UINT8);
++extern "C" Ja2LaptopRoute __real_ja2_laptop_face(INT32, UINT8, UINT8, UINT8);
++bool navProbe;
++unsigned navKeyHits, navPageHits, navLabelHits, navFaceHits;
++
++extern "C" Ja2LaptopRoute __wrap_ja2_laptop_aim_key(UINT8 page, UINT32 key, UINT8 first, UINT8 count, UINT8 start)
++{
++    auto out = __real_ja2_laptop_aim_key(page, key, first, count, start);
++    if (navProbe) { ++navKeyHits; out.mode = 16; }
++    return out;
++}
++
++extern "C" UINT8 __wrap_ja2_laptop_page(UINT8 count, UINT8 start)
++{
++    const auto out = __real_ja2_laptop_page(count, start);
++    if (navProbe) { ++navPageHits; return 80; }
++    return out;
++}
++
++extern "C" UINT8 __wrap_ja2_laptop_page_label(UINT8 count, UINT8 start)
++{
++    const auto out = __real_ja2_laptop_page_label(count, start);
++    if (navProbe) { ++navLabelHits; return 5; }
++    return out;
++}
++
++extern "C" Ja2LaptopRoute __wrap_ja2_laptop_face(INT32 reason, UINT8 face, UINT8 start, UINT8 slot)
++{
++    auto out = __real_ja2_laptop_face(reason, face, start, slot);
++    if (navProbe) { ++navFaceHits; out.mode = face ? 12 : 11; out.start = 47; }
++    return out;
++}
++
++void navDispatch()
++{
++    navProbe = true;
++    for (UINT8 page : std::array<UINT8, 3>{11, 14, 13})
++        check(navKey(page, 13, 0, 81, 0, 1)[0] == 16, "key result ignored");
++    check(navButton(81, 0, true, 8)[0] == 80, "page result ignored");
++    check(navLabel(81, 0) == 5, "label result ignored");
++    check(navClick(true, 8, 40, 0)[1] == 47 && navClick(false, 32, 0, 0)[0] == 11, "mouse ignored");
++    check(navKeyHits == 3 && navPageHits == 1 && navLabelHits == 1 && navFaceHits == 2, "navigation dispatch");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -1207,6 +1488,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " roster checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--nav-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--nav"))) {
++            navMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " nav checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -1223,6 +1510,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " roster dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--nav-dispatch")) {
++            navDispatch();
++            std::cout << "PASS: " << checks << " nav dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

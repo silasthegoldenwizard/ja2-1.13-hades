@@ -1,0 +1,840 @@
+diff --git a/TileEngine/Ambient Control.cpp b/TileEngine/Ambient Control.cpp
+index 3499b63..d8b1fad 100644
+--- a/TileEngine/Ambient Control.cpp	
++++ b/TileEngine/Ambient Control.cpp	
+@@ -10,6 +10,11 @@
+ 	#include "Strategic Movement.h"
+ 	#include "Game Clock.h"
+ 	#include "Strategic Mines.h"
++#include <cstddef>
++#include <cstring>
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
+ 
+ AMBIENTDATA_STRUCT		gAmbData[ MAX_AMBIENT_SOUNDS ];
+ INT16					gsNumAmbData = 0;
+@@ -151,45 +156,80 @@ STEADY_STATE_AMBIENCE	gSteadyStateAmbientTable[ NUM_STEADY_STATE_AMBIENCES ] =
+ };
+ 
+ 
+-BOOLEAN LoadAmbientControlFile( UINT8 ubAmbientID )
+-{
+-	SGPFILENAME						zFilename;
+-	HWFILE								hFile;
+-	INT32								cnt;
+-
+-
+-
+-	// BUILD FILENAME
+-	sprintf( zFilename, "AMBIENT\\%d.bad", ubAmbientID );
+-
+-	// OPEN, LOAD
+-	hFile = FileOpen( zFilename, FILE_ACCESS_READ, FALSE);
+-	if ( !hFile )
+-	{
+-		return( FALSE );
+-	}
+-
+-	// READ #
+-	if( !FileRead( hFile, &gsNumAmbData, sizeof( INT16 ), NULL ) )
+-	{
+-		return( FALSE );
+-	}
++static_assert(sizeof(AMBIENTDATA_STRUCT) == 116 && sizeof(INT16) == 2);
++static_assert(offsetof(AMBIENTDATA_STRUCT, uiMinTime) == 0 &&
++              offsetof(AMBIENTDATA_STRUCT, uiMaxTime) == 4 &&
++              offsetof(AMBIENTDATA_STRUCT, ubTimeCatagory) == 8 &&
++              offsetof(AMBIENTDATA_STRUCT, zFilename) == 9 &&
++              sizeof(SGPFILENAME) == 100 && offsetof(AMBIENTDATA_STRUCT, uiVol) == 112);
+ 
+-	// LOOP FOR OTHERS
+-	for ( cnt = 0; cnt < gsNumAmbData; cnt++ )
+-	{
+-		if( !FileRead( hFile, &(gAmbData[ cnt ]), sizeof( AMBIENTDATA_STRUCT ), NULL ) )
+-		{
+-			return( FALSE );
+-		}
+-
+-		sprintf( zFilename, "AMBIENT\\%s", gAmbData[ cnt ].zFilename );
+-		strcpy( gAmbData[ cnt ].zFilename, zFilename );
+-	}
+-
+-	FileClose( hFile );
++namespace {
++bool DecodeAmbientRecord(AMBIENTDATA_STRUCT& entry)
++{
++#ifdef P710_RUST_AUDIO
++    static_assert(sizeof(Ja2AudioAmbientWire) == sizeof(entry));
++    static_assert(offsetof(Ja2AudioAmbientRecord, ok) == sizeof(entry));
++    Ja2AudioAmbientWire raw;
++    std::memcpy(raw.bytes, &entry, sizeof(entry));
++    const auto decoded = ja2_audio_ambient_record(raw);
++    if (!decoded.ok) return false;
++    entry.uiMinTime = decoded.min_time;
++    entry.uiMaxTime = decoded.max_time;
++    entry.ubTimeCatagory = decoded.category;
++    std::memcpy(entry.zFilename, decoded.filename, sizeof(entry.zFilename));
++    entry.uiVol = decoded.volume;
++#else
++    SGPFILENAME path;
++    if (!std::memchr(entry.zFilename, 0, sizeof(path) - (sizeof("AMBIENT\\") - 1))) return false;
++    sprintf(path, "AMBIENT\\%s", entry.zFilename);
++    strcpy(entry.zFilename, path);
++#endif
++    return true;
++}
++}
+ 
+-	return( TRUE );
++BOOLEAN LoadAmbientControlFile( UINT8 ubAmbientID )
++{
++    SGPFILENAME path{};
++#ifdef P710_RUST_AUDIO
++    const auto name = ja2_audio_ambient_file(ubAmbientID);
++    static_assert(sizeof(name.bytes) < sizeof(path));
++    std::memcpy(path, name.bytes, sizeof(name.bytes));
++#else
++    sprintf(path, "AMBIENT\\%d.bad", ubAmbientID);
++#endif
++    const HWFILE file = FileOpen(path, FILE_ACCESS_READ, FALSE);
++    if (!file) return FALSE;
++
++    // FileMan gibt bei einer Leseausnahme selbst frei. Ein kurzer Lesevorgang
++    // dagegen hinterlaesst den gelesenen Anfang im Ziel und die Datei offen.
++    const auto reject = [file]() -> BOOLEAN {
++        try { FileClose(file); } catch (...) {}
++        return FALSE;
++    };
++    const INT16 previousCount = gsNumAmbData;
++    if (!FileRead(file, &gsNumAmbData, sizeof(gsNumAmbData), nullptr)) return reject();
++    if (gsNumAmbData > MAX_AMBIENT_SOUNDS)
++    {
++        gsNumAmbData = previousCount;
++        return reject();
++    }
++    for (INT32 i = 0; i < gsNumAmbData; ++i)
++    {
++        auto& entry = gAmbData[i];
++        unsigned char previous[sizeof(entry)];
++        std::memcpy(previous, &entry, sizeof(entry));
++        if (!FileRead(file, &entry, sizeof(entry), nullptr)) return reject();
++        if (!DecodeAmbientRecord(entry))
++        {
++            std::memcpy(&entry, previous, sizeof(entry));
++            gsNumAmbData = static_cast<INT16>(i);
++            return reject();
++        }
++    }
++
++    FileClose(file);
++    return TRUE;
+ }
+ 
+ void GetAmbientDataPtr( AMBIENTDATA_STRUCT **ppAmbData, UINT16 *pusNumData )
+@@ -234,6 +274,9 @@ void DeleteAllAmbients()
+ 
+ UINT32 SetupNewAmbientSound( UINT32 uiAmbientID )
+ {
++    if (uiAmbientID >= MAX_AMBIENT_SOUNDS ||
++        !std::memchr(gAmbData[uiAmbientID].zFilename, 0, sizeof(SGPFILENAME))) return NO_SAMPLE;
++
+ 	RANDOMPARMS rpParms;
+ 
+ 	//SoundLog((CHAR8 *)String("	SetupNewAmbientSound()1:	uiAmbientID: '%d'", uiAmbientID ) );
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index 26460a3..a5f46ca 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -17,6 +17,9 @@
+ 
+ #include "Text.h"
+ #include "connect.h"
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
+ 
+ extern SECTOR_EXT_DATA	SectorExternalData[256][4];
+ 
+@@ -342,8 +345,14 @@ void BuildDayLightLevels()
+ void BuildDayAmbientSounds( )
+ {
+ 	// Add events!
+-	for ( INT32 cnt = 0; cnt < gsNumAmbData; ++cnt )
++	for ( INT32 cnt = 0; cnt < gsNumAmbData && cnt < MAX_AMBIENT_SOUNDS; ++cnt )
+ 	{
++#ifdef P710_RUST_AUDIO
++        static_assert(AMB_TOD_DAWN == 0 && AMB_TOD_DAY == 1 && AMB_TOD_DUSK == 2 && AMB_TOD_NIGHT == 3);
++        const auto period = ja2_audio_ambient_period(gAmbData[cnt].ubTimeCatagory);
++        if (period.length)
++            AddSameDayRangedStrategicEvent(EVENT_AMBIENT, period.start, period.length, cnt);
++#else
+ 		switch( gAmbData[ cnt ].ubTimeCatagory )
+ 		{
+ 			case AMB_TOD_DAWN:
+@@ -359,6 +368,7 @@ void BuildDayAmbientSounds( )
+ 				AddSameDayRangedStrategicEvent( EVENT_AMBIENT, NIGHT_START, NIGHT_TO_DAWN, cnt );
+ 				break;
+ 		}
++#endif
+ 	}
+ 
+ 	//guiRainLoop = NO_SAMPLE;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 4f9f72b..0639bcc 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -281,6 +281,11 @@ if(P710_RUST_AUDIO)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
++  foreach(_ambient_source "Ambient Control.cpp" "environment.cpp")
++    set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/${_ambient_source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
++    set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/${_ambient_source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
++  endforeach()
++  add_dependencies(p710_engine_TileEngine p710_rust_audio_header)
+   add_dependencies(p710_engine_Utils p710_rust_audio_header)
+ endif()
+ if(P710_RUST_EVENTS)
+@@ -2440,6 +2445,30 @@ if(P710_RUST_AUDIO)
+   add_test(NAME audio.position_abi COMMAND p710_native_position_tests --abi)
+   add_test(NAME audio.position_dispatch COMMAND p710_native_position_tests --dispatch)
+ endif()
++add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_ambient_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_ambient_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_ambient_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_ambient_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_ambient_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME audio.ambient_matrix COMMAND p710_native_ambient_tests --matrix)
++add_test(NAME audio.ambient_errors COMMAND p710_native_ambient_tests --errors)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_ambient_tests p710_rust_audio_header)
++  target_compile_definitions(p710_native_ambient_tests PRIVATE P710_RUST_AUDIO)
++  target_include_directories(p710_native_ambient_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++  target_link_libraries(p710_native_ambient_tests PRIVATE ja2_audio_ffi)
++  target_link_options(p710_native_ambient_tests PRIVATE
++    "LINKER:--wrap=ja2_audio_ambient_file" "LINKER:--wrap=ja2_audio_ambient_record" "LINKER:--wrap=ja2_audio_ambient_period")
++  add_test(NAME audio.ambient_abi COMMAND p710_native_ambient_tests --abi)
++  add_test(NAME audio.ambient_dispatch COMMAND p710_native_ambient_tests --dispatch)
++endif()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
+diff --git a/tests/native-core/native_ambient_tests.cpp b/tests/native-core/native_ambient_tests.cpp
+new file mode 100644
+index 0000000..477d411
+--- /dev/null
++++ b/tests/native-core/native_ambient_tests.cpp
+@@ -0,0 +1,605 @@
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <limits>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include "sgp.h"
++#include "Ambient Control.h"
++#include "Sound Control.h"
++#include "Game Events.h"
++#include "environment.h"
++#include "GameSettings.h"
++#include "FileManIO.h"
++
++GAME_SETTINGS gGameSettings{};
++extern UINT32 guiRainLoop;
++void GetAmbientDataPtr(AMBIENTDATA_STRUCT**, UINT16*);
++
++namespace {
++constexpr std::size_t RecordSize = 116, NameOffset = 9, VolumeOffset = 112, CountSize = 2;
++constexpr UINT8 FillByte = 0xa5;
++constexpr HWFILE Handle = 0x12345678;
++constexpr UINT32 RainId = 0x10203040, SampleId = 0x76543210;
++constexpr char Prefix[] = "AMBIENT\\";
++static_assert(sizeof(INT16) == CountSize && sizeof(AMBIENTDATA_STRUCT) == RecordSize);
++static_assert(MAX_AMBIENT_SOUNDS == 100 && FILE_ACCESS_READ == 1);
++static_assert(offsetof(AMBIENTDATA_STRUCT, uiMinTime) == 0 &&
++              offsetof(AMBIENTDATA_STRUCT, uiMaxTime) == 4 &&
++              offsetof(AMBIENTDATA_STRUCT, ubTimeCatagory) == 8 &&
++              offsetof(AMBIENTDATA_STRUCT, zFilename) == NameOffset &&
++              sizeof(gAmbData[0].zFilename) == 100 &&
++              offsetof(AMBIENTDATA_STRUCT, uiVol) == VolumeOffset);
++
++enum Kind : UINT32 { Open = 1, Read, Close, StopRandom, Stop, Erase, Add, Gain, Play };
++enum class Fault { Read, Close };
++struct Call { Kind kind; UINT32 a = 0, b = 0, c = 0, d = 0; std::string text{}; };
++std::vector<Call> plan;
++std::vector<UINT8> dataFile;
++std::array<UINT8, sizeof gAmbData> expectedTable;
++std::string scenario;
++std::size_t step, position;
++unsigned checks, gainCalls;
++bool record, opened, missing, closeFault, reject, live;
++std::size_t readFault;
++std::uint64_t digest = 14695981039346656037ULL;
++RANDOMPARMS expectedParams;
++
++void check(bool ok, const char* message) {
++    ++checks;
++    if (!ok) throw std::runtime_error(scenario + ", Auftrag " + std::to_string(step) + ": " + message);
++}
++void bytes(const void* p, std::size_t n) {
++    if (!n) return;
++    if (record) std::cout.write(static_cast<const char*>(p), static_cast<std::streamsize>(n));
++    const auto* b = static_cast<const unsigned char*>(p);
++    for (std::size_t i = 0; i < n; ++i) digest = (digest ^ b[i]) * 1099511628211ULL;
++}
++void word(UINT32 x) {
++    UINT8 b[4];
++    for (auto& value : b) { value = static_cast<UINT8>(x); x >>= 8; }
++    bytes(b, sizeof b);
++}
++void observe(Call a) {
++    check(step < plan.size(), "unerwarteter Callback");
++    const auto& e = plan[step++];
++    check(a.kind == e.kind, "falsche Callback-Reihenfolge");
++    check(a.a == e.a && a.b == e.b && a.c == e.c && a.d == e.d && a.text == e.text,
++          "falsche Callback-Parameter");
++    word(a.kind); word(a.a); word(a.b); word(a.c); word(a.d);
++    word(static_cast<UINT32>(a.text.size())); bytes(a.text.data(), a.text.size());
++}
++void done() {
++    check(step == plan.size(), "geplanter Callback fehlt");
++    check(!opened, "Datei blieb offen");
++}
++void start(const std::string& name) {
++    scenario = name;
++    plan.clear(); dataFile.clear(); step = position = gainCalls = 0;
++    opened = missing = closeFault = reject = live = false;
++    readFault = std::numeric_limits<std::size_t>::max();
++    expectedTable.fill(FillByte);
++    std::memcpy(gAmbData, expectedTable.data(), expectedTable.size());
++    gsNumAmbData = 0x1234;
++    gfBasement = gfCaves = FALSE;
++    gGameSettings.fOptions[TOPTION_RAIN_SOUND] = FALSE;
++    guiRainLoop = NO_SAMPLE;
++}
++void table(INT16 count) {
++    AMBIENTDATA_STRUCT* ptr = nullptr;
++    UINT16 n = 0;
++    GetAmbientDataPtr(&ptr, &n);
++    check(ptr == gAmbData && n == static_cast<UINT16>(count) && gsNumAmbData == count,
++          "Tabellenadresse oder Anzahl stimmt nicht");
++    const auto* actual = reinterpret_cast<const unsigned char*>(&gAmbData);
++    check(std::memcmp(actual, expectedTable.data(), expectedTable.size()) == 0, "Tabellenbytes, Padding oder Rest verändert");
++    // Hinter dem gespeicherten Präfix folgen ausschließlich geprüfte Füllbytes.
++    auto length = expectedTable.size();
++    while (length && actual[length - 1] == FillByte) --length;
++    word(0); word(n); word(static_cast<UINT32>(length)); bytes(actual, length);
++}
++template<class T> void put(UINT8* p, T value) { std::memcpy(p, &value, sizeof value); }
++
++void input(INT16 n, unsigned base = 0) {
++    dataFile.resize(CountSize + RecordSize * std::max<int>(0, n));
++    put(dataFile.data(), n);
++    const std::array<std::string, 5> names{{"", std::string(91, 'x'), "\xff\x80.wav", "a.wav", "b\\c.wav"}};
++    for (int i = 0; i < n; ++i) {
++        auto* p = dataFile.data() + CountSize + i * RecordSize;
++        const unsigned k = base + i;
++        for (std::size_t j = 0; j < RecordSize; ++j) p[j] = static_cast<UINT8>(19 * k + 7 * j);
++        put(p, UINT32(i % 2 ? k * 97 : 0));
++        put(p + 4, UINT32(i % 2 ? k * 113 : 0xffffffffu));
++        p[8] = static_cast<UINT8>(k);
++        const auto& name = names[k % names.size()];
++        std::memcpy(p + NameOffset, name.c_str(), name.size() + 1);
++        put(p + VolumeOffset, UINT32(i % 2 ? k * 17 : 0xffffffffu));
++    }
++}
++UINT8* raw(unsigned i) { return dataFile.data() + CountSize + i * RecordSize; }
++void expectRecord(unsigned i) {
++    auto* p = expectedTable.data() + i * RecordSize;
++    std::memcpy(p, raw(i), RecordSize);
++    const std::string path = Prefix + std::string(reinterpret_cast<const char*>(raw(i) + NameOffset));
++    std::memcpy(p + NameOffset, path.c_str(), path.size() + 1);
++}
++void expectOpen(unsigned id) {
++    plan.push_back({Open, 1, FALSE, 0, 0, Prefix + std::to_string(id) + ".bad"});
++}
++void expectFile(unsigned id, int complete, bool shortLast = false) {
++    expectOpen(id);
++    plan.push_back({Read, Handle, CountSize, 0});
++    for (int i = 0; i < complete + (shortLast ? 1 : 0); ++i)
++        plan.push_back({Read, Handle, RecordSize, static_cast<UINT32>(CountSize + i * RecordSize)});
++    plan.push_back({Close, Handle});
++}
++void event(UINT8 k, UINT32 i) {
++    constexpr UINT32 starts[] = {407, 425, 1257, 1275}, durations[] = {18, 832, 18, 572};
++    if (k < 4) plan.push_back({Add, EVENT_AMBIENT, starts[k], durations[k], i});
++}
++void sectorStart() { plan.push_back({StopRandom}); plan.push_back({Erase, EVENT_AMBIENT}); }
++UINT32 gain(unsigned call) { return call == 1 ? 17 : 93; }
++} // namespace
++
++HWFILE FileOpen(STR path, UINT32 mode, BOOLEAN removeOnClose, STR profile) {
++    check(path && !opened, "ungültiger Pfadzeiger oder Datei bereits offen");
++    observe({Open, mode, removeOnClose, profile != nullptr, 0, path});
++    opened = !missing;
++    word(opened ? Handle : 0);
++    return opened ? Handle : 0;
++}
++BOOLEAN FileRead(HWFILE h, PTR dest, UINT32 n, UINT32* bytesRead) {
++    check(opened && dest && !bytesRead, "ungültige FileRead-Zeiger oder Datei geschlossen");
++    check(position <= dataFile.size() && position < CountSize + sizeof gAmbData, "Ungültige Leseposition");
++    const void* expectedDest = position == 0 ? static_cast<const void*>(&gsNumAmbData)
++        : static_cast<const void*>(&gAmbData[(position - CountSize) / RecordSize]);
++    check(dest == expectedDest, "FileRead schreibt nicht an die erwartete Tabellenadresse");
++    observe({Read, h, n, static_cast<UINT32>(position)});
++    if (position == readFault) { opened = false; throw Fault::Read; }
++    const auto amount = std::min<std::size_t>(n, dataFile.size() - position);
++    if (amount) std::memcpy(dest, dataFile.data() + position, amount);
++    position += amount;
++    word(static_cast<UINT32>(amount));
++    return amount == n ? TRUE : FALSE;
++}
++void FileClose(HWFILE h) {
++    check(opened, "doppeltes Schließen");
++    observe({Close, h}); opened = false;
++    if (closeFault) throw Fault::Close;
++}
++BOOLEAN SoundStopAllRandom(void) { observe({StopRandom}); return FALSE; }
++BOOLEAN SoundStop(UINT32 id) {
++    check(guiRainLoop == id, "Regenloop vor dem Stoppen verändert");
++    observe({Stop, id}); return FALSE;
++}
++void DeleteAllStrategicEventsOfType(UINT8 type) { observe({Erase, type}); }
++BOOLEAN AddSameDayRangedStrategicEvent(UINT8 type, UINT32 minute, UINT32 duration, UINT32 index) {
++    observe({Add, type, minute, duration, index});
++    if (live) { gAmbData[1].ubTimeCatagory = 3; live = false; }
++    const bool ok = !reject;
++    reject = false; word(ok);
++    return ok ? TRUE : FALSE;
++}
++UINT32 CalculateSoundEffectsVolume(UINT32 vol) {
++    observe({Gain, vol});
++    const auto value = gain(++gainCalls);
++    word(value); return value;
++}
++UINT32 SoundPlayRandom(STR path, RANDOMPARMS* p) {
++    check(path && p, "fehlende Sample-Parameter");
++    observe({Play, 0, 0, 0, 0, path});
++    static_assert(sizeof(RANDOMPARMS) == 10 * sizeof(UINT32));
++    check(std::memcmp(p, &expectedParams, sizeof expectedParams) == 0, "abweichende RANDOMPARMS");
++    bytes(p, sizeof *p); word(SampleId); return SampleId;
++}
++
++namespace {
++void load(unsigned id, INT16 n, unsigned base) {
++    input(n, base); expectFile(id, n);
++    for (int i = 0; i < n; ++i) expectRecord(i);
++    check(LoadAmbientControlFile(static_cast<UINT8>(id)) == TRUE, "gültige Datei abgewiesen");
++    done(); table(n);
++}
++void sample(unsigned i) {
++    const INT16 count = gsNumAmbData;
++    const auto* p = expectedTable.data() + i * RecordSize;
++    UINT32 vol;
++    std::memset(&expectedParams, 0xff, sizeof expectedParams);
++    std::memcpy(&expectedParams.uiTimeMin, p, 4);
++    std::memcpy(&expectedParams.uiTimeMax, p + 4, 4);
++    std::memcpy(&vol, p + VolumeOffset, 4);
++    expectedParams.uiVolMin = gain(1); expectedParams.uiVolMax = gain(2);
++    expectedParams.uiPriority = GROUP_AMBIENT;
++    plan.insert(plan.end(), {{Gain, vol}, {Gain, vol},
++                             {Play, 0, 0, 0, 0, reinterpret_cast<const char*>(p + NameOffset)}});
++    check(SetupNewAmbientSound(i) == SampleId, "Sample-Ergebnis nicht übernommen");
++    done(); table(count);
++}
++void matrix() {
++    for (unsigned id = 0; id < 256; ++id) {
++        start("Datei-ID " + std::to_string(id));
++        constexpr INT16 n[] = {-32768, -1, 0, 1, 10, 100};
++        load(id, id < 6 ? n[id] : n[2 + id % 3], id);
++        if (id == 3 || id == 5) sample(id == 3 ? 0 : 99);
++    }
++    for (unsigned base : {0u, 100u, 200u}) {
++        start("Zeitkategorien ab " + std::to_string(base));
++        const auto n = static_cast<INT16>(std::min(100u, 256 - base));
++        load(70, n, base);
++        for (int i = 0; i < n; ++i) event(static_cast<UINT8>(base + i), i);
++        BuildDayAmbientSounds(); done(); table(n);
++    }
++    for (unsigned mode = 0; mode < 5; ++mode) {
++        start("Sektorwechsel " + std::to_string(mode));
++        gfBasement = (mode & 1) != 0; gfCaves = (mode & 2) != 0;
++        gGameSettings.fOptions[TOPTION_RAIN_SOUND] = mode == 4 ? FALSE : TRUE;
++        guiRainLoop = RainId;
++        for (unsigned round = 0; round < 2; ++round) {
++            sectorStart();
++            const bool surface = !gfBasement && !gfCaves;
++            if (surface) {
++                position = 0; input(5);
++                raw(1)[8] = 255; raw(3)[8] = 1; raw(4)[8] = 254;
++                expectFile(255, 5);
++                for (unsigned i = 0; i < 5; ++i) expectRecord(i);
++                live = reject = true; expectedTable[RecordSize + 8] = 3;
++                event(0, 0); event(3, 1); event(2, 2); event(1, 3);
++                if (mode == 0 && round == 0) plan.push_back({Stop, RainId});
++            }
++            HandleNewSectorAmbience(255); done(); table(surface ? 5 : 0x1234);
++            const auto expected = mode == 0 ? NO_SAMPLE : RainId;
++            check(guiRainLoop == expected, "falscher Regenloop nach Sektorwechsel"); word(guiRainLoop);
++        }
++    }
++    start("Umgebungsklänge stoppen und löschen");
++    plan.push_back({StopRandom}); StopAmbients(); done();
++    sectorStart(); DeleteAllAmbients(); done(); table(0x1234);
++}
++
++void exception(Fault expected) {
++    try { (void)LoadAmbientControlFile(9); }
++    catch (Fault actual) { check(actual == expected, "falsche Ausnahme weitergegeben"); return; }
++    check(false, "Ausnahme verschluckt");
++}
++void errors() {
++    start("Datei fehlt"); missing = true; expectOpen(9);
++    check(LoadAmbientControlFile(9) == FALSE, "fehlende Datei akzeptiert"); done(); table(0x1234);
++    for (unsigned kind = 0; kind < 6; ++kind) {
++        start("Lesefehler " + std::to_string(kind)); input(2);
++        const bool header = kind < 2 || kind == 4;
++        const bool throwing = kind >= 4;
++        expectFile(9, header ? 0 : 1, !header);
++        if (!header) expectRecord(0);
++        INT16 n = header ? 0x1234 : 2;
++        if (throwing) {
++            readFault = header ? 0 : CountSize + RecordSize;
++            plan.pop_back(); exception(Fault::Read);
++        } else {
++            closeFault = kind % 2 != 0;
++            if (header) { dataFile.resize(1); std::memcpy(&n, dataFile.data(), 1); }
++            else { dataFile.resize(CountSize + RecordSize + 37); std::memcpy(expectedTable.data() + RecordSize, raw(1), 37); }
++            check(LoadAmbientControlFile(9) == FALSE, "kurzer Read nicht als Fehler gemeldet");
++        }
++        done(); table(n);
++    }
++    start("Ausnahme beim erfolgreichen Schließen"); input(2, 5); expectFile(9, 2);
++    expectRecord(0); expectRecord(1); closeFault = true;
++    exception(Fault::Close); done(); table(2);
++    for (const int total : {101, 32767}) {
++        start("Zu viele Sätze: " + std::to_string(total));
++        load(8, 2, 3);
++        position = 0;
++        input(101);
++        if (total != 101) {
++            dataFile.resize(CountSize);
++            put(dataFile.data(), static_cast<INT16>(total));
++        }
++        expectFile(9, 0);
++        check(!LoadAmbientControlFile(9), "zu große Tabelle akzeptiert");
++        done(); table(2);
++        sample(1);
++    }
++    for (unsigned length : {92u, 100u}) {
++        start("Ungültiger Dateiname: " + std::to_string(length));
++        load(8, 2, 3);
++        position = 0;
++        input(2);
++        std::fill_n(raw(1) + NameOffset, length, 'x');
++        if (length < 100) raw(1)[NameOffset + length] = 0;
++        expectFile(9, 2);
++        expectRecord(0);
++        check(!LoadAmbientControlFile(9), "ungültiger Dateiname akzeptiert");
++        done(); table(1);
++        sample(1);
++        event(0, 0);
++        BuildDayAmbientSounds(); done(); table(1);
++    }
++    start("Unvollständiger Kopf mit altem hohem Byte");
++    input(1);
++    dataFile.resize(1);
++    expectFile(9, 0);
++    check(!LoadAmbientControlFile(9), "Unvollständiger Kopf angenommen");
++    done();
++    table(0x1201);
++    BuildDayAmbientSounds();
++    done();
++    table(0x1201);
++    start("Ungültige Sample-Indizes und Name ohne Abschluss");
++    std::memset(gAmbData[99].zFilename, 'x', sizeof gAmbData[99].zFilename);
++    std::memset(expectedTable.data() + 99 * RecordSize + NameOffset, 'x', sizeof gAmbData[99].zFilename);
++    for (UINT32 i : {100u, 0xffffffffu, 99u})
++        check(SetupNewAmbientSound(i) == NO_SAMPLE, "ungültiges Sample nicht abgewiesen");
++    done(); table(0x1234);
++    start("Erholung nach einem abgewiesenen Namen");
++    input(1);
++    std::fill_n(raw(0) + NameOffset, 100, 'x');
++    expectFile(9, 1);
++    check(!LoadAmbientControlFile(9), "Ungültiger Name wurde angenommen");
++    done();
++    position = 0;
++    load(9, 2, 0);
++    sample(1);
++}
++} // namespace
++
++#ifdef P710_RUST_AUDIO
++#include "ambient_verify.h"
++
++extern "C" {
++decltype(ja2_audio_ambient_file) __real_ja2_audio_ambient_file;
++decltype(ja2_audio_ambient_record) __real_ja2_audio_ambient_record;
++decltype(ja2_audio_ambient_period) __real_ja2_audio_ambient_period;
++}
++
++namespace {
++enum class AmbientEdit { Unchanged, Path, Fields, Reject, Clock, Omit };
++struct AmbientProbe {
++    AmbientEdit edit;
++    std::uint8_t id;
++    std::uint8_t category;
++    Ja2AudioAmbientWire wire{};
++    unsigned files = 0, records = 0, periods = 0;
++};
++
++AmbientProbe* activeProbe = nullptr;
++const char* ambientFailure = nullptr;
++
++void noteAmbient(bool ok, const char* message) noexcept {
++    if (!ok && !ambientFailure) ambientFailure = message;
++}
++
++void verifyAmbientWrappers() {
++    if (ambientFailure) throw std::runtime_error(ambientFailure);
++}
++
++struct AmbientProbeScope {
++    explicit AmbientProbeScope(AmbientProbe& probe) noexcept { activeProbe = &probe; }
++    ~AmbientProbeScope() { activeProbe = nullptr; }
++};
++
++constexpr char injectedPath[] = "AMBIENT\\7.bad";
++constexpr char injectedName[] = "AMBIENT\\q.ogg";
++constexpr UINT32 injectedMin = 1234, injectedMax = 5678, injectedVolume = 69;
++constexpr std::uint8_t injectedCategory = 1;
++constexpr UINT32 injectedStart = 611, injectedLength = 37;
++static_assert(sizeof injectedPath <= 16 && sizeof injectedName == sizeof "AMBIENT\\a.wav");
++} // namespace
++
++extern "C" Ja2AudioAmbientFile __wrap_ja2_audio_ambient_file(std::uint8_t id) noexcept {
++    auto result = __real_ja2_audio_ambient_file(id);
++    noteAmbient(ambient_check::file(id, result), "Rust-Dateipfad weicht von P710 ab");
++    if (auto* probe = activeProbe) {
++        ++probe->files;
++        noteAmbient(id == probe->id, "C++ übergab die falsche Datei-ID an Rust");
++        if (probe->edit == AmbientEdit::Path) {
++            result = {};
++            std::memcpy(result.bytes, injectedPath, sizeof injectedPath);
++        }
++    }
++    return result;
++}
++
++extern "C" Ja2AudioAmbientRecord __wrap_ja2_audio_ambient_record(Ja2AudioAmbientWire wire) noexcept {
++    auto* probe = activeProbe;
++    if (probe) ++probe->records;
++    auto result = __real_ja2_audio_ambient_record(wire);
++    noteAmbient(ambient_check::record(wire, result), "Rust-Dekodierung weicht von P710 ab");
++    if (probe) {
++        noteAmbient(std::memcmp(wire.bytes, probe->wire.bytes, sizeof wire.bytes) == 0,
++                    "C++ übergab andere Rohbytes an Rust");
++        if (probe->edit == AmbientEdit::Reject) return {};
++        if (probe->edit == AmbientEdit::Fields) {
++            result.min_time = injectedMin;
++            result.max_time = injectedMax;
++            result.volume = injectedVolume;
++            result.category = injectedCategory;
++            std::memcpy(result.filename, injectedName, sizeof injectedName);
++        }
++    }
++    return result;
++}
++
++extern "C" Ja2AudioAmbientPeriod __wrap_ja2_audio_ambient_period(std::uint8_t category) noexcept {
++    auto result = __real_ja2_audio_ambient_period(category);
++    noteAmbient(ambient_check::period(category, result), "Rust-Tageszeit weicht von P710 ab");
++    if (auto* probe = activeProbe) {
++        ++probe->periods;
++        noteAmbient(category == probe->category, "C++ übergab die falsche Tageskategorie an Rust");
++        if (probe->edit == AmbientEdit::Clock) return {injectedStart, injectedLength};
++        if (probe->edit == AmbientEdit::Omit) return {};
++    }
++    return result;
++}
++
++namespace {
++int abi() {
++    const auto before = checks;
++    for (unsigned n = 0; n < 256; ++n) {
++        const auto id = static_cast<std::uint8_t>(n);
++        scenario = "ABI Datei-ID und Tageskategorie " + std::to_string(n);
++        const auto path = __real_ja2_audio_ambient_file(id);
++        check(ambient_check::file(id, path), "falscher Dateipfad oder falsche Nullfüllung");
++        for (std::size_t i = 0; i < sizeof path.bytes; ++i) {
++            auto bad = path;
++            bad.bytes[i] ^= 1;
++            check(!ambient_check::file(id, bad), "Abweichung im Pfadfeld nicht erkannt");
++        }
++
++        const auto time = __real_ja2_audio_ambient_period(id);
++        check(ambient_check::period(id, time), "falscher Start oder falsche Dauer");
++        auto bad = time;
++        bad.start ^= 1;
++        check(!ambient_check::period(id, bad), "Startabweichung nicht erkannt");
++        bad = time;
++        bad.length ^= 1;
++        check(!ambient_check::period(id, bad), "Dauerabweichung nicht erkannt");
++    }
++
++    for (unsigned pattern = 0; pattern < 3; ++pattern) {
++        for (unsigned nul = 0; nul <= 100; ++nul) {
++            scenario = "ABI Datensatz, Muster " + std::to_string(pattern) +
++                       ", NUL " + (nul == 100 ? std::string("fehlt") : std::to_string(nul));
++            Ja2AudioAmbientWire wire{};
++            for (unsigned i = 0; i < sizeof wire.bytes; ++i)
++                wire.bytes[i] = static_cast<std::uint8_t>(73 * i + 131 * pattern + nul);
++            for (unsigned i = 0; i < 100; ++i) {
++                wire.bytes[NameOffset + i] = static_cast<std::uint8_t>(
++                    i < nul ? 1 + (89 * i + 127 * pattern + nul) % 255 :
++                    i == nul || (i + pattern) % 5 == 0 ? 0 : 255 - i);
++            }
++
++            const auto observed = __real_ja2_audio_ambient_record(wire);
++            check(ambient_check::record(wire, observed), "falscher dekodierter Datensatz");
++            const auto testField = [&](auto member, const char* message) {
++                auto bad = observed;
++                (bad.*member) ^= 1;
++                check(!ambient_check::record(wire, bad), message);
++            };
++            testField(&Ja2AudioAmbientRecord::min_time, "Abweichung in Mindestzeit nicht erkannt");
++            testField(&Ja2AudioAmbientRecord::max_time, "Abweichung in Höchstzeit nicht erkannt");
++            testField(&Ja2AudioAmbientRecord::category, "Abweichung in Kategorie nicht erkannt");
++            testField(&Ja2AudioAmbientRecord::volume, "Abweichung in Lautstärke nicht erkannt");
++            testField(&Ja2AudioAmbientRecord::ok, "Abweichung im Erfolgsfeld nicht erkannt");
++            for (std::size_t i = 0; i < sizeof observed.filename; ++i) {
++                auto bad = observed;
++                bad.filename[i] ^= 1;
++                check(!ambient_check::record(wire, bad), "Abweichung im Namensfeld nicht erkannt");
++            }
++            for (std::size_t i = 0; i < sizeof observed.padding; ++i) {
++                auto bad = observed;
++                bad.padding[i] ^= 1;
++                check(!ambient_check::record(wire, bad), "Abweichung in Füllbytes nicht erkannt");
++            }
++        }
++    }
++    std::cout << "PASS: " << checks - before << " ambient ABI checks\n";
++    return 0;
++}
++
++void dispatchCase(const std::string& name, AmbientEdit edit) {
++    constexpr std::uint8_t id = 203, originalCategory = 3;
++    start(name);
++    input(1, originalCategory);
++    expectFile(id, 1);
++    if (edit == AmbientEdit::Path) plan.front().text = injectedPath;
++
++    const bool accepted = edit != AmbientEdit::Reject;
++    const auto category = edit == AmbientEdit::Fields ? injectedCategory : originalCategory;
++    AmbientProbe probe{edit, id, category};
++    std::memcpy(probe.wire.bytes, raw(0), RecordSize);
++    AmbientProbeScope scope(probe);
++
++    if (accepted)
++        expectRecord(0);
++    if (edit == AmbientEdit::Fields) {
++        auto* expected = expectedTable.data();
++        put(expected, injectedMin);
++        put(expected + 4, injectedMax);
++        expected[8] = injectedCategory;
++        std::memcpy(expected + NameOffset, injectedName, sizeof injectedName);
++        put(expected + VolumeOffset, injectedVolume);
++    }
++
++    check(LoadAmbientControlFile(id) == (accepted ? TRUE : FALSE),
++          "C++ übernahm das Dekodierergebnis nicht");
++    verifyAmbientWrappers();
++    done();
++    table(accepted ? 1 : 0);
++
++    if (accepted) {
++        sample(0);
++        if (edit == AmbientEdit::Clock)
++            plan.push_back({Add, EVENT_AMBIENT, injectedStart, injectedLength, 0});
++        else if (edit != AmbientEdit::Omit)
++            event(category, 0);
++    }
++    BuildDayAmbientSounds();
++    verifyAmbientWrappers();
++    done();
++    table(accepted ? 1 : 0);
++
++    check(probe.files == 1, "falsche Anzahl Rust-Pfadaufrufe");
++    check(probe.records == 1, "falsche Anzahl Rust-Dekodieraufrufe");
++    check(probe.periods == (accepted ? 1u : 0u), "falsche Anzahl Rust-Tageszeitaufrufe");
++}
++
++int dispatch() {
++    const auto before = checks;
++    struct Case { AmbientEdit edit; const char* name; };
++    constexpr Case cases[] = {
++        {AmbientEdit::Path, "Ersatzpfad"},
++        {AmbientEdit::Fields, "Ersetzter Datensatz"},
++        {AmbientEdit::Reject, "Abgelehnte Dekodierung"},
++        {AmbientEdit::Clock, "Ersetzte Ereigniszeit"},
++        {AmbientEdit::Omit, "Ausgelassenes Ereignis"}
++    };
++    for (const auto& test : cases) {
++        dispatchCase(test.name, test.edit);
++        dispatchCase(std::string(test.name) + " mit anschließendem Erfolg", AmbientEdit::Unchanged);
++    }
++    std::cout << "PASS: " << checks - before << " ambient dispatch checks\n";
++    return 0;
++}
++} // namespace
++#endif
++
++int main(int argc, char** argv) try {
++    const std::string mode = argc == 2 ? argv[1] : "";
++#ifdef P710_RUST_AUDIO
++    if (mode == "--dispatch") return dispatch();
++    if (mode == "--abi") return abi();
++#endif
++    if (mode == "--errors") {
++        errors();
++#ifdef P710_RUST_AUDIO
++        verifyAmbientWrappers();
++#endif
++        std::cout << "PASS: " << checks << " ambient error checks\n";
++    } else if (mode == "--matrix" || mode == "--record") {
++        record = mode == "--record";
++        matrix();
++#ifdef P710_RUST_AUDIO
++        verifyAmbientWrappers();
++#endif
++
++        if (!record) std::cout << "PASS: " << checks << " ambient checks digest=0x" << std::hex << digest << '\n';
++        std::cout.flush();
++        if (!std::cout) throw std::runtime_error("Ausgabe fehlgeschlagen");
++    } else {
++        throw std::runtime_error("Aufruf: native_ambient_tests --matrix | --record | --errors"
++#ifdef P710_RUST_AUDIO
++                                 " | --abi | --dispatch"
++#endif
++        );
++    }
++    return 0;
++} catch (const std::exception& e) {
++    std::cerr << "Fehler: " << e.what() << '\n'; return 1;
++} catch (...) {
++    std::cerr << "Fehler: unerwartete Ausnahme in " << scenario << '\n'; return 1;
++}

@@ -1,0 +1,461 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 697313c..599271c 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -5,6 +5,9 @@
+ 
+ 
+ #include "native_buttons.h"
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++#endif
+ #include "native_surface.h"
+ #include "native_font.h"
+ #include "etrle_blitters.h"
+@@ -33,6 +36,19 @@ struct Slot {
+     bool prepressOn = false;
+ };
+ std::array<Slot, MAX_BUTTONS> slots{};
++#ifdef P710_RUST_INPUT
++static_assert(BUTTON_SOUND_CLICKED_ON==1 && BUTTON_SOUND_CLICKED_OFF==2);
++Ja2InputGuiState guiState(const GUI_BUTTON& b, const Slot& slot) {
++    return {b.uiFlags,b.ubToggleButtonOldState,b.ubToggleButtonActivated,slot.pressed,slot.prepressOn};
++}
++void applyGuiState(GUI_BUTTON& b, Slot& slot, Ja2InputGuiState state) {
++    b.uiFlags=state.flags;
++    b.ubToggleButtonOldState=state.old;
++    b.ubToggleButtonActivated=state.active;
++    slot.pressed=state.pressed!=0;
++    slot.prepressOn=state.prepress!=0;
++}
++#endif
+ std::array<bool, MAX_BUTTON_PICS> owned{};
+ std::array<bool, MAX_BUTTON_PICS> pendingUnload{};
+ struct GenericSkin {
+@@ -970,10 +986,15 @@ void QuickButtonCallbackMMove(MOUSE_REGION* region, INT32 reason) {
+     }
+ 
+ 
++#ifdef P710_RUST_INPUT
++    auto& slot=slots[static_cast<std::size_t>(token.id)];
++    applyGuiState(*b,slot,ja2_input_gui_leave(guiState(*b,slot),static_cast<UINT32>(reason)));
++#else
+     if ((b->uiFlags & BUTTON_NEWTOGGLE) && (reason & MSYS_CALLBACK_REASON_LOST_MOUSE) && b->ubToggleButtonActivated) {
+         b->ubToggleButtonActivated = FALSE;
+         setOn(b, b->ubToggleButtonOldState != 0);
+     }
++#endif
+     if (!(b->uiFlags & BUTTON_ENABLED)) return;
+     if ((b->uiFlags & BUTTON_MOVE_CALLBACK) && b->MoveCallback) {
+         const GUI_CALLBACK callback = b->MoveCallback;
+@@ -991,6 +1012,17 @@ void QuickButtonCallbackMButn(MOUSE_REGION* region, INT32 reason) {
+     const bool before = (b->uiFlags & BUTTON_CLICKED_ON) != 0;
+     bool soundBefore=before;
+     auto& slot = slots[static_cast<std::size_t>(token.id)];
++#ifdef P710_RUST_INPUT
++    Ja2InputGuiPress press{};
++    if (enabled) {
++        press=ja2_input_gui_press(guiState(*b,slot),static_cast<UINT32>(reason),
++            b->MoveCallback==DEFAULT_MOVE_CALLBACK,same(previousAnchor,token),b->ClickCallback!=nullptr);
++        applyGuiState(*b,slot,press.state);
++        if (press.anchor) { anchor=token; anchoredState=before; }
++        if (press.stop) return;
++        soundBefore=press.sound_before!=0;
++    }
++#else
+     if (enabled && (reason & MSYS_CALLBACK_REASON_LBUTTON_DWN)) {
+         if (!slot.pressed) { slot.prepressOn = before; slot.pressed = true; }
+     }
+@@ -1013,6 +1045,7 @@ void QuickButtonCallbackMButn(MOUSE_REGION* region, INT32 reason) {
+             setOn(b, !before); soundBefore=before;
+         }
+     }
++#endif
+     if (!enabled) {
+         if(b->ubSoundSchemeID && (reason&(MSYS_CALLBACK_REASON_LBUTTON_DWN|MSYS_CALLBACK_REASON_RBUTTON_DWN))) {
+             PlayButtonSound(b->IDNum,BUTTON_SOUND_DISABLED_CLICK);
+@@ -1032,6 +1065,20 @@ void QuickButtonCallbackMButn(MOUSE_REGION* region, INT32 reason) {
+         }
+         return;
+     }
++#ifdef P710_RUST_INPUT
++    if (press.callback && b->ClickCallback) {
++        const GUI_CALLBACK callback=b->ClickCallback;
++        callback(b,reason);
++        if (!stillLive(token,regionGeneration)) return;
++    }
++    if (b->ubSoundSchemeID) {
++        const auto sound=ja2_input_gui_sound(b->uiFlags,static_cast<UINT32>(reason),soundBefore);
++        if (sound) {
++            PlayButtonSound(b->IDNum,sound);
++            if (!stillLive(token,regionGeneration)) return;
++        }
++    }
++#else
+     if ((b->uiFlags & BUTTON_CLICK_CALLBACK) && b->ClickCallback) {
+         if (!(reason & MSYS_CALLBACK_REASON_LBUTTON_UP) || b->MoveCallback != DEFAULT_MOVE_CALLBACK || same(previousAnchor, token)) {
+             const GUI_CALLBACK callback = b->ClickCallback;
+@@ -1054,6 +1101,7 @@ void QuickButtonCallbackMButn(MOUSE_REGION* region, INT32 reason) {
+             if(!stillLive(token,regionGeneration)) return;
+         }
+     }
++#endif
+     b->uiFlags |= BUTTON_DIRTY;
+     if (reason & MSYS_CALLBACK_REASON_LBUTTON_UP) slot.pressed = false;
+ }
+@@ -1062,6 +1110,11 @@ void BtnGenericMouseMoveButtonCallback(GUI_BUTTON* candidate, INT32 reason) {
+     const Identity token = identity(candidate);
+     GUI_BUTTON* b = resolve(token);
+     if (!b || !same(token, anchor)) return;
++#ifdef P710_RUST_INPUT
++    const auto next=ja2_input_gui_anchor(b->uiFlags,static_cast<UINT32>(reason),anchoredState);
++    b->uiFlags=next.flags;
++    if (next.sound && b->ubSoundSchemeID) PlayButtonSound(b->IDNum,static_cast<INT32>(next.sound));
++#else
+     if (reason & MSYS_CALLBACK_REASON_LOST_MOUSE) {
+         if (!anchoredState) {
+             setOn(b, false);
+@@ -1073,6 +1126,7 @@ void BtnGenericMouseMoveButtonCallback(GUI_BUTTON* candidate, INT32 reason) {
+         setOn(b, true);
+         if (b->ubSoundSchemeID) PlayButtonSound(b->IDNum, BUTTON_SOUND_CLICKED_ON);
+     }
++#endif
+ }
+ void ReleaseAnchorMode() {
+     previousAnchor = {};
+@@ -1093,6 +1147,9 @@ void CancelNativeButtonInput() {
+         GUI_BUTTON* b = live(id);
+         if (!b) continue;
+         auto& slot = slots[static_cast<std::size_t>(id)];
++#ifdef P710_RUST_INPUT
++        applyGuiState(*b,slot,ja2_input_gui_cancel(guiState(*b,slot)));
++#else
+         if (slot.pressed) setOn(b, slot.prepressOn);
+         else if (b->ubToggleButtonActivated) setOn(b, b->ubToggleButtonOldState != 0);
+         slot.pressed = false;
+@@ -1100,6 +1157,7 @@ void CancelNativeButtonInput() {
+ 
+ 
+         b->uiFlags |= BUTTON_DIRTY;
++#endif
+     }
+     anchor = previousAnchor = {};
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 3a7b2ee..f27df4e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -932,14 +932,18 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_game_mouse_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_mouse_tests)
+     add_test(NAME input.pointer_matrix COMMAND p710_native_game_mouse_tests --pointer)
++    target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=_Z15PlayButtonSoundii")
++    add_test(NAME input.gui_matrix COMMAND p710_native_game_mouse_tests --gui)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_game_mouse_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_game_mouse_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS action replay motion)
++      foreach(symbol IN ITEMS action replay motion gui_press gui_sound gui_cancel gui_leave gui_anchor)
+         target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.pointer_abi COMMAND p710_native_game_mouse_tests --pointer-abi)
+       add_test(NAME input.pointer_dispatch COMMAND p710_native_game_mouse_tests --pointer-dispatch)
++      add_test(NAME input.gui_abi COMMAND p710_native_game_mouse_tests --gui-abi)
++      add_test(NAME input.gui_dispatch COMMAND p710_native_game_mouse_tests --gui-dispatch)
+     endif()
+     add_test(NAME input.original_game_mouse_bridge COMMAND p710_native_game_mouse_tests)
+     set_tests_properties(input.original_game_mouse_bridge PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
+@@ -1003,7 +1007,7 @@ if(P710_IMAGES)
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons"
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/button-scene")
+     set_tests_properties(ui.mouse_button_contracts ui.button_scene PROPERTIES
+-      FIXTURES_REQUIRED button_inputs ENVIRONMENT "SDL_VIDEODRIVER=x11")
++      FIXTURES_REQUIRED button_inputs ENVIRONMENT "SDL_VIDEODRIVER=x11" RESOURCE_LOCK p710_x11)
+     add_test(NAME input.manager_contracts COMMAND p710_native_input_tests)
+     set_tests_properties(input.manager_contracts input.original_game_mouse_bridge video.presentation_fit video.borderless_lifecycle
+       PROPERTIES RESOURCE_LOCK p710_x11)
+diff --git a/tests/native-core/native_game_mouse_tests.cpp b/tests/native-core/native_game_mouse_tests.cpp
+index 26f0b97..8e23031 100644
+--- a/tests/native-core/native_game_mouse_tests.cpp
++++ b/tests/native-core/native_game_mouse_tests.cpp
+@@ -12,6 +12,22 @@
+ #include <vector>
+ #include <cstdint>
+ #include <limits>
++namespace {
++std::uint64_t guiDigest=14695981039346656037ULL;
++bool guiObserve=false, guiRecord=false;
++INT32 lastSound=0;
++void guiMix(std::uint32_t value) {
++    guiDigest=(guiDigest^value)*1099511628211ULL;
++    if (guiRecord) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++}
++extern "C" void __real__Z15PlayButtonSoundii(INT32,INT32);
++extern "C" void __wrap__Z15PlayButtonSoundii(INT32 button,INT32 sound) {
++    if (!guiObserve) { __real__Z15PlayButtonSoundii(button,sound); return; }
++    lastSound=sound;
++    guiMix(0x534e4400u);
++    guiMix(static_cast<std::uint32_t>(sound));
++}
+ #ifdef P710_RUST_INPUT
+ #include "ja2_input.h"
+ namespace {
+@@ -107,7 +123,7 @@ void pointerMatrix() {
+     Region r;
+     define(r,42);
+     std::uint64_t digest=14695981039346656037ULL;
+-    auto mix=[&](std::uint32_t x){digest=(digest^x)*1099511628211ULL;};
++    auto mix=[&](auto x){digest=(digest^static_cast<std::uint32_t>(x))*1099511628211ULL;};
+     for (unsigned state=0;state<32;++state) {
+         for (unsigned i=0;i<18;++i) {
+             sgp::CancelNativeMouseInput();
+@@ -256,6 +272,215 @@ void pointerDispatch() {
+     inject=Override::none;
+ }
+ #endif
++void guiMatrixState(const GUI_BUTTON* b)
++{
++    guiMix(static_cast<std::uint32_t>(b->uiFlags));
++    guiMix(static_cast<std::uint32_t>(b->ubToggleButtonActivated));
++    guiMix(static_cast<std::uint32_t>(b->ubToggleButtonOldState));
++}
++
++void guiMatrixRecord(GUI_BUTTON* b, INT32 reason)
++{
++    guiMix(0x434c4943u);
++    guiMix(static_cast<std::uint32_t>(reason));
++    guiMatrixState(b);
++}
++
++void guiMatrixFlip(GUI_BUTTON* b, INT32 reason)
++{
++    guiMatrixRecord(b, reason);
++    b->uiFlags ^= BUTTON_CHECKBOX | BUTTON_CLICKED_ON;
++    guiMix(0x464c4950u);
++    guiMatrixState(b);
++}
++
++void guiMatrixCancel(GUI_BUTTON* b)
++{
++    sgp::CancelNativeButtonInput();
++    guiMix(0x43414e43u);
++    guiMatrixState(b);
++    check(b->ubToggleButtonActivated == 0 && (b->uiFlags & BUTTON_DIRTY) != 0,
++          "cancel clears activation and marks dirty");
++}
++
++void guiRemove(GUI_BUTTON* b,INT32 reason) {
++    guiMatrixRecord(b,reason);
++    RemoveButton(b->IDNum);
++}
++
++void guiMatrix()
++{
++    const INT32 id = CreateHotSpot(2, 3, 7, 5, 31, DEFAULT_MOVE_CALLBACK, guiMatrixRecord);
++    check(id != -1, "create matrix hotspot");
++    GUI_BUTTON* const b = GetButtonPtr(id);
++    check(b != nullptr, "get matrix hotspot");
++
++    constexpr UINT32 bits[] = {
++        BUTTON_ENABLED, BUTTON_CLICKED_ON, BUTTON_NO_TOGGLE, BUTTON_CLICK_CALLBACK,
++        BUTTON_MOVE_CALLBACK, BUTTON_ALLOW_DISABLED_CALLBACK, BUTTON_CHECKBOX,
++        BUTTON_NEWTOGGLE, BUTTON_IGNORE_CLICKS
++    };
++    constexpr UINT32 stable = BUTTON_HOT_SPOT | BUTTON_ENABLED | BUTTON_NO_TOGGLE |
++        BUTTON_CLICK_CALLBACK | BUTTON_MOVE_CALLBACK | BUTTON_ALLOW_DISABLED_CALLBACK |
++        BUTTON_NEWTOGGLE | BUTTON_IGNORE_CLICKS;
++    enum : INT32 { D = 4, U = 8, RD = 16, RU = 32, L = 64, G = 128, R = 256 };
++    enum Op { Stop, Button, Move, Inside, Outside, Cancel };
++    struct Step { Op op; INT32 reason; };
++    constexpr Step sequences[][8] = {
++        {{Button,U}, {Inside,0}, {Button,D}, {Inside,0}, {Button,U}},
++        {{Move,G}, {Button,D}, {Button,D}, {Button,R}, {Button,U}, {Inside,0}},
++        {{Button,D}, {Move,L}, {Outside,0}, {Button,U}, {Move,G}},
++        {{Button,RD}, {Button,RD|R}, {Move,L|G}, {Button,RU}, {Outside,0}},
++        {{Button,D|U}, {Move,G|R}, {Button,RD|RU}, {Button,U|L}, {Inside,0}},
++        {{Move,G}, {Button,D}, {Cancel,0}, {Inside,0}, {Button,U}},
++        {{Button,D}, {Move,L}, {Outside,0}, {Cancel,0}, {Button,U}, {Move,G}},
++        {{Button,D|RD}, {Button,U|RU}, {Inside,0}, {Cancel,0}, {Outside,0}}
++    };
++    constexpr UINT8 raw[] = {0, 1, 7};
++    for (unsigned mask = 0; mask < 512; ++mask) {
++        UINT32 flags = BUTTON_HOT_SPOT;
++        for (unsigned i = 0; i < 9; ++i)
++            if (mask & (1u << i)) flags |= bits[i];
++        for (unsigned p = 0; p < 4; ++p) for (unsigned seq = 0; seq < 8; ++seq) {
++            guiMix((mask << 5) | (p << 3) | seq);
++            MSYS_CurrentMX = 4;
++            MSYS_CurrentMY = 4;
++            guiMatrixCancel(b);
++            b->uiFlags = flags | (((mask ^ p) & 1u) ? BUTTON_DIRTY : 0u);
++            b->ubSoundSchemeID = 1;
++            b->ubToggleButtonActivated = raw[(mask + p) % 3];
++            b->ubToggleButtonOldState = raw[((mask >> 2) + 2 * p) % 3];
++            b->ClickCallback = !(p & 1u) ? nullptr :
++                (((mask >> 4) ^ (mask >> 7) ^ (p >> 1)) & 1u)
++                    ? guiMatrixFlip : guiMatrixRecord;
++            b->MoveCallback = (p & 2u) ? DEFAULT_MOVE_CALLBACK : nullptr;
++            guiMatrixState(b);
++
++            for (const Step& s : sequences[seq]) {
++                if (s.op == Stop) break;
++                guiMix(0x1000u + static_cast<std::uint32_t>(s.op));
++                guiMix(static_cast<std::uint32_t>(s.reason));
++                switch (s.op) {
++                    case Button: QuickButtonCallbackMButn(&b->Area, s.reason); break;
++                    case Move: QuickButtonCallbackMMove(&b->Area, s.reason); break;
++                    case Inside:
++                    case Outside:
++                        MSYS_CurrentMX = s.op == Inside ? 4 : 20;
++                        MSYS_CurrentMY = s.op == Inside ? 4 : 20;
++                        ReleaseAnchorMode();
++                        break;
++                    case Cancel: guiMatrixCancel(b); break;
++                    case Stop: break;
++                }
++                guiMatrixState(b);
++                check((b->uiFlags & stable) == (flags & stable), "unrelated flags preserved");
++            }
++        }
++    }
++    guiMatrixCancel(b);
++    check(lastSound!=0,"observed button sound");
++    b->uiFlags=BUTTON_HOT_SPOT|BUTTON_ENABLED|BUTTON_CLICK_CALLBACK;
++    b->ClickCallback=guiRemove;
++    QuickButtonCallbackMButn(&b->Area,D);
++    check(GetButtonPtr(id)==nullptr,"callback removes its own button");
++}
++#ifdef P710_RUST_INPUT
++static_assert(sizeof(Ja2InputGuiState)==8 && alignof(Ja2InputGuiState)==4);
++static_assert(offsetof(Ja2InputGuiState,flags)==0 && offsetof(Ja2InputGuiState,old)==4 &&
++              offsetof(Ja2InputGuiState,active)==5 && offsetof(Ja2InputGuiState,pressed)==6 &&
++              offsetof(Ja2InputGuiState,prepress)==7);
++static_assert(sizeof(Ja2InputGuiPress)==12 && alignof(Ja2InputGuiPress)==4);
++static_assert(offsetof(Ja2InputGuiPress,state)==0 && offsetof(Ja2InputGuiPress,anchor)==8 &&
++              offsetof(Ja2InputGuiPress,sound_before)==9 && offsetof(Ja2InputGuiPress,stop)==10 &&
++              offsetof(Ja2InputGuiPress,callback)==11);
++static_assert(sizeof(Ja2InputGuiAnchor)==8 && alignof(Ja2InputGuiAnchor)==4 &&
++              offsetof(Ja2InputGuiAnchor,flags)==0 && offsetof(Ja2InputGuiAnchor,sound)==4);
++
++extern "C" Ja2InputGuiPress __real_ja2_input_gui_press(Ja2InputGuiState,UINT32,UINT8,UINT8,UINT8);
++extern "C" UINT8 __real_ja2_input_gui_sound(UINT32,UINT32,UINT8);
++extern "C" Ja2InputGuiState __real_ja2_input_gui_cancel(Ja2InputGuiState);
++extern "C" Ja2InputGuiState __real_ja2_input_gui_leave(Ja2InputGuiState,UINT32);
++extern "C" Ja2InputGuiAnchor __real_ja2_input_gui_anchor(UINT32,UINT32,UINT8);
++unsigned guiChange=0;
++std::array<unsigned,5> guiCalls{};
++extern "C" Ja2InputGuiPress __wrap_ja2_input_gui_press(Ja2InputGuiState s,UINT32 why,UINT8 standard,
++                                                        UINT8 previous,UINT8 callback) {
++    ++guiCalls[0];
++    auto p=__real_ja2_input_gui_press(s,why,standard,previous,callback);
++    if (guiChange==1) { p.state.old=17; p.state.active=47; p.callback=0; }
++    return p;
++}
++extern "C" UINT8 __wrap_ja2_input_gui_sound(UINT32 flags,UINT32 why,UINT8 before) {
++    ++guiCalls[1];
++    const auto sound=__real_ja2_input_gui_sound(flags,why,before);
++    return guiChange==2 ? BUTTON_SOUND_CLICKED_OFF : sound;
++}
++extern "C" Ja2InputGuiState __wrap_ja2_input_gui_cancel(Ja2InputGuiState s) {
++    ++guiCalls[2];
++    auto result=__real_ja2_input_gui_cancel(s);
++    if (guiChange==3) result.old=23;
++    return result;
++}
++extern "C" Ja2InputGuiState __wrap_ja2_input_gui_leave(Ja2InputGuiState s,UINT32 why) {
++    ++guiCalls[3];
++    auto result=__real_ja2_input_gui_leave(s,why);
++    if (guiChange==4) result.old=31;
++    return result;
++}
++extern "C" Ja2InputGuiAnchor __wrap_ja2_input_gui_anchor(UINT32 flags,UINT32 why,UINT8 anchored) {
++    ++guiCalls[4];
++    auto result=__real_ja2_input_gui_anchor(flags,why,anchored);
++    if (guiChange==5) { result.flags|=BUTTON_IGNORE_CLICKS; result.sound=BUTTON_SOUND_CLICKED_OFF; }
++    return result;
++}
++void guiAbi() {
++    const auto press=__real_ja2_input_gui_press({0x80003009u,47,0,0,255},4,0,0,255);
++    check(press.state.flags==0x8000340bu && press.state.old==0 && press.state.active==1 &&
++          press.state.pressed==1 && press.state.prepress==0,"toggle before callback");
++    check(press.callback==1 && press.anchor==1 && !press.sound_before && !press.stop,"checkbox anchor");
++    const auto early=__real_ja2_input_gui_press(press.state,8,0,0,1);
++    check(early.stop==1 && !early.callback && !early.state.active && early.state.pressed==1,
++          "checkbox up without prior anchor");
++    const auto skipped=__real_ja2_input_gui_press(press.state,8,7,0,1);
++    check(!skipped.stop && !skipped.callback && !skipped.state.active,"standard release skips callback only");
++    const auto cancel=__real_ja2_input_gui_cancel({0x80000003u,7,6,9,0});
++    check(cancel.flags==0x80000401u && cancel.old==7 && !cancel.active && !cancel.pressed,"pressed wins");
++    const auto lost=__real_ja2_input_gui_leave({0x2000,7,6,1,1},64);
++    check(lost.flags==0x2402 && lost.old==7 && !lost.active && lost.pressed && lost.prepress,"disabled leave");
++    const auto anchor=__real_ja2_input_gui_anchor(3,192,1);
++    check(!anchor.sound && anchor.flags==3,"loss before gain");
++    check(__real_ja2_input_gui_sound(0x1003,4,0)==1 && __real_ja2_input_gui_sound(0x1001,8,7)==2 &&
++          __real_ja2_input_gui_sound(0x1002,4,0)==0,"sound after click");
++}
++unsigned guiClicks=0;
++void buttonRecordForGui(GUI_BUTTON*,INT32) { ++guiClicks; }
++void guiDispatch() {
++    const auto id=CreateHotSpot(2,3,7,5,31,DEFAULT_MOVE_CALLBACK,buttonRecordForGui);
++    auto* b=GetButtonPtr(id);
++    check(b!=nullptr,"real hot spot");
++    b->ubSoundSchemeID=1;
++    guiChange=1;
++    QuickButtonCallbackMButn(&b->Area,4);
++    check(b->ubToggleButtonOldState==17 && b->ubToggleButtonActivated==47 && !guiClicks,"press result");
++    guiChange=5;
++    lastSound=0;
++    BtnGenericMouseMoveButtonCallback(b,128);
++    check((b->uiFlags&BUTTON_IGNORE_CLICKS) && lastSound==BUTTON_SOUND_CLICKED_OFF,"anchor result");
++    guiChange=2;
++    lastSound=0;
++    QuickButtonCallbackMButn(&b->Area,16);
++    check(guiClicks==1 && lastSound==BUTTON_SOUND_CLICKED_OFF,"post-callback sound result");
++    guiChange=4;
++    QuickButtonCallbackMMove(&b->Area,2);
++    check(b->ubToggleButtonOldState==31,"movement result");
++    guiChange=3;
++    sgp::CancelNativeButtonInput();
++    check(b->ubToggleButtonOldState==23,"cancellation result");
++    check(guiCalls==std::array<unsigned,5>{2,2,1,1,2},"five real GUI exports");
++    guiChange=0;
++    RemoveButton(id);
++}
++#endif
+ void queuedHistory() {
+     fresh(); Region r; define(r,1); gfTrackMousePos=TRUE;
+     motion(2,3); button(SDL_BUTTON_LEFT,true,4,5); button(SDL_BUTTON_RIGHT,true,6,7);
+@@ -544,6 +769,32 @@ void cleanup() {
+ int main(int argc,char** argv) {
+     try {
+         if (argc==2) {
++            guiRecord=!std::strcmp(argv[1],"--gui-record");
++            if (guiRecord || !std::strcmp(argv[1],"--gui")) {
++                guiObserve=true;
++                check(MSYS_Init() && InitButtonSystem(),"init GUI");
++                guiMatrix();
++                ShutdownButtonSystem();
++                MSYS_Shutdown();
++                if (!guiRecord) std::cout<<"PASS: "<<checks<<" GUI checks digest=0x"<<std::hex<<guiDigest<<"\n";
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[1],"--gui-abi")) {
++                guiAbi();
++                std::cout<<"PASS: "<<checks<<" GUI ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--gui-dispatch")) {
++                guiObserve=true;
++                check(MSYS_Init() && InitButtonSystem(),"init GUI");
++                guiDispatch();
++                ShutdownButtonSystem();
++                MSYS_Shutdown();
++                std::cout<<"PASS: "<<checks<<" GUI dispatch checks\n";
++                return 0;
++            }
++#endif
+ #ifdef P710_RUST_INPUT
+             if (std::strcmp(argv[1],"--pointer-abi")==0) {
+                 pointerAbi();

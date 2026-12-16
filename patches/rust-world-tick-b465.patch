@@ -1,0 +1,265 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index 56275d8..2aceaef 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -823,14 +823,16 @@ void UpdateClock()
+ 	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"UpdateClock");
+ 
+ 	UINT32 uiNewTime;
++#ifndef P710_RUST_EVENTS
+ 	UINT32 uiThousandthsOfThisSecondProcessed;
+ 	UINT32 uiTimeSlice;
+ 	UINT32 uiNewTimeProcessed;
+ 	UINT32 uiAmountToAdvanceTime;
++#endif
+ 	static UINT8 ubLastResolution = 1;
+ 	static UINT32 uiLastSecondTime = 0;
+ 	static UINT32 uiLastTimeProcessed = 0;
+-#ifdef DEBUG_GAME_CLOCK
++#if defined(DEBUG_GAME_CLOCK) && !defined(P710_RUST_EVENTS)
+ 	UINT32 uiOrigNewTime;
+ 	UINT32 uiOrigLastSecondTime;
+ 	UINT32 uiOrigThousandthsOfThisSecondProcessed;
+@@ -865,6 +867,31 @@ void UpdateClock()
+ 
+ 	uiNewTime = GetJA2Clock();
+ 
++#ifdef P710_RUST_EVENTS
++	const auto tick = ja2_event_tick(uiNewTime, uiLastSecondTime, uiLastTimeProcessed,
++	                                guiTimesThisSecondProcessed, ubLastResolution,
++	                                gubClockResolution, guiGameSecondsPerRealSecond);
++	uiLastSecondTime = tick.anchor;
++	uiLastTimeProcessed = tick.processed;
++	guiTimesThisSecondProcessed = tick.slices;
++	ubLastResolution = static_cast<UINT8>(tick.previous);
++	if (tick.action == 1)
++	{
++		AdvanceClock(WARPTIME_PROCESS_EVENTS_NORMALLY);
++	}
++	else if (tick.action == 2)
++	{
++		WarpGameTime(tick.amount, WARPTIME_PROCESS_EVENTS_NORMALLY);
++		const auto finish = ja2_event_finish(tick.processed + tick.amount, guiTimesThisSecondProcessed,
++		                                     guiGameSecondsPerRealSecond, gubClockResolution);
++		uiLastTimeProcessed = finish.processed;
++		if (finish.rollover)
++		{
++			guiTimesThisSecondProcessed = finish.slices;
++			uiLastSecondTime = uiNewTime;
++		}
++	}
++#else
+ #ifdef DEBUG_GAME_CLOCK
+ 	uiOrigNewTime = uiNewTime;
+ 	uiOrigLastSecondTime = uiLastSecondTime;
+@@ -935,6 +962,7 @@ void UpdateClock()
+ 			}
+ 		}
+ 	}
++#endif
+ 	//DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"UpdateClock done");
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 498c073..e2d14a5 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -553,15 +553,17 @@ target_link_libraries(p710_native_event_time_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME events.schedule COMMAND p710_native_event_time_tests)
+ add_test(NAME events.world COMMAND p710_native_event_time_tests --world)
++add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+   add_test(NAME events.world_dispatch COMMAND p710_native_event_time_tests --world-dispatch)
++  add_test(NAME events.tick_dispatch COMMAND p710_native_event_time_tests --tick-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 8d2b3ba..b27b663 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -3,6 +3,7 @@
+ #include "BufferMan.h"
+ #include "Overhead.h"
+ #include "GameSettings.h"
++#include "screenids.h"
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+@@ -18,6 +19,11 @@ extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
+ extern BOOLEAN gfProcessingGameEvents;
+ extern UINT32 guiGameSecondsPerRealSecond, guiEnvDay;
+ extern BOOLEAN gfTimeCompressionOn;
++extern UINT32 guiBaseJA2Clock, guiPreviousGameClock, guiTimeOfLastEventQuery, guiCurrentScreen;
++extern UINT32 guiTimesThisSecondProcessed;
++extern UINT8 gubClockResolution;
++extern BOOLEAN gfGamePaused, gfTimeInterruptPause, gfPauseDueToPlayerGamePause;
++extern BOOLEAN gfFadeIn, gfFadeInitialized, gfFadeOut;
+ extern void SetClockResolutionToCompressMode(INT32);
+ extern BOOLEAN GameEventsPending(UINT32);
+ extern void ProcessPendingGameEvents(UINT32, UINT8);
+@@ -509,9 +515,155 @@ void worldDispatch() {
+ }
+ #endif
+ 
++void resetTickTest() {
++    DeleteAllStrategicEvents();
++    gfPauseDueToPlayerGamePause = gfGamePaused = gfTimeInterruptPause = FALSE;
++    gfFadeIn = gfFadeInitialized = gfFadeOut = FALSE;
++    gTacticalStatus.uiFlags = 0;
++    guiCurrentScreen = MAP_SCREEN;
++    guiEnvDay = guiDay = guiHour = guiMin = 0;
++    guiTimesThisSecondProcessed = 0;
++}
++
++void tickStep(UINT32 now, UINT8 resolution, UINT32 rate, unsigned gate = 0) {
++    guiBaseJA2Clock = now;
++    guiGameClock = guiPreviousGameClock = 1000;
++    guiTimeOfLastEventQuery = UINT32_MAX;
++    guiGameSecondsPerRealSecond = rate;
++    gubClockResolution = resolution;
++    guiCurrentScreen = gate == 1 ? MAINMENU_SCREEN : (now & 1u) ? MAP_SCREEN : GAME_SCREEN;
++    gfGamePaused = gate == 2;
++    gfTimeInterruptPause = gate == 3;
++    gfFadeIn = gate == 4;
++    gfFadeInitialized = gate == 5;
++    gfFadeOut = gate == 6;
++    gTacticalStatus.uiFlags = gate == 7 ? TURNBASED | INCOMBAT : 0;
++    UpdateClock();
++    check(!gfTimeInterruptPause && guiGameSecondsPerRealSecond == rate &&
++          gubClockResolution == resolution, "tick state");
++    if (gate || !rate || !resolution)
++        check(guiTimeOfLastEventQuery == UINT32_MAX && guiGameClock == 1000, "inactive clock");
++    check(guiGameClock == guiPreviousGameClock && guiGameClock >= 1000 &&
++          guiGameClock <= 1000 + rate, "tick delta");
++    for (UINT32 field : {guiGameClock, guiTimesThisSecondProcessed, guiTimeOfLastEventQuery,
++                         guiDay, guiHour, guiMin})
++        record32(field);
++}
++
++void tickMatrix() {
++    resetTickTest();
++    tickStep(0, 1, 1);
++    check(guiGameClock == 1001, "early unsigned clock");
++    tickStep(1000, 1, 1);
++    tickStep(1999, 1, 1);
++    check(guiGameClock == 1000 && guiTimeOfLastEventQuery == UINT32_MAX, "wait");
++    tickStep(2000, 1, 1);
++    check(guiGameClock == 1001 && guiTimeOfLastEventQuery == 1000, "advance");
++    tickStep(2333, 3, 12);
++    check(guiGameClock == 1000 && guiTimeOfLastEventQuery == 1000, "zero warp");
++    tickStep(2334, 3, 12);
++    check(guiGameClock == 1004 && guiTimesThisSecondProcessed == 1, "first slice");
++    tickStep(2500, 4, 12);
++    check(guiGameClock == 1001 && guiTimesThisSecondProcessed == 2, "rescale");
++    tickStep(3000, 4, 12);
++    check(guiGameClock == 1006 && guiTimesThisSecondProcessed == 0, "rollover");
++    for (unsigned gate = 1; gate <= 7; ++gate) {
++        tickStep(3000 + gate * 2000, 1, 60, gate);
++        tickStep(3001 + gate * 2000, 1, 60);
++        check(guiGameClock == (gate == 7 ? 1060u : 1000u), "pause vs freeze");
++    }
++    tickStep(18000, 0, 60);
++    tickStep(19000, 60, 0);
++    UINT32 now = 20000;
++    for (UINT32 resolution = 1; resolution <= 255; ++resolution) {
++        const UINT32 slice = 1000 / resolution;
++        std::array<UINT32, 10> offsets{0u, slice - 1, slice, slice + 1, 499u, 500u, 998u, 999u, 1000u, 2001u};
++        std::sort(offsets.begin(), offsets.end());
++        for (UINT32 offset : offsets)
++            tickStep(now + offset, static_cast<UINT8>(resolution), resolution * 7);
++        now += 3000;
++    }
++    for (UINT32 stamp : {UINT32_MAX - 1000, UINT32_MAX, 0u, 1u, 999u, 1000u, 1001u, 99999u})
++        for (UINT8 resolution : {1, 60, 2, 5, 30, 59, 255})
++            tickStep(stamp, resolution, resolution * 13);
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventTick) == 24 && offsetof(Ja2EventTick, amount) == 20);
++static_assert(sizeof(Ja2EventFinish) == 12 && offsetof(Ja2EventFinish, rollover) == 8);
++unsigned tickProbe = 0, tickCalls = 0, finishCalls = 0;
++bool tickInputs = true;
++extern "C" {
++Ja2EventTick __real_ja2_event_tick(uint32_t, uint32_t, uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
++Ja2EventTick __wrap_ja2_event_tick(uint32_t now, uint32_t anchor, uint32_t processed,
++                                   uint32_t slices, uint8_t previous, uint8_t resolution, uint32_t rate) {
++    ++tickCalls;
++    const auto plan = __real_ja2_event_tick(now, anchor, processed, slices, previous, resolution, rate);
++    if (tickProbe == 1) {
++        tickInputs &= now == 2000 && anchor == 0 && processed == 0 && slices == 0 &&
++                      previous == 1 && resolution == 2 && rate == 10;
++        return {1777, 2, 4, 3, 2, 7};
++    }
++    if (tickProbe == 2) {
++        tickInputs &= anchor == 2000 && processed == 1 && slices == 5 && previous == 3;
++        return {1999, 3, 6, 4, 0, 0};
++    }
++    if (tickProbe == 3) {
++        tickInputs &= anchor == 1999 && processed == 3 && slices == 6 && previous == 4;
++        return {2001, 0, 0, 4, 1, 0};
++    }
++    return plan;
++}
++Ja2EventFinish __real_ja2_event_finish(uint32_t, uint32_t, uint32_t, uint8_t);
++Ja2EventFinish __wrap_ja2_event_finish(uint32_t total, uint32_t slices, uint32_t rate, uint8_t resolution) {
++    ++finishCalls;
++    const auto result = __real_ja2_event_finish(total, slices, rate, resolution);
++    if (tickProbe == 1) {
++        tickInputs &= total == 9 && slices == 4 && rate == 10 && resolution == 2;
++        return {1, 5, 1};
++    }
++    return result;
++}
++}
++
++void tickDispatch() {
++    resetTickTest();
++    tickProbe = 1;
++    tickStep(2000, 2, 10);
++    check(tickInputs && tickCalls == 1 && finishCalls == 1 && guiGameClock == 1007 &&
++          guiTimesThisSecondProcessed == 5, "warp dispatch");
++    tickProbe = 2;
++    tickStep(2999, 1, 10);
++    check(tickInputs && tickCalls == 2 && finishCalls == 1 && guiGameClock == 1000 &&
++          guiTimesThisSecondProcessed == 6, "wait dispatch");
++    tickProbe = 3;
++    tickStep(3000, 2, 10);
++    check(tickInputs && tickCalls == 3 && finishCalls == 1 && guiGameClock == 1010 &&
++          guiTimesThisSecondProcessed == 0, "advance dispatch");
++    tickProbe = 0;
++    for (unsigned gate = 1; gate <= 7; ++gate) tickStep(4000, 1, 1, gate);
++    tickStep(4000, 0, 10);
++    tickStep(4000, 1, 0);
++    check(tickCalls == 3 && finishCalls == 1, "inactive dispatch");
++}
++#endif
+ }
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--tick") || !std::strcmp(argv[1], "--tick-record"))) {
++            recording = !std::strcmp(argv[1], "--tick-record");
++            tickMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " tick checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--tick-dispatch")) {
++            tickDispatch();
++            std::cout << "PASS: " << checks << " tick dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--world") || !std::strcmp(argv[1], "--world-record"))) {
+             recording = !std::strcmp(argv[1], "--world-record");
+             worldTransitions();

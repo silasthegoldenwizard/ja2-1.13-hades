@@ -1,0 +1,109 @@
+use ja2_core::save::schedule;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2ScheduleTimes {
+    pub times: [u16; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2ScheduleActions {
+    pub actions: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2ScheduleOrder {
+    pub best: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2SchedulePair {
+    pub first: i8,
+    pub second: i8,
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_load(count: u8, hosed: u8) -> u32 {
+    schedule::load(count, hosed != 0)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_count(count: u32) -> u8 {
+    schedule::count(count)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_order(input: Ja2ScheduleTimes) -> Ja2ScheduleOrder {
+    Ja2ScheduleOrder {
+        best: schedule::order(input.times),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_pair(input: Ja2ScheduleActions, doors: u8) -> Ja2SchedulePair {
+    let (first, second) = schedule::pair(input.actions, doors != 0);
+    Ja2SchedulePair {
+        first: first.unwrap_or(-1),
+        second: second.unwrap_or(-1),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_morning(input: Ja2ScheduleTimes) -> u32 {
+    schedule::morning(input.times).map_or(100_000, u32::from)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_awake(
+    input: Ja2ScheduleTimes,
+    events: Ja2ScheduleActions,
+) -> u8 {
+    u8::from(schedule::awake(input.times, events.actions))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_empty(input: Ja2ScheduleActions) -> i8 {
+    schedule::empty(input.actions).unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_and_slot_results() {
+        assert_eq!(ja2_save_schedule_load(255, 2), 511);
+        assert_eq!(ja2_save_schedule_count(u32::MAX), 32);
+
+        let actions = Ja2ScheduleActions {
+            actions: [2, 7, 2, 9],
+        };
+        let doors = ja2_save_schedule_pair(actions, 255);
+        assert_eq!((doors.first, doors.second), (2, -1));
+        let travel = ja2_save_schedule_pair(actions, 0);
+        assert_eq!((travel.first, travel.second), (1, -1));
+        assert_eq!(ja2_save_schedule_empty(actions), -1);
+    }
+
+    #[test]
+    fn time_results_and_boolean_encoding() {
+        let events = Ja2ScheduleActions {
+            actions: [9, 1, 0, 7],
+        };
+        let late = Ja2ScheduleTimes {
+            times: [65535, 720, 721, 722],
+        };
+        assert_eq!(ja2_save_schedule_order(late).best, [1, 2, 3]);
+        assert_eq!(ja2_save_schedule_morning(late), 100_000);
+        assert_eq!(ja2_save_schedule_awake(late, events), 0);
+
+        let early = Ja2ScheduleTimes {
+            times: [0, 719, 721, 722],
+        };
+        assert_eq!(ja2_save_schedule_morning(early), 0);
+        assert_eq!(ja2_save_schedule_awake(early, events), 1);
+    }
+}

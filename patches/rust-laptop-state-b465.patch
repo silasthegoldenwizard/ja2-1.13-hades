@@ -1,0 +1,659 @@
+diff --git a/Laptop/laptop.cpp b/Laptop/laptop.cpp
+index d9e6eb0..87aa58d 100644
+--- a/Laptop/laptop.cpp
++++ b/Laptop/laptop.cpp
+@@ -3896,14 +3896,61 @@ void DrawButtonText()
+ 	}
+ }
+ 
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++namespace
++{
++static_assert(MAX_BOOKMARKS == 20 && sizeof(Ja2LaptopBookmarks) == sizeof(LaptopSaveInfo.iBookMarkList));
++static_assert(sizeof(Ja2LaptopQueue) == sizeof(gLaptopProgramQueueList));
++static_assert(sizeof(Ja2LaptopQueue) == sizeof(gLaptopProgramStates));
++static_assert(LAPTOP_PROGRAM_MINIMIZED == 0 && LAPTOP_PROGRAM_MAILER == 0 &&
++              LAPTOP_PROGRAM_WEB_BROWSER == 1 && LAPTOP_PROGRAM_FILES == 2 &&
++              LAPTOP_PROGRAM_PERSONNEL == 3 && LAPTOP_PROGRAM_FINANCES == 4 && LAPTOP_PROGRAM_HISTORY == 5);
++static_assert(LAPTOP_MODE_NONE == 0 && LAPTOP_MODE_FINANCES == 1 && LAPTOP_MODE_PERSONNEL == 2 &&
++              LAPTOP_MODE_HISTORY == 3 && LAPTOP_MODE_FILES == 4 && LAPTOP_MODE_EMAIL == 7 && LAPTOP_MODE_WWW == 10);
++
++enum class BookmarkAction : UINT8 { Init, Set, Query, Clear, Remove };
++
++BOOLEAN EditBookmarks(BookmarkAction mode, INT32 id)
++{
++	Ja2LaptopBookmarks list{};
++	if (mode != BookmarkAction::Init) memcpy(list.ids, LaptopSaveInfo.iBookMarkList, sizeof(list.ids));
++	const auto edit = ja2_laptop_bookmarks(static_cast<UINT8>(mode), list, id);
++	if (mode != BookmarkAction::Query) memcpy(LaptopSaveInfo.iBookMarkList, edit.list.ids, sizeof(list.ids));
++	return static_cast<BOOLEAN>(edit.found);
++}
++
++Ja2LaptopQueue LaptopRanks(const INT32 (&values)[6])
++{
++	Ja2LaptopQueue queue{};
++	memcpy(queue.ranks, values, sizeof(queue.ranks));
++	return queue;
++}
++
++void ChangeLaptopTab(bool reverse)
++{
++	const auto focus = ja2_laptop_tab(guiCurrentLaptopMode, reverse, fMaximizingProgram, fPausedReDrawScreenFlag);
++	guiCurrentLaptopMode = focus.mode;
++	fPausedReDrawScreenFlag = static_cast<BOOLEAN>(focus.flag);
++}
++}
++#endif
++
+ void InitBookMarkList()
+ {
++#ifdef P710_RUST_LAPTOP
++	EditBookmarks(BookmarkAction::Init, 0);
++#else
+ 	// sets bookmark list to -1
+ 	memset( LaptopSaveInfo.iBookMarkList, -1, sizeof( LaptopSaveInfo.iBookMarkList ) );
++#endif
+ }
+ 
+ void SetBookMark(INT32 iBookId)
+ {
++#ifdef P710_RUST_LAPTOP
++	EditBookmarks(BookmarkAction::Set, iBookId);
++#else
+ 	// find first empty spot, set to iBookId
+ 	INT32 iCounter=0;
+ 	if(iBookId!=-2)
+@@ -3922,10 +3969,14 @@ void SetBookMark(INT32 iBookId)
+ 
+ 		LaptopSaveInfo.iBookMarkList[iCounter]=iBookId;
+ 	}
++#endif
+ }
+ 
+ BOOLEAN	IsBookMarkSet( INT32 iBookId )
+ {
++#ifdef P710_RUST_LAPTOP
++	return EditBookmarks(BookmarkAction::Query, iBookId);
++#else
+ 	INT32 iCounter = 0;
+ 	while ( LaptopSaveInfo.iBookMarkList[iCounter] != -1 )
+ 	{
+@@ -3940,11 +3991,15 @@ BOOLEAN	IsBookMarkSet( INT32 iBookId )
+ 	}
+ 
+ 	return FALSE;
++#endif
+ }
+ 
+ 
+ BOOLEAN RemoveBookMark( INT32 iBookId )
+ {
++#ifdef P710_RUST_LAPTOP
++	return EditBookmarks(BookmarkAction::Clear, iBookId);
++#else
+ 	INT32 iCounter=0;
+ 
+ 	//Loop through the bookmarks to get to the desired bookmark
+@@ -3965,6 +4020,7 @@ BOOLEAN RemoveBookMark( INT32 iBookId )
+ 
+ 	//nope, we didnt find it.
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+@@ -4100,6 +4156,9 @@ void DisplayBookMarks( void )
+ 
+ void RemoveBookmark(INT32 iBookId)
+ {
++#ifdef P710_RUST_LAPTOP
++	EditBookmarks(BookmarkAction::Remove, iBookId);
++#else
+ 	INT32 iCounter=0;
+ 	if(iBookId==-2)
+ 		return;
+@@ -4119,6 +4178,7 @@ void RemoveBookmark(INT32 iBookId)
+ 
+ 		++iCounter;
+ 	}
++#endif
+ }
+ 
+ void DeleteBookmark()
+@@ -6013,6 +6073,9 @@ void LaptopMinimizeProgramButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 
+ INT32 FindLastProgramStillOpen( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	return ja2_laptop_queue_last(LaptopRanks(gLaptopProgramQueueList), LaptopRanks(gLaptopProgramStates));
++#else
+ 	INT32 iLowestValue = 6;
+ 	INT32 iLowestValueProgram = 6;
+ 	INT32 iCounter =0;
+@@ -6031,10 +6094,15 @@ INT32 FindLastProgramStillOpen( void )
+ 	}
+ 
+ 	return ( iLowestValueProgram );
++#endif
+ }
+ 
+ void UpdateListToReflectNewProgramOpened( INT32 iOpenedProgram )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto queue = ja2_laptop_queue_open(LaptopRanks(gLaptopProgramQueueList), iOpenedProgram);
++	memcpy(gLaptopProgramQueueList, queue.ranks, sizeof(queue.ranks));
++#else
+ 	INT32 iCounter = 0;
+ 
+ 	// will update queue of opened programs to show thier states
+@@ -6049,11 +6117,16 @@ void UpdateListToReflectNewProgramOpened( INT32 iOpenedProgram )
+ 	gLaptopProgramQueueList[ iOpenedProgram ] = 1;
+ 
+ 	return;
++#endif
+ }
+ 
+ 
+ void InitLaptopOpenQueue( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto queue = ja2_laptop_queue_init();
++	memcpy(gLaptopProgramQueueList, queue.ranks, sizeof(queue.ranks));
++#else
+ 
+ 	INT32 iCounter = 0;
+ 
+@@ -6064,10 +6137,17 @@ void InitLaptopOpenQueue( void )
+ 	}
+ 
+ 	return;
++#endif
+ }
+ 
+ void SetCurrentToLastProgramOpened( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	guiCurrentLaptopMode = LAPTOP_MODE_NONE;
++	const auto focus = ja2_laptop_restore(FindLastProgramStillOpen(), fShowBookmarkInfo);
++	guiCurrentLaptopMode = focus.mode;
++	fShowBookmarkInfo = static_cast<BOOLEAN>(focus.flag);
++#else
+ 	guiCurrentLaptopMode = LAPTOP_MODE_NONE;
+ 
+ 	switch( FindLastProgramStillOpen( ) )
+@@ -6116,6 +6196,7 @@ void SetCurrentToLastProgramOpened( void )
+ 
+ 
+ 
++#endif
+ }
+ 
+ 
+@@ -6918,6 +6999,9 @@ void SetSubSiteAsVisted( void )
+ 
+ void HandleShiftAltTabKeyInLaptop( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	ChangeLaptopTab(true);
++#else
+ 	// will handle the alt tab keying in laptop
+ 
+ 	// move to next program
+@@ -6955,11 +7039,15 @@ void HandleShiftAltTabKeyInLaptop( void )
+ 	}
+ 
+ 	fPausedReDrawScreenFlag = TRUE;
++#endif
+ }
+ 
+ 
+ void HandleAltTabKeyInLaptop( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	ChangeLaptopTab(false);
++#else
+ 	// will handle the alt tab keying in laptop
+ 
+ 	// move to next program
+@@ -6996,6 +7084,7 @@ void HandleAltTabKeyInLaptop( void )
+ 	}
+ 
+ 	fPausedReDrawScreenFlag = TRUE;
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 671dbb7..8c3dc83 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -30,6 +30,7 @@ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in R
+ option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ option(P710_RUST_FILEMAN "Resolve FileMan access and transfer rules in Rust" OFF)
+ option(P710_RUST_SAVE "Resolve save slots, filenames and header checks in Rust" OFF)
++option(P710_RUST_LAPTOP "Use Rust for laptop bookmarks and program selection" OFF)
+ option(P710_RUST_EVENTS "Schedule strategic events and compute world clock values in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+@@ -38,7 +39,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_LAPTOP OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -262,6 +263,13 @@ if(P710_RUST_EVENTS)
+   endforeach()
+   add_dependencies(p710_engine_Strategic p710_rust_event_header)
+ endif()
++if(P710_RUST_LAPTOP)
++  include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
++  get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
++endif()
+ if(P710_RUST_SAVE)
+   include("${P710_RUST_WORKSPACE}/cmake/Save.cmake")
+   get_target_property(_p710_save_include ja2_save_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -367,6 +375,9 @@ set(P710_NATIVE_LINK_PROVIDERS
+ if(P710_RUST_EVENTS)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_event_ffi)
+ endif()
++if(P710_RUST_LAPTOP)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_laptop_ffi)
++endif()
+ if(P710_RUST_SAVE)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_save_ffi)
+ endif()
+@@ -594,6 +605,19 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.wire_dispatch COMMAND p710_native_event_time_tests --wire-dispatch)
+   add_test(NAME events.control_dispatch COMMAND p710_native_event_time_tests --control-dispatch)
+ endif()
++add_executable(p710_native_laptop_state_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
++target_link_libraries(p710_native_laptop_state_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME laptop.state COMMAND p710_native_laptop_state_tests)
++if(P710_RUST_LAPTOP)
++  add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
++  target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
++  foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab)
++    target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
++  endforeach()
++  add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
++endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+ target_link_libraries(p710_native_strategic_event_save_tests PRIVATE
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+new file mode 100644
+index 0000000..6ba784f
+--- /dev/null
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -0,0 +1,362 @@
++#include "laptop.h"
++#include "LaptopSave.h"
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
++
++extern INT32 gLaptopProgramQueueList[6], gLaptopProgramStates[6];
++extern BOOLEAN fMaximizingProgram;
++extern UINT32 guiCurrentWWWMode;
++extern void InitLaptopOpenQueue();
++extern void UpdateListToReflectNewProgramOpened(INT32);
++extern INT32 FindLastProgramStillOpen();
++extern void SetCurrentToLastProgramOpened();
++extern void HandleAltTabKeyInLaptop();
++extern void HandleShiftAltTabKeyInLaptop();
++
++namespace {
++bool recording = false;
++std::uint64_t digest = 14695981039346656037ULL;
++UINT32 checks = 0;
++
++void check(bool ok, const char* message) {
++    ++checks;
++    if (!ok) throw std::runtime_error(message);
++}
++
++void record32(UINT32 value) {
++    digest = (digest ^ value) * 1099511628211ULL;
++    if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof(value));
++}
++
++void laptopMatrix()
++{
++    using Books = std::array<INT32, 20>;
++    using Queue = std::array<INT32, 6>;
++    auto& books = LaptopSaveInfo.iBookMarkList;
++    auto& ranks = gLaptopProgramQueueList;
++    auto& states = gLaptopProgramStates;
++    auto verify = [](const auto& actual, const auto& expected, const char* message) {
++        for (auto value : actual)
++            record32(static_cast<UINT32>(value));
++        check(std::equal(expected.begin(), expected.end(), actual), message);
++    };
++    Books b{4, 4, -2, 6, -1, 8, 9, -1};
++    b.back() = 91;
++    std::copy(b.begin(), b.end(), books);
++    InitBookMarkList();
++    Books empty;
++    empty.fill(-1);
++    verify(books, empty, "Initialize bookmarks");
++
++    std::copy(b.begin(), b.end(), books);
++    auto edit = [&](int op, INT32 id) {
++        auto end = std::find(b.begin(), b.end(), -1);
++        auto pos = std::find(b.begin(), end, id);
++        if (op == 1) {
++            if (id != -2 && pos == end)
++                *end = id;
++            SetBookMark(id);
++        } else if (op == 2) {
++            auto found = IsBookMarkSet(id);
++            record32(found);
++            check(found == (pos != end), "Query visible bookmarks");
++        } else if (op == 3) {
++            auto physical = std::find(b.begin(), b.end(), id);
++            check(physical != b.end(), "Physical removal requires a match");
++            if (physical == b.end())
++                return;
++            *physical = -1;
++            auto found = RemoveBookMark(id);
++            record32(found);
++            check(found == 1, "Remove first physical match");
++        } else {
++            if (id != -2 && pos != end)
++                std::copy(pos + 1, b.end(), pos);
++            RemoveBookmark(id);
++        }
++        verify(books, b, "Bookmark slots after operation");
++    };
++    edit(2, 6);
++    edit(2, 8);
++    edit(2, -2);
++    edit(2, -1);
++    edit(1, 4);
++    edit(1, -2);
++    edit(1, -1);
++    edit(1, 8);
++    edit(2, 8);
++    edit(4, -2);
++    edit(4, 91);
++    edit(3, 4);
++    edit(2, 4);
++    edit(3, 9);
++    edit(3, -1);
++
++    b = Books{4, 4, 6, -1, 8, -1};
++    b.back() = 91;
++    std::copy(b.begin(), b.end(), books);
++    edit(4, 4);
++    check(books[18] == 91 && books[19] == 91, "Shift tail without clearing its last slot");
++
++    Queue q{-3, 9, 6, 2, 8, 4};
++    std::copy(q.begin(), q.end(), ranks);
++    InitLaptopOpenQueue();
++    q.fill(1);
++    verify(ranks, q, "Initialize queue");
++    for (INT32 i = 0; i < 6; ++i) {
++        UpdateListToReflectNewProgramOpened(i);
++        for (auto& rank : q)
++            ++rank;
++        q[i] = 1;
++        verify(ranks, q, "Age queue and promote opened program");
++    }
++
++    const std::array<Queue, 4> patterns{{
++        q, {1, 1, 1, 1, 1, 1}, {6, 7, 6, 8, 9, 10}, {6, -3, -3, 5, 5, 6}
++    }};
++    const std::array<UINT32, 7> restore{7, 10, 4, 2, 1, 3, 0};
++    guiCurrentWWWMode = 10;
++    for (const auto& pattern : patterns) {
++        for (UINT32 mask = 0; mask < 64; ++mask) {
++            Queue s{};
++            INT32 expected = 6;
++            INT32 best = 6;
++            for (INT32 i = 0; i < 6; ++i) {
++                if (mask & (UINT32{1} << i))
++                    s[i] = i % 2 ? -1 : 2;
++                if (s[i] && pattern[i] < best) {
++                    best = pattern[i];
++                    expected = i;
++                }
++            }
++            std::copy(pattern.begin(), pattern.end(), ranks);
++            std::copy(s.begin(), s.end(), states);
++            auto selected = FindLastProgramStillOpen();
++            record32(selected);
++            check(selected == expected, "Select first open program below rank six");
++            verify(ranks, pattern, "Selection preserves ranks");
++            verify(states, s, "Selection preserves states");
++            for (UINT8 flag : std::array<UINT8, 3>{0, 1, 2}) {
++                guiCurrentLaptopMode = 4;
++                fShowBookmarkInfo = flag;
++                SetCurrentToLastProgramOpened();
++                record32(guiCurrentLaptopMode);
++                record32(guiCurrentWWWMode);
++                record32(fShowBookmarkInfo);
++                check(guiCurrentLaptopMode == restore[expected], "Restore selected mode");
++                check(guiCurrentWWWMode == 10, "Restore preserves web mode");
++                check(fShowBookmarkInfo == (expected == 1 ? 1 : flag), "Restore bookmark flag");
++                verify(ranks, pattern, "Restore preserves ranks");
++                verify(states, s, "Restore preserves states");
++            }
++        }
++    }
++
++    const std::array<UINT32, 11> forward{7, 7, 1, 2, 3, 4, 4, 10, 4, 4, 4};
++    const std::array<UINT32, 11> reverse{1, 2, 3, 4, 10, 7, 7, 1, 7, 7, 7};
++    for (UINT32 i = 0; i <= 17; ++i) {
++        UINT32 mode = i == 17 ? UINT32{0xffffffff} : i;
++        for (UINT8 max : std::array<UINT8, 3>{0, 1, 2}) {
++            for (UINT8 redraw : std::array<UINT8, 2>{0, 2}) {
++                for (bool back : {false, true}) {
++                    guiCurrentLaptopMode = mode;
++                    fMaximizingProgram = max;
++                    fPausedReDrawScreenFlag = redraw;
++                    if (back)
++                        HandleShiftAltTabKeyInLaptop();
++                    else
++                        HandleAltTabKeyInLaptop();
++                    UINT32 next = mode < forward.size()
++                        ? (back ? reverse : forward)[mode] : (back ? 7 : 4);
++                    record32(guiCurrentLaptopMode);
++                    record32(fPausedReDrawScreenFlag);
++                    record32(fMaximizingProgram);
++                    record32(guiCurrentWWWMode);
++                    check(guiCurrentLaptopMode == (max == 1 ? mode : next), "Tab mode");
++                    check(fPausedReDrawScreenFlag == (max == 1 ? redraw : 1), "Tab redraw flag");
++                    check(fMaximizingProgram == max && guiCurrentWWWMode == 10, "Tab preserves other globals");
++                }
++            }
++        }
++    }
++    InitBookMarkList();
++    InitLaptopOpenQueue();
++    std::fill_n(states, 6, 0);
++    guiCurrentLaptopMode = 0;
++    fShowBookmarkInfo = fMaximizingProgram = fPausedReDrawScreenFlag = 0;
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopEdit) == 84 && sizeof(Ja2LaptopQueue) == 24 && sizeof(Ja2LaptopFocus) == 8);
++bool laptopProbe = false;
++
++extern "C" {
++    Ja2LaptopEdit __real_ja2_laptop_bookmarks(UINT8, Ja2LaptopBookmarks, INT32);
++    Ja2LaptopQueue __real_ja2_laptop_queue_init();
++    Ja2LaptopQueue __real_ja2_laptop_queue_open(Ja2LaptopQueue, INT32);
++    INT32 __real_ja2_laptop_queue_last(Ja2LaptopQueue, Ja2LaptopQueue);
++    Ja2LaptopFocus __real_ja2_laptop_restore(INT32, UINT8);
++    Ja2LaptopFocus __real_ja2_laptop_tab(UINT32, UINT8, UINT8, UINT8);
++
++    Ja2LaptopEdit __wrap_ja2_laptop_bookmarks(UINT8 op, Ja2LaptopBookmarks list, INT32 id)
++    {
++        auto out = __real_ja2_laptop_bookmarks(op, list, id);
++        if (laptopProbe) {
++            if (op == 2)
++                out.found = 1;
++            else if (op <= 4)
++                out.list.ids[19] = 5;
++        }
++        return out;
++    }
++
++    Ja2LaptopQueue __wrap_ja2_laptop_queue_init()
++    {
++        auto out = __real_ja2_laptop_queue_init();
++        if (laptopProbe)
++            out.ranks[5] += 3;
++        return out;
++    }
++
++    Ja2LaptopQueue __wrap_ja2_laptop_queue_open(Ja2LaptopQueue queue, INT32 program)
++    {
++        auto out = __real_ja2_laptop_queue_open(queue, program);
++        if (laptopProbe)
++            out.ranks[5] += 3;
++        return out;
++    }
++
++    INT32 __wrap_ja2_laptop_queue_last(Ja2LaptopQueue queue, Ja2LaptopQueue states)
++    {
++        auto out = __real_ja2_laptop_queue_last(queue, states);
++        return laptopProbe && out == 0 ? 4 : out;
++    }
++
++    Ja2LaptopFocus __wrap_ja2_laptop_restore(INT32 program, UINT8 bookmark)
++    {
++        auto out = __real_ja2_laptop_restore(program, bookmark);
++        if (laptopProbe) {
++            out.mode = out.mode == 1 ? 7 : 1;
++            out.flag = !out.flag;
++        }
++        return out;
++    }
++
++    Ja2LaptopFocus __wrap_ja2_laptop_tab(UINT32 mode, UINT8 reverse, UINT8 maximizing, UINT8 redraw)
++    {
++        auto out = __real_ja2_laptop_tab(mode, reverse, maximizing, redraw);
++        if (laptopProbe) {
++            out.mode = out.mode == 7 ? 4 : 7;
++            out.flag = !out.flag;
++        }
++        return out;
++    }
++}
++
++void laptopDispatch()
++{
++    auto& books = LaptopSaveInfo.iBookMarkList;
++    auto& ranks = gLaptopProgramQueueList;
++    auto& states = gLaptopProgramStates;
++    auto verify = [](const auto& actual, const auto& expected, const char* message) {
++        for (auto value : actual)
++            record32(static_cast<UINT32>(value));
++        check(std::equal(expected.begin(), expected.end(), actual), message);
++    };
++
++    laptopProbe = true;
++    std::array<INT32, 20> b;
++    b.fill(-1);
++    std::copy(b.begin(), b.end(), books);
++    InitBookMarkList();
++    b.back() = 5;
++    verify(books, b, "Rust bookmark initialization");
++    books[19] = -1;
++    SetBookMark(2);
++    b[0] = 2;
++    verify(books, b, "Rust bookmark insertion");
++    auto found = IsBookMarkSet(3);
++    record32(found);
++    check(found == 1, "Rust bookmark query");
++    verify(books, b, "Rust query leaves bookmarks unchanged");
++    books[19] = -1;
++    found = RemoveBookMark(2);
++    b[0] = -1;
++    record32(found);
++    check(found == 1, "Rust physical removal result");
++    verify(books, b, "Rust physical removal slots");
++    books[0] = 2;
++    books[19] = -1;
++    RemoveBookmark(2);
++    verify(books, b, "Rust shifting removal");
++
++    InitLaptopOpenQueue();
++    verify(ranks, std::array<INT32, 6>{1, 1, 1, 1, 1, 4}, "Rust queue initialization");
++    ranks[5] = 1;
++    UpdateListToReflectNewProgramOpened(0);
++    const std::array<INT32, 6> q{1, 2, 2, 2, 2, 5};
++    const std::array<INT32, 6> s{1, 0, 0, 0, 1, 0};
++    verify(ranks, q, "Rust queue promotion");
++    std::copy(s.begin(), s.end(), states);
++    auto selected = FindLastProgramStillOpen();
++    record32(selected);
++    check(selected == 4, "Rust last program override");
++    guiCurrentLaptopMode = 4;
++    guiCurrentWWWMode = 10;
++    fShowBookmarkInfo = 1;
++    SetCurrentToLastProgramOpened();
++    record32(guiCurrentLaptopMode);
++    record32(guiCurrentWWWMode);
++    record32(fShowBookmarkInfo);
++    check(guiCurrentLaptopMode == 7 && fShowBookmarkInfo == 0, "Rust restore override");
++    check(guiCurrentWWWMode == 10, "Rust restore preserves web mode");
++    verify(ranks, q, "Rust restore preserves ranks");
++    verify(states, s, "Rust restore preserves states");
++
++    for (bool back : {false, true}) {
++        guiCurrentLaptopMode = 1;
++        fMaximizingProgram = fPausedReDrawScreenFlag = 0;
++        if (back)
++            HandleShiftAltTabKeyInLaptop();
++        else
++            HandleAltTabKeyInLaptop();
++        record32(guiCurrentLaptopMode);
++        record32(fPausedReDrawScreenFlag);
++        record32(fMaximizingProgram);
++        record32(guiCurrentWWWMode);
++        check(guiCurrentLaptopMode == (back ? 7u : 4u) && fPausedReDrawScreenFlag == 0,
++              "Rust tab override");
++        check(fMaximizingProgram == 0 && guiCurrentWWWMode == 10, "Rust tab preserves other globals");
++    }
++    laptopProbe = false;
++    books[19] = -1;
++}
++#endif
++}
++
++int main(int argc, char** argv) {
++    try {
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
++            laptopDispatch();
++            std::cout << "PASS: " << checks << " laptop dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--record");
++        if (!recording && argc != 1) return 2;
++        laptopMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " laptop checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL after " << checks << " assertions: " << e.what() << "\n";
++        return 1;
++    }
++}

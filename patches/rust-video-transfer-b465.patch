@@ -1,0 +1,529 @@
+diff --git a/sgp/NativeVideo.cpp b/sgp/NativeVideo.cpp
+index 0c8df0d..b873153 100644
+--- a/sgp/NativeVideo.cpp
++++ b/sgp/NativeVideo.cpp
+@@ -3,7 +3,7 @@
+ #include "vobject.h"
+ #include "clip_state.h"
+ #ifdef P710_RUST_VIEWPORT
+-#include "ja2_blit.h"
++#include "NativeScrollBridge.h"
+ #endif
+ #include <algorithm>
+ #include <array>
+@@ -61,11 +61,43 @@ bool dimensions(UINT32 w, UINT32 h, UINT32 depth, UINT32 s)
+     return pitch*h<=limit/3 && sw*sh<=limit/4;
+ #endif
+ }
++#ifdef P710_RUST_VIEWPORT
++enum class FrameCopy : UINT32 { Regions, Full, Strip, Present };
++
++bool copyFrame(FrameCopy kind, const sgp::BackgroundView& destination,
++               const sgp::BackgroundView& source, const Ja2ScrollRect* rects = nullptr,
++               UINT32 regular = 0, UINT32 extra = 0, bool scrolling = false, INT32 bottom = 0)
++{
++    if (destination.width != width || destination.height != height) return false;
++    const auto copied = ja2_blt_video_transfer(static_cast<UINT32>(kind), sgp::backgroundView(destination),
++        sgp::backgroundView(source), rects, regular, extra, scrolling ? 1u : 0u, bottom);
++    if (kind != FrameCopy::Regions) return copied == 2;
++    return copied >= 1u + regular && copied <= 1u + regular + extra;
++}
++
++Ja2ScrollRect frameRect(const SGPRect& r)
++{
++    return {r.iLeft, r.iTop, r.iRight, r.iBottom};
++}
++
++bool copyUpdates(const sgp::BackgroundView& back, const sgp::BackgroundView& frame,
++                 const sgp::NativeVideoRegionState& state)
++{
++    if (full) return copyFrame(FrameCopy::Full, back, frame);
++    if (count > dirty.size() || extendedCount > extendedDirty.size()) return false;
++    std::array<Ja2ScrollRect, dirty.size()+extendedDirty.size()> regions;
++    for (std::size_t i=0; i<count; ++i) regions[i] = frameRect(dirty[i]);
++    for (std::size_t i=0; i<extendedCount; ++i) regions[count+i] = frameRect(extendedDirty[i]);
++    return copyFrame(FrameCopy::Regions, back, frame, regions.data(), static_cast<UINT32>(count),
++        static_cast<UINT32>(extendedCount), state.scrolling, state.viewportBottom);
++}
++#else
+ void copy(BYTE* d, UINT32 dp, const BYTE* s, UINT32 sp, const SGPRect& r)
+ {
+     for (INT32 y=r.iTop; y<r.iBottom; ++y)
+         std::memcpy(d+static_cast<std::size_t>(y)*dp+static_cast<std::size_t>(r.iLeft)*2,s+static_cast<std::size_t>(y)*sp+static_cast<std::size_t>(r.iLeft)*2,static_cast<std::size_t>(r.iRight-r.iLeft)*2);
+ }
++#endif
+ sgp::NativeVideoRegionState regionState()
+ {
+     auto state=regionSource ? regionSource() : sgp::NativeVideoRegionState{static_cast<INT32>(height),false};
+@@ -283,6 +315,10 @@ bool sgp::RefreshNativeVideo()
+         count=pendingCount;extendedCount=pendingExtendedCount;full=pendingFull;
+         return false;
+     };
++#ifdef P710_RUST_VIEWPORT
++    if (!copyUpdates(locks.views[1], locks.views[2], state))
++        return state.scrolling ? rollback() : false;
++#else
+     const SGPRect all{0,0,static_cast<INT32>(width),static_cast<INT32>(height)};
+     auto transfer=[&](const SGPRect& rect) {
+         copy(locks.views[1].data,locks.views[1].pitch,locks.views[2].data,locks.views[2].pitch,rect);
+@@ -297,6 +333,7 @@ bool sgp::RefreshNativeVideo()
+             transfer(extendedDirty[i]);
+         }
+     }
++#endif
+     if (state.scrolling) {
+         if (!sgp::ApplyNativeScroll(locks.views[1],z,state.scroll)) return rollback();
+         locks.release();
+@@ -304,13 +341,24 @@ bool sgp::RefreshNativeVideo()
+             for (UINT32 i=0;i<scrollPlan.stripCount;++i) {
+                 const auto& strip=scrollPlan.strips[i];
+                 if (!hooks.renderStrip(strip) || !locks.acquire()) return rollback();
++#ifdef P710_RUST_VIEWPORT
++                const auto rect = frameRect(strip);
++                if (!copyFrame(FrameCopy::Strip, locks.views[1], locks.views[2], &rect, 1))
++                    return rollback();
++#else
+                 transfer(strip);
++#endif
+                 locks.release();
+             }
+             if (!hooks.finishOverlays(scrollPlan.shiftX,scrollPlan.shiftY) || !locks.acquire()) return rollback();
+         } catch (...) { return rollback(); }
+     }
++#ifdef P710_RUST_VIEWPORT
++    if (!copyFrame(FrameCopy::Present, locks.views[0], locks.views[1]))
++        return state.scrolling ? rollback() : false;
++#else
+     copy(locks.views[0].data,locks.views[0].pitch,locks.views[1].data,locks.views[1].pitch,all);
++#endif
+     const bool ok=window.Present565(locks.views[0].data,locks.views[0].bytes,locks.views[0].pitch);
+     if (!ok && state.scrolling) return rollback();
+     locks.release();
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index b3730bb..9f70afa 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -879,7 +879,16 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_scroll_refresh_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_scroll_refresh_tests)
+     add_test(NAME video.scroll_refresh_rollback COMMAND p710_native_scroll_refresh_tests)
+-    set_tests_properties(video.scroll_refresh_rollback PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++    add_test(NAME video.frame_transfers COMMAND p710_native_scroll_refresh_tests --frame)
++    set_tests_properties(video.scroll_refresh_rollback video.frame_transfers PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++    if(P710_RUST_VIEWPORT)
++      add_dependencies(p710_native_scroll_refresh_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_scroll_refresh_tests PRIVATE P710_TEST_RUST_VIEWPORT)
++      target_link_options(p710_native_scroll_refresh_tests PRIVATE "LINKER:--wrap=ja2_blt_video_transfer")
++      add_test(NAME video.frame_ffi_contract COMMAND p710_native_scroll_refresh_tests --frame-abi)
++      add_test(NAME video.frame_rust_dispatch COMMAND p710_native_scroll_refresh_tests --frame-dispatch)
++      set_tests_properties(video.frame_rust_dispatch PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++    endif()
+     add_library(p710_input OBJECT "${P710_SOURCE_ROOT}/sgp/NativeInput.cpp"
+       "${P710_SOURCE_ROOT}/sgp/English.cpp")
+ 
+diff --git a/tests/native-core/native_scroll_refresh_tests.cpp b/tests/native-core/native_scroll_refresh_tests.cpp
+index 272708b..9134cce 100644
+--- a/tests/native-core/native_scroll_refresh_tests.cpp
++++ b/tests/native-core/native_scroll_refresh_tests.cpp
+@@ -2,7 +2,16 @@
+ 
+ #include "native_video.h"
+ #include "clip_state.h"
++#include <algorithm>
+ #include <array>
++#include <climits>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++#include <type_traits>
++#ifdef P710_TEST_RUST_VIEWPORT
++#include "ja2_blit.h"
++#endif
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+@@ -235,10 +244,383 @@ void run()
+     check(ShutdownZBuffer(zBuffer),"Z cleanup");zBuffer=nullptr;
+     check(sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager(),"real manager teardown");
+ }
++void frameMatrix(bool record)
++{
++    check(sgp::ConfigureNativeVideo(6,6,16,8,"frame matrix fixture"),"configure real video");
++    check(InitializeVideoManager(nullptr,0,nullptr),"initialize real video");
++    const auto* driver=sgp::NativeVideoDriver();
++    check(driver && std::strcmp(driver,"x11")==0,"real X11 presentation");
++    check(sgp::RefreshNativeVideo(),"initial full present");
++    UINT32 pitch=0;
++    check(LockVideoSurface(FRAME_BUFFER,&pitch),"read frame pitch");
++    UnLockVideoSurface(FRAME_BUFFER);
++    zBuffer=InitZBuffer(pitch,6);
++    check(zBuffer && sgp::OwnedZBufferView(zBuffer,&zView) && zView.bytes>=2,"owned Z");
++    sgp::SetNativeVideoRegionSource(&region);
++    sgp::SetNativeVideoScrollHooks({&render,&begin,&finish,&end,&committedFrame});
++
++    enum Case { Empty, Full, Clipped, Split, Overlap, Capacity,
++                OrdinaryOverflow, ExtendedOverflow, Forced, Scroll, Retry };
++    const UINT32 ids[]{PRIMARY_SURFACE,BACKBUFFER,FRAME_BUFFER};
++    const UINT16 bases[]{200,0,100};
++    const BYTE pads[]{0xd1,0xb2,0xf3};
++    Bytes initialZ(zView.bytes);
++    for (std::size_t i=0;i<initialZ.size();++i) initialZ[i]=BYTE(0xa4u+i%79);
++    const auto emit=[&](const Bytes& bytes) {
++        if (record) std::cout.write(reinterpret_cast<const char*>(bytes.data()),
++                                    static_cast<std::streamsize>(bytes.size()));
++    };
++
++    for (const Case c:{Empty,Full,Clipped,Split,Overlap,Capacity,
++                       OrdinaryOverflow,ExtendedOverflow,Forced,Scroll,Retry}) {
++        const bool scrolling=c==Scroll || c==Retry;
++        state={5,scrolling,{{0,1,6,5},0x08,1,1},zBuffer};
++        for (unsigned i=0;i<3;++i) seed(ids[i],bases[i],pads[i]);
++        std::memcpy(zView.data,initialZ.data(),initialZ.size());
++
++        switch (c) {
++        case Empty: break;
++        case Full: InvalidateScreen(); break;
++        case Clipped: InvalidateRegion(INT_MIN,2,2,INT_MAX); break;
++        case Split: InvalidateRegionEx(2,3,5,6,0); break;
++        case Overlap:
++            InvalidateRegion(0,1,4,4);
++            InvalidateRegionEx(2,2,6,5,0);
++            break;
++        case Capacity: case OrdinaryOverflow: case ExtendedOverflow:
++            for (int i=0;i<127;++i) {
++                InvalidateRegion(0,0,1,1);
++                InvalidateRegionEx(5,5,6,6,0);
++            }
++            InvalidateRegion(1,1,2,2);
++            InvalidateRegionEx(4,4,5,5,0);
++            if (c==OrdinaryOverflow) InvalidateRegion(2,2,3,3);
++            if (c==ExtendedOverflow) InvalidateRegionEx(2,2,3,3,0);
++            break;
++        case Forced:
++            InvalidateRegion(0,0,1,1);
++            gfNextRefreshFullScreen=TRUE;
++            break;
++        case Scroll: case Retry:
++            InvalidateRegion(5,0,6,1);
++            InvalidateRegion(1,3,3,6);
++            InvalidateRegionEx(3,3,5,6,0);
++            InvalidateRegionEx(0,1,2,3,0);
++            break;
++        }
++        EndFrameBufferRender();
++
++        const auto dirtyPixel=[&](unsigned x,unsigned y) {
++            switch (c) {
++            case Full: case OrdinaryOverflow: case ExtendedOverflow: case Forced:
++                return true;
++            case Clipped: return x<2 && y>=2;
++            case Split: return x>=2 && x<5 && y>=3;
++            case Overlap: return (x<4 && y>=1 && y<4) || (x>=2 && y>=2 && y<5);
++            case Capacity: return x==y && (x<2 || x>=4);
++            default: return false;
++            }
++        };
++        const auto verify=[&](bool rolledBack) {
++            const auto back=[&](unsigned x,unsigned y) -> UINT16 {
++                const unsigned p=y*10+x;
++                if (!scrolling) return UINT16(p+(dirtyPixel(x,y)?100:0));
++                if (x==2 && y==2) return 0xbeef;
++                if (y==0) return UINT16(p+(x==5?100:0));
++                if (y==5) return UINT16(p+(x>=1 && x<=4?100:0));
++                if (x==0) return UINT16(0xc000+y);
++                return UINT16(p-1+(y>=3 && (x==2 || x==3)?100:0));
++            };
++            for (unsigned i=0;i<3;++i) {
++                const Bytes actual=surfaceBytes(ids[i]);
++                const auto stride=actual.size()/6;
++                Bytes expected(actual.size(),pads[i]);
++                for (unsigned y=0;y<6;++y) for (unsigned x=0;x<6;++x) {
++                    UINT16 pixel=UINT16(bases[i]+y*10+x);
++                    if (!rolledBack && i<2) pixel=back(x,y);
++                    if (!rolledBack && scrolling && i==2 && x==0 && y>=1 && y<5)
++                        pixel=UINT16(0xc000+y);
++                    write(expected.data(),y*stride+2*x,pixel);
++                }
++                check(actual==expected,"entire surface including row padding");
++                emit(actual);
++            }
++            Bytes expectedZ=initialZ;
++            if (scrolling && !rolledBack) {
++                std::fill(expectedZ.begin(),expectedZ.end(),BYTE(0x7b));
++                write(expectedZ.data(),0,0x1234);
++                check(read(zView.data,0)==0x1234,"finish Z marker");
++            }
++            const Bytes actualZ(zView.data,zView.data+zView.bytes);
++            check(actualZ==expectedZ,"entire Z including padding");
++            emit(actualZ);
++        };
++
++        if (c==Retry) {
++            failure=Failure::Finish;
++            const bool ok=sgp::RefreshNativeVideo();
++            const bool reachedFinish=refuseAllocations;
++            refuseAllocations=false;
++            failure=Failure::None;
++            check(!ok && reachedFinish && !overlayActive && state.scrolling,
++                  "finish failed after the strip; scroll still pending");
++            verify(true);
++        }
++        check(sgp::RefreshNativeVideo(),"matrix present without re-queue");
++        check(!overlayActive && !state.scrolling,"frame committed");
++        verify(false);
++    }
++    check(strips==3 && finishes==3 && begins==3 && commits==2 && rollbacks==1 && presents==11,
++          "scroll stages and committed frames");
++    sgp::SetNativeVideoRegionSource(nullptr);
++    sgp::SetNativeVideoScrollHooks({});
++    state={5,false};
++    check(ShutdownZBuffer(zBuffer),"Z cleanup");
++    zBuffer=nullptr;
++    zView={};
++    check(sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager(),"real manager teardown");
++}
++
++#ifdef P710_TEST_RUST_VIEWPORT
++enum class FrameMutation { None, StopRegions, StopFull, StopStrip, StopPresent, Shift, ReplacePixel };
++FrameMutation mutation=FrameMutation::None;
++unsigned frameActions[4]{};
++extern "C" decltype(ja2_blt_video_transfer) __real_ja2_blt_video_transfer;
++extern "C" std::uint32_t __wrap_ja2_blt_video_transfer(std::uint32_t kind, Ja2BackgroundView d,
++    Ja2BackgroundView s, const Ja2ScrollRect* r, std::uint32_t normal, std::uint32_t extra,
++    std::uint32_t scrolling, std::int32_t bottom)
++{
++    if (kind >= 4) return 0;
++    ++frameActions[kind];
++    if ((kind == 0 && mutation == FrameMutation::StopRegions) ||
++        (kind == 1 && mutation == FrameMutation::StopFull) ||
++        (kind == 2 && mutation == FrameMutation::StopStrip) ||
++        (kind == 3 && mutation == FrameMutation::StopPresent)) return 0;
++    const Ja2ScrollRect shifted{1,1,2,2};
++    if (kind == 0 && mutation == FrameMutation::Shift && normal == 1 && !extra)
++        r = &shifted;
++    const auto rc = __real_ja2_blt_video_transfer(kind,d,s,r,normal,extra,scrolling,bottom);
++    if (rc && kind == 3 && mutation == FrameMutation::ReplacePixel)
++        write(d.data,0,0xdead);
++    return rc;
++}
++
++void frameDispatch()
++{
++    check(sgp::ConfigureNativeVideo(6,6,16,8,"frame dispatch"),"configure");
++    check(InitializeVideoManager(nullptr,0,nullptr),"initialize");
++    const auto* driver=sgp::NativeVideoDriver();
++    check(driver && std::strcmp(driver,"x11")==0,"driver");
++    seed(PRIMARY_SURFACE,200,0xd1);seed(BACKBUFFER,0,0xb2);seed(FRAME_BUFFER,100,0xf3);
++    const auto primary = surfaceBytes(PRIMARY_SURFACE), back = surfaceBytes(BACKBUFFER);
++    mutation=FrameMutation::StopFull;
++    check(!sgp::RefreshNativeVideo() && frameActions[1]==1 && frameActions[3]==0,"full veto");
++    check(primary==surfaceBytes(PRIMARY_SURFACE) && back==surfaceBytes(BACKBUFFER),"veto before mutation");
++    mutation=FrameMutation::ReplacePixel;
++    check(sgp::RefreshNativeVideo() && frameActions[1]==2 && frameActions[3]==1,"retry full and present");
++    check(read(surfaceBytes(PRIMARY_SURFACE).data(),0)==0xdead && read(surfaceBytes(BACKBUFFER).data(),0)==100,
++          "presentation source and target");
++    UINT32 pitch=0;
++    check(LockVideoSurface(FRAME_BUFFER,&pitch),"actual pitch");
++    UnLockVideoSurface(FRAME_BUFFER);
++    seed(BACKBUFFER,0,0xb2);
++    InvalidateRegion(0,0,1,1);
++    mutation=FrameMutation::StopRegions;
++    check(!sgp::RefreshNativeVideo() && frameActions[0]==1 && frameActions[3]==1,"dirty veto");
++    check(back==surfaceBytes(BACKBUFFER),"veto retains back");
++    mutation=FrameMutation::Shift;
++    check(sgp::RefreshNativeVideo() && frameActions[0]==2 && frameActions[3]==2,"dirty retry");
++    auto shifted=back;
++    write(shifted.data(),pitch+2,111);
++    check(surfaceBytes(BACKBUFFER)==shifted && read(surfaceBytes(PRIMARY_SURFACE).data(),pitch+2)==111,
++          "changed region reaches display");
++
++    zBuffer=InitZBuffer(pitch,6);
++    check(zBuffer && sgp::OwnedZBufferView(zBuffer,&zView),"owned Z");
++    std::memset(zView.data,0xa4,zView.bytes);
++    const Bytes oldZ(zView.data,zView.data+zView.bytes);
++    const auto oldPrimary=surfaceBytes(PRIMARY_SURFACE), oldFrame=surfaceBytes(FRAME_BUFFER);
++    state={5,true,{{0,1,6,5},0x08,1,1},zBuffer};
++    sgp::SetNativeVideoRegionSource(&region);
++    sgp::SetNativeVideoScrollHooks({&render,&begin,&finish,&end,&committedFrame});
++    InvalidateRegion(5,0,6,1);
++    for(auto veto : {FrameMutation::StopRegions,FrameMutation::StopStrip,FrameMutation::StopPresent}) {
++        mutation=veto;
++        const unsigned prior=rollbacks;
++        check(!sgp::RefreshNativeVideo() && !overlayActive && rollbacks==prior+1 &&
++              !commits && !presents && state.scrolling,"veto rolls back");
++        check(oldPrimary==surfaceBytes(PRIMARY_SURFACE) && shifted==surfaceBytes(BACKBUFFER) &&
++              oldFrame==surfaceBytes(FRAME_BUFFER) && !std::memcmp(zView.data,oldZ.data(),zView.bytes),
++              "veto restores four buffers");
++    }
++    check(frameActions[0]==5 && frameActions[2]==2 && frameActions[3]==3,"stages reached");
++    mutation=FrameMutation::None;
++    check(sgp::RefreshNativeVideo() && commits==1 && presents==1 && !state.scrolling &&
++          frameActions[0]==6 && frameActions[2]==3 && frameActions[3]==4,"retry reaches three transfers");
++    check(read(surfaceBytes(PRIMARY_SURFACE).data(),10)==105,"preserved queued pixel");
++    sgp::SetNativeVideoRegionSource(nullptr);sgp::SetNativeVideoScrollHooks({});
++    check(ShutdownZBuffer(zBuffer),"Z cleanup");zBuffer=nullptr;
++    check(sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager(),"teardown");
++}
++
++using FrameTransfer = uint32_t(uint32_t, Ja2BackgroundView, Ja2BackgroundView, const Ja2ScrollRect*,
++                               uint32_t, uint32_t, uint32_t, int32_t);
++static_assert(std::is_same_v<decltype(ja2_blt_video_transfer), FrameTransfer>);
++static_assert(std::is_same_v<decltype(__real_ja2_blt_video_transfer), FrameTransfer>);
++static_assert(CHAR_BIT == 8 && sizeof(void*) == 8 && sizeof(size_t) == 8);
++static_assert(sizeof(Ja2BackgroundView) == 32 && alignof(Ja2BackgroundView) == 8);
++static_assert(offsetof(Ja2BackgroundView, data) == 0 && offsetof(Ja2BackgroundView, bytes) == 8 &&
++              offsetof(Ja2BackgroundView, width) == 16 && offsetof(Ja2BackgroundView, height) == 20 &&
++              offsetof(Ja2BackgroundView, pitch) == 24);
++static_assert(sizeof(Ja2ScrollRect) == 16 && alignof(Ja2ScrollRect) == 4);
++static_assert(offsetof(Ja2ScrollRect, left) == 0 && offsetof(Ja2ScrollRect, top) == 4 &&
++              offsetof(Ja2ScrollRect, right) == 8 && offsetof(Ja2ScrollRect, bottom) == 12);
++
++void frameAbi() {
++    alignas(8) std::array<uint8_t, 160> d{}, s{};
++    Ja2ScrollRect q[256]{};
++    for (size_t i = 0; i < d.size(); ++i) {
++        d[i] = uint8_t((7 * i + 3) % 97);
++        s[i] = uint8_t(128 + (19 * i + 5) % 127);
++    }
++    for (int32_t i = 0; i < 256; ++i)
++        q[i] = {i % 5, (i / 5) % 4, i % 5 + 1, (i / 5) % 4 + 1};
++    q[0] = {0, 0, 3, 2}; q[1] = {2, 1, 5, 4}; q[2] = {1, 0, 4, 2};
++    q[3] = {0, 1, 2, 3}; q[4] = {4, 2, 5, 4};
++    const Ja2BackgroundView D{d.data() + 1, 52, 5, 4, 14}, S{s.data() + 3, 64, 5, 4, 18};
++    auto run = [&](Ja2BackgroundView dv, Ja2BackgroundView sv, uint32_t kind,
++                   const Ja2ScrollRect* p, uint32_t o, uint32_t e, uint32_t sc,
++                   int32_t bottom, bool accept) {
++        const auto before = d, input = s;
++        auto expected = before;
++        std::array<uint8_t, sizeof(q)> meta{};
++        std::memcpy(meta.data(), &q, sizeof(q));
++        uint32_t want = accept ? 1u : 0u;
++        auto pixels = [&](Ja2ScrollRect r) {
++            for (int32_t y = r.top; y < r.bottom; ++y)
++                for (int32_t x = r.left; x < r.right; ++x) {
++                    const size_t dx = size_t(dv.data - d.data()) + size_t(y) * dv.pitch + 2 * size_t(x);
++                    const size_t sx = size_t(y) * sv.pitch + 2 * size_t(x);
++                    expected[dx] = sv.data[sx];
++                    expected[dx + 1] = sv.data[sx + 1];
++                }
++            ++want;
++        };
++        if (accept) {
++            if (kind == 1 || kind == 3)
++                pixels({0, 0, int32_t(dv.width), int32_t(dv.height)});
++            else
++                for (uint32_t i = 0; i < o + e; ++i)
++                    if (!(i >= o && sc && p[i].bottom <= bottom)) pixels(p[i]);
++        }
++        check(__real_ja2_blt_video_transfer(kind, dv, sv, p, o, e, sc, bottom) == want,
++              "transfer result");
++        check(d == expected, "destination bytes");
++        check(s == input, "source bytes");
++        check(std::memcmp(meta.data(), &q, sizeof(q)) == 0, "metadata bytes");
++        d = before;
++        s = input;
++        std::memcpy(&q, meta.data(), sizeof(q));
++    };
++    auto call = [&](uint32_t k, const Ja2ScrollRect* p, uint32_t o, uint32_t e,
++                    uint32_t sc, int32_t b, bool ok) { run(D, S, k, p, o, e, sc, b, ok); };
++    constexpr uint32_t U = std::numeric_limits<uint32_t>::max();
++    call(0, nullptr, 0, 0, 1, 4, true);
++    call(0, q, 2, 3, 0, 4, true);
++    call(0, q, 2, 3, 1, 2, true);
++    call(0, q + 2, 0, 3, 1, 4, true);
++    call(0, q, 128, 128, 1, 2, true);
++    call(0, q, 128, 128, 0, 0, true);
++    call(2, q + 1, 1, 0, 0, 0, true);
++    for (uint32_t k : std::array<uint32_t, 2>{1, 3}) {
++        call(k, nullptr, 0, 0, 0, 0, true);
++        call(k, q, 1, 0, 0, 0, false);
++        call(k, q, 0, 1, 0, 0, false);
++        call(k, q, 0, 0, 1, 0, false);
++        call(k, q, 0, 0, 0, 1, false);
++    }
++    call(2, q, 0, 0, 0, 0, false);
++    call(2, q, 2, 0, 0, 0, false);
++    call(2, q, 1, 1, 0, 0, false);
++    call(2, q, 1, 0, 1, 0, false);
++    call(2, q, 1, 0, 0, 1, false);
++    call(2, nullptr, 1, 0, 0, 0, false);
++    call(0, nullptr, 0, 1, 1, 4, false);
++    call(0, q, 129, 0, 0, 0, false);
++    call(0, q, 0, 129, 0, 0, false);
++    call(0, q, U, 1, 0, 0, false);
++    call(0, q, 1, 0, U, 0, false);
++    call(0, q, 1, 0, 1, -1, false);
++    call(0, q, 1, 0, 1, INT32_MAX, false);
++    call(4, nullptr, 0, 0, 0, 0, false);
++    call(U, nullptr, 0, 0, 0, 0, false);
++    const auto* odd = reinterpret_cast<const Ja2ScrollRect*>(reinterpret_cast<const uint8_t*>(&q[0]) + 1);
++    call(0, odd, 1, 0, 0, 0, false);
++    call(0, odd, 0, 0, 0, 0, true);
++    for (Ja2ScrollRect bad : std::array<Ja2ScrollRect, 6>{{
++             {0, 0, 6, 2}, {-1, 0, 2, 2}, {0, INT32_MIN, 2, 2},
++             {0, 0, INT32_MAX, 2}, {0, 0, 2, INT32_MAX}, {2, 0, 2, 2}}}) {
++        q[255] = bad;
++        call(0, q, 128, 128, 1, 2, false);
++    }
++    for (bool dest : std::array<bool, 2>{false, true}) {
++        const auto v = dest ? D : S;
++        auto bad = [&](Ja2BackgroundView a) {
++            run(dest ? a : D, dest ? S : a, 1, nullptr, 0, 0, 0, 0, false);
++        };
++        auto a = v; --a.bytes; bad(a);
++        a = v; --a.pitch; bad(a);
++        a = v; a.pitch = 8; bad(a);
++        a = v; a.data = nullptr; bad(a);
++        a = v; a.bytes = size_t(std::numeric_limits<std::ptrdiff_t>::max()) + 1; bad(a);
++        a = v; a.width = 0; bad(a);
++        a = v; a.height = 0; bad(a);
++        a = v; a.width = U; bad(a);
++        a = v; a.height = 65536; bad(a);
++        a = v; a.width = 4; bad(a);
++    }
++    auto inside = S; inside.data = D.data;
++    run(D, inside, 1, nullptr, 0, 0, 0, 0, false);
++    inside.data = d.data() + 64;
++    auto tail = D; tail.bytes = 64;
++    run(tail, inside, 3, nullptr, 0, 0, 0, 0, false);
++    --tail.bytes;
++    run(tail, inside, 3, nullptr, 0, 0, 0, 0, true);
++    q[0] = q[1] = {0, 0, 1, 1};
++    const Ja2BackgroundView a{D.data, 2, 1, 1, 2}, b{S.data, 2, 1, 1, 2},
++        m{reinterpret_cast<uint8_t*>(&q[1]), sizeof(q[1]), 1, 1, 2};
++    run(m, b, 0, q, 1, 1, 1, 1, false);
++    run(a, m, 0, q, 1, 1, 1, 1, false);
++    run(a, m, 2, q + 1, 1, 0, 0, 0, false);
++    run(a, m, 1, q + 1, 0, 0, 0, 0, true);
++    run(m, b, 0, q + 1, 0, 0, 1, 1, true);
++}
++#endif
+ }
+-int main()
++int main(int argc, char** argv)
+ {
+     try {
++        if (argc==2) {
++            const bool record=!std::strcmp(argv[1],"--frame-record");
++            if (record || !std::strcmp(argv[1],"--frame")) {
++                frameMatrix(record);
++                if (!record) std::cout<<"PASS: "<<checks<<" frame transfer checks\n";
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_VIEWPORT
++            if (!std::strcmp(argv[1],"--frame-abi")) {
++                frameAbi();
++                std::cout<<"PASS: "<<checks<<" frame ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--frame-dispatch")) {
++                frameDispatch();
++                std::cout<<"PASS: "<<checks<<" frame dispatch checks\n";
++                return 0;
++            }
++#endif
++        }
++        if (argc!=1) throw std::runtime_error("unknown scroll test mode");
+         run();std::cout<<"PASS: "<<checks<<" production scroll-refresh checks; allocation refusal, rollback, literal ordering and real X11 present; diagnostic hooks only\n";return 0;
+     } catch (const std::exception& error) {
+         refuseAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n';

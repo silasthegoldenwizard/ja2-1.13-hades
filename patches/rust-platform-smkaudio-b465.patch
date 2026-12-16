@@ -1,0 +1,934 @@
+diff --git a/Utils/Cinematics.cpp b/Utils/Cinematics.cpp
+index ba6ac01..0fa70c7 100644
+--- a/Utils/Cinematics.cpp
++++ b/Utils/Cinematics.cpp
+@@ -230,103 +230,7 @@ static std::optional<std::vector<vfs::Byte>> SmkReadFile(const CHAR8 *filename)
+ 	return data;
+ }
+ 
+-//	Decodes the audio of the whole file into flic.audio, each track preceded by a
+-//	WAV header. Unlike SMACKW32.DLL, libsmacker hands out audio a frame at a time
+-//	and leaves playing it to us, so it all has to be collected up front.
+-static void SmkDecodeAudio(SMKFLIC &flic)
+-{
+-	unsigned char						trackMask = 0;
+-	std::array<unsigned char, NUM_AUDIO_TRACKS>	channels{};
+-	std::array<unsigned char, NUM_AUDIO_TRACKS>	bitDepth{};
+-	std::array<unsigned long, NUM_AUDIO_TRACKS>	rate{};
+-
+-	if (smk_info_audio(flic.decoder, &trackMask, channels.data(), bitDepth.data(), rate.data()) < 0 || trackMask == 0)
+-		return;
+-
+-	// Decoding the audio means running through the entire file. Leave the video
+-	// track disabled so that this pass doesn't decode the picture as well.
+-	if (smk_enable_all(flic.decoder, trackMask) < 0)
+-		return;
+-
+-	// Leave room for the WAV header, which can only be written once the size of
+-	// the track is known
+-	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
+-		if (trackMask & (1 << track))
+-			flic.audio[track].resize(WAV_HEADER_SIZE);
+-
+-	for (char status = smk_first(flic.decoder); status != SMK_DONE; status = smk_next(flic.decoder))
+-	{
+-		if (status == SMK_ERROR)
+-		{
+-			ErrorMsg("SMK ERROR: libsmacker failed to decode the audio of the SMK file");
+-			break;
+-		}
+-
+-		for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
+-		{
+-			if (!(trackMask & (1 << track)))
+-				continue;
+-
+-			unsigned long size = smk_get_audio_size(flic.decoder, static_cast<unsigned char>(track));
+-			if (size == 0)
+-				continue;
+-
+-			const UINT8 *pcm = smk_get_audio(flic.decoder, static_cast<unsigned char>(track));
+-			flic.audio[track].insert(flic.audio[track].end(), pcm, pcm + size);
+-		}
+-	}
+-
+-	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
+-	{
+-		std::vector<UINT8> &trackAudio = flic.audio[track];
+-
+-		if (trackAudio.size() <= WAV_HEADER_SIZE)
+-		{
+-			// Track carries no audio after all
+-			trackAudio = {};
+-			continue;
+-		}
+-
+-		SmkWriteWavHeader(trackAudio.data(), static_cast<UINT32>(trackAudio.size()) - WAV_HEADER_SIZE,
+-			channels[track], bitDepth[track], static_cast<UINT32>(rate[track]));
+-	}
+-}
+-
+-static void SmkStartAudio(SMKFLIC &flic, const CHAR8 *filename)
+-{
+-	SOUNDPARMS params;
+-	memset(&params, 0xff, sizeof(params));	// 0xffffffff in every field means "use the default"
+-	params.uiLoop = 1;
+-
+-	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
+-	{
+-		if (flic.audio[track].empty())
+-			continue;
+-
+-		flic.soundId[track] = SoundPlayFromBuffer(filename, flic.audio[track].data(),
+-			static_cast<UINT32>(flic.audio[track].size()), &params);
+-	}
+-}
+-
+-//	Writes a canonical 44 byte WAV header for uncompressed PCM, so that the audio
+-//	we decoded can be handed to the sound module as if it came from a sound file.
+-static void SmkWriteWavHeader(UINT8 *wav, UINT32 pcmSize, UINT8 channels, UINT8 bitDepth, UINT32 rate)
+-{
+-	const UINT16 blockAlign = static_cast<UINT16>(channels * (bitDepth / 8));
+-
+-	memcpy(wav +  0, "RIFF", 4);
+-	*reinterpret_cast<UINT32 *>(wav +  4) = 36 + pcmSize;			// size of everything after this field
+-	memcpy(wav +  8, "WAVEfmt ", 8);
+-	*reinterpret_cast<UINT32 *>(wav + 16) = 16;						// size of the fmt chunk
+-	*reinterpret_cast<UINT16 *>(wav + 20) = 1;						// format: uncompressed PCM
+-	*reinterpret_cast<UINT16 *>(wav + 22) = channels;
+-	*reinterpret_cast<UINT32 *>(wav + 24) = rate;
+-	*reinterpret_cast<UINT32 *>(wav + 28) = rate * blockAlign;		// byte rate
+-	*reinterpret_cast<UINT16 *>(wav + 32) = blockAlign;
+-	*reinterpret_cast<UINT16 *>(wav + 34) = bitDepth;
+-	memcpy(wav + 36, "data", 4);
+-	*reinterpret_cast<UINT32 *>(wav + 40) = pcmSize;
+-}
++#include "NativeSmkAudio.inc"
+ 
+ //	Decodes forward until the frame that should be on screen by now. SMACKW32.DLL
+ //	kept the playback clock itself, libsmacker leaves that to the caller.
+diff --git b/Utils/NativeSmkAudio.inc b/Utils/NativeSmkAudio.inc
+new file mode 100644
+index 0000000..6818645
+--- /dev/null
++++ b/Utils/NativeSmkAudio.inc
+@@ -0,0 +1,193 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(NUM_AUDIO_TRACKS == 7 && WAV_HEADER_SIZE == sizeof(SmkWav));
++static_assert(SMK_DONE == 0 && SMK_ERROR == -1 && static_cast<char>(-1) < 0);
++
++static void SmkDecodeAudio(SMKFLIC &flic)
++{
++	unsigned char trackMask = 0;
++	std::array<unsigned char, NUM_AUDIO_TRACKS> channels{}, bitDepth{};
++	std::array<unsigned long, NUM_AUDIO_TRACKS> rate{};
++	int8_t status = 0;
++	unsigned long length = 0;
++
++	for (auto step = ja2_platform_smk_audio(SmkAudioAction_Begin, 0, 0, 0, 0);;
++	     step = ja2_platform_smk_audio(step.action, step.track, trackMask, status, length))
++	{
++		const auto track = step.track;
++		switch (step.action)
++		{
++		case SmkAudioAction_Info:
++			status = smk_info_audio(flic.decoder, &trackMask, channels.data(), bitDepth.data(), rate.data());
++			break;
++		case SmkAudioAction_Enable:
++			status = smk_enable_all(flic.decoder, trackMask);
++			break;
++		case SmkAudioAction_Reserve:
++			flic.audio[track].resize(step.size);
++			break;
++		case SmkAudioAction_First:
++			status = smk_first(flic.decoder);
++			break;
++		case SmkAudioAction_Next:
++			status = smk_next(flic.decoder);
++			break;
++		case SmkAudioAction_Size:
++			length = smk_get_audio_size(flic.decoder, track);
++			break;
++		case SmkAudioAction_Read:
++		{
++			const UINT8 *pcm = smk_get_audio(flic.decoder, track);
++			auto &audio = flic.audio[track];
++			audio.insert(audio.end(), pcm, pcm + length);
++			break;
++		}
++		case SmkAudioAction_Error:
++			ErrorMsg("SMK ERROR: libsmacker failed to decode the audio of the SMK file");
++			break;
++		case SmkAudioAction_Finish:
++			length = flic.audio[track].size();
++			break;
++		case SmkAudioAction_Clear:
++			flic.audio[track] = {};
++			break;
++		case SmkAudioAction_Write:
++			SmkWriteWavHeader(flic.audio[track].data(), step.size, channels[track],
++				bitDepth[track], static_cast<UINT32>(rate[track]));
++			break;
++		default:
++			return;
++		}
++	}
++}
++
++static void SmkStartAudio(SMKFLIC &flic, const CHAR8 *filename)
++{
++	SOUNDPARMS params;
++	memset(&params, 0xff, sizeof(params));
++	params.uiLoop = 1;
++
++	uint64_t length = 0;
++	for (auto step = ja2_platform_smk_audio(SmkAudioAction_Start, 0, 0, 0, 0);;
++	     step = ja2_platform_smk_audio(step.action, step.track, 0, 0, length))
++	{
++		const auto track = step.track;
++		switch (step.action)
++		{
++		case SmkAudioAction_Inspect:
++			length = flic.audio[track].size();
++			break;
++		case SmkAudioAction_Play:
++			flic.soundId[track] = SoundPlayFromBuffer(filename, flic.audio[track].data(), step.size, &params);
++			break;
++		default:
++			return;
++		}
++	}
++}
++
++static void SmkWriteWavHeader(UINT8 *wav, UINT32 pcmSize, UINT8 channels, UINT8 bitDepth, UINT32 rate)
++{
++	const SmkWav header = ja2_platform_smk_wav(pcmSize, channels, bitDepth, rate);
++	memcpy(wav, header.bytes, sizeof(header.bytes));
++}
++#else
++//	Decodes the audio of the whole file into flic.audio, each track preceded by a
++//	WAV header. Unlike SMACKW32.DLL, libsmacker hands out audio a frame at a time
++//	and leaves playing it to us, so it all has to be collected up front.
++static void SmkDecodeAudio(SMKFLIC &flic)
++{
++	unsigned char						trackMask = 0;
++	std::array<unsigned char, NUM_AUDIO_TRACKS>	channels{};
++	std::array<unsigned char, NUM_AUDIO_TRACKS>	bitDepth{};
++	std::array<unsigned long, NUM_AUDIO_TRACKS>	rate{};
++
++	if (smk_info_audio(flic.decoder, &trackMask, channels.data(), bitDepth.data(), rate.data()) < 0 || trackMask == 0)
++		return;
++
++	// Decoding the audio means running through the entire file. Leave the video
++	// track disabled so that this pass doesn't decode the picture as well.
++	if (smk_enable_all(flic.decoder, trackMask) < 0)
++		return;
++
++	// Leave room for the WAV header, which can only be written once the size of
++	// the track is known
++	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
++		if (trackMask & (1 << track))
++			flic.audio[track].resize(WAV_HEADER_SIZE);
++
++	for (char status = smk_first(flic.decoder); status != SMK_DONE; status = smk_next(flic.decoder))
++	{
++		if (status == SMK_ERROR)
++		{
++			ErrorMsg("SMK ERROR: libsmacker failed to decode the audio of the SMK file");
++			break;
++		}
++
++		for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
++		{
++			if (!(trackMask & (1 << track)))
++				continue;
++
++			unsigned long size = smk_get_audio_size(flic.decoder, static_cast<unsigned char>(track));
++			if (size == 0)
++				continue;
++
++			const UINT8 *pcm = smk_get_audio(flic.decoder, static_cast<unsigned char>(track));
++			flic.audio[track].insert(flic.audio[track].end(), pcm, pcm + size);
++		}
++	}
++
++	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
++	{
++		std::vector<UINT8> &trackAudio = flic.audio[track];
++
++		if (trackAudio.size() <= WAV_HEADER_SIZE)
++		{
++			// Track carries no audio after all
++			trackAudio = {};
++			continue;
++		}
++
++		SmkWriteWavHeader(trackAudio.data(), static_cast<UINT32>(trackAudio.size()) - WAV_HEADER_SIZE,
++			channels[track], bitDepth[track], static_cast<UINT32>(rate[track]));
++	}
++}
++
++static void SmkStartAudio(SMKFLIC &flic, const CHAR8 *filename)
++{
++	SOUNDPARMS params;
++	memset(&params, 0xff, sizeof(params));	// 0xffffffff in every field means "use the default"
++	params.uiLoop = 1;
++
++	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
++	{
++		if (flic.audio[track].empty())
++			continue;
++
++		flic.soundId[track] = SoundPlayFromBuffer(filename, flic.audio[track].data(),
++			static_cast<UINT32>(flic.audio[track].size()), &params);
++	}
++}
++
++//	Writes a canonical 44 byte WAV header for uncompressed PCM, so that the audio
++//	we decoded can be handed to the sound module as if it came from a sound file.
++static void SmkWriteWavHeader(UINT8 *wav, UINT32 pcmSize, UINT8 channels, UINT8 bitDepth, UINT32 rate)
++{
++	const UINT16 blockAlign = static_cast<UINT16>(channels * (bitDepth / 8));
++
++	memcpy(wav +  0, "RIFF", 4);
++	*reinterpret_cast<UINT32 *>(wav +  4) = 36 + pcmSize;			// size of everything after this field
++	memcpy(wav +  8, "WAVEfmt ", 8);
++	*reinterpret_cast<UINT32 *>(wav + 16) = 16;						// size of the fmt chunk
++	*reinterpret_cast<UINT16 *>(wav + 20) = 1;						// format: uncompressed PCM
++	*reinterpret_cast<UINT16 *>(wav + 22) = channels;
++	*reinterpret_cast<UINT32 *>(wav + 24) = rate;
++	*reinterpret_cast<UINT32 *>(wav + 28) = rate * blockAlign;		// byte rate
++	*reinterpret_cast<UINT16 *>(wav + 32) = blockAlign;
++	*reinterpret_cast<UINT16 *>(wav + 34) = bitDepth;
++	memcpy(wav + 36, "data", 4);
++	*reinterpret_cast<UINT32 *>(wav + 40) = pcmSize;
++}
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f60d761..abdb818 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -149,8 +149,8 @@ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   foreach(source Intro.cpp jascreens.cpp "JA2 Splash.cpp")
+     set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+     set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+@@ -2363,6 +2363,11 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_widgets_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_smkaudio_tests native_smkaudio_tests.cpp smkaudio ja2_platform_smk_audio)
++if(P710_RUST_PLATFORM)
++  target_include_directories(p710_native_smkaudio_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-platform-ffi/tests")
++  target_link_options(p710_native_smkaudio_tests PRIVATE "LINKER:--wrap=ja2_platform_smk_wav")
++endif()
+ p710_platform_matrix(p710_native_player_tests native_player_tests.cpp player ja2_platform_player_service)
+ if(P710_RUST_PLATFORM)
+   foreach(op state open)
+@@ -2460,6 +2465,9 @@ add_library(p710_engine_renderer_completion_compile OBJECT EXCLUDE_FROM_ALL
+   "${P710_ENGINE_ROOT}/Strategic/Assignments.cpp"
+   "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp")
+ target_link_libraries(p710_engine_renderer_completion_compile PRIVATE p710_engine_contract)
++if(P710_RUST_PLATFORM)
++  add_dependencies(p710_engine_renderer_completion_compile p710_rust_platform_header)
++endif()
+ add_executable(p710_native_wrap_string_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_wrap_string_tests.cpp"
+   "${P710_ENGINE_ROOT}/Utils/Utilities.cpp")
+diff --git b/tests/native-core/native_smkaudio_tests.cpp b/tests/native-core/native_smkaudio_tests.cpp
+new file mode 100644
+index 0000000..ed7daac
+--- /dev/null
++++ b/tests/native-core/native_smkaudio_tests.cpp
+@@ -0,0 +1,583 @@
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++
++using UINT32 = std::uint32_t;
++using UINT16 = std::uint16_t;
++using UINT8 = std::uint8_t;
++using CHAR8 = char;
++using U64 = std::uint64_t;
++using std::memcpy;
++using std::memset;
++
++constexpr unsigned NUM_AUDIO_TRACKS = 7;
++constexpr UINT32 WAV_HEADER_SIZE = 44;
++constexpr char SMK_DONE = 0, SMK_ERROR = -1, SMK_LAST = 2;
++static_assert(sizeof(unsigned long) == 8 && static_cast<char>(-1) < 0,
++              "Der Test benötigt Linux x86_64 mit vorzeichenbehaftetem char");
++
++using Bytes = std::vector<UINT8>;
++using Tracks = std::array<Bytes, NUM_AUDIO_TRACKS>;
++
++static std::size_t checks = 0, testfall = 0;
++
++[[noreturn]] static void fail(const char* text)
++{
++    std::fprintf(stderr, "SMK-Audiotest, Fall %zu: %s\n", testfall, text);
++    std::exit(1);
++}
++
++static void guard(bool ok, const char* text) { if (!ok) fail(text); }
++static void check(bool ok, const char* text) { guard(ok, text); ++checks; }
++
++enum Event : UINT8 {
++    evDecode = 1, evInfo, evEnable, evFirst, evNext, evSize, evRead,
++    evError, evStart, evSound, evState
++};
++
++// Record mit u64-Nutzlänge je Fall, dann Ereignisse mit u8-Tag,
++// festen u64-Zahlenfeldern und u64-längenkodierten Bytefolgen in Little Endian.
++struct Log {
++    Bytes bytes;
++
++    void number(U64 n)
++    {
++        for (unsigned i = 0; i < 8; ++i, n >>= 8)
++            bytes.push_back(static_cast<UINT8>(n));
++    }
++
++    void event(Event tag, std::initializer_list<U64> fields = {})
++    {
++        bytes.push_back(tag);
++        for (U64 n : fields) number(n);
++    }
++
++    void blob(const void* p, std::size_t n)
++    {
++        number(n);
++        if (n) {
++            const auto* b = static_cast<const UINT8*>(p);
++            bytes.insert(bytes.end(), b, b + n);
++        }
++    }
++
++    void text(const char* s) { blob(s, std::strlen(s)); }
++    void blob(const Bytes& b) { blob(b.data(), b.size()); }
++};
++
++struct SOUNDPARMS {
++    UINT32 uiSpeed, uiPitchBend, uiVolume, uiPan, uiLoop, uiPriority;
++    std::array<UINT8, 16> callbackBytes;
++};
++static_assert(sizeof(SOUNDPARMS) == 40);
++
++static void checkParameters(const SOUNDPARMS& p)
++{
++    SOUNDPARMS expected;
++    memset(&expected, 0xff, sizeof(expected));
++    expected.uiLoop = 1;
++    guard(std::memcmp(&p, &expected, sizeof(p)) == 0, "Falsche Tonparameter");
++}
++
++struct Spec {
++    UINT8 mask;
++    char info, enable;
++    std::vector<char> statuses;
++    unsigned salt = 0;
++    bool prefill = false, silent = false, soundError = false;
++};
++
++struct Fake {
++    Spec spec{};
++    std::vector<Tracks> pcm;
++    Log log;
++    std::size_t frame = 0;
++    unsigned plays = 0;
++    bool started = false;
++};
++
++struct SMKFLIC {
++    Fake* decoder;
++    std::array<std::vector<UINT8>, NUM_AUDIO_TRACKS> audio;
++    std::array<UINT32, NUM_AUDIO_TRACKS> soundId;
++};
++
++static constexpr std::array<UINT8, 7> channels{{1, 2, 0, 255, 3, 7, 2}};
++static constexpr std::array<UINT8, 7> depths{{8, 16, 7, 255, 24, 15, 0}};
++static constexpr std::array<unsigned long, 7> rates{{
++    8000UL, 0x123456780000ac44UL, 0UL, 0xfedcba98fffffff1UL,
++    48000UL, 0x100000001UL, 44100UL
++}};
++static constexpr char filename[] = "test-audio.smk";
++static constexpr char decodeError[] =
++    "SMK ERROR: libsmacker failed to decode the audio of the SMK file";
++static constexpr UINT32 defaults = 0xffffffffu;
++static SMKFLIC* live = nullptr;
++
++static void decoder(Fake* d)
++{
++    guard(live && d && d == live->decoder, "Falscher Decoder");
++}
++
++static char smk_info_audio(Fake* d, unsigned char* mask, unsigned char* ch,
++                           unsigned char* bits, unsigned long* rate)
++{
++    decoder(d);
++    *mask = d->spec.mask;
++    d->log.event(evInfo, {*mask, static_cast<UINT8>(d->spec.info)});
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        ch[t] = channels[t];
++        bits[t] = depths[t];
++        rate[t] = rates[t];
++        d->log.number(ch[t]);
++        d->log.number(bits[t]);
++        d->log.number(rate[t]);
++    }
++    return d->spec.info;
++}
++
++static char smk_enable_all(Fake* d, unsigned char mask)
++{
++    decoder(d);
++    d->log.event(evEnable, {mask, static_cast<UINT8>(d->spec.enable)});
++    return d->spec.enable;
++}
++
++static char frameStatus(Fake* d, Event tag)
++{
++    guard(d->frame < d->spec.statuses.size(), "Zu viele Frame-Aufrufe");
++    const char s = d->spec.statuses[d->frame];
++    d->log.event(tag, {static_cast<UINT8>(s)});
++    return s;
++}
++
++static char smk_first(Fake* d)
++{
++    decoder(d);
++    guard(!d->started, "First mehrfach aufgerufen");
++    d->started = true;
++    return frameStatus(d, evFirst);
++}
++
++static char smk_next(Fake* d)
++{
++    decoder(d);
++    guard(d->started, "Next vor First");
++    ++d->frame;
++    return frameStatus(d, evNext);
++}
++
++static const Bytes& frameAudio(Fake* d, unsigned t)
++{
++    decoder(d);
++    guard(d->started && d->frame < d->pcm.size() && t < NUM_AUDIO_TRACKS,
++          "Ungültiger Frame- oder Spurzugriff");
++    return d->pcm[d->frame][t];
++}
++
++static unsigned long smk_get_audio_size(Fake* d, unsigned char t)
++{
++    const auto n = frameAudio(d, t).size();
++    d->log.event(evSize, {t, n});
++    return n;
++}
++
++static const unsigned char* smk_get_audio(Fake* d, unsigned char t)
++{
++    const auto& b = frameAudio(d, t);
++    guard(!b.empty(), "Read für leere PCM-Daten");
++    d->log.event(evRead, {t});
++    d->log.blob(b);
++    return b.data();
++}
++
++static void ErrorMsg(const char* msg)
++{
++    guard(live && msg, "Ungültiger Fehleraufruf");
++    live->decoder->log.event(evError);
++    live->decoder->log.text(msg);
++}
++
++static UINT32 SoundPlayFromBuffer(const char* name, const void* data, UINT32 n,
++                                 SOUNDPARMS* p)
++{
++    guard(live && name && p && data && n, "Ungültiger Soundaufruf");
++    checkParameters(*p);
++    bool known = false;
++    for (const auto& b : live->audio)
++        if (b.data() == data && b.size() >= n) known = true;
++    guard(known, "Soundpuffer liegt nicht vollständig in einer Spur");
++
++    Fake& d = *live->decoder;
++    guard(d.plays < NUM_AUDIO_TRACKS, "Zu viele Soundaufrufe");
++    const unsigned i = d.plays++;
++    const UINT32 id = d.spec.soundError && i == 0 ? defaults : 0x12340000u + i;
++    d.log.event(evSound, {n, p->uiPriority, p->uiLoop, p->uiVolume,
++                         p->uiPan, p->uiSpeed, id});
++    d.log.text(name);
++    d.log.blob(data, n);
++    return id;
++}
++
++enum class Probe { none, stopPlay, stopInfo, changeWav };
++
++#ifdef P710_RUST_PLATFORM
++static Probe probe = Probe::none;
++static unsigned audioBudget = 0, wavBudget = 0, hits = 0;
++static std::size_t audioCalls = 0, wavCalls = 0;
++
++extern "C" SmkAudioStep __real_ja2_platform_smk_audio(
++    std::uint8_t, std::uint8_t, std::uint8_t, std::int8_t, std::uint64_t);
++extern "C" SmkWav __real_ja2_platform_smk_wav(
++    std::uint32_t, std::uint8_t, std::uint8_t, std::uint32_t);
++
++extern "C" SmkAudioStep __wrap_ja2_platform_smk_audio(
++    std::uint8_t previous, std::uint8_t track, std::uint8_t mask,
++    std::int8_t status, std::uint64_t length)
++{
++    guard(++audioBudget <= 512, "Dispatch-Schrittlimit überschritten");
++    ++audioCalls;
++    SmkAudioStep step = __real_ja2_platform_smk_audio(previous, track, mask,
++                                                      status, length);
++    if ((probe == Probe::stopPlay && previous == SmkAudioAction_Inspect &&
++         step.action == SmkAudioAction_Play) ||
++        (probe == Probe::stopInfo && previous == SmkAudioAction_Begin &&
++         step.action == SmkAudioAction_Info)) {
++        ++hits;
++        return SmkAudioStep{0, SmkAudioAction_End, 0, 0};
++    }
++    return step;
++}
++
++extern "C" SmkWav __wrap_ja2_platform_smk_wav(
++    std::uint32_t pcm_size, std::uint8_t ch, std::uint8_t bit_depth,
++    std::uint32_t rate)
++{
++    guard(++wavBudget <= NUM_AUDIO_TRACKS, "Zu viele WAV-Dispatches");
++    ++wavCalls;
++    SmkWav wav = __real_ja2_platform_smk_wav(pcm_size, ch, bit_depth, rate);
++    if (probe == Probe::changeWav) {
++        ++hits;
++        wav.bytes[0] ^= 0x20;
++    }
++    return wav;
++}
++#endif
++
++static void SmkWriteWavHeader(UINT8*, UINT32, UINT8, UINT8, UINT32);
++#include "../../Utils/NativeSmkAudio.inc"
++
++static void snapshot(Log& log, const SMKFLIC& f)
++{
++    log.event(evState);
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        log.blob(f.audio[t]);
++        log.number(f.soundId[t]);
++    }
++}
++
++static void expectedHeader(Bytes& b, unsigned t, bool change)
++{
++    const auto pcm = static_cast<UINT32>(b.size() - 44);
++    const auto rate = static_cast<UINT32>(rates[t]);
++    const unsigned align = channels[t] * (depths[t] / 8u);
++    const auto le = [&](unsigned at, unsigned width, U64 value) {
++        for (unsigned i = 0; i < width; ++i)
++            b[at + i] = static_cast<UINT8>(value >> (8 * i));
++    };
++    memcpy(b.data(), "RIFF", 4);
++    le(4, 4, U64{36} + pcm);
++    memcpy(b.data() + 8, "WAVEfmt ", 8);
++    le(16, 4, 16);
++    le(20, 2, 1);
++    le(22, 2, channels[t]);
++    le(24, 4, rate);
++    le(28, 4, U64{rate} * align);
++    le(32, 2, align);
++    le(34, 2, depths[t]);
++    memcpy(b.data() + 36, "data", 4);
++    le(40, 4, pcm);
++    if (change) b[0] ^= 0x20;
++}
++
++// Fachliches Sollmodell, ohne Aufruf der Produktfunktionen oder der Rust-ABI.
++static void expectedDecode(Log& log, SMKFLIC& f, const Fake& d, Probe p)
++{
++    const Spec& s = d.spec;
++    if (p == Probe::stopInfo) return;
++    log.event(evInfo, {s.mask, static_cast<UINT8>(s.info)});
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        log.number(channels[t]);
++        log.number(depths[t]);
++        log.number(rates[t]);
++    }
++    if (s.info < 0 || !s.mask) return;
++    log.event(evEnable, {s.mask, static_cast<UINT8>(s.enable)});
++    if (s.enable < 0) return;
++
++    std::vector<unsigned> active;
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        if ((s.mask & (1u << t)) == 0) continue;
++        active.push_back(t);
++        f.audio[t].resize(44);
++    }
++
++    for (std::size_t i = 0; i < s.statuses.size(); ++i) {
++        const char status = s.statuses[i];
++        log.event(i == 0 ? evFirst : evNext, {static_cast<UINT8>(status)});
++        if (status == SMK_DONE) break;
++        if (status == SMK_ERROR) {
++            log.event(evError);
++            log.text(decodeError);
++            break;
++        }
++        for (unsigned t : active) {
++            const auto& pcm = d.pcm[i][t];
++            log.event(evSize, {t, pcm.size()});
++            if (pcm.empty()) continue;
++            log.event(evRead, {t});
++            log.blob(pcm);
++            f.audio[t].insert(f.audio[t].end(), pcm.begin(), pcm.end());
++        }
++    }
++
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        auto& b = f.audio[t];
++        if (b.size() > 44) expectedHeader(b, t, p == Probe::changeWav);
++        else b.clear();
++    }
++}
++
++static void expectedStart(Log& log, SMKFLIC& f, const Spec& s, Probe p)
++{
++    if (p == Probe::stopPlay) return;
++    unsigned call = 0;
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        const auto& b = f.audio[t];
++        if (b.empty()) continue;
++        const UINT32 id = s.soundError && call == 0 ? 0xffffffffu
++                                                    : 0x12340000u + call;
++        ++call;
++        log.event(evSound, {b.size(), 0xffffffffu, 1, 0xffffffffu,
++                            0xffffffffu, 0xffffffffu, id});
++        log.text(filename);
++        log.blob(b);
++        f.soundId[t] = id;
++    }
++}
++
++static void emit(const Bytes& b)
++{
++    guard(std::fwrite(b.data(), 1, b.size(), stdout) == b.size(),
++          "Binärausgabe fehlgeschlagen");
++}
++
++static void run(const Spec& s, bool record, Probe p = Probe::none)
++{
++    ++testfall;
++    Fake d{};
++    d.spec = s;
++    d.pcm.resize(s.statuses.size());
++    SMKFLIC initial{&d, {}, {}};
++    for (unsigned t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        initial.soundId[t] = 0xabba0000u + t;
++        if (s.prefill && t % 3 != 0)
++            initial.audio[t].assign(t % 3 == 1 ? 44 : 48 + t,
++                                    static_cast<UINT8>(0xc0 + t));
++        for (std::size_t i = 0; i < d.pcm.size(); ++i) {
++            if (s.silent || (t + s.salt) % 4 == 0 ||
++                (i + t + s.salt) % 3 == 0) continue;
++            auto& b = d.pcm[i][t];
++            for (unsigned j = 0; j < 1 + (i + 2 * t + s.salt) % 8; ++j)
++                b.push_back(static_cast<UINT8>(37 * i + 19 * t + j + s.salt));
++        }
++    }
++
++#ifdef P710_RUST_PLATFORM
++    probe = p;
++    audioBudget = wavBudget = hits = 0;
++#endif
++    SMKFLIC actual = initial;
++    live = &actual;
++    snapshot(d.log, actual);
++    d.log.event(evDecode);
++    SmkDecodeAudio(actual);
++    const SMKFLIC decoded = actual;
++    snapshot(d.log, actual);
++    const auto decodeEnd = d.log.bytes.size();
++    d.log.event(evStart);
++    d.log.text(filename);
++    SmkStartAudio(actual, filename);
++    snapshot(d.log, actual);
++    live = nullptr;
++
++    if (record) {
++        Log prefix;
++        prefix.number(d.log.bytes.size());
++        emit(prefix.bytes);
++        emit(d.log.bytes);
++        return;
++    }
++
++#ifdef P710_RUST_PLATFORM
++    if (p != Probe::none)
++        check(hits == 1, "Dispatch-Gegenprobe muss genau einmal eingreifen");
++#endif
++    SMKFLIC wanted = initial;
++    Log reference;
++    snapshot(reference, wanted);
++    reference.event(evDecode);
++    expectedDecode(reference, wanted, d, p);
++    snapshot(reference, wanted);
++    check(decoded.audio == wanted.audio, "Dekodierte PCM-/WAV-Spuren weichen ab");
++    check(decoded.soundId == wanted.soundId, "Dekodierung änderte Sound-IDs");
++    check(decodeEnd == reference.bytes.size() &&
++          std::memcmp(d.log.bytes.data(), reference.bytes.data(), decodeEnd) == 0,
++          "Aufrufreihenfolge oder Argumente beim Dekodieren weichen ab");
++
++    reference.event(evStart);
++    reference.text(filename);
++    expectedStart(reference, wanted, s, p);
++    snapshot(reference, wanted);
++    check(actual.audio == wanted.audio, "Wiedergabe änderte Audiodaten");
++    check(actual.soundId == wanted.soundId, "Sound-IDs weichen ab");
++    check(d.log.bytes == reference.bytes,
++          "Soundaufrufe, Parameter-Bitbild oder Sounddaten weichen ab");
++}
++
++static void suite(bool record)
++{
++    for (unsigned mask = 0; mask < 256; ++mask)
++        run({static_cast<UINT8>(mask), 0, 0, {1, SMK_LAST, SMK_DONE},
++             mask, true}, record);
++
++    run({0x7f, 0, 0, {SMK_DONE}}, record);
++    run({0x7f, 0, 0, {1, SMK_LAST, SMK_DONE}, 0, false, true}, record);
++    run({0x7f, 0, 0, {SMK_ERROR}, 0, true}, record);
++    run({0x7f, 0, 0, {1, SMK_ERROR}, 1, false}, record);
++    run({0x7f, 0, 0, {-2, 3, SMK_DONE}, 2, false, false, true}, record);
++    run({0x7f, -2, 0, {}, 0, true}, record);
++    run({0xff, 0, -1, {}, 0, true}, record);
++    run({0, 0, 0, {}, 0, true}, record);
++}
++
++static void dispatch()
++{
++    const Spec single{0x02, 0, 0, {SMK_LAST, SMK_DONE}};
++    run(single, false);
++#ifdef P710_RUST_PLATFORM
++    run(single, false, Probe::stopPlay);
++    run(single, false, Probe::stopInfo);
++    run(single, false, Probe::changeWav);
++#endif
++}
++
++#ifdef P710_RUST_PLATFORM
++#include "smk_check.h"
++
++static void abi()
++{
++    static_assert(sizeof(SmkAudioAction) == 1 && alignof(SmkAudioAction) == 1,
++                  "Falsches ABI-Layout für SmkAudioAction");
++    static_assert(sizeof(SmkAudioStep) == 8 && alignof(SmkAudioStep) == 4,
++                  "Falsches ABI-Layout für SmkAudioStep");
++    static_assert(sizeof(SmkWav) == 44 && alignof(SmkWav) == 1,
++                  "Falsches ABI-Layout für SmkWav");
++
++    constexpr uint64_t wide = uint64_t{1} << 32;
++    constexpr uint64_t maxLength = ~uint64_t{0};
++    constexpr uint64_t lengths[] = {
++        0, 1, 43, 44, 45, wide - 1, wide, wide + 43, wide + 44, wide + 45,
++        maxLength - 1, maxLength
++    };
++    constexpr uint8_t tracks[] = {0, 1, 2, 3, 4, 5, 6, 7, 255};
++
++    const auto audio = [](uint8_t previous, uint8_t track, uint8_t mask,
++                          int8_t status, uint64_t length, const char* message) {
++        check(platform_calls::smkAudio(previous, track, mask, status, length,
++                       __real_ja2_platform_smk_audio(previous, track, mask, status, length)),
++              message);
++    };
++
++    for (unsigned p = 0; p < 256; ++p) {
++        for (unsigned t = 0; t < 256; ++t) {
++            audio(static_cast<uint8_t>(p), static_cast<uint8_t>(t), 255, -1,
++                  maxLength, "SMK-Audio: falscher Schritt an einer Aktions- oder Spurgrenze");
++        }
++    }
++
++    for (unsigned p = 0; p < 16; ++p) {
++        const auto previous = static_cast<uint8_t>(p);
++        for (unsigned m = 0; m < 256; ++m) {
++            const auto mask = static_cast<uint8_t>(m);
++            for (int s = -128; s <= 127; ++s) {
++                const auto track = static_cast<uint8_t>(
++                    (m + static_cast<unsigned>(s + 128)) % 7u);
++                audio(previous, track, mask, static_cast<int8_t>(s), 45,
++                      "SMK-Audio: falscher Schritt für Status und Maske");
++            }
++            for (const uint8_t track : tracks) {
++                for (const uint64_t length : lengths) {
++                    audio(previous, track, mask, 1, length,
++                          "SMK-Audio: falscher Schritt für Spur, Maske und Länge");
++                }
++            }
++        }
++    }
++
++    const auto wav = [](uint32_t pcm, uint8_t channels, uint8_t depth, uint32_t rate) {
++        check(platform_calls::smkWav(pcm, channels, depth, rate,
++                     __real_ja2_platform_smk_wav(pcm, channels, depth, rate)),
++              "SMK-WAV: falsche Headerbytes");
++    };
++    constexpr uint32_t pcmSizes[] = {0x1234u, 0xfffffff0u};
++    constexpr uint32_t rates[] = {44100u, 0xfedcba98u};
++
++    for (unsigned c = 0; c < 256; ++c) {
++        for (unsigned d = 0; d < 256; ++d) {
++            const auto channels = static_cast<uint8_t>(c);
++            const auto depth = static_cast<uint8_t>(d);
++            for (const uint32_t pcm : pcmSizes) {
++                for (const uint32_t rate : rates)
++                    wav(pcm, channels, depth, rate);
++            }
++            wav(0, channels, depth, 0);
++        }
++    }
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    guard(argc <= 2, "Genau einen Testmodus angeben");
++    const char* mode = argc == 2 ? argv[1] : "--matrix";
++    if (std::strcmp(mode, "--record") == 0) {
++        suite(true);
++        guard(std::fflush(stdout) == 0, "Binärausgabe konnte nicht geleert werden");
++        return 0;
++    }
++    if (std::strcmp(mode, "--matrix") == 0) {
++        suite(false);
++#ifdef P710_RUST_PLATFORM
++        guard(audioCalls > 0, "Rust-Audio-Wrapper wurde nicht aufgerufen");
++        guard(wavCalls > 0, "Rust-WAV-Wrapper wurde nicht aufgerufen");
++#endif
++    } else if (std::strcmp(mode, "--dispatch") == 0) {
++        dispatch();
++#ifdef P710_RUST_PLATFORM
++    } else if (std::strcmp(mode, "--abi") == 0) {
++        abi();
++#endif
++    } else {
++        fail("Unbekannter Testmodus");
++    }
++    std::printf("%zu native smkaudio checks passed\n", checks);
++}

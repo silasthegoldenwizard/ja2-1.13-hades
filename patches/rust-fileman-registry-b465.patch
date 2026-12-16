@@ -1,0 +1,551 @@
+diff --git a/sgp/FileManIO.cpp b/sgp/FileManIO.cpp
+index 7013447..4d36f28 100644
+--- a/sgp/FileManIO.cpp
++++ b/sgp/FileManIO.cpp
+@@ -5,7 +5,11 @@
+ #endif
+ 
+ #include <limits>
++#ifdef P710_RUST_FILEMAN
++#include <new>
++#else
+ #include <map>
++#endif
+ #include <mutex>
+ #include <stdexcept>
+ 
+@@ -20,10 +24,21 @@ struct Entry
+ 
+ 
+ std::recursive_mutex mutex;
++#ifndef P710_RUST_FILEMAN
+ std::map<HWFILE, Entry> files;
++#endif
+ std::uint64_t nextId = 1;
+ constexpr HWFILE invalidId = std::numeric_limits<HWFILE>::max();
+ 
++#ifdef P710_RUST_FILEMAN
++Entry decodeEntry(const Ja2FileEntry& source) noexcept
++{
++    return {{source.context, static_cast<const fileman::Operations*>(source.operations)}, source.write!=0};
++}
++
++bool hasContext(void* context) { return ja2_file_contains(context)!=0; }
++void invalidateContext(void* context) { ja2_file_invalidate(context); }
++#else
+ bool hasContext(void* context)
+ {
+     for (const auto& item : files)
+@@ -37,7 +52,7 @@ void invalidateContext(void* context)
+         if (it->second.file.context == context) it = files.erase(it);
+         else ++it;
+ }
+-
++#endif
+ void failIO(const Entry& entry) noexcept
+ {
+     invalidateContext(entry.file.context);
+@@ -73,7 +88,11 @@ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+         file = fileman::OpenBackend(request);
+         if (!file.context || !file.operations) return 0;
+         const HWFILE id = static_cast<HWFILE>(nextId++);
++#ifdef P710_RUST_FILEMAN
++        if (!ja2_file_register(id,file.context,file.operations,write)) throw std::bad_alloc{};
++#else
+         files.emplace(id, Entry{file, write});
++#endif
+         return id;
+     }
+     catch (...)
+@@ -91,28 +110,37 @@ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+ void FileClose(HWFILE file)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const auto removed=ja2_file_remove(file);
++    if (removed.last) {
++        const Entry entry=decodeEntry(removed);
++        entry.file.operations->close(entry.file.context);
++    }
++#else
+     const auto it = files.find(file);
+     if (it == files.end()) return;
+     const Entry entry = it->second;
+     files.erase(it);
+     if (!hasContext(entry.file.context))
+         entry.file.operations->close(entry.file.context);
++#endif
+ }
+ 
+ BOOLEAN FileRead(HWFILE file, PTR dest, UINT32 bytes, UINT32* bytesRead)
+ {
+     if (bytesRead) *bytesRead = 0;
+     std::lock_guard<std::recursive_mutex> lock(mutex);
+-    const auto it = files.find(file);
+ #ifdef P710_RUST_FILEMAN
+-    if (it==files.end()) return FALSE;
+-    const auto access=ja2_file_transfer(it->second.write,false,dest!=nullptr,bytes);
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return FALSE;
++    const auto access=ja2_file_transfer(entry.write,false,dest!=nullptr,bytes);
+     if (access!=JA2_FILE_TRANSFER_PERFORM) return access==JA2_FILE_TRANSFER_EMPTY;
+ #else
++    const auto it = files.find(file);
+     if (it == files.end() || it->second.write || (bytes && !dest)) return FALSE;
+     if (!bytes) return TRUE;
+-#endif
+     const Entry entry = it->second;
++#endif
+     try
+     {
+         const auto count = entry.file.operations->read(entry.file.context, dest, bytes);
+@@ -133,9 +161,14 @@ BOOLEAN FileRead(HWFILE file, PTR dest, UINT32 bytes, UINT32* bytesRead)
+ BOOLEAN FileReadLine(HWFILE file, std::string* dest)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context || entry.write || !dest) return FALSE;
++#else
+     const auto it = files.find(file);
+     if (it == files.end() || it->second.write || !dest) return FALSE;
+     const Entry entry = it->second;
++#endif
+ #ifdef P710_RUST_FILEMAN
+     const auto position=entry.file.operations->tell(entry.file.context,false);
+     if (ja2_file_eof(position,entry.file.operations->size(entry.file.context))) return FALSE;
+@@ -150,16 +183,17 @@ BOOLEAN FileWrite(HWFILE file, const void* source, UINT32 bytes, UINT32* bytesWr
+ {
+     if (bytesWritten) *bytesWritten = 0;
+     std::lock_guard<std::recursive_mutex> lock(mutex);
+-    const auto it = files.find(file);
+ #ifdef P710_RUST_FILEMAN
+-    if (it==files.end()) return FALSE;
+-    const auto access=ja2_file_transfer(it->second.write,true,source!=nullptr,bytes);
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return FALSE;
++    const auto access=ja2_file_transfer(entry.write,true,source!=nullptr,bytes);
+     if (access!=JA2_FILE_TRANSFER_PERFORM) return access==JA2_FILE_TRANSFER_EMPTY;
+ #else
++    const auto it = files.find(file);
+     if (it == files.end() || !it->second.write || (bytes && !source)) return FALSE;
+     if (!bytes) return TRUE;
+-#endif
+     const Entry entry = it->second;
++#endif
+     try
+     {
+         const auto count = entry.file.operations->write(entry.file.context, source, bytes);
+@@ -180,9 +214,14 @@ BOOLEAN FileWrite(HWFILE file, const void* source, UINT32 bytes, UINT32* bytesWr
+ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return FALSE;
++#else
+     const auto it = files.find(file);
+     if (it == files.end()) return FALSE;
+     const Entry entry = it->second;
++#endif
+ 
+ #ifdef P710_RUST_FILEMAN
+     using Origin=fileman::Origin;
+@@ -211,9 +250,14 @@ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+ INT32 FileGetPos(HWFILE file)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return -1;
++#else
+     const auto it = files.find(file);
+     if (it == files.end()) return -1;
+     const Entry entry = it->second;
++#endif
+     const auto position = entry.file.operations->tell(entry.file.context, entry.write);
+ #ifdef P710_RUST_FILEMAN
+     return ja2_file_position(position);
+@@ -226,9 +270,14 @@ INT32 FileGetPos(HWFILE file)
+ UINT32 FileGetSize(HWFILE file)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return 0;
++#else
+     const auto it = files.find(file);
+     if (it == files.end()) return 0;
+     const Entry entry = it->second;
++#endif
+     const auto size = entry.file.operations->size(entry.file.context);
+ #ifdef P710_RUST_FILEMAN
+     return ja2_file_size(size);
+@@ -241,9 +290,14 @@ UINT32 FileGetSize(HWFILE file)
+ BOOLEAN FileCheckEndOfFile(HWFILE file)
+ {
+     std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const Entry entry=decodeEntry(ja2_file_lookup(file));
++    if (!entry.file.context) return FALSE;
++#else
+     const auto it = files.find(file);
+     if (it == files.end()) return FALSE;
+     const Entry entry = it->second;
++#endif
+ #ifdef P710_RUST_FILEMAN
+     const auto position=entry.file.operations->tell(entry.file.context,entry.write);
+     return ja2_file_eof(position,entry.file.operations->size(entry.file.context))!=0;
+@@ -258,10 +312,17 @@ void fileman::CloseAll() noexcept
+     std::lock_guard<std::recursive_mutex> lock(mutex);
+ 
+ 
++#ifdef P710_RUST_FILEMAN
++    for (;;) {
++        const auto removed=ja2_file_pop();
++        if (!removed.context) break;
++        const Entry entry=decodeEntry(removed);
++#else
+     while (!files.empty())
+     {
+         const Entry entry = files.begin()->second;
+         invalidateContext(entry.file.context);
++#endif
+         try { entry.file.operations->close(entry.file.context); } catch (...) {}
+     }
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 68a1933..902fbff 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -157,6 +157,7 @@ target_link_libraries(p710_native_fileman_tests PRIVATE p710_fileman)
+ add_executable(p710_native_fileman_rules_tests native_fileman_rules_tests.cpp)
+ target_include_directories(p710_native_fileman_rules_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+ target_link_libraries(p710_native_fileman_rules_tests PRIVATE Threads::Threads)
++add_test(NAME fileman.lifetime COMMAND p710_native_fileman_rules_tests --lifetime)
+ add_test(NAME fileman.rule_matrix COMMAND p710_native_fileman_rules_tests --matrix)
+ if(P710_RUST_FILEMAN)
+   foreach(target IN ITEMS p710_fileman p710_native_fileman_rules_tests)
+@@ -164,9 +165,10 @@ if(P710_RUST_FILEMAN)
+     target_compile_definitions(${target} PRIVATE P710_RUST_FILEMAN)
+     target_link_libraries(${target} PUBLIC ja2_file_ffi)
+   endforeach()
+-  foreach(symbol IN ITEMS open transfer count seek position size eof)
++  foreach(symbol IN ITEMS open transfer count seek position size eof register lookup remove contains invalidate pop)
+     target_link_options(p710_native_fileman_rules_tests PRIVATE "LINKER:--wrap=ja2_file_${symbol}")
+   endforeach()
++  add_test(NAME fileman.lifetime_dispatch COMMAND p710_native_fileman_rules_tests --lifetime-dispatch)
+   add_test(NAME fileman.rule_dispatch COMMAND p710_native_fileman_rules_tests --dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_fileman_rules_tests.cpp b/tests/native-core/native_fileman_rules_tests.cpp
+index e6ce0ea..096a686 100644
+--- a/tests/native-core/native_fileman_rules_tests.cpp
++++ b/tests/native-core/native_fileman_rules_tests.cpp
+@@ -1,4 +1,5 @@
+ #include <array>
++#include <vector>
+ #include <limits>
+ #include <stdexcept>
+ #include <cstdint>
+@@ -82,7 +83,197 @@ bool line(void*, std::string& s) {
+ const fileman::Operations ops{close, length, tell, seek, read, write, line};
+ }
+ 
++namespace lifecycle {
++enum class Fault { close, read, write };
++
++struct Resource {
++    std::vector<HWFILE> ids;
++    unsigned closes = 0;
++    unsigned extraReads = 0;
++    bool throwClose = false;
++    bool deadAtClose = true;
++    int append = -1;
++};
++
++static std::array<Resource, 10> resources;
++static std::vector<HWFILE> issued;
++static std::vector<UINT32> order;
++static unsigned selected = 0;
++static bool liveAtOpen = true;
++
++static UINT32 tag(const Resource& r)
++{
++    return static_cast<UINT32>(&r - resources.data());
++}
++
++static HWFILE open(unsigned i, bool write = false)
++{
++    char name[] = "lifecycle";
++    selected = i;
++    const auto h = FileOpen(name, write ? FILE_ACCESS_WRITE : FILE_ACCESS_READ, FALSE);
++    resources[i].ids.push_back(h);
++    issued.push_back(h);
++    const bool live = h != 0 && FileGetSize(h) == 100u + i;
++    liveAtOpen = liveAtOpen && live;
++    return h;
++}
++
++static void close(void* p)
++{
++    auto& r = *static_cast<Resource*>(p);
++    ++r.closes;
++    order.push_back(tag(r));
++    for (auto h : r.ids)
++        if (FileGetSize(h) != 0) r.deadAtClose = false;
++
++    const int append = r.append;
++    r.append = -1;
++    if (append >= 0) open(static_cast<unsigned>(append));
++    if (r.throwClose) throw Fault::close;
++}
++
++static std::uint64_t size(void* p)
++{
++    return 100u + tag(*static_cast<Resource*>(p));
++}
++
++static std::size_t read(void* p, void*, UINT32)
++{
++    auto& r = *static_cast<Resource*>(p);
++    const unsigned n = r.extraReads;
++    r.extraReads = 0;
++    for (unsigned i = 0; i < n; ++i) open(tag(r), i % 2 != 0);
++    throw Fault::read;
++}
++
++static std::size_t write(void*, const void*, UINT32)
++{
++    throw Fault::write;
++}
++
++fileman::BackendFile backend()
++{
++    static const fileman::Operations ops{
++        close, size, nullptr, nullptr, read, write, nullptr
++    };
++    return {&resources[selected], &ops};
++}
++
++static void retired(unsigned i, unsigned aliases)
++{
++    const auto& r = resources[i];
++    check(r.ids.size() == aliases, "alias count");
++    check(r.closes == 1 && r.deadAtClose, "close once, after alias retirement");
++    for (auto h : r.ids) {
++        const auto s = FileGetSize(h);
++        record32(s);
++        check(s == 0, "retired ID still live");
++        FileClose(h);
++    }
++    check(r.closes == 1, "stale close called backend");
++}
++
++static void ioCase(unsigned i, bool writing, unsigned extra, HWFILE unrelated)
++{
++    auto& r = resources[i];
++    r.throwClose = true;
++    r.extraReads = extra;
++    const auto h = open(i, writing);
++    open(i, !writing);
++    open(i, writing);
++
++    unsigned char byte = 0;
++    UINT32 count = 42;
++    bool original = false;
++    try {
++        if (writing) FileWrite(h, &byte, 1, &count);
++        else FileRead(h, &byte, 1, &count);
++    } catch (Fault f) {
++        original = f == (writing ? Fault::write : Fault::read);
++    } catch (...) {}
++    record32(original);
++    record32(count);
++    check(original && count == 0, "original I/O exception and zero transfer");
++    retired(i, 3 + extra);
++
++    count = 42;
++    const bool ok = writing ? FileWrite(h, &byte, 1, &count)
++                            : FileRead(h, &byte, 1, &count);
++    record32(ok);
++    record32(count);
++    check(!ok && count == 0, "stale I/O");
++    const auto s = FileGetSize(unrelated);
++    record32(s);
++    check(s == 109 && resources[9].closes == 0, "unrelated handle lost");
++}
++
++void matrix()
++{
++    resources = {};
++    issued.clear();
++    order.clear();
++    liveAtOpen = true;
++
++    const auto first = open(0);
++    open(1);
++    open(2);
++    const auto survivor = open(0, true);
++    open(3);
++    open(1, true);
++    open(2);
++    open(0);
++    open(3, true);
++
++    FileClose(first);
++    FileClose(first);
++    const auto stale = FileGetSize(first);
++    const auto live = FileGetSize(survivor);
++    record32(stale);
++    record32(live);
++    check(stale == 0 && live == 100 && order.empty(), "non-last alias close");
++
++    resources[1].throwClose = true;
++    resources[2].append = 4;
++    fileman::CloseAll();
++    check(order == std::vector<UINT32>{1, 2, 0, 3, 4}, "CloseAll survivor order");
++    retired(0, 3);
++    retired(1, 2);
++    retired(2, 2);
++    retired(3, 2);
++    retired(4, 1);
++
++    resources[5].throwClose = true;
++    const auto last = open(5);
++    bool propagated = false;
++    try { FileClose(last); }
++    catch (Fault f) { propagated = f == Fault::close; }
++    catch (...) {}
++    record32(propagated);
++    check(propagated, "last close exception not propagated");
++    retired(5, 1);
++
++    const auto unrelated = open(9);
++    ioCase(6, false, 0, unrelated);
++    ioCase(7, true, 0, unrelated);
++    ioCase(8, false, 64, unrelated);
++    fileman::CloseAll();
++    retired(9, 1);
++    fileman::CloseAll();
++
++    for (auto i : order) record32(i);
++    check(order == std::vector<UINT32>{1, 2, 0, 3, 4, 5, 6, 7, 8, 9},
++          "final close sequence");
++    check(liveAtOpen && issued.size() == 85, "all opens produced live handles");
++    std::uint64_t expected = 1;
++    for (auto h : issued) {
++        record64(h);
++        check(h == expected++, "IDs not consecutive and distinct");
++    }
++}
++}
++
+ fileman::BackendFile fileman::OpenBackend(const fileman::OpenRequest& r) {
++    if (!std::strcmp(r.filename,"lifecycle")) return lifecycle::backend();
+     probe::hit(probe::Open);
+     probe::text(r.filename);
+     probe::text(r.profile);
+@@ -329,9 +520,91 @@ void dispatch() {
+ }
+ #endif
+ 
++#ifdef P710_RUST_FILEMAN
++namespace registry_test {
++static_assert(sizeof(Ja2FileEntry)==24 && offsetof(Ja2FileEntry,write)==16 && offsetof(Ja2FileEntry,last)==17);
++extern "C" UINT32 __real_ja2_file_register(UINT32,void*,const void*,UINT8);
++extern "C" Ja2FileEntry __real_ja2_file_lookup(UINT32);
++extern "C" Ja2FileEntry __real_ja2_file_remove(UINT32);
++extern "C" UINT32 __real_ja2_file_contains(void*);
++extern "C" std::size_t __real_ja2_file_invalidate(void*);
++extern "C" Ja2FileEntry __real_ja2_file_pop();
++std::array<unsigned,6> routed{};
++unsigned alternateCloses=0;
++void alternate(void*) { ++alternateCloses; }
++const fileman::Operations hooks{alternate,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
++bool refuse=false, flip=false, substitute=false;
++std::size_t invalidated=0;
++
++extern "C" UINT32 __wrap_ja2_file_register(UINT32 id,void* context,const void* operations,UINT8 write) {
++    ++routed[0];
++    return refuse ? 0u : __real_ja2_file_register(id,context,operations,write);
++}
++extern "C" Ja2FileEntry __wrap_ja2_file_lookup(UINT32 id) {
++    auto entry=__real_ja2_file_lookup(id);
++    ++routed[1];
++    if(flip) entry.write=!entry.write;
++    return entry;
++}
++extern "C" Ja2FileEntry __wrap_ja2_file_remove(UINT32 id) {
++    auto entry=__real_ja2_file_remove(id);
++    ++routed[2];
++    if(substitute && entry.last) entry.operations=&hooks;
++    return entry;
++}
++extern "C" UINT32 __wrap_ja2_file_contains(void* context) {
++    ++routed[3];
++    return __real_ja2_file_contains(context);
++}
++extern "C" std::size_t __wrap_ja2_file_invalidate(void* context) {
++    ++routed[4];
++    invalidated=__real_ja2_file_invalidate(context);
++    return invalidated;
++}
++extern "C" Ja2FileEntry __wrap_ja2_file_pop() {
++    auto entry=__real_ja2_file_pop();
++    ++routed[5];
++    if(substitute && entry.last) entry.operations=&hooks;
++    return entry;
++}
++void dispatch() {
++    refuse=true;
++    check(!FileOpen(probe::path,1,FALSE) && probe::calls[probe::Close]==1,"new context on allocation failure");
++    refuse=false;
++    const auto h=FileOpen(probe::path,1,FALSE);
++    check(h==2,"failed insert consumed id");
++    refuse=true;
++    check(!FileOpen(probe::path,1,FALSE) && probe::calls[probe::Close]==1,"live context on allocation failure");
++    refuse=false; flip=true;
++    UINT32 n=7;
++    check(!FileRead(h,nullptr,0,&n) && !n && FileWrite(h,nullptr,0,&n),"lookup direction");
++    flip=false; substitute=true;
++    FileClose(h);
++    check(alternateCloses==1,"close uses returned operations");
++    const auto a=FileOpen(probe::path,1,FALSE);
++    const auto b=FileOpen(probe::path,2,FALSE);
++    char byte{};
++    probe::count=2;
++    bool caught=false;
++    try { FileRead(a,&byte,1,&n); } catch(const std::runtime_error&) { caught=true; }
++    check(caught && invalidated==2 && !FileRead(a,nullptr,0,&n) && !FileWrite(b,nullptr,0,&n),"invalidate aliases");
++    const auto c=FileOpen(probe::path,1,FALSE);
++    fileman::CloseAll();
++    check(c==6 && alternateCloses==2 && probe::calls[probe::Close]==2,"shutdown uses returned operations");
++    check(routed==std::array<unsigned,6>{6,5,1,2,1,2},"registry call counts");
++}
++}
++#endif
++
+ int main(int argc,char** argv) {
+     try {
+         if(argc!=2) return 2;
++        if(!std::strcmp(argv[1],"--lifetime") || !std::strcmp(argv[1],"--lifetime-record")) {
++            recording=!std::strcmp(argv[1],"--lifetime-record");
++            lifecycle::matrix();
++            if(!recording) std::cout<<"PASS: "<<checks<<" lifetime checks digest=0x"<<std::hex<<digest<<"\n";
++            return std::cout ? 0 : 1;
++        }
+         recording=!std::strcmp(argv[1],"--record");
+         if(recording || !std::strcmp(argv[1],"--matrix")) {
+             probe::matrix();
+@@ -339,6 +612,10 @@ int main(int argc,char** argv) {
+             if(!recording) std::cout<<"PASS: "<<checks<<" FileMan rule checks digest=0x"<<std::hex<<digest<<"\n";
+         }
+ #ifdef P710_RUST_FILEMAN
++        else if(!std::strcmp(argv[1],"--lifetime-dispatch")) {
++            registry_test::dispatch();
++            std::cout<<"PASS: "<<checks<<" registry dispatch checks\n";
++        }
+         else if(!std::strcmp(argv[1],"--dispatch")) {
+             probe::dispatch();
+             fileman::CloseAll();

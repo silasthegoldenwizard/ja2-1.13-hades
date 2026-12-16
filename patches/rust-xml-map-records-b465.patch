@@ -1,0 +1,794 @@
+diff --git a/Laptop/XML_BriefingRoom.cpp b/Laptop/XML_BriefingRoom.cpp
+index ad06dd4..cadffec 100644
+--- a/Laptop/XML_BriefingRoom.cpp
++++ b/Laptop/XML_BriefingRoom.cpp
+@@ -15,6 +15,7 @@
+ #include "BriefingRoom_Data.h"
+ #ifdef P710_RUST_XML_TEXT
+ 	#include "NativeXmlTextTransitions.h"
++#include "NativeXmlMap.h"
+ #endif
+ 
+ typedef enum
+@@ -42,6 +43,7 @@ typedef struct
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+ 	Ja2XmlTextState	rustState;
++	p710::XmlMap map;
+ #endif
+ }encyclopediaLocationParseData;
+ 
+@@ -193,6 +195,7 @@ encyclopediaLocationStartElementHandle(void *userData, const XML_Char *name, con
+ 	encyclopediaLocationParseData * pData = (encyclopediaLocationParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
++	if (pData->map.capacity) return pData->map.start(name);
+ 	p710::xml_text::start(pData->rustState, briefingRoomTag(name), pData->szCharData);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+@@ -238,6 +241,7 @@ encyclopediaLocationCharacterDataHandle(void *userData, const XML_Char *str, int
+ 	encyclopediaLocationParseData * pData = (encyclopediaLocationParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
++	if (pData->map.capacity) return pData->map.data(str, len);
+ 	p710::xml_text::data(
+ 		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
+ #else
+@@ -257,6 +261,30 @@ encyclopediaLocationEndElementHandle(void *userData, const XML_Char *name)
+ //	char temp;
+ 
+ #ifdef P710_RUST_XML_TEXT
++	if (pData->map.capacity)
++	{
++		static_assert(ENCYCLOPEDIA_NAME_SIZE == 160 && MAX_CHAR_DATA_LENGTH == 500);
++		auto& map = pData->map;
++		const auto result = map.apply(JA2_XML_MAP_END, name, std::strlen(name));
++		if (result.action == JA2_XML_MAP_NONE) return;
++		const auto expected = map.localized ? JA2_XML_MAP_TRANSLATE_BRIEFING : JA2_XML_MAP_SET_BRIEFING;
++		const auto& row = map.state;
++		if (result.action != expected || row.index >= map.capacity || result.hidden > 1)
++		{
++			map.failed = true;
++			return;
++		}
++		auto& dest = pEncy[row.index];
++		if (!map.copy(dest.Name, result.length) || map.localized) return;
++		dest.uiIndex = dest.MissionID = row.index;
++		dest.MaxPages = row.pages;
++		dest.MaxImages = row.images;
++		dest.Hidden = static_cast<BOOLEAN>(result.hidden);
++		dest.NextMission = result.next_mission;
++		dest.sImagePositionX[0] = row.x;
++		dest.sImagePositionY[0] = row.y;
++		return;
++	}
+ 	const UINT32 action = p710::xml_text::end(pData->rustState, briefingRoomTag(name));
+ 	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+ 	{
+@@ -433,7 +461,12 @@ encyclopediaLocationEndElementHandle(void *userData, const XML_Char *name)
+ #endif
+ }
+ 
++#ifdef P710_RUST_XML_TEXT
++static BOOLEAN readBriefing(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_M_DATA* Ency,
++	UINT32 FileType2, std::size_t capacity)
++#else
+ BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_M_DATA *Ency, UINT32 FileType2 )
++#endif
+ {
+ 	HWFILE		hFile;
+ 	UINT32		uiBytesRead;
+@@ -472,6 +505,12 @@ BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_
+ 
+ 
+ 	memset(&pData,0,sizeof(pData));
++#ifdef P710_RUST_XML_TEXT
++	pData.map.schema = JA2_XML_MAP_BRIEFING;
++	pData.map.capacity = capacity;
++	pData.map.fileType = FileType2;
++	pData.map.localized = localizedVersion != FALSE;
++#endif
+ 	XML_SetUserData(parser, &pData);
+ 	
+ 	pEncy = Ency;
+@@ -493,7 +532,30 @@ BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_
+ 
+ 
+ 	XML_ParserFree(parser);
++#ifdef P710_RUST_XML_TEXT
++	if (pData.map.failed) return FALSE;
++#endif
+ 
+ 
+ 	return( TRUE );
+ }
++
++#ifdef P710_RUST_XML_TEXT
++BOOLEAN ReadInBriefingRoomSized(STR fileName, BOOLEAN localized, BRIEFINGROOM_M_DATA* table,
++	UINT32 type, std::size_t capacity)
++{
++	if (!table || !capacity) return FALSE;
++	return readBriefing(fileName, localized, table, type, capacity);
++}
++
++BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localized, BRIEFINGROOM_M_DATA* table, UINT32 type)
++{
++#ifdef ENABLE_BRIEFINGROOM
++	if (table == gBriefingRoomData)
++		return ReadInBriefingRoomSized(fileName, localized, table, type,
++			sizeof(gBriefingRoomData) / sizeof(gBriefingRoomData[0]));
++#endif
++	// A bare pointer from an unknown caller carries no number of rows.
++	return readBriefing(fileName, localized, table, type, 0);
++}
++#endif
+diff --git a/Laptop/XML_ShippingDestinations.cpp b/Laptop/XML_ShippingDestinations.cpp
+index 4b1b95d..1a5ac46 100644
+--- a/Laptop/XML_ShippingDestinations.cpp
++++ b/Laptop/XML_ShippingDestinations.cpp
+@@ -7,7 +7,7 @@
+ #include "XML.h"
+ #include "PostalService.h"
+ #ifdef P710_RUST_XML_TEXT
+-#include "NativeXmlTextTransitions.h"
++#include "NativeXmlMap.h"
+ #endif
+ #include <string>
+ #include <vector>
+@@ -38,40 +38,20 @@ struct
+ 	UINT32						currentDepth;
+ 	UINT32						maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState				rustState;
++	p710::XmlMap map;
+ #endif
+ }
+ typedef destinationParseData;
+ 
+ BOOLEAN ShippingDestinations_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 shippingDestinationTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "DESTINATIONLIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "DESTINATION") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "name") == 0 || strcmp(name, "ubMapX") == 0 ||
+-		strcmp(name, "ubMapY") == 0 || strcmp(name, "ubMapZ") == 0 ||
+-		strcmp(name, "sGridNo") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ destinationStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 tag = shippingDestinationTag(name);
+-	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
+-	if(accepted && tag == JA2_XML_TEXT_TAG_ENTRY)
+-	{
+-		memset(&pData->tempDest, 0, sizeof(DestinationReadInStruct));
+-		pData->curIndex++;
+-	}
++	pData->map.start(name);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth)
+ 	{
+@@ -115,8 +95,7 @@ destinationCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	pData->map.data(str, len);
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -132,56 +111,30 @@ destinationEndElementHandle(void *userData, const XML_Char *name)
+ 	destinationParseData * pData = (destinationParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(
+-		pData->rustState, shippingDestinationTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	static_assert(MAX_DEST_NAME_LENGTH == 32 && MAX_CHAR_DATA_LENGTH == 500);
++	auto& map = pData->map;
++	const auto result = map.apply(JA2_XML_MAP_END, name, std::strlen(name));
++	if (result.action == JA2_XML_MAP_NONE) return;
++	const auto expected = map.localized ? JA2_XML_MAP_TRANSLATE_DESTINATION : JA2_XML_MAP_ADD_DESTINATION;
++	const auto& row = map.state;
++	if (result.action != expected || row.index > 255 || row.x > 255 || row.y > 255 || row.z > 255)
+ 	{
+-		if(!ShippingDestinations_TextOnly)
+-		{
+-			gPostalService.AddDestination(pData->tempDest.uiIndex, pData->tempDest.ubMapX,
+-				pData->tempDest.ubMapY, pData->tempDest.ubMapZ,
+-				pData->tempDest.sGridNo, pData->tempDest.szName);
+-		}
+-		else
+-		{
+-			DestinationListIterator dli = gPostalService.LookupDestinationList().begin();
+-			while(DESTINATION(dli).uiIndex != pData->tempDest.uiIndex)
+-			{
+-				dli++;
+-				if(dli == gPostalService.LookupDestinationList().end())
+-					AssertMsg(0, "Loading invalid uiIndex inside ShippingDestinations.xml.");
+-			}
+-			DESTINATION(dli).wstrName = pData->tempDest.szName;
+-		}
++		map.failed = true;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	CHAR16 text[MAX_DEST_NAME_LENGTH];
++	if (!map.copy(text, result.length)) return;
++	if (!map.localized)
+ 	{
+-		pData->tempDest.uiIndex = (UINT8) strtoul(pData->szCharData, NULL, 10);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "name") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, pData->tempDest.szName, MAX_DEST_NAME_LENGTH);
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->tempDest.szName, MAX_DEST_NAME_LENGTH);
+-#endif
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapX") == 0)
+-	{
+-		pData->tempDest.ubMapX = (UINT8) strtoul(pData->szCharData, NULL, 10);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapY") == 0)
+-	{
+-		pData->tempDest.ubMapY = (UINT8) strtoul(pData->szCharData, NULL, 10);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "ubMapZ") == 0)
+-	{
+-		pData->tempDest.ubMapZ = (UINT8) strtoul(pData->szCharData, NULL, 10);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "sGridNo") == 0)
+-	{
+-		pData->tempDest.sGridNo = (UINT32) atoi(pData->szCharData);
++		gPostalService.AddDestination(row.index, static_cast<UINT8>(row.x), static_cast<UINT8>(row.y),
++			static_cast<UINT8>(row.z), row.grid, text);
++		return;
+ 	}
++	auto& destinations = gPostalService.LookupDestinationList();
++	const auto found = std::find_if(destinations.begin(), destinations.end(),
++		[&row](const DestinationStruct& item) { return item.uiIndex == row.index; });
++	if (found == destinations.end()) map.failed = true;
++	else found->wstrName = text;
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth)
+ 	{
+@@ -308,6 +261,10 @@ BOOLEAN ReadInShippingDestinations(STR fileName, BOOLEAN localizedVersion)
+ 	memset(&pData,0,sizeof(pData));
+ 	pData.maxArraySize = sizeof(UINT16);
+ 	pData.curIndex = -1;
++#ifdef P710_RUST_XML_TEXT
++	pData.map.schema = JA2_XML_MAP_SHIPPING;
++	pData.map.localized = localizedVersion != FALSE;
++#endif
+ 
+ 	XML_SetUserData(parser, &pData); // establish address of data container for Interpreter callbacks
+ 
+@@ -326,6 +283,9 @@ BOOLEAN ReadInShippingDestinations(STR fileName, BOOLEAN localizedVersion)
+ 	MemFree(lpcBuffer);
+ 
+ 	XML_ParserFree(parser);
++#ifdef P710_RUST_XML_TEXT
++	if (pData.map.failed) return FALSE;
++#endif
+ 
+ 	return( TRUE );
+-}
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c0bbae2..b3ed0c7 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -322,6 +322,7 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_pair_event"
+     "LINKER:--wrap=ja2_text_xml_record_event"
+     "LINKER:--wrap=ja2_text_xml_list_event"
++    "LINKER:--wrap=ja2_text_xml_map_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+@@ -334,6 +335,8 @@ add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tes
+   --map "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-parity")
+ add_test(NAME text.original_xml_pair_tables COMMAND p710_native_xml_text_tests
+   --pair "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-parity")
++add_test(NAME text.original_xml_map_fields COMMAND p710_native_xml_text_tests
++  --map-fields "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-fields")
+ add_test(NAME text.original_xml_lists COMMAND p710_native_xml_text_tests
+   --list "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/list-parity")
+ add_test(NAME text.original_xml_record_tables COMMAND p710_native_xml_text_tests
+@@ -351,6 +354,10 @@ if(P710_RUST_XML_TEXT)
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+   add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
+     --map-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-dispatch")
++  add_test(NAME text.xml_map_ffi_contract COMMAND p710_native_xml_text_tests
++    --map-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-abi")
++  add_test(NAME text.xml_map_record_dispatch COMMAND p710_native_xml_text_tests
++    --map-record-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-record-dispatch")
+   add_test(NAME text.xml_list_ffi_contract COMMAND p710_native_xml_text_tests
+     --list-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/list-abi")
+   add_test(NAME text.xml_list_rust_dispatch COMMAND p710_native_xml_text_tests
+diff --git a/sgp/NativeXmlMap.h b/sgp/NativeXmlMap.h
+new file mode 100644
+index 0000000..cc4fcc5
+--- /dev/null
++++ b/sgp/NativeXmlMap.h
+@@ -0,0 +1,64 @@
++#ifndef P710_NATIVE_XML_MAP_H
++#define P710_NATIVE_XML_MAP_H
++
++#include "ja2_text.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace p710
++{
++static_assert(sizeof(wchar_t) == 4 && sizeof(Ja2XmlMapState) == 1192 &&
++    offsetof(Ja2XmlMapState, name) == 516 && offsetof(Ja2XmlMapState, index) == 1156);
++static_assert(sizeof(Ja2XmlMapResult) == 20 && offsetof(Ja2XmlMapResult, next_mission) == 16);
++
++struct XmlMap
++{
++    Ja2XmlMapState state;
++    std::size_t capacity;
++    std::uint32_t schema;
++    std::uint32_t fileType;
++    bool localized;
++    bool failed;
++
++    Ja2XmlMapResult apply(std::uint32_t event, const char* text, std::size_t length)
++    {
++        if (failed) return {};
++        const auto result = ja2_text_xml_map_event(&state, schema, localized, fileType, capacity,
++            event, reinterpret_cast<const std::uint8_t*>(text), length);
++        if (result.status != JA2_XML_MAP_OK ||
++            (event != JA2_XML_MAP_END && result.action != JA2_XML_MAP_NONE))
++        {
++            failed = true;
++            return {};
++        }
++        return result;
++    }
++
++    void start(const char* name)
++    {
++        apply(JA2_XML_MAP_START, name, std::strlen(name));
++    }
++
++    void data(const char* text, int length)
++    {
++        if (length < 0) failed = true;
++        if (length > 0) apply(JA2_XML_MAP_DATA, text, static_cast<std::size_t>(length));
++    }
++
++    template<std::size_t N>
++    bool copy(wchar_t (&name)[N], std::size_t count)
++    {
++        static_assert(N <= 160);
++        if (count == 0 || count > N || state.name[count - 1] != 0)
++        {
++            failed = true;
++            return false;
++        }
++        std::copy_n(state.name, count, name);
++        return true;
++    }
++};
++}
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 91e9fc3..d706b2b 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -16,6 +16,7 @@
+ #ifdef P710_TEST_RUST_XML_TEXT
+ #include "NativeXmlPair.h"
+ #include "NativeXmlRecord.h"
++BOOLEAN ReadInBriefingRoomSized(STR, BOOLEAN, BRIEFINGROOM_M_DATA*, UINT32, std::size_t);
+ #include "NativeXmlTable.h"
+ #endif
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -859,6 +860,112 @@ void uiParity(const fs::path& root)
+     verifyParserTracking(13, 13, 0, "UI text loaders release every Expat parser");
+ }
+ 
++template<std::size_t N>
++BOOLEAN loadBriefing(STR path, BOOLEAN localized, std::array<BRIEFINGROOM_M_DATA, N>& table, UINT32 type)
++{
++#ifdef P710_TEST_RUST_XML_TEXT
++    return ReadInBriefingRoomSized(path, localized, table.data(), type, N);
++#else
++    return ReadInBriefingRoom(path, localized, table.data(), type);
++#endif
++}
++
++void mapFields(const fs::path& root)
++{
++    const std::string tooLong(160, 'p');
++    write(root / "b.xml",
++        "<BRIEFINGROOM><DATA><uiIndex>0b1</uiIndex><Name>abcdef</Name><Name>Ä</Name>"
++        "<Hidden>256</Hidden><MaxPages>010x</MaxPages><MaxImages> -2tail</MaxImages>"
++        "<ImagePositionX>0xFf</ImagePositionX><ImagePositionY>-2</ImagePositionY>"
++        "<NextMission>2147483648</NextMission></DATA><DATA><uiIndex>0X2</uiIndex>"
++        "<Name>" + tooLong + "</Name><MaxPages>18446744073709551616</MaxPages>"
++        "<Hidden>-1</Hidden><SecretCode>unused</SecretCode></DATA><DATA>"
++        "<uiIndex>3</uiIndex><Name>" + std::string(159, 'z') + "</Name>"
++        "<ImagePositionX>0B101</ImagePositionX><ImagePositionY>09</ImagePositionY>"
++        "<MaxImages>-9223372036854775809</MaxImages><NextMission>9223372036854775808</NextMission>"
++        "</DATA></BRIEFINGROOM>");
++    write(root / "bl.xml", "<BRIEFINGROOM><DATA><uiIndex>3</uiIndex><Name>Hi</Name>"
++          "<MaxPages>77</MaxPages><Hidden>0</Hidden></DATA></BRIEFINGROOM>");
++    write(root / "d.xml",
++        "<DESTINATIONLIST><DESTINATION><uiIndex>258</uiIndex><name>" + std::string(31, 'd') +
++        "</name><name>" + std::string(32, 'f') + "</name><ubMapX>010</ubMapX>"
++        "<ubMapY>-1</ubMapY><ubMapZ>0x05</ubMapZ><sGridNo>-2</sGridNo></DESTINATION>"
++        "<DESTINATION><uiIndex>2</uiIndex><name>other</name></DESTINATION>"
++        "<DESTINATION><uiIndex>7</uiIndex><ubMapX>258</ubMapX><sGridNo>12tail</sGridNo>"
++        "</DESTINATION></DESTINATIONLIST>");
++    write(root / "dl.xml", "<DESTINATIONLIST><DESTINATION><uiIndex>2</uiIndex><name>Ö</name>"
++          "<ubMapX>99</ubMapX><sGridNo>88</sGridNo></DESTINATION></DESTINATIONLIST>");
++    mount(root);
++    resetParserTracking();
++    std::array<BRIEFINGROOM_M_DATA, 4> table{};
++    for (auto& row : table)
++    {
++        std::fill_n(row.Name, 160, L'!');
++        setWide(row.sCode, L"sentinel");
++        row.sImagePositionX[1] = 77;
++    }
++    auto observe = [&] {
++        for (const auto& row : table)
++        {
++            hashWideArray(row.Name);
++            hashWideArray(row.sCode);
++            hashValue(row.uiIndex);
++            hashValue(row.MissionID);
++            hashValue(row.Hidden);
++            hashValue(row.MaxPages);
++            hashValue(static_cast<UINT32>(row.MaxImages));
++            hashValue(static_cast<UINT32>(row.NextMission));
++            for (auto x : row.sImagePositionX) hashValue(x);
++            for (auto y : row.sImagePositionY) hashValue(y);
++        }
++        for (const auto& dest : gPostalService.LookupDestinationList())
++        {
++            hashValue(dest.usID);
++            hashValue(dest.uiIndex);
++            hashValue(dest.ubMapX);
++            hashValue(dest.ubMapY);
++            hashValue(dest.ubMapZ);
++            hashValue(dest.sGridNo);
++            hash(dest.wstrName);
++        }
++    };
++    gPostalService.Clear(false);
++    check(loadBriefing(const_cast<char*>("b.xml"), FALSE, table, 4), "numeric briefing");
++    const auto& a = table[1];
++    check(a.uiIndex == 1 && a.MissionID == 1 && a.Hidden && a.MaxPages == 8 && a.MaxImages == -2 &&
++          a.NextMission == INT32_MIN && a.sImagePositionX[0] == 255 && a.sImagePositionY[0] == UINT32_MAX-1,
++          "C23 base zero, decimal signed values, boolean narrowing");
++    check(std::wstring(a.Name) == L"Ä" && a.Name[2] == L'!' && a.sImagePositionX[1] == 77,
++          "prefix-only name commit");
++    const auto& b = table[2];
++    check(b.uiIndex == 2 && !b.Hidden && b.MaxPages == UINT32_MAX && b.MaxImages == -2 &&
++          b.NextMission == INT32_MIN && std::wstring(b.Name) == L"Ä" && std::wstring(b.sCode) == L"sentinel",
++          "inherited briefing fields, unsigned overflow and retained name");
++    const auto& c = table[3];
++    check(c.MaxImages == 0 && c.NextMission == -1 && c.sImagePositionX[0] == 5 &&
++          c.sImagePositionY[0] == 0 && std::wstring(c.Name) == std::wstring(159, L'z'),
++          "signed saturation and exact name limit");
++    check(ReadInShippingDestinations(const_cast<char*>("d.xml"), FALSE), "numeric destinations");
++    const auto& first = gPostalService.GetDestination(1);
++    const auto& second = gPostalService.GetDestination(2);
++    const auto& third = gPostalService.GetDestination(3);
++    check(first.uiIndex == 2 && first.wstrName == std::wstring(31, L'd') && first.ubMapX == 10 &&
++          first.ubMapY == 255 && first.ubMapZ == 0 && first.sGridNo == UINT32_MAX-1,
++          "decimal-only coordinates, unsigned narrowing and retained name");
++    check(second.uiIndex == 2 && second.ubMapX == 0 && second.ubMapY == 0 && second.sGridNo == 0 &&
++          third.uiIndex == 7 && third.ubMapX == 2 && third.wstrName.empty() && third.sGridNo == 12,
++          "destination resets for every entry");
++    observe();
++    check(loadBriefing(const_cast<char*>("bl.xml"), TRUE, table, 3) && std::wstring(c.Name) == L"Hi" &&
++          c.Name[3] == L'z' && c.MaxPages == UINT32_MAX && !c.Hidden, "briefing translation preserves tail");
++    check(ReadInShippingDestinations(const_cast<char*>("dl.xml"), TRUE) && first.wstrName == L"Ö" &&
++          first.ubMapX == 10 && first.sGridNo == UINT32_MAX-1 && second.wstrName == L"other",
++          "replace only the first matching destination name");
++    observe();
++    verifyParserTracking(4, 4, 0, "map field parser lifetimes");
++    gPostalService.Clear(false);
++}
++
+ void mapParity(const fs::path& root)
+ {
+     const BoundaryText boundary = boundaries();
+@@ -1015,8 +1122,8 @@ void mapParity(const fs::path& root)
+         briefing[index].bvisible = TRUE;
+         briefing[index].CheckMission = 99;
+     }
+-    check(ReadInBriefingRoom(const_cast<char*>("briefing-base.xml"), FALSE,
+-            briefing.data(), 4),
++    check(loadBriefing(const_cast<char*>("briefing-base.xml"), FALSE,
++            briefing, 4),
+         "load briefing-room base");
+     check(std::wstring(briefing[1].Name) == L"Briefing α" && briefing[1].uiIndex == 1 &&
+             briefing[1].Hidden == TRUE && briefing[1].MaxPages == 3 &&
+@@ -1033,8 +1140,8 @@ void mapParity(const fs::path& root)
+         "briefing carries omitted fields between accepted entries");
+     check(std::wstring(briefing[3].Name) == boundary.wide500, "briefing name honors the byte limit");
+     hash(briefing[3].Name);
+-    check(ReadInBriefingRoom(const_cast<char*>("briefing-overlay.xml"), TRUE,
+-            briefing.data(), 4),
++    check(loadBriefing(const_cast<char*>("briefing-overlay.xml"), TRUE,
++            briefing, 4),
+         "load briefing-room language overlay");
+     check(std::wstring(briefing[1].Name) == L"Über Briefing" && briefing[1].Hidden == TRUE &&
+             briefing[1].MaxPages == 3 && std::wstring(briefing[2].Name) == L"Über Briefing" &&
+@@ -1085,7 +1192,7 @@ void mapParity(const fs::path& root)
+         hashValue(destination.sGridNo);
+     }
+     std::array<BRIEFINGROOM_M_DATA, 4> alternate{};
+-    check(ReadInBriefingRoom(const_cast<char*>("briefing-base.xml"), FALSE, alternate.data(), 3) &&
++    check(loadBriefing(const_cast<char*>("briefing-base.xml"), FALSE, alternate, 3) &&
+             alternate[1].NextMission == -1 && alternate[2].NextMission == -1,
+         "only type 4 retains the briefing successor");
+     hashValue(static_cast<std::uint32_t>(alternate[1].NextMission));
+@@ -1099,10 +1206,10 @@ void mapParity(const fs::path& root)
+     check(!ReadInLoadScreenHints(const_cast<char*>("missing-hints.xml"), FALSE) &&
+             !ReadInLoadScreenHints(const_cast<char*>("missing-hints.xml"), TRUE),
+         "missing load-screen hints remain fatal in both modes");
+-    check(!ReadInBriefingRoom(const_cast<char*>("missing-briefing.xml"), FALSE,
+-              briefing.data(), 4) &&
+-            ReadInBriefingRoom(const_cast<char*>("missing-briefing.xml"), TRUE,
+-                briefing.data(), 4),
++    check(!loadBriefing(const_cast<char*>("missing-briefing.xml"), FALSE,
++              briefing, 4) &&
++            loadBriefing(const_cast<char*>("missing-briefing.xml"), TRUE,
++                briefing, 4),
+         "missing briefing base remains fatal and overlay optional");
+     check(!ReadInShippingDestinations(const_cast<char*>("missing-shipping.xml"), FALSE) &&
+             !ReadInShippingDestinations(const_cast<char*>("missing-shipping.xml"), TRUE),
+@@ -1114,8 +1221,8 @@ void mapParity(const fs::path& root)
+     check(!ReadInLoadScreenHints(const_cast<char*>("hints-broken.xml"), FALSE) &&
+             std::wstring(zLoadScreenHint[3].szName) == L"partial hint",
+         "malformed load-screen hints retain a completed entry before rejection");
+-    check(!ReadInBriefingRoom(const_cast<char*>("briefing-broken.xml"), FALSE,
+-              briefing.data(), 4) &&
++    check(!loadBriefing(const_cast<char*>("briefing-broken.xml"), FALSE,
++              briefing, 4) &&
+             std::wstring(briefing[3].Name) == L"partial briefing",
+         "malformed briefing data retain a completed entry before rejection");
+     check(!ReadInShippingDestinations(const_cast<char*>("shipping-broken.xml"), FALSE) &&
+@@ -3361,6 +3468,109 @@ void uiDispatch(const fs::path& root)
+         "both UI list loaders release every Expat parser");
+ }
+ 
++enum class MapMode { Normal, EditBriefing, EditDestination, BadLength, BadRow, BadStatus };
++MapMode mapMode = MapMode::Normal;
++unsigned mapCalls = 0, mapChanges = 0;
++
++void mapAbi()
++{
++    Ja2XmlMapState state{};
++    const auto* name = reinterpret_cast<const std::uint8_t*>("BRIEFINGROOM");
++    auto reject = [&](Ja2XmlMapState* data, unsigned schema, unsigned localized, unsigned fileType,
++                      std::size_t capacity, unsigned event, const std::uint8_t* input, std::size_t count) {
++        const auto before = state;
++        auto r = ja2_text_xml_map_event(data, schema, localized, fileType, capacity, event, input, count);
++        check(r.status == JA2_XML_MAP_INVALID && !r.action && !r.length && !r.hidden && !r.next_mission,
++              "invalid map result");
++        check(std::memcmp(&before, &state, sizeof(state)) == 0, "map error atomicity");
++        hashValue(r.status);
++    };
++    reject(nullptr, 0, 0, 4, 1, 0, name, 12);
++    reject(&state, 2, 0, 4, 1, 0, name, 12);
++    reject(&state, 0, 2, 4, 1, 0, name, 12);
++    reject(&state, 0, 0, 4, 0, 0, name, 12);
++    reject(&state, 1, 0, 4, 0, 0, name, 12);
++    reject(&state, 1, 0, 0, 1, 0, name, 12);
++    reject(&state, 0, 0, 4, 1, 3, name, 12);
++    reject(&state, 0, 0, 4, 1, 0, name, 0);
++    reject(&state, 0, 0, 4, 1, 0, name, 13);
++    reject(&state, 0, 0, 4, 1, 0, name, SIZE_MAX);
++    reject(&state, 0, 0, 4, 1, 0, nullptr, 12);
++    reject(&state, 0, 0, 4, 1, 0, state.bytes, 1);
++    state.transition.stage = 99;
++    reject(&state, 0, 0, 4, 1, 0, name, 12);
++    state = {};
++    state.hidden = 256;
++    reject(&state, 0, 0, 4, 1, 0, name, 12);
++    state = {};
++    state.name[0] = 0xd800;
++    reject(&state, 0, 0, 4, 1, 0, name, 12);
++    state = {};
++    auto call = [&](unsigned event, std::string_view text, std::size_t rows) {
++        return ja2_text_xml_map_event(&state, JA2_XML_MAP_BRIEFING, 0, 4, rows, event,
++            reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
++    };
++    for (const auto* key : {"BRIEFINGROOM", "DATA", "uiIndex"})
++        check(call(JA2_XML_MAP_START, key, 1020).status == 0, "map start");
++    check(call(JA2_XML_MAP_DATA, "0x3FB", 1020).status == 0 &&
++          call(JA2_XML_MAP_END, "uiIndex", 1020).status == 0 && state.index == 1019, "map last row");
++    const auto before = state;
++    check(call(JA2_XML_MAP_END, "DATA", 1019).status == JA2_XML_MAP_BOUNDS &&
++          std::memcmp(&before, &state, sizeof(state)) == 0, "row outside table");
++    const auto result = call(JA2_XML_MAP_END, "DATA", 1020);
++    check(result.status == 0 && result.action == JA2_XML_MAP_SET_BRIEFING &&
++          result.length == 1 && result.hidden == 1 && state.index == 1019, "last valid row");
++    hashValue(result.length);
++    hashValue(state.index);
++}
++
++void mapRecordDispatch(const fs::path& root)
++{
++    write(root / "b.xml", "<BRIEFINGROOM><DATA><uiIndex>1</uiIndex><Name>new</Name>"
++          "<MaxPages>4</MaxPages><NextMission>5</NextMission></DATA></BRIEFINGROOM>");
++    write(root / "d.xml", "<DESTINATIONLIST><DESTINATION><uiIndex>5</uiIndex><name>new</name>"
++          "<ubMapX>3</ubMapX></DESTINATION></DESTINATIONLIST>");
++    mount(root);
++    resetParserTracking();
++    resetDispatch(DispatchMode::Forward);
++    char file[] = "b.xml", shipping[] = "d.xml";
++    std::array<BRIEFINGROOM_M_DATA,2> rows{};
++    check(!ReadInBriefingRoomSized(file, FALSE, nullptr, 4, 2) &&
++          !ReadInBriefingRoomSized(file, FALSE, rows.data(), 4, 0), "invalid briefing extent");
++    check(!ReadInBriefingRoomSized(file, FALSE, rows.data(), 4, 1) && !rows[1].Name[0],
++          "actual briefing extent enforced");
++    mapMode = MapMode::EditBriefing;
++    check(loadBriefing(file, FALSE, rows, 4) && std::wstring(rows[1].Name) == L"Zew" &&
++          rows[1].MaxPages == 17 && rows[1].NextMission == 26 && !rows[1].Hidden,
++          "Rust briefing fields consumed");
++    for (auto mode : {MapMode::BadLength, MapMode::BadRow, MapMode::BadStatus})
++    {
++        mapMode = mode;
++        check(!loadBriefing(file, FALSE, rows, 4) && std::wstring(rows[1].Name) == L"Zew" &&
++              !rows[0].Name[0] && rows[1].MaxPages == 17, "bad briefing result before writes");
++    }
++    gPostalService.Clear(false);
++    mapMode = MapMode::Normal;
++    check(!ReadInShippingDestinations(shipping, TRUE) && gPostalService.LookupDestinationList().empty(),
++          "absent localized destination");
++    mapMode = MapMode::EditDestination;
++    check(ReadInShippingDestinations(shipping, FALSE) && gPostalService.LookupDestinationList().size() == 1 &&
++          gPostalService.GetDestination(1).ubMapX == 23 && gPostalService.GetDestination(1).wstrName == L"Zew",
++          "Rust destination fields consumed");
++    mapMode = MapMode::Normal;
++    check(mapChanges == 5 && mapCalls > 0, "map mutations reached");
++    hashValue(mapCalls);
++    hashValue(rows[1].MaxPages);
++    hash(gPostalService.GetDestination(1).wstrName);
++    const auto seen = mapCalls;
++    resetDispatch(DispatchMode::Forward);
++    check(ReadInBriefingRoom(file, FALSE, rows.data(), 4) && mapCalls == seen &&
++          startCalls && dataCalls && endCalls && rows[1].MaxPages == 4,
++          "unknown extent retains original transition path");
++    verifyParserTracking(8, 8, 0, "map callback release including failure paths");
++    gPostalService.Clear(false);
++}
++
+ void mapDispatch(const fs::path& root)
+ {
+     write(root / "briefing-map-dispatch.xml",
+@@ -3378,8 +3588,8 @@ void mapDispatch(const fs::path& root)
+             setWide(briefing[20].Name, L"briefing sentinel");
+             briefing[20].MaxPages = 79;
+         },
+-        [&briefing] { return ReadInBriefingRoom(
+-            const_cast<char*>("briefing-map-dispatch.xml"), TRUE, briefing.data(), 4); },
++        [&briefing] { return loadBriefing(
++            const_cast<char*>("briefing-map-dispatch.xml"), TRUE, briefing, 4); },
+         [&briefing](DispatchMode mode) {
+             const std::wstring name = briefing[20].Name;
+             if(mode == DispatchMode::Forward) return name == L"value";
+@@ -3412,7 +3622,7 @@ void mapDispatch(const fs::path& root)
+         });
+ 
+     verifyParserTracking(8, 8, 0,
+-        "two remaining map transition loaders release every Expat parser");
++        "both map record loaders release every Expat parser");
+     gPostalService.Clear(false);
+ }
+ #endif
+@@ -3505,6 +3715,73 @@ extern "C" Ja2XmlListResult __wrap_ja2_text_xml_list_event(
+     return result;
+ }
+ 
++extern "C" Ja2XmlMapResult __real_ja2_text_xml_map_event(
++    Ja2XmlMapState*, std::uint32_t, std::uint32_t, std::uint32_t, std::size_t,
++    std::uint32_t, const std::uint8_t*, std::size_t);
++
++extern "C" Ja2XmlMapResult __wrap_ja2_text_xml_map_event(
++    Ja2XmlMapState* state, std::uint32_t schema, std::uint32_t localized, std::uint32_t type, std::size_t capacity,
++    std::uint32_t event, const std::uint8_t* bytes, std::size_t length)
++{
++    const auto before = state ? state->transition : Ja2XmlTextState{};
++    auto result = __real_ja2_text_xml_map_event(state, schema, localized, type, capacity, event, bytes, length);
++    ++mapCalls;
++    if (result.status != JA2_XML_MAP_OK) return result;
++    if (event == JA2_XML_MAP_START)
++    {
++        ++startCalls;
++        if (dispatchMode == DispatchMode::SuppressStart && before.stage == JA2_XML_TEXT_STAGE_LIST &&
++            state->transition.stage == JA2_XML_TEXT_STAGE_ENTRY)
++        {
++            state->transition = before;
++            ++state->transition.current_depth;
++            state->transition.text_length = 0;
++            ++startOverrides;
++        }
++    }
++    else if (event == JA2_XML_MAP_DATA)
++    {
++        ++dataCalls;
++        if (before.stage == JA2_XML_TEXT_STAGE_PROPERTY && before.current_depth <= before.max_read_depth &&
++            ++propertyDataCalls == targetPropertyDataCall && dispatchMode == DispatchMode::SuppressData)
++        {
++            state->transition.text_length = before.text_length;
++            ++dataOverrides;
++        }
++    }
++    else
++    {
++        ++endCalls;
++        if (dispatchMode == DispatchMode::SuppressEnd && result.action != JA2_XML_MAP_NONE &&
++            endOverrides == 0)
++        {
++            result.action = JA2_XML_MAP_NONE;
++            ++endOverrides;
++        }
++        if (result.action == JA2_XML_MAP_SET_BRIEFING && mapMode != MapMode::Normal)
++        {
++            ++mapChanges;
++            if (mapMode == MapMode::EditBriefing)
++            {
++                state->name[0] = 'Z';
++                state->pages = 17;
++                result.next_mission = 26;
++                result.hidden = 0;
++            }
++            if (mapMode == MapMode::BadRow) state->index = UINT32_MAX;
++            if (mapMode == MapMode::BadLength) result.length = UINT32_MAX;
++            if (mapMode == MapMode::BadStatus) result.status = JA2_XML_MAP_INVALID;
++        }
++        if (result.action == JA2_XML_MAP_ADD_DESTINATION && mapMode == MapMode::EditDestination)
++        {
++            state->name[0] = 'Z';
++            state->x = 23;
++            ++mapChanges;
++        }
++    }
++    return result;
++}
++
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_start(Ja2XmlTextState, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_data(Ja2XmlTextState, std::uint32_t, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_end(Ja2XmlTextState, std::uint32_t);
+@@ -3737,6 +4014,7 @@ int main(int argc, char** argv)
+         else if (mode == "--errors") errors(root);
+         else if (mode == "--list") listParity(root);
+         else if (mode == "--ui") uiParity(root);
++        else if (mode == "--map-fields") mapFields(root);
+         else if (mode == "--map") mapParity(root);
+         else if (mode == "--pair") pairParity(root);
+         else if (mode == "--record") recordParity(root);
+@@ -3748,6 +4026,8 @@ int main(int argc, char** argv)
+         else if (mode == "--list-abi") listAbi();
+         else if (mode == "--list-dispatch") listDispatch(root);
+         else if (mode == "--ui-dispatch") uiDispatch(root);
++        else if (mode == "--map-abi") mapAbi();
++        else if (mode == "--map-record-dispatch") mapRecordDispatch(root);
+         else if (mode == "--map-dispatch") mapDispatch(root);
+         else if (mode == "--record-abi") recordAbi();
+         else if (mode == "--record-dispatch") recordDispatch(root);

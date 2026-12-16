@@ -1,0 +1,282 @@
+diff --git a/sgp/NativeWorldBlitters.cpp b/sgp/NativeWorldBlitters.cpp
+index 7bc2685..26ce88e 100644
+--- a/sgp/NativeWorldBlitters.cpp
++++ b/sgp/NativeWorldBlitters.cpp
+@@ -1,8 +1,12 @@
+ #include "NativeWorldBlitters.h"
+ #include "native_background.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
++#include <limits>
+ 
+ // Scalar translations of the original v1.13 assembly; original license applies.
+ 
+@@ -82,6 +86,21 @@ BOOLEAN blit(UINT16* buffer,UINT32 pitch,UINT16* zbuffer,UINT16 depth,HVOBJECT s
+     const std::size_t sizes[]{sizeof(*source),std::size_t(source->usNumberOfObjects)*sizeof(ETRLEObject),sprite.length,256*sizeof(UINT16)};
+     for(unsigned i=0;i<4;++i)
+         if(overlaps(inputs[i],sizes[i],color.data,color.bytes) || overlaps(inputs[i],sizes[i],z.data,z.bytes)) return FALSE;
++#ifdef P710_RUST_ETRLE_BLIT
++    const bool rustClipFits=l>=std::numeric_limits<INT32>::min() &&
++        t>=std::numeric_limits<INT32>::min() &&
++        r<=std::numeric_limits<INT32>::max() &&
++        b<=std::numeric_limits<INT32>::max();
++    if((policy==Policy::WriteZ || policy==Policy::NoWriteZ) && rustClipFits)
++        return ja2_blt_etrle_palette_z_to_16(color.data,
++            {color.bytes,color.pitch,color.width,color.height},
++            z.data,{z.bytes,z.pitch,z.width,z.height},
++            sprite.data,sprite.length,source->pShadeCurrent,
++            {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++            {static_cast<INT32>(l),static_cast<INT32>(t),
++             static_cast<INT32>(r),static_cast<INT32>(b)},
++            depth,policy==Policy::WriteZ ? UINT8(1) : UINT8(0));
++#endif
+     if(!sgp::etrle::ValidateEncoding(sprite)) return FALSE;
+     Draw draw{color,z,source->pShadeCurrent,sprite.x,sprite.y,l,t,r,b,depth,special,policy,outline==TRUE};
+     sgp::etrle::ForEachLiteralRun(sprite,drawRun,&draw);return TRUE;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 58cf097..0a6f00c 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -336,6 +336,8 @@ if(P710_IMAGES)
+       add_test(NAME rendering.rgb565_rust_dispatch COMMAND p710_native_rust_blit_tests)
+     endif()
+     if(P710_RUST_ETRLE_BLIT)
++      target_compile_definitions(p710_world_blitters PRIVATE P710_RUST_ETRLE_BLIT)
++      target_link_libraries(p710_world_blitters PUBLIC ja2_blit_ffi)
+       target_compile_definitions(p710_effect_blitters PRIVATE P710_RUST_ETRLE_BLIT)
+       target_link_libraries(p710_effect_blitters PUBLIC ja2_blit_ffi)
+     endif()
+@@ -349,6 +351,18 @@ if(P710_IMAGES)
+       add_test(NAME rendering.original_${kind}_kernels COMMAND p710_native_${kind}_blitters_tests)
+     endforeach()
+     if(P710_RUST_ETRLE_BLIT)
++      add_executable(p710_native_rust_world_dispatch_tests native_world_blitter_tests.cpp)
++      target_compile_definitions(p710_native_rust_world_dispatch_tests PRIVATE
++        P710_TEST_RUST_WORLD_DISPATCH)
++      target_link_libraries(p710_native_rust_world_dispatch_tests PRIVATE
++        p710_world_blitters p710_background p710_render p710_resources p710_images
++        p710_fileman p710_fileman_vfs bfVFS)
++      target_link_options(p710_native_rust_world_dispatch_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_etrle_palette_z_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_world_dispatch_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_world_dispatch_tests)
++      add_test(NAME rendering.etrle_world_z_rust_dispatch
++        COMMAND p710_native_rust_world_dispatch_tests)
+       add_executable(p710_native_rust_effect_dispatch_tests native_effect_blitters_tests.cpp)
+       target_compile_definitions(p710_native_rust_effect_dispatch_tests PRIVATE
+         P710_TEST_RUST_SHADOW_DISPATCH)
+diff --git a/tests/native-core/native_world_blitter_tests.cpp b/tests/native-core/native_world_blitter_tests.cpp
+index 7fd08be..6019a99 100644
+--- a/tests/native-core/native_world_blitter_tests.cpp
++++ b/tests/native-core/native_world_blitter_tests.cpp
+@@ -1,6 +1,9 @@
+ 
+ #include "NativeWorldBlitters.h"
+ #include "native_background.h"
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++#include "ja2_blit.h"
++#endif
+ #include <array>
+ #include <cstring>
+ #include <iostream>
+@@ -8,6 +11,35 @@
+ #include <vector>
+ namespace {
+ unsigned checks=0;
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++unsigned rustPaletteZCalls=0;
++unsigned rustWriteZCalls=0;
++unsigned rustNoWriteZCalls=0;
++bool rejectRustPaletteZ=false;
++Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
++Ja2EtrleFrame lastFrame{};
++Ja2ClipRect lastClip{};
++const UINT16* lastPalette=nullptr;
++UINT16 lastDepth=0;
++UINT8 lastWriteDepth=0;
++extern "C" UINT8 __real_ja2_blt_etrle_palette_z_to_16(UINT8*,Ja2Rgb565Surface,
++    UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,Ja2EtrleFrame,
++    Ja2ClipRect,UINT16,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_palette_z_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,UINT8* depth,Ja2Rgb565Surface depthSurface,
++    const UINT8* encoded,std::size_t length,const UINT16* palette,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 writeDepth)
++{
++    ++rustPaletteZCalls;
++    if(writeDepth==1)++rustWriteZCalls;
++    if(writeDepth==0)++rustNoWriteZCalls;
++    lastColorSurface=surface;lastDepthSurface=depthSurface;lastFrame=frame;
++    lastClip=clip;lastPalette=palette;lastDepth=depthValue;lastWriteDepth=writeDepth;
++    if(rejectRustPaletteZ)return 0;
++    return __real_ja2_blt_etrle_palette_z_to_16(destination,surface,depth,
++        depthSurface,encoded,length,palette,frame,clip,depthValue,writeDepth);
++}
++#endif
+ void check(bool value,const char* reason) { ++checks;if(!value)throw std::runtime_error(reason); }
+ UINT16 read(const BYTE* p,std::size_t off) { UINT16 v;std::memcpy(&v,p+off,2);return v; }
+ void write(BYTE* p,std::size_t off,UINT16 v) { std::memcpy(p+off,&v,2); }
+@@ -46,8 +78,21 @@ void run() {
+     };
+     auto pixel=[&](unsigned x,unsigned y) {return read(color,y*pitch+x*2);};
+     auto zp=[&](unsigned x,unsigned y) {return read(zv.data,y*pitch+x*2);};
++    struct Sample {unsigned x,y,index;};
++    const Sample samples[]{
++        {1,1,0},{3,1,2},{4,1,254},{5,1,3},
++        {1,2,4},{2,2,0},{3,2,254},{4,2,5},{5,2,6}
++    };
+     for(unsigned policy=0;policy<6;++policy) {
+         reset();BOOLEAN ok=FALSE;SGPRect full{0,0,8,4};
++        const bool basic=policy==0||policy==1||policy==3||policy==4;
++        std::vector<BYTE> expectedColor(color,color+cv.bytes),expectedZ(zv.data,zv.data+zv.bytes);
++        if(basic)for(const auto& sample:samples) {
++            const auto offset=std::size_t(sample.y)*pitch+sample.x*2;
++            if(read(expectedZ.data(),offset)>depth)continue;
++            write(expectedColor.data(),offset,f.palette[sample.index]);
++            if(policy==0||policy==3)write(expectedZ.data(),offset,depth);
++        }
+         switch(policy) {
+         case 0:ok=Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0);break;
+         case 1:ok=Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0);break;
+@@ -62,9 +107,39 @@ void run() {
+         check(pixel(4,1)==0x40fe&&pixel(5,1)==0x4003,"transparent family uses palette 254 and lower Z");
+         check(zp(3,1)==depth+1&&zp(5,1)==((policy==0||policy==3)?depth:depth-1),"correct Z write policy");
+         check(zp(2,1)==depth,"transparent run does not claim Z");
++        if(basic) {
++            check(!std::memcmp(color,expectedColor.data(),cv.bytes),"basic world Z complete color buffer");
++            check(!std::memcmp(zv.data,expectedZ.data(),zv.bytes),"basic world Z complete depth buffer");
++        }
+         for(unsigned y=0;y<4;++y)for(unsigned off=16;off<pitch;++off)
+             check(color[y*pitch+off]==0x5a&&zv.data[y*pitch+off]==0xa5,"all color/Z pitch padding preserved");
+     }
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustPaletteZCalls==4&&rustWriteZCalls==2&&rustNoWriteZCalls==2,
++          "all four basic world Z exports reach Rust with matching policies");
++    check(lastColorSurface.bytes==cv.bytes&&lastColorSurface.pitch==cv.pitch&&
++          lastColorSurface.width==cv.width&&lastColorSurface.height==cv.height&&
++          lastDepthSurface.bytes==zv.bytes&&lastDepthSurface.pitch==zv.pitch&&
++          lastDepthSurface.width==zv.width&&lastDepthSurface.height==zv.height,
++          "world Z dispatch passes complete color and depth views");
++    check(lastPalette==f.palette.data()&&lastDepth==depth&&lastWriteDepth==0&&
++          lastFrame.x==1&&lastFrame.y==1&&lastFrame.width==5&&lastFrame.height==2&&
++          lastClip.left==1&&lastClip.top==1&&lastClip.right==6&&lastClip.bottom==3,
++          "world Z dispatch passes palette, frame, depth, NB and clip metadata");
++#endif
++    reset();
++    write(zv.data,pitch+1*2,0x7fff);write(zv.data,pitch+3*2,0x8000);write(zv.data,pitch+4*2,0x8001);
++    std::vector<BYTE> expectedUnsignedColor(color,color+cv.bytes),expectedUnsignedZ(zv.data,zv.data+zv.bytes);
++    for(const auto& sample:samples) {
++        const auto offset=std::size_t(sample.y)*pitch+sample.x*2;
++        if(read(expectedUnsignedZ.data(),offset)<=0x8000)
++            write(expectedUnsignedColor.data(),offset,f.palette[sample.index]);
++    }
++    check(Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,0x8000,&f.source,1,1,0),
++          "inclusive unsigned world Z boundary");
++    check(!std::memcmp(color,expectedUnsignedColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedUnsignedZ.data(),zv.bytes),
++          "unsigned world Z boundary preserves complete buffers");
+     for(unsigned policy=0;policy<3;++policy)for(BOOLEAN flag:{BOOLEAN(FALSE),BOOLEAN(TRUE),BOOLEAN(2)}) {
+         reset();BOOLEAN ok=FALSE;SGPRect full{0,0,8,4};
+         if(policy==0)ok=Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,INT16(0xbeef),flag);
+@@ -77,18 +152,66 @@ void run() {
+         check(pixel(5,1)==0x4003&&zp(5,1)==(policy==1?depth-1:0x1203),"ordinary outline Z equals original mutated AX");
+     }
+     reset();SGPRect clipped{2,2,5,3};SetClippingRect(&clipped);
++    std::vector<BYTE> expectedClipColor(color,color+cv.bytes),expectedClipZ(zv.data,zv.data+zv.bytes);
++    write(expectedClipColor.data(),2*pitch+2*2,f.palette[0]);
++    write(expectedClipColor.data(),2*pitch+3*2,f.palette[254]);
++    write(expectedClipColor.data(),2*pitch+4*2,f.palette[5]);
+     check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,nullptr),"global clip honored");
+     check(pixel(2,2)==0x4000&&pixel(3,2)==0x40fe&&pixel(4,2)==0x4005,"top/left/right clipping retains literal zero row structure");
+     check(pixel(1,2)==0x5a5a&&pixel(5,2)==0x5a5a&&pixel(1,1)==0x5a5a,"four clip edges preserve outside");
++    check(!std::memcmp(color,expectedClipColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedClipZ.data(),zv.bytes),
++          "global world Z clip preserves complete buffers");
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(lastWriteDepth==1&&lastClip.left==2&&lastClip.top==2&&
++          lastClip.right==5&&lastClip.bottom==3,
++          "world Z dispatch passes the effective global clip");
++#endif
+     reset();f.object.sOffsetX=-2;f.object.sOffsetY=-1;SGPRect edges{0,0,3,1};
+     check(Blt8BPPDataTo16BPPBufferTransZNBClip(b,pitch,z,depth,&f.source,1,1,0,&edges),"negative signed offsets clip safely");
+     check(pixel(0,0)==0x5a5a&&pixel(1,0)==0x4002&&pixel(2,0)==0x40fe,"literal negative-offset visible samples");
+     f.object.sOffsetX=f.object.sOffsetY=0;
++    reset();
++    const auto regularBytes=f.bytes;
++    f.bytes={2,0,255,0};f.object.usWidth=2;f.object.usHeight=1;
++    f.object.uiDataLength=static_cast<UINT32>(f.bytes.size());f.source.pPixData=f.bytes.data();
++    f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
++    UINT16 paletteZero=0x2468;f.source.pShadeCurrent=&paletteZero;
++    write(zv.data,pitch+1*2,depth);write(zv.data,pitch+2*2,depth+1);
++    std::vector<BYTE> expectedShortColor(color,color+cv.bytes),expectedShortZ(zv.data,zv.data+zv.bytes);
++    write(expectedShortColor.data(),pitch+1*2,paletteZero);
++    check(Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0),
++          "world Z reads only depth-eligible palette entries");
++    check(!std::memcmp(color,expectedShortColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedShortZ.data(),zv.bytes),
++          "short world Z palette preserves complete buffers");
++    f.bytes=regularBytes;f.object.usWidth=5;f.object.usHeight=2;
++    f.object.uiDataLength=static_cast<UINT32>(f.bytes.size());f.source.pPixData=f.bytes.data();
++    f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
++    f.source.pShadeCurrent=f.palette.data();
+     reset();const std::vector<BYTE> before(color,color+cv.bytes),beforeZ(zv.data,zv.data+zv.bytes);
+     auto unchanged=[&]() {check(std::memcmp(color,before.data(),cv.bytes)==0&&std::memcmp(zv.data,beforeZ.data(),zv.bytes)==0,"invalid input no-write preflight");};
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    const auto callsBeforeRejection=rustPaletteZCalls;rejectRustPaletteZ=true;
++    check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),
++          "Rust world Z write rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0),
++          "Rust world Z NB rejection is final");unchanged();
++    rejectRustPaletteZ=false;
++    check(rustPaletteZCalls==callsBeforeRejection+2,
++          "rejected Rust world Z calls have no C++ retry");
++    const auto callsBeforeMalformed=rustPaletteZCalls;
++#endif
+     f.bytes.back()=5;check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),"malformed tail rejected before early rows write");unchanged();f.bytes.back()=0;
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustPaletteZCalls==callsBeforeMalformed+1,
++          "malformed world Z stream reaches Rust exactly once");
++#endif
+     f.object.uiDataLength--;check(!Blt8BPPDataTo16BPPBufferOutlineZ(b,pitch,z,depth,&f.source,1,1,0,1,TRUE),"truncated declared length rejected");unchanged();f.object.uiDataLength++;
+     f.object.usWidth=4;check(!Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0),"run exceeds declared width");unchanged();f.object.usWidth=5;
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    const auto callsBeforePrevalidation=rustPaletteZCalls;
++#endif
+     f.source.uiSizePixData=1;check(!Blt8BPPDataTo16BPPBufferTransZNBColor(b,pitch,z,depth,&f.source,1,1,0,7),"declared source extent rejected");unchanged();f.source.uiSizePixData=f.bytes.size();
+     check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,1),"invalid subimage index rejected");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch+2,z,depth,&f.source,1,1,0),"wrong actual pitch rejected");unchanged();
+@@ -99,6 +222,11 @@ void run() {
+     auto* savedPalette=f.source.pShadeCurrent;f.source.pShadeCurrent=b;
+     check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),"palette/destination overlap rejected");unchanged();f.source.pShadeCurrent=savedPalette;
+     UINT16 foreign[32]{};check(!Blt8BPPDataTo16BPPBufferTransZ(foreign,16,z,depth,&f.source,1,1,0),"unowned raw destination rejected");unchanged();
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustPaletteZCalls==callsBeforePrevalidation,
++          "world Z prevalidation rejects before Rust dispatch");
++    const auto callsBeforeNoOps=rustPaletteZCalls;
++#endif
+     SGPRect off{50,50,55,55};f.bytes.back()=5;
+     check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,&off),"fully clipped sprite keeps original early no-decode success");unchanged();f.bytes.back()=0;
+     auto* blankData=f.source.pPixData;auto* blankPalette=f.source.pShadeCurrent;
+@@ -108,11 +236,19 @@ void run() {
+         check(Blt8BPPDataTo16BPPBufferTransZClip(b,pitch,z,depth,&f.source,1,1,0,&full),"blank world frame clipped no-op before payload/palette bind");unchanged();
+     }
+     f.object.usWidth=5;f.object.usHeight=2;f.source.pPixData=blankData;f.source.pShadeCurrent=blankPalette;
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustPaletteZCalls==callsBeforeNoOps,
++          "fully clipped and blank world Z no-ops do not reach Rust");
++#endif
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     color=LockVideoSurface(FRAME_BUFFER,&pitch);check(color,"ordinary render manager lock");b=reinterpret_cast<UINT16*>(color);
+     check(Blt8BPPDataTo16BPPBufferTransZNB(b,pitch,z,depth,&f.source,1,1,0),"ordinary manager lock reaches production world kernel");
+     UnLockVideoSurface(FRAME_BUFFER);
+     check(!Blt8BPPDataTo16BPPBufferTransZ(b,pitch,z,depth,&f.source,1,1,0),"retired surface view refused");
++#ifdef P710_TEST_RUST_WORLD_DISPATCH
++    check(rustPaletteZCalls==13&&rustWriteZCalls==5&&rustNoWriteZCalls==8,
++          "all valid, malformed and forced-rejection world Z paths reach Rust exactly once");
++#endif
+     check(ShutdownZBuffer(z)&&sgp::ReleaseReservedVideoSurfaces()&&ShutdownVideoSurfaceManager(),"real production cleanup");
+ }
+ }

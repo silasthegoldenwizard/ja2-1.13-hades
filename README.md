@@ -1,15 +1,21 @@
-# Jagged Alliance 2 v1.13 Hades Edition
+# Jagged Alliance 2 v1.13 Hades Core
 
-This project ports the [JA2 v1.13 engine](https://github.com/1dot13/source) to
-native Linux. Current development focuses on porting engine components to Rust
-on Linux x86-64. RISC-V development is paused.
+Hades Core (HC) is a shared engine foundation for players, modders and
+developers working with [Jagged Alliance 2 v1.13](https://github.com/1dot13/source).
+We are moving the native Linux engine and game logic to Rust in stages.
+Our goal is to preserve the existing rules, game data, saves and mod interfaces.
+New campaigns and changes to the game rules belong in separate projects.
+
+Development currently targets Linux x86-64 single-player. RISC-V development
+is paused. The [Rust port](docs/RUST-PORT.md) includes source, tests and
+integration patches. You can run the Rust tests without any game data.
 
 ## Can I play it now?
 
 **Development builds can run the game on Linux x86-64, but this repository does
 not yet offer a ready-to-run public game download.**
 
-The [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2)
+The [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.2)
 contains the native C++ snapshot for developers and experienced testers.
 A prebuilt player package is on hold while we resolve its redistribution terms.
 
@@ -34,13 +40,13 @@ not contain or redistribute them.
 ## Where do I start?
 
 If you want a simple installation, wait for a player-package release and watch
-the [Releases](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases)
+the [Releases](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases)
 page.
 
 If you can build C++ software:
 
 1. Download the attached `p710-player-source-and-relink-v0.1.0-alpha.2.tar.zst`
-   from the [v0.1.0-alpha.2 release](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2).
+   from the [v0.1.0-alpha.2 release](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.2).
 2. Verify the archive with the attached `SHA256SUMS` file.
 3. Extract the archive.
 4. Follow its `BUILD-AND-RELINK.md` instructions.
@@ -49,6 +55,18 @@ If you can build C++ software:
 The alpha.2 source packet is single-player and excludes RakNet. It pins the
 tested dependency versions and includes the license, provenance, integrity, and
 relinking material needed for that snapshot.
+
+## Try the Rust code
+
+From the repository root on Linux x86-64, run the two core crates with
+Rust 1.85 or newer and Cargo.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p ja2-core -p ja2-formats
+```
+
+See the [developer guide](docs/RUST-PORT.md) for the full workspace,
+the C++ reference requirement and the limits of the current game tests.
 
 ## What works today?
 

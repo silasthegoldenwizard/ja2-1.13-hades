@@ -1,0 +1,363 @@
+diff --git a/Laptop/files.cpp b/Laptop/files.cpp
+index 752c278..361d53b 100644
+--- a/Laptop/files.cpp
++++ b/Laptop/files.cpp
+@@ -810,6 +810,33 @@ void RemoveFiles( void )
+ 
+ UINT32 ProcessAndEnterAFilesRecord( UINT8 ubCode, UINT32 uiDate, UINT8 ubFormat ,STR8 pFirstPicFile, STR8 pSecondPicFile, BOOLEAN fRead )
+ {
++#ifdef P710_RUST_LAPTOP
++	UINT32 uiId = 0;
++	FilesUnitPtr* tail = &pFilesListHead;
++	do
++	{
++		Ja2ArchiveBlock block{};
++		while (*tail && block.count < 32)
++		{
++			block.ids[block.count] = (*tail)->uiIdNumber;
++			block.codes[block.count] = (*tail)->ubCode;
++			++block.count;
++			tail = &(*tail)->Next;
++		}
++		const auto plan = ja2_laptop_archive_insert(ubCode, block);
++		if (plan.found) return plan.id;
++		uiId = plan.id;
++	} while (*tail);
++
++	auto* pFiles = static_cast<FilesUnitPtr>(MemAlloc(sizeof(FilesUnit)));
++	*tail = pFiles;
++	pFiles->Next = nullptr;
++	pFiles->ubCode = ubCode;
++	pFiles->uiDate = uiDate;
++	pFiles->uiIdNumber = uiId;
++	pFiles->ubFormat = ubFormat;
++	pFiles->fRead = fRead;
++#else
+ 	UINT32 uiId=0;
+ 	FilesUnitPtr pFiles=pFilesListHead;
+ 
+@@ -866,6 +893,7 @@ UINT32 ProcessAndEnterAFilesRecord( UINT8 ubCode, UINT32 uiDate, UINT8 ubFormat
+ 		pFiles->ubFormat=ubFormat;
+ 		pFiles->fRead = fRead;
+ 	}
++#endif
+ 
+ 	// null out ptr's to picture file names
+ 	pFiles->pPicFileNameList[0] = NULL;
+@@ -1126,13 +1154,30 @@ void DisplayFilesList( void )
+ 	// runt hrough list displaying 'sender'
+ 	while((pFilesList))//&&(iCounter < MAX_FILES_LIST_LENGTH))
+ 	{
++#ifdef P710_RUST_LAPTOP
++		static_assert(LAST_JA2_VANILLA_FILE == 6 && BLOCK_HEIGHT == 10);
++		const auto row = ja2_laptop_archive_row(iScreenWidthOffset, iScreenHeightOffset,
++			iCounter, iHighLightFileLine, pFilesList->ubCode);
++		if (row.highlight)
++#else
+ 		if (iCounter==iHighLightFileLine)
++#endif
+ 		{
+ 			// render highlight
+ 			GetVideoObject(&hHandle, guiHIGHLIGHT);
++#ifdef P710_RUST_LAPTOP
++			BltVideoObject(FRAME_BUFFER, hHandle, 0, row.left - 5, row.baseline - 2, VO_BLT_SRCTRANSPARENCY, NULL);
++#else
+ 			BltVideoObject(FRAME_BUFFER, hHandle, 0, FILES_SENDER_TEXT_X - 5, iScreenHeightOffset + ( ( iCounter + 9 ) * BLOCK_HEIGHT) + ( iCounter * 2 ) - 4 , VO_BLT_SRCTRANSPARENCY,NULL);
++#endif
+ 		}
+ 
++#ifdef P710_RUST_LAPTOP
++		if (row.vanilla)
++			mprintf(row.left, row.baseline, pFilesSenderList[pFilesList->ubCode]);
++		else if (const auto* descr = AdditionalFiles_GetDescriptor(pFilesList->ubCode))
++			mprintf(row.left, row.baseline, descr->name);
++#else
+ 		if ( pFilesList->ubCode <= LAST_JA2_VANILLA_FILE )
+ 		{
+ 			mprintf( FILES_SENDER_TEXT_X, iScreenHeightOffset + ((iCounter + 9) * BLOCK_HEIGHT) + (iCounter * 2) - 2, pFilesSenderList[pFilesList->ubCode] );
+@@ -1143,6 +1188,7 @@ void DisplayFilesList( void )
+ 			if ( descr )
+ 				mprintf( FILES_SENDER_TEXT_X, iScreenHeightOffset + ((iCounter + 9) * BLOCK_HEIGHT) + (iCounter * 2) - 2, descr->name );
+ 		}
++#endif
+ 
+ 		iCounter++;
+ 		pFilesList=pFilesList->Next;
+@@ -1188,8 +1234,14 @@ void InitializeFilesMouseRegions( void )
+ 	// init mouseregions
+ 	for(iCounter=0; iCounter <MAX_FILES_PAGE; iCounter++)
+ 	{
++#ifdef P710_RUST_LAPTOP
++		const auto bounds = ja2_laptop_archive_region(iScreenWidthOffset, iScreenHeightOffset, iCounter);
++		MSYS_DefineRegion(&pFilesRegions[iCounter], bounds.left, bounds.top, bounds.right, bounds.bottom,
++			MSYS_PRIORITY_NORMAL+2, MSYS_NO_CURSOR, MSYS_NO_CALLBACK, FilesBtnCallBack);
++#else
+ 	MSYS_DefineRegion(&pFilesRegions[iCounter],FILES_LIST_X ,(INT16)iScreenHeightOffset + (FILES_LIST_Y + iCounter * ( BLOCK_HEIGHT + 2 ) ), FILES_LIST_X + FILES_LIST_WIDTH ,(INT16)iScreenHeightOffset + (FILES_LIST_Y + ( iCounter + 1 ) * ( BLOCK_HEIGHT + 2 ) ),
+ 			MSYS_PRIORITY_NORMAL+2,MSYS_NO_CURSOR, MSYS_NO_CALLBACK, FilesBtnCallBack );
++#endif
+ 	MSYS_AddRegion(&pFilesRegions[iCounter]);
+ 		MSYS_SetRegionUserData(&pFilesRegions[iCounter],0,iCounter);
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c66bb88..ddc7493 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z7mprintfiiPKwz"
+   "LINKER:--wrap=_Z10FileExistsPKc"
+   "LINKER:--wrap=_Z16MarkButtonsDirtyv"
+   "LINKER:--wrap=_Z13GetFontHeighti"
+@@ -869,6 +870,7 @@ add_test(NAME laptop.reader COMMAND p710_native_laptop_state_tests --reader)
+ add_test(NAME laptop.paper COMMAND p710_native_laptop_state_tests --paper)
+ add_test(NAME laptop.document COMMAND p710_native_laptop_state_tests --document)
+ add_test(NAME laptop.catalog COMMAND p710_native_laptop_state_tests --catalog)
++add_test(NAME laptop.archive COMMAND p710_native_laptop_state_tests --archive)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -880,7 +882,8 @@ if(P710_RUST_LAPTOP)
+       reader_select reader_turn reader_buttons
+       paper_adjust paper_measure paper_height
+       document_add document_read document_clear document_head document_next
+-      catalog_event catalog_valid)
++      catalog_event catalog_valid
++      archive_insert archive_row archive_region)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -904,6 +907,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.paper_dispatch COMMAND p710_native_laptop_state_tests --paper-dispatch)
+   add_test(NAME laptop.document_dispatch COMMAND p710_native_laptop_state_tests --document-dispatch)
+   add_test(NAME laptop.catalog_dispatch COMMAND p710_native_laptop_state_tests --catalog-dispatch)
++  add_test(NAME laptop.archive_dispatch COMMAND p710_native_laptop_state_tests --archive-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 0dc8433..24d1d85 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5513,8 +5513,220 @@ void catalogDispatch() {
+ }
+ #endif
+ 
++extern MOUSE_REGION pFilesRegions[];
++UINT32 ProcessAndEnterAFilesRecord(UINT8, UINT32, UINT8, STR8, STR8, BOOLEAN);
++void ClearFilesList();
++void InitializeFilesMouseRegions();
++void RemoveFilesMouseRegions();
++void DisplayFilesList();
++
++struct archivePrint { INT32 x, y; std::wstring s; };
++static std::vector<archivePrint> archivePrints;
++
++extern "C" UINT32 __wrap__Z7mprintfiiPKwz(INT32 x, INT32 y, const wchar_t* s, ...) {
++    archivePrints.push_back({x, y, s});
++    return 0;
++}
++
++static wchar_t archiveLabels[][8] = {
++    L"Zero", L"One", L"Two", L"Three", L"Four", L"Five", L"Six"
++};
++static wchar_t* archiveSenders[] = {
++    archiveLabels[0], archiveLabels[1], archiveLabels[2], archiveLabels[3],
++    archiveLabels[4], archiveLabels[5], archiveLabels[6]
++};
++
++struct archiveScope {
++    INT16 x = iScreenWidthOffset, y = iScreenHeightOffset;
++    INT32 s = iHighLightFileLine;
++    wchar_t** p = pFilesSenderList;
++    archiveScope() { ClearFilesList(); pFilesSenderList = archiveSenders; }
++    ~archiveScope() {
++        ClearFilesList();
++        pFilesSenderList = p;
++        iHighLightFileLine = s;
++        iScreenWidthOffset = x;
++        iScreenHeightOffset = y;
++    }
++};
++
++static UINT32 archiveAdd(UINT8 c) {
++    return ProcessAndEnterAFilesRecord(c, 0, 0, nullptr, nullptr, 0);
++}
++static INT16 archiveS16(INT32 v) {
++    return static_cast<INT16>(static_cast<UINT16>(v));
++}
++static void archiveRegions(INT16 x, INT16 y, bool m = false) {
++    iScreenWidthOffset = x;
++    iScreenHeightOffset = y;
++    if (MSYS_Init() != 1) { check(false, "MSYS_Init"); return; }
++    InitializeFilesMouseRegions();
++    struct archiveMouseScope {
++        ~archiveMouseScope() { RemoveFilesMouseRegions(); MSYS_Shutdown(); }
++    } g;
++    for (int i = 0; i < 28; ++i) {
++        const bool d = m && i == 13;
++        const INT32 l = x + 126 + (d ? 9 : 0), t = y + 90 + 12*i - (d ? 7 : 0);
++        const auto& r = pFilesRegions[i];
++        check(r.RegionTopLeftX == archiveS16(l) && r.RegionTopLeftY == archiveS16(t) &&
++              r.RegionBottomRightX == archiveS16(l+100) &&
++              r.RegionBottomRightY == archiveS16(t+12), "region corners");
++        check(r.UserData[0] == i, "region row");
++        record32(UINT16(r.RegionTopLeftX)); record32(UINT16(r.RegionTopLeftY));
++        record32(UINT16(r.RegionBottomRightX)); record32(UINT16(r.RegionBottomRightY));
++        record32(UINT32(r.UserData[0]));
++    }
++}
++template<std::size_t N>
++static void archiveDisplay(INT16 x, INT16 y, INT32 s, const UINT8 (&cs)[N], bool m = false) {
++    iScreenWidthOffset = x;
++    iScreenHeightOffset = y;
++    iHighLightFileLine = s;
++    archivePrints.clear();
++    rosterLights = 0;
++    DisplayFilesList();
++    std::size_t j = 0;
++    for (std::size_t i = 0; i < N; ++i) {
++        if (cs[i] > 6) continue;
++        if (j >= archivePrints.size()) { check(false, "missing label"); return; }
++        const auto& p = archivePrints[j++];
++        const INT32 n = static_cast<INT32>(i);
++        check(p.s == archiveLabels[cs[i]], "sender label");
++        check(p.x == x+126+(m && n == s ? 17 : 0) && p.y == y+88+12*n, "label position");
++        record32(static_cast<UINT32>(p.x));
++        record32(static_cast<UINT32>(p.y));
++        for (auto unit : p.s) record32(UINT32(unit));
++    }
++    check(j == archivePrints.size(), "unexpected label");
++    check(rosterLights == (s >= 0 && !m ? 1u : 0u), "highlight count");
++}
++
++void archiveMatrix() {
++    archiveScope g;
++    constexpr UINT32 mx = std::numeric_limits<UINT32>::max();
++    char a[] = "alpha", b[] = "beta", e[] = "", z[] = "replacement";
++    for (unsigned i = 0; i < 256; ++i) {
++        a[0] = 'a'; b[0] = 'b';
++        const auto id = ProcessAndEnterAFilesRecord(static_cast<UINT8>(i), mx-i,
++            static_cast<UINT8>(255-i), i%3 == 0 ? a : i%3 == 1 ? nullptr : e,
++            i%3 == 0 ? b : i%3 == 1 ? e : nullptr, i%2);
++        check(id == i, "append id");
++        record32(id);
++        a[0] = 'X'; b[0] = 'Y';
++    }
++    for (int i = 255; i >= 0; --i) {
++        const auto id = ProcessAndEnterAFilesRecord(static_cast<UINT8>(i), i, i, z, z, !(i%2));
++        check(id == static_cast<UINT32>(i), "duplicate id");
++        record32(id);
++    }
++    auto p = pFilesListHead;
++    for (unsigned i = 0; i < 256; ++i) {
++        if (!p) { check(false, "short archive"); return; }
++        check(p->ubCode == i && p->uiDate == mx-i && p->ubFormat == 255-i &&
++              p->fRead == i%2 && p->uiIdNumber == i, "record fields and order");
++        record32(p->ubCode); record32(p->uiDate); record32(p->ubFormat);
++        record32(p->fRead); record32(p->uiIdNumber);
++        const auto u = p->pPicFileNameList[0], v = p->pPicFileNameList[1];
++        check(i%3 == 0 ? u && v && u != a && v != b &&
++              std::strcmp(u, "alpha") == 0 && std::strcmp(v, "beta") == 0 : !u && !v,
++              "owned or absent pictures");
++        p = p->Next;
++    }
++    check(!p, "archive length");
++    ClearFilesList();
++    const auto a0 = archiveAdd(9), a1 = archiveAdd(10);
++    auto q = pFilesListHead;
++    if (!q || !q->Next) { check(false, "wrap setup"); return; }
++    auto r = q->Next;
++    check(a0 == 0 && a1 == 1 && !r->Next, "wrap setup ids");
++    r->uiIdNumber = mx;
++    const auto d = archiveAdd(10), w = archiveAdd(11), h = archiveAdd(11);
++    check(d == mx && w == 0 && h == 0 && q->Next == r && r->uiIdNumber == mx &&
++          r->Next && r->Next->ubCode == 11 && r->Next->uiIdNumber == 0 && !r->Next->Next,
++          "last id wraps and duplicates retain ids");
++    record32(d); record32(w); record32(h);
++    ClearFilesList();
++    archiveRegions(0, 0);
++    archiveRegions(-41, 53);
++    constexpr auto lo = std::numeric_limits<INT16>::min(), hi = std::numeric_limits<INT16>::max();
++    archiveRegions(lo, hi);
++    archiveRegions(hi, lo);
++    const UINT8 cs[] = {0, 7, 1, 255, 2, 3, 4, 5, 6};
++    for (auto c : cs) archiveAdd(c);
++    archiveDisplay(0, 0, -1, cs);
++    archiveDisplay(37, -24, 4, cs);
++    archiveDisplay(-41, 53, 8, cs);
++}
++
++#ifdef P710_RUST_LAPTOP
++static unsigned archiveMode, archiveCalls;
++struct archiveProbe {
++    explicit archiveProbe(unsigned m) { archiveCalls = 0; archiveMode = m; }
++    ~archiveProbe() { archiveMode = 0; }
++};
++extern "C" Ja2ArchiveInsert __real_ja2_laptop_archive_insert(UINT8, Ja2ArchiveBlock);
++extern "C" Ja2ArchiveRow __real_ja2_laptop_archive_row(INT32, INT32, UINT32, INT32, UINT8);
++extern "C" Ja2ArchiveRegion __real_ja2_laptop_archive_region(INT32, INT32, UINT32);
++extern "C" Ja2ArchiveInsert __wrap_ja2_laptop_archive_insert(UINT8 c, Ja2ArchiveBlock b) {
++    auto r = __real_ja2_laptop_archive_insert(c, b);
++    if (archiveMode == 1) { ++archiveCalls; if (!r.found && r.id == 0) r.id = 89; }
++    return r;
++}
++extern "C" Ja2ArchiveRow __wrap_ja2_laptop_archive_row(INT32 x, INT32 y, UINT32 i, INT32 s, UINT8 c) {
++    auto r = __real_ja2_laptop_archive_row(x, y, i, s, c);
++    if (archiveMode == 2) {
++        ++archiveCalls;
++        if (s >= 0 && i == static_cast<UINT32>(s)) { r.left += 17; r.highlight = 0; }
++    }
++    return r;
++}
++extern "C" Ja2ArchiveRegion __wrap_ja2_laptop_archive_region(INT32 x, INT32 y, UINT32 i) {
++    auto r = __real_ja2_laptop_archive_region(x, y, i);
++    if (archiveMode == 3) {
++        ++archiveCalls;
++        if (i == 13) { r.left += 9; r.right += 9; r.top -= 7; r.bottom -= 7; }
++    }
++    return r;
++}
++void archiveDispatch() {
++    archiveScope g;
++    {
++        archiveProbe m(1);
++        const auto id = archiveAdd(0);
++        const auto p = pFilesListHead;
++        check(archiveCalls == 1 && id == 89 && p && p->uiIdNumber == 89 && !p->Next, "insert dispatch");
++    }
++    ClearFilesList();
++    const UINT8 cs[] = {1, 6};
++    for (auto c : cs) archiveAdd(c);
++    {
++        archiveProbe m(2);
++        archiveDisplay(19, -11, 1, cs, true);
++        check(archiveCalls == 2, "row dispatch");
++    }
++    {
++        archiveProbe m(3);
++        archiveRegions(-31, 47, true);
++        check(archiveCalls == 28, "region dispatch");
++    }
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--archive-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--archive"))) {
++            archiveMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " archive checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--archive-dispatch")) {
++            archiveDispatch();
++            std::cout << "PASS: " << checks << " archive dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--catalog-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--catalog"))) {
+             catalogMatrix();

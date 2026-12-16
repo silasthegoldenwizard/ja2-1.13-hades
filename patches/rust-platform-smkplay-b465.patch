@@ -1,0 +1,1364 @@
+diff --git a/Utils/Cinematics.cpp b/Utils/Cinematics.cpp
+index 0fa70c7..0b25ecb 100644
+--- a/Utils/Cinematics.cpp
++++ b/Utils/Cinematics.cpp
+@@ -54,7 +54,9 @@ struct SMKFLIC {
+ 
+ static std::array<SMKFLIC, MAX_FLICS> flics;
+ 
++#ifndef P710_RUST_PLATFORM
+ static auto SmkGetFreeFlic() -> SMKFLIC*;
++#endif
+ static auto SmkReadFile(const CHAR8 *filename) -> std::optional<std::vector<vfs::Byte>>;
+ static auto SmkDecodeAudio(SMKFLIC &flic) -> void;
+ static auto SmkStartAudio(SMKFLIC &flic, const CHAR8 *filename) -> void;
+@@ -63,144 +65,7 @@ static auto SmkAdvanceToCurrentFrame(SMKFLIC &flic) -> void;
+ static auto SmkBlitFrame(SMKFLIC &flic) -> void;
+ 
+ 
+-BOOLEAN SmkPollFlics()
+-{
+-	bool anyPlaying = false;
+-
+-	for (SMKFLIC &flic : flics)
+-	{
+-		if (!flic.playing)
+-			continue;
+-
+-		SmkAdvanceToCurrentFrame(flic);
+-
+-		if (flic.status == SMK_DONE || flic.status == SMK_ERROR)
+-		{
+-			if (flic.autoClose)
+-				SmkCloseFlic(&flic);
+-			else
+-				flic.playing = false;
+-		}
+-		else
+-		{
+-			anyPlaying = true;
+-			SmkBlitFrame(flic);
+-		}
+-	}
+-
+-	return anyPlaying;
+-}
+-
+-void SmkInitialize()
+-{
+-	for (SMKFLIC &flic : flics)
+-	{
+-		flic.decoder = nullptr;
+-		flic.playing = false;
+-		flic.autoClose = false;
+-		flic.soundId.fill(SOUND_ERROR);
+-	}
+-}
+-
+-void SmkShutdown()
+-{
+-	// Close and deallocate any open flics
+-	for (SMKFLIC &flic : flics)
+-		SmkCloseFlic(&flic);
+-}
+-
+-SMKFLIC *SmkPlayFlic(const CHAR8 *filename, UINT32 left, UINT32 top, BOOLEAN autoClose)
+-{
+-	SMKFLIC *flic = SmkGetFreeFlic();
+-	if (flic == nullptr)
+-	{
+-		ErrorMsg("SMK ERROR: Out of flic slots, cannot open another");
+-		return nullptr;
+-	}
+-
+-	std::optional<std::vector<vfs::Byte>> fileData = SmkReadFile(filename);
+-	if (!fileData)
+-		return nullptr;
+-
+-	// libsmacker copies the compressed frames it needs out of the buffer, so
+-	// fileData can go away again as soon as the file is open
+-	flic->decoder = smk_open_memory(reinterpret_cast<const unsigned char *>(fileData->data()), static_cast<unsigned long>(fileData->size()));
+-	if (flic->decoder == nullptr)
+-	{
+-		ErrorMsg("SMK ERROR: libsmacker won't open the SMK file");
+-		return nullptr;
+-	}
+-
+-	// The slot is now taken (decoder != nullptr) and ready to go
+-	flic->left = left;
+-	flic->top = top;
+-
+-	double microsecondsPerFrame = 0.0;
+-	if (smk_info_all(flic->decoder, nullptr, nullptr, &microsecondsPerFrame) < 0 || microsecondsPerFrame <= 0.0)
+-	{
+-		ErrorMsg("SMK ERROR: Can't read the playback speed of the SMK file");
+-		SmkCloseFlic(flic);
+-		return nullptr;
+-	}
+-	// The video plays too slowly at microsecond resolution, speed it up by
+-	// rounding down to milliseconds
+-	flic->millisecondsPerFrame = microsecondsPerFrame / 1000.0;
+-
+-	SmkDecodeAudio(*flic);
+-
+-	// Rewind, this time to decode the picture
+-	if (smk_enable_all(flic->decoder, SMK_VIDEO_TRACK) < 0)
+-	{
+-		ErrorMsg("SMK ERROR: Can't enable the video track of the SMK file");
+-		SmkCloseFlic(flic);
+-		return nullptr;
+-	}
+-	flic->status = smk_first(flic->decoder);
+-	flic->frame = 0;
+-	flic->startTime = P710CinematicMilliseconds();
+-
+-	SmkStartAudio(*flic, filename);
+-
+-	// We're now playing, flag the flic for the poller to update
+-	flic->playing = true;
+-	flic->autoClose = autoClose != FALSE;
+-
+-	return flic;
+-}
+-
+-void SmkCloseFlic(SMKFLIC *flic)
+-{
+-	// SmkPollFlics() closes flics that have played to the end by itself, so the
+-	// caller may well be handing us a slot that is already free
+-	if (flic->decoder == nullptr)
+-		return;
+-
+-	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
+-	{
+-		// The sound was streaming straight out of the audio buffer, so it has to
+-		// be stopped before that buffer is released
+-		if (flic->soundId[track] != SOUND_ERROR)
+-		{
+-			SoundStop(flic->soundId[track]);
+-			flic->soundId[track] = SOUND_ERROR;
+-		}
+-		flic->audio[track] = {};
+-	}
+-
+-	smk_close(flic->decoder);
+-	flic->decoder = nullptr;
+-	flic->playing = false;
+-	flic->autoClose = false;
+-}
+-
+-static SMKFLIC *SmkGetFreeFlic()
+-{
+-	for (SMKFLIC &flic : flics)
+-		if (flic.decoder == nullptr)
+-			return &flic;
+-
+-	return nullptr;
+-}
++#include "NativeSmkPlay.inc"
+ 
+ //	Reads a video file out of the VFS in one go. libsmacker can only read from a
+ //	plain file or from memory, and the file may well be sitting inside an archive.
+@@ -232,20 +97,6 @@ static std::optional<std::vector<vfs::Byte>> SmkReadFile(const CHAR8 *filename)
+ 
+ #include "NativeSmkAudio.inc"
+ 
+-//	Decodes forward until the frame that should be on screen by now. SMACKW32.DLL
+-//	kept the playback clock itself, libsmacker leaves that to the caller.
+-static void SmkAdvanceToCurrentFrame(SMKFLIC &flic)
+-{
+-	UINT32 milliseconds = P710CinematicMilliseconds() - flic.startTime;
+-	UINT32 targetFrame = static_cast<UINT32>(milliseconds / flic.millisecondsPerFrame);
+-
+-	while (flic.status != SMK_DONE && flic.status != SMK_ERROR && flic.frame != targetFrame)
+-	{
+-		flic.status = smk_next(flic.decoder);
+-		++flic.frame;
+-	}
+-}
+-
+ static void SmkBlitFrame(SMKFLIC &flic)
+ {
+ 	// TODO: the Y scale modes (SMK_FLAG_Y_INTERLACE, SMK_FLAG_Y_DOUBLE) are not
+diff --git b/Utils/NativeSmkPlay.inc b/Utils/NativeSmkPlay.inc
+new file mode 100644
+index 0000000..72536f2
+--- /dev/null
++++ b/Utils/NativeSmkPlay.inc
+@@ -0,0 +1,401 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(MAX_FLICS == 4 && NUM_AUDIO_TRACKS == 7 && SOUND_ERROR == 0xffffffffu);
++static_assert(SMK_DONE == 0 && SMK_ERROR == -1 && static_cast<char>(-1) < 0);
++
++static BOOLEAN SmkRunSlots(uint8_t entry)
++{
++	SmkSlotsStep step = ja2_platform_smk_slots(entry, 0, 0, 0, 0, 0);
++
++	for (;;)
++	{
++		if (step.action == SmkSlotsAction_End)
++			return step.any != 0;
++		if (step.slot >= MAX_FLICS)
++			return FALSE;
++
++		uint8_t value = 0;
++		int8_t status = 0;
++		uint8_t autoClose = 0;
++
++		switch (step.action)
++		{
++			case SmkSlotsAction_Check:
++				value = flics[step.slot].playing;
++				break;
++			case SmkSlotsAction_Advance:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				SmkAdvanceToCurrentFrame(flic);
++				status = static_cast<int8_t>(flic.status);
++				autoClose = flic.autoClose;
++				break;
++			}
++			case SmkSlotsAction_Blit:
++				SmkBlitFrame(flics[step.slot]);
++				break;
++			case SmkSlotsAction_Stop:
++				flics[step.slot].playing = false;
++				break;
++			case SmkSlotsAction_Close:
++			case SmkSlotsAction_Release:
++				SmkCloseFlic(&flics[step.slot]);
++				break;
++			case SmkSlotsAction_Reset:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				flic.decoder = nullptr;
++				flic.playing = false;
++				flic.autoClose = false;
++				flic.soundId.fill(SOUND_ERROR);
++				break;
++			}
++			default:
++				return FALSE;
++		}
++
++		step = ja2_platform_smk_slots(
++			step.action, step.slot, value, status, autoClose, step.any);
++	}
++}
++
++BOOLEAN SmkPollFlics()
++{
++	return SmkRunSlots(SmkSlotsAction_Poll);
++}
++
++void SmkInitialize()
++{
++	SmkRunSlots(SmkSlotsAction_Init);
++}
++
++void SmkShutdown()
++{
++	SmkRunSlots(SmkSlotsAction_Shutdown);
++}
++
++SMKFLIC *SmkPlayFlic(const CHAR8 *filename, UINT32 left, UINT32 top, BOOLEAN autoClose)
++{
++	std::optional<std::vector<vfs::Byte>> fileData;
++	SMKFLIC *result = nullptr;
++	SmkOpenStep step = ja2_platform_smk_open(SmkOpenAction_Begin, 0, 0, 0.0, 0);
++
++	for (;;)
++	{
++		if (step.action == SmkOpenAction_End)
++			return result;
++		if (step.slot >= MAX_FLICS)
++			return nullptr;
++
++		int8_t status = 0;
++		double micros = 0.0;
++		uint8_t closeFlag = 0;
++
++		switch (step.action)
++		{
++			case SmkOpenAction_Check:
++				status = flics[step.slot].decoder == nullptr ? 1 : 0;
++				break;
++			case SmkOpenAction_Read:
++				fileData = SmkReadFile(filename);
++				status = fileData.has_value() ? 1 : 0;
++				break;
++			case SmkOpenAction_Open:
++			{
++				if (!fileData)
++					return nullptr;
++
++				SMKFLIC &flic = flics[step.slot];
++				flic.decoder = smk_open_memory(
++					reinterpret_cast<const unsigned char *>(fileData->data()),
++					static_cast<unsigned long>(fileData->size()));
++				status = flic.decoder != nullptr ? 1 : 0;
++				break;
++			}
++			case SmkOpenAction_Timing:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				flic.left = left;
++				flic.top = top;
++
++				double microsecondsPerFrame = 0.0;
++				status = smk_info_all(flic.decoder, nullptr, nullptr, &microsecondsPerFrame);
++				if (status >= 0)
++					micros = microsecondsPerFrame;
++				break;
++			}
++			case SmkOpenAction_Decode:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				flic.millisecondsPerFrame = step.millis;
++				SmkDecodeAudio(flic);
++				break;
++			}
++			case SmkOpenAction_Enable:
++				status = smk_enable_all(flics[step.slot].decoder, SMK_VIDEO_TRACK);
++				break;
++			case SmkOpenAction_First:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				flic.status = smk_first(flic.decoder);
++				flic.frame = 0;
++				break;
++			}
++			case SmkOpenAction_Clock:
++				flics[step.slot].startTime = P710CinematicMilliseconds();
++				break;
++			case SmkOpenAction_Start:
++				SmkStartAudio(flics[step.slot], filename);
++				closeFlag = autoClose;
++				break;
++			case SmkOpenAction_Success:
++			{
++				SMKFLIC &flic = flics[step.slot];
++				flic.playing = true;
++				flic.autoClose = step.auto_close != 0;
++				result = &flic;
++				break;
++			}
++			case SmkOpenAction_Full:
++				ErrorMsg("SMK ERROR: Out of flic slots, cannot open another");
++				break;
++			case SmkOpenAction_NoDecoder:
++				ErrorMsg("SMK ERROR: libsmacker won't open the SMK file");
++				break;
++			case SmkOpenAction_NoTiming:
++				ErrorMsg("SMK ERROR: Can't read the playback speed of the SMK file");
++				break;
++			case SmkOpenAction_NoVideo:
++				ErrorMsg("SMK ERROR: Can't enable the video track of the SMK file");
++				break;
++			case SmkOpenAction_Close:
++				SmkCloseFlic(&flics[step.slot]);
++				break;
++			default:
++				return nullptr;
++		}
++
++		step = ja2_platform_smk_open(step.action, step.slot, status, micros, closeFlag);
++	}
++}
++
++void SmkCloseFlic(SMKFLIC *flic)
++{
++	SmkCloseStep step = ja2_platform_smk_close(
++		SmkCloseAction_Begin, 0, flic->decoder != nullptr);
++
++	for (;;)
++	{
++		if (step.track >= NUM_AUDIO_TRACKS)
++			return;
++		uint32_t value = 0;
++
++		switch (step.action)
++		{
++			case SmkCloseAction_Check:
++				value = flic->soundId[step.track];
++				break;
++			case SmkCloseAction_Stop:
++				SoundStop(flic->soundId[step.track]);
++				flic->soundId[step.track] = SOUND_ERROR;
++				break;
++			case SmkCloseAction_Clear:
++				flic->audio[step.track] = {};
++				break;
++			case SmkCloseAction_Decoder:
++				smk_close(flic->decoder);
++				flic->decoder = nullptr;
++				flic->playing = false;
++				flic->autoClose = false;
++				break;
++			case SmkCloseAction_End:
++			default:
++				return;
++		}
++
++		step = ja2_platform_smk_close(step.action, step.track, value);
++	}
++}
++
++static void SmkAdvanceToCurrentFrame(SMKFLIC &flic)
++{
++	const UINT32 now = P710CinematicMilliseconds();
++	SmkFrameStep step = ja2_platform_smk_frame(
++		SmkFrameAction_Begin, 0, now, flic.startTime, 0, 0);
++	UINT32 targetFrame = 0;
++
++	for (;;)
++	{
++		switch (step.action)
++		{
++			case SmkFrameAction_Time:
++				targetFrame = static_cast<UINT32>(step.value / flic.millisecondsPerFrame);
++				break;
++			case SmkFrameAction_Next:
++				flic.status = smk_next(flic.decoder);
++				flic.frame = step.value;
++				break;
++			case SmkFrameAction_End:
++			default:
++				return;
++		}
++
++		step = ja2_platform_smk_frame(
++			step.action, static_cast<int8_t>(flic.status), 0, 0, flic.frame, targetFrame);
++	}
++}
++#else
++BOOLEAN SmkPollFlics()
++{
++	bool anyPlaying = false;
++
++	for (SMKFLIC &flic : flics)
++	{
++		if (!flic.playing)
++			continue;
++
++		SmkAdvanceToCurrentFrame(flic);
++
++		if (flic.status == SMK_DONE || flic.status == SMK_ERROR)
++		{
++			if (flic.autoClose)
++				SmkCloseFlic(&flic);
++			else
++				flic.playing = false;
++		}
++		else
++		{
++			anyPlaying = true;
++			SmkBlitFrame(flic);
++		}
++	}
++
++	return anyPlaying;
++}
++
++void SmkInitialize()
++{
++	for (SMKFLIC &flic : flics)
++	{
++		flic.decoder = nullptr;
++		flic.playing = false;
++		flic.autoClose = false;
++		flic.soundId.fill(SOUND_ERROR);
++	}
++}
++
++void SmkShutdown()
++{
++	// Close and deallocate any open flics
++	for (SMKFLIC &flic : flics)
++		SmkCloseFlic(&flic);
++}
++
++SMKFLIC *SmkPlayFlic(const CHAR8 *filename, UINT32 left, UINT32 top, BOOLEAN autoClose)
++{
++	SMKFLIC *flic = SmkGetFreeFlic();
++	if (flic == nullptr)
++	{
++		ErrorMsg("SMK ERROR: Out of flic slots, cannot open another");
++		return nullptr;
++	}
++
++	std::optional<std::vector<vfs::Byte>> fileData = SmkReadFile(filename);
++	if (!fileData)
++		return nullptr;
++
++	// libsmacker copies the compressed frames it needs out of the buffer, so
++	// fileData can go away again as soon as the file is open
++	flic->decoder = smk_open_memory(reinterpret_cast<const unsigned char *>(fileData->data()), static_cast<unsigned long>(fileData->size()));
++	if (flic->decoder == nullptr)
++	{
++		ErrorMsg("SMK ERROR: libsmacker won't open the SMK file");
++		return nullptr;
++	}
++
++	// The slot is now taken (decoder != nullptr) and ready to go
++	flic->left = left;
++	flic->top = top;
++
++	double microsecondsPerFrame = 0.0;
++	if (smk_info_all(flic->decoder, nullptr, nullptr, &microsecondsPerFrame) < 0 || microsecondsPerFrame <= 0.0)
++	{
++		ErrorMsg("SMK ERROR: Can't read the playback speed of the SMK file");
++		SmkCloseFlic(flic);
++		return nullptr;
++	}
++	// The video plays too slowly at microsecond resolution, speed it up by
++	// rounding down to milliseconds
++	flic->millisecondsPerFrame = microsecondsPerFrame / 1000.0;
++
++	SmkDecodeAudio(*flic);
++
++	// Rewind, this time to decode the picture
++	if (smk_enable_all(flic->decoder, SMK_VIDEO_TRACK) < 0)
++	{
++		ErrorMsg("SMK ERROR: Can't enable the video track of the SMK file");
++		SmkCloseFlic(flic);
++		return nullptr;
++	}
++	flic->status = smk_first(flic->decoder);
++	flic->frame = 0;
++	flic->startTime = P710CinematicMilliseconds();
++
++	SmkStartAudio(*flic, filename);
++
++	// We're now playing, flag the flic for the poller to update
++	flic->playing = true;
++	flic->autoClose = autoClose != FALSE;
++
++	return flic;
++}
++
++void SmkCloseFlic(SMKFLIC *flic)
++{
++	// SmkPollFlics() closes flics that have played to the end by itself, so the
++	// caller may well be handing us a slot that is already free
++	if (flic->decoder == nullptr)
++		return;
++
++	for (UINT32 track = 0; track < NUM_AUDIO_TRACKS; ++track)
++	{
++		// The sound was streaming straight out of the audio buffer, so it has to
++		// be stopped before that buffer is released
++		if (flic->soundId[track] != SOUND_ERROR)
++		{
++			SoundStop(flic->soundId[track]);
++			flic->soundId[track] = SOUND_ERROR;
++		}
++		flic->audio[track] = {};
++	}
++
++	smk_close(flic->decoder);
++	flic->decoder = nullptr;
++	flic->playing = false;
++	flic->autoClose = false;
++}
++
++static SMKFLIC *SmkGetFreeFlic()
++{
++	for (SMKFLIC &flic : flics)
++		if (flic.decoder == nullptr)
++			return &flic;
++
++	return nullptr;
++}
++
++//	Decodes forward until the frame that should be on screen by now. SMACKW32.DLL
++//	kept the playback clock itself, libsmacker leaves that to the caller.
++static void SmkAdvanceToCurrentFrame(SMKFLIC &flic)
++{
++	UINT32 milliseconds = P710CinematicMilliseconds() - flic.startTime;
++	UINT32 targetFrame = static_cast<UINT32>(milliseconds / flic.millisecondsPerFrame);
++
++	while (flic.status != SMK_DONE && flic.status != SMK_ERROR && flic.frame != targetFrame)
++	{
++		flic.status = smk_next(flic.decoder);
++		++flic.frame;
++	}
++}
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index abdb818..d4a69d2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2363,6 +2363,13 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_widgets_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_smkplay_tests native_smkplay_tests.cpp smkplay ja2_platform_smk_open)
++if(P710_RUST_PLATFORM)
++  target_include_directories(p710_native_smkplay_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-platform-ffi/tests")
++  foreach(op slots close frame)
++    target_link_options(p710_native_smkplay_tests PRIVATE "LINKER:--wrap=ja2_platform_smk_${op}")
++  endforeach()
++endif()
+ p710_platform_matrix(p710_native_smkaudio_tests native_smkaudio_tests.cpp smkaudio ja2_platform_smk_audio)
+ if(P710_RUST_PLATFORM)
+   target_include_directories(p710_native_smkaudio_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-platform-ffi/tests")
+diff --git b/tests/native-core/native_smkplay_tests.cpp b/tests/native-core/native_smkplay_tests.cpp
+new file mode 100644
+index 0000000..0327304
+--- /dev/null
++++ b/tests/native-core/native_smkplay_tests.cpp
+@@ -0,0 +1,752 @@
++#include <array>
++#include <climits>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <limits>
++#include <optional>
++#include <string_view>
++#include <vector>
++
++using UINT8 = std::uint8_t;
++using UINT32 = std::uint32_t;
++using CHAR8 = char;
++using BOOLEAN = unsigned char;
++constexpr BOOLEAN FALSE = 0;
++constexpr char SMK_DONE = 0, SMK_ERROR = -1;
++constexpr unsigned char SMK_VIDEO_TRACK = 128;
++constexpr UINT32 SOUND_ERROR = 0xffffffffu;
++constexpr UINT32 MAX_FLICS = 4, NUM_AUDIO_TRACKS = 7;
++static_assert(CHAR_BIT == 8 && CHAR_MIN == -128 && CHAR_MAX == 127);
++static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
++
++namespace vfs { using Byte = unsigned char; }
++struct Fake;
++struct SMKFLIC {
++    Fake* decoder = nullptr;
++    bool playing = false, autoClose = false;
++    UINT32 left = 0, top = 0, startTime = 0, frame = 0;
++    double millisecondsPerFrame = 0.0;
++    char status = SMK_DONE;
++    std::array<std::vector<UINT8>, 7> audio;
++    std::array<UINT32, 7> soundId{};
++};
++std::array<SMKFLIC, MAX_FLICS> flics;
++
++Fake* smk_open_memory(const unsigned char*, unsigned long);
++char smk_info_all(Fake*, unsigned long*, unsigned long*, double*);
++char smk_enable_all(Fake*, unsigned char);
++char smk_first(Fake*);
++char smk_next(Fake*);
++void smk_close(Fake*);
++UINT32 P710CinematicMilliseconds();
++void ErrorMsg(const char*);
++void SoundStop(UINT32);
++static std::optional<std::vector<vfs::Byte>> SmkReadFile(const CHAR8*);
++static void SmkDecodeAudio(SMKFLIC&);
++static void SmkStartAudio(SMKFLIC&, const CHAR8*);
++static void SmkBlitFrame(SMKFLIC&);
++static void SmkAdvanceToCurrentFrame(SMKFLIC&);
++#ifndef P710_RUST_PLATFORM
++static SMKFLIC* SmkGetFreeFlic();
++#endif
++BOOLEAN SmkPollFlics();
++void SmkInitialize();
++void SmkShutdown();
++SMKFLIC* SmkPlayFlic(const CHAR8*, UINT32, UINT32, BOOLEAN);
++void SmkCloseFlic(SMKFLIC*);
++
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++#include "../../Utils/NativeSmkPlay.inc"
++
++[[noreturn]] static void fail(const char* text)
++{
++    std::fprintf(stderr, "SMK-Test: %s\n", text);
++    std::exit(1);
++}
++static void guard(bool ok, const char* text) { if (!ok) fail(text); }
++static std::size_t checks = 0;
++static void check(bool ok, const char* text) { guard(ok, text); ++checks; }
++
++struct Plan {
++    bool file = true, opens = true, audio = true;
++    char timing = 0, enable = 0, first = 1;
++    double micros = 2500.0;
++    std::vector<char> next{1, 1, SMK_DONE};
++};
++struct Fake {
++    bool live = false;
++    unsigned char mask = 0;
++    UINT32 cursor = 0;
++    Plan plan;
++};
++static Plan plan;
++static std::array<Fake, MAX_FLICS> decoders;
++static std::array<std::array<bool, NUM_AUDIO_TRACKS>, MAX_FLICS> sounds{};
++static constexpr std::array<vfs::Byte, 6> fileBytes{{'S','M','K','2',0,0xff}};
++static constexpr char filename[] = "bekannt.smk";
++static constexpr UINT32 nil = SOUND_ERROR;
++static constexpr char lo = CHAR_MIN, hi = CHAR_MAX;
++static UINT32 tick;
++static bool recording;
++enum class Cut : UINT8 { None, Stop5, Decoder };
++static Cut cut;
++struct Abbruch {};
++
++enum Event : UINT8 {
++    Read = 1, Open, Info, Decode, Enable, First, Clock, Start,
++    Next, Blit, Stop, Release, Error,
++    InitResult, PlayResult, PollResult, CloseResult, ShutdownResult
++};
++static std::vector<Event> events;
++static std::vector<UINT8> bytes;
++
++static UINT32 slotOf(const SMKFLIC* p)
++{
++    if (!p) return nil;
++    for (UINT32 i = 0; i < MAX_FLICS; ++i)
++        if (p == &flics[i]) return i;
++    fail("Unbekannter Slot");
++}
++static UINT32 decoderOf(const Fake* p)
++{
++    if (!p) return nil;
++    for (UINT32 i = 0; i < MAX_FLICS; ++i)
++        if (p == &decoders[i]) return i;
++    fail("Unbekannter Decoder");
++}
++static UINT32 ownerOf(const Fake* p)
++{
++    guard(p != nullptr, "Fehlender Decoder");
++    for (UINT32 i = 0; i < MAX_FLICS; ++i)
++        if (flics[i].decoder == p) return i;
++    fail("Decoder ohne Slot");
++}
++static UINT32 id(UINT32 slot, UINT32 track) { return 100u + slot * 16u + track; }
++
++static void le(std::uint64_t n, unsigned width)
++{
++    for (unsigned i = 0; i < width; ++i) {
++        bytes.push_back(static_cast<UINT8>(n & 0xffu));
++        n >>= 8;
++    }
++}
++static void real64(double d)
++{
++    std::uint64_t n;
++    std::memcpy(&n, &d, sizeof n);
++    le(n, 8);
++}
++template<class Range>
++static void blob(const Range& r)
++{
++    le(r.size(), 8);
++    for (auto b : r) le(static_cast<UINT8>(b), 1);
++}
++static void savePlan(const Plan& p)
++{
++    le(p.file, 1); le(p.opens, 1); le(p.audio, 1);
++    le(static_cast<UINT8>(p.timing), 1);
++    le(static_cast<UINT8>(p.enable), 1);
++    le(static_cast<UINT8>(p.first), 1);
++    real64(p.micros);
++    blob(p.next);
++}
++static void state()
++{
++    le(tick, 4);
++    le(static_cast<UINT8>(cut), 1);
++    savePlan(plan);
++    for (const auto& d : decoders) {
++        le(d.live, 1); le(d.mask, 1); le(d.cursor, 4);
++        savePlan(d.plan);
++    }
++    for (UINT32 s = 0; s < MAX_FLICS; ++s) {
++        const auto& f = flics[s];
++        le(decoderOf(f.decoder), 4);
++        le(f.playing, 1); le(f.autoClose, 1);
++        le(f.left, 4); le(f.top, 4); le(f.startTime, 4); le(f.frame, 4);
++        real64(f.millisecondsPerFrame);
++        le(static_cast<UINT8>(f.status), 1);
++        for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++            le(f.soundId[t], 4); le(sounds[s][t], 1); blob(f.audio[t]);
++        }
++    }
++}
++static void log(Event e, std::initializer_list<std::uint64_t> args = {},
++                std::string_view data = {})
++{
++    if (e < InitResult) {
++        guard(events.size() < 64, "Zu viele Aufrufe in einem Schritt");
++        events.push_back(e);
++    }
++    if (!recording) return;
++    le(e, 1);
++    le(args.size(), 1);
++    for (auto a : args) le(a, 8);
++    blob(data);
++    state();
++}
++static void seq(std::initializer_list<Event> expected)
++{
++    if (!recording) {
++        check(events.size() == expected.size(), "Falsche Anzahl externer Aufrufe");
++        std::size_t i = 0;
++        for (Event e : expected)
++            check(events[i++] == e, "Falsche Reihenfolge externer Aufrufe");
++    }
++    events.clear();
++}
++static void expect(bool ok, const char* text) { if (!recording) check(ok, text); }
++
++static std::optional<std::vector<vfs::Byte>> SmkReadFile(const CHAR8* name)
++{
++    guard(name != nullptr, "Dateiname fehlt");
++    log(Read, {plan.file}, name);
++    if (!plan.file || std::string_view(name) != filename) return std::nullopt;
++    return std::vector<vfs::Byte>(fileBytes.begin(), fileBytes.end());
++}
++Fake* smk_open_memory(const unsigned char* p, unsigned long n)
++{
++    guard(n == fileBytes.size() && p != nullptr, "Falsche Dateipuffergröße");
++    const std::string_view b(reinterpret_cast<const char*>(p), fileBytes.size());
++    guard(std::memcmp(p, fileBytes.data(), fileBytes.size()) == 0, "Falsche Dateidaten");
++    log(Open, {n, plan.opens}, b);
++    if (!plan.opens) return nullptr;
++    for (auto& d : decoders) {
++        if (d.live) continue;
++        d = Fake{true, 0, 0, plan};
++        return &d;
++    }
++    fail("Kein Fake-Decoder frei");
++}
++static void live(Fake* p)
++{
++    const auto i = decoderOf(p);
++    guard(i < MAX_FLICS && decoders[i].live, "Decoder nicht offen");
++}
++char smk_info_all(Fake* p, unsigned long* w, unsigned long* h, double* us)
++{
++    live(p);
++    log(Info, {decoderOf(p), w != nullptr, h != nullptr, us != nullptr});
++    expect(!w && !h && us, "Falsche Timing-Ausgabeparameter");
++    if (w) *w = 320;
++    if (h) *h = 200;
++    if (us) *us = p->plan.micros;
++    return p->plan.timing;
++}
++char smk_enable_all(Fake* p, unsigned char mask)
++{
++    live(p);
++    log(Enable, {decoderOf(p), mask});
++    guard(mask == SMK_VIDEO_TRACK, "Falsche Videomaske");
++    if (p->plan.enable >= 0) p->mask = mask;
++    return p->plan.enable;
++}
++char smk_first(Fake* p)
++{
++    live(p);
++    log(First, {decoderOf(p)});
++    guard(p->mask == SMK_VIDEO_TRACK, "Erstes Bild ohne Videospur");
++    p->cursor = 0;
++    return p->plan.first;
++}
++char smk_next(Fake* p)
++{
++    live(p);
++    log(Next, {decoderOf(p)});
++    guard(p->mask == SMK_VIDEO_TRACK, "Folgebild ohne Videospur");
++    guard(p->cursor < p->plan.next.size(), "Decoderfolge erschöpft");
++    return p->plan.next[p->cursor++];
++}
++UINT32 P710CinematicMilliseconds()
++{
++    log(Clock, {tick});
++    return tick;
++}
++void ErrorMsg(const char* msg)
++{
++    guard(msg != nullptr, "Fehlermeldung fehlt");
++    log(Error, {}, msg);
++}
++static std::vector<UINT8> samples(UINT32 s, UINT32 t)
++{
++    return {static_cast<UINT8>(s), static_cast<UINT8>(t), 0, 0xff};
++}
++static void SmkDecodeAudio(SMKFLIC& f)
++{
++    live(f.decoder);
++    const auto s = slotOf(&f);
++    log(Decode, {s});
++    for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t)
++        if (f.decoder->plan.audio && (t == 1 || t == 5)) f.audio[t] = samples(s, t);
++}
++static void SmkStartAudio(SMKFLIC& f, const CHAR8* name)
++{
++    live(f.decoder);
++    const auto s = slotOf(&f);
++    guard(name != nullptr, "Audio-Dateiname fehlt");
++    log(Start, {s}, name);
++    expect(std::string_view(name) == filename, "Falscher Audio-Dateiname");
++    for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        if (f.audio[t].empty()) continue;
++        guard(!sounds[s][t], "Ton läuft bereits");
++        f.soundId[t] = id(s, t);
++        sounds[s][t] = true;
++    }
++}
++static void SmkBlitFrame(SMKFLIC& f)
++{
++    live(f.decoder);
++    log(Blit, {slotOf(&f)});
++}
++void SoundStop(UINT32 sound)
++{
++    log(Stop, {sound}); // Zustand vor Stop, einschließlich der aktuellen Sound-ID.
++    guard(sound >= 100u, "Ungültige Sound-ID");
++    const UINT32 s = (sound - 100u) / 16u, t = (sound - 100u) % 16u;
++    guard(s < MAX_FLICS && t < NUM_AUDIO_TRACKS, "Sound-ID außerhalb der Matrix");
++    const auto& f = flics[s];
++    guard(sounds[s][t] && f.soundId[t] == sound && f.audio[t] == samples(s, t),
++          "Ton bereits gestoppt oder Puffer vor Stop freigegeben");
++    for (UINT32 i = 0; i < t; ++i)
++        expect(!sounds[s][i] && f.soundId[i] == SOUND_ERROR && f.audio[i].empty(),
++               "Frühere Spur beim Stop noch nicht freigegeben");
++    if (cut == Cut::Stop5 && t == 5) throw Abbruch{};
++    sounds[s][t] = false;
++}
++void smk_close(Fake* p)
++{
++    live(p);
++    const auto s = ownerOf(p);
++    log(Release, {decoderOf(p), s}); // Slot hält den Decoder noch.
++    for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t)
++        guard(!sounds[s][t] && flics[s].soundId[t] == SOUND_ERROR &&
++              flics[s].audio[t].empty(), "Decoder vor den Spuren freigegeben");
++    if (cut == Cut::Decoder) throw Abbruch{};
++    p->live = false;
++}
++
++#ifdef P710_RUST_PLATFORM
++enum class Echo { Normal, Open, Slots, Close, Frame };
++static Echo echo = Echo::Normal;
++static std::array<std::size_t, 4> calls{};
++static std::size_t mutations;
++
++extern "C" {
++SmkOpenStep __real_ja2_platform_smk_open(
++    UINT8, UINT8, std::int8_t, double, UINT8);
++SmkSlotsStep __real_ja2_platform_smk_slots(
++    UINT8, UINT8, UINT8, std::int8_t, UINT8, UINT8);
++SmkCloseStep __real_ja2_platform_smk_close(UINT8, UINT8, UINT32);
++SmkFrameStep __real_ja2_platform_smk_frame(
++    UINT8, std::int8_t, UINT32, UINT32, UINT32, UINT32);
++
++SmkOpenStep __wrap_ja2_platform_smk_open(
++    UINT8 p, UINT8 s, std::int8_t st, double us, UINT8 ac)
++{
++    ++calls[0];
++    auto r = __real_ja2_platform_smk_open(p, s, st, us, ac);
++    if (echo == Echo::Open && r.action == SmkOpenAction_Read) {
++        ++mutations;
++        r = {};
++        r.action = SmkOpenAction_End;
++    }
++    return r;
++}
++SmkSlotsStep __wrap_ja2_platform_smk_slots(
++    UINT8 p, UINT8 s, UINT8 v, std::int8_t st, UINT8 ac, UINT8 any)
++{
++    ++calls[1];
++    auto r = __real_ja2_platform_smk_slots(p, s, v, st, ac, any);
++    if (echo == Echo::Slots && r.action == SmkSlotsAction_Blit) {
++        ++mutations;
++        r.action = SmkSlotsAction_Stop;
++        r.any = 0;
++    }
++    return r;
++}
++SmkCloseStep __wrap_ja2_platform_smk_close(UINT8 p, UINT8 t, UINT32 v)
++{
++    ++calls[2];
++    auto r = __real_ja2_platform_smk_close(p, t, v);
++    if (echo == Echo::Close && p == SmkCloseAction_Begin &&
++        r.action == SmkCloseAction_Check) {
++        ++mutations;
++        r = {};
++        r.action = SmkCloseAction_End;
++    }
++    return r;
++}
++SmkFrameStep __wrap_ja2_platform_smk_frame(
++    UINT8 p, std::int8_t st, UINT32 now, UINT32 start, UINT32 f, UINT32 target)
++{
++    ++calls[3];
++    auto r = __real_ja2_platform_smk_frame(p, st, now, start, f, target);
++    if (echo == Echo::Frame && r.action == SmkFrameAction_Time && r.value != 0) {
++        ++mutations;
++        r.value = 0;
++    }
++    return r;
++}
++} // extern "C"
++#endif
++
++static bool vacant(const SMKFLIC& f)
++{
++    if (f.decoder || f.playing || f.autoClose) return false;
++    for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t)
++        if (f.soundId[t] != SOUND_ERROR || !f.audio[t].empty()) return false;
++    return true;
++}
++static void reset()
++{
++    for (const auto& d : decoders) guard(!d.live, "Decoder zwischen Fällen offen");
++    for (const auto& row : sounds)
++        for (bool active : row) guard(!active, "Ton zwischen Fällen aktiv");
++    flics = {};
++    decoders = {};
++    sounds = {};
++    plan = {};
++    tick = 0;
++    cut = Cut::None;
++    SmkInitialize();
++    log(InitResult);
++    seq({});
++    for (const auto& f : flics) expect(vacant(f), "Slot nicht initialisiert");
++}
++static void play(UINT32 result, BOOLEAN ac, std::initializer_list<Event> order)
++{
++    const auto s = slotOf(SmkPlayFlic(filename, 17, 29, ac));
++    log(PlayResult, {s, 17, 29, ac}, filename);
++    seq(order);
++    expect(s == result, "Falscher Ergebnis-Slot");
++}
++static void opened(UINT32 s, BOOLEAN ac)
++{
++    play(s, ac, {Read, Open, Info, Decode, Enable, First, Clock, Start});
++    const auto& f = flics[s];
++    expect(f.decoder == &decoders[s] && decoders[s].live &&
++           f.playing && f.autoClose == (ac != FALSE) &&
++           f.left == 17 && f.top == 29 && f.frame == 0 &&
++           f.startTime == tick && f.status == plan.first, "Falscher Startzustand");
++    for (UINT32 t = 0; t < NUM_AUDIO_TRACKS; ++t) {
++        const bool active = plan.audio && (t == 1 || t == 5);
++        expect(sounds[s][t] == active &&
++               f.soundId[t] == (active ? id(s, t) : SOUND_ERROR) &&
++               (active ? f.audio[t] == samples(s, t) : f.audio[t].empty()),
++               "Falscher Audio-Startzustand");
++    }
++}
++static void poll(BOOLEAN want, std::initializer_list<Event> order)
++{
++    for (const auto& f : flics) {
++        if (!f.playing) continue;
++        guard(f.millisecondsPerFrame > 0.0 && std::isfinite(f.millisecondsPerFrame) &&
++              (tick - f.startTime) / f.millisecondsPerFrame < 4294967296.0,
++              "Ungültige Testvoraussetzung für die Bildumrechnung");
++    }
++    const auto got = SmkPollFlics();
++    log(PollResult, {got});
++    seq(order);
++    expect(got == want, "Falsches Poll-Ergebnis");
++}
++static void closeSlot(UINT32 s, std::initializer_list<Event> order,
++                      bool interrupted = false)
++{
++    bool caught = false;
++    try { SmkCloseFlic(&flics[s]); }
++    catch (const Abbruch&) { caught = true; }
++    log(CloseResult, {s, caught});
++    seq(order);
++    expect(caught == interrupted, "Falsches Abbruchverhalten");
++}
++static void shutdown(std::initializer_list<Event> order)
++{
++    SmkShutdown();
++    log(ShutdownResult);
++    seq(order);
++    for (const auto& f : flics) expect(vacant(f), "Slot nach Shutdown belegt");
++}
++
++static void matrix()
++{
++    reset();
++    closeSlot(3, {});
++    poll(0, {});
++    plan.file = false;
++    play(nil, 0, {Read});
++    plan.file = true;
++    plan.opens = false;
++    play(nil, 0, {Read, Open, Error});
++    plan.opens = true;
++    plan.timing = lo;
++    play(nil, 0, {Read, Open, Info, Error, Release});
++    expect(vacant(flics[0]) && flics[0].left == 17 && flics[0].top == 29,
++           "Timing-Fehler hinterließ falschen Slotzustand");
++    plan.timing = hi;
++    plan.micros = 0.0;
++    play(nil, 0, {Read, Open, Info, Error, Release});
++    plan.micros = -std::numeric_limits<double>::infinity();
++    play(nil, 0, {Read, Open, Info, Error, Release});
++    plan.micros = 2500.0;
++    plan.enable = lo;
++    play(nil, 0, {Read, Open, Info, Decode, Enable, Error, Release});
++    expect(vacant(flics[0]) && flics[0].millisecondsPerFrame == 2.5,
++           "Videofehler hinterließ falschen Slotzustand");
++
++    plan.enable = hi;
++    plan.audio = false;
++    plan.micros = std::numeric_limits<double>::quiet_NaN();
++    opened(0, 255);
++    expect(std::isnan(flics[0].millisecondsPerFrame), "NaN-Timing verändert");
++    closeSlot(0, {Release}); // NaN niemals pollen.
++    plan.micros = std::numeric_limits<double>::infinity();
++    opened(0, 0);
++    expect(std::isinf(flics[0].millisecondsPerFrame) &&
++           flics[0].millisecondsPerFrame > 0.0, "Inf-Timing verändert");
++    closeSlot(0, {Release});
++    shutdown({});
++
++    reset();
++    tick = SOUND_ERROR - 3u;
++    plan.next = {hi, lo, SMK_ERROR};
++    opened(0, 0);
++    expect(flics[0].millisecondsPerFrame == 2.5, "Falsche Bilddauer");
++    tick = 1; // 5 ms seit Start, also Zielbild 2.
++    poll(1, {Clock, Next, Next, Blit});
++    expect(flics[0].frame == 2 && flics[0].status == lo &&
++           decoders[0].cursor == 2, "Falscher Fortschritt beim Uhrüberlauf");
++    poll(1, {Clock, Blit});
++    tick = 4; // 8 ms seit Start, also Zielbild 3.
++    poll(0, {Clock, Next});
++    expect(flics[0].frame == 3 && flics[0].status == SMK_ERROR &&
++           !flics[0].playing && flics[0].decoder == &decoders[0] &&
++           sounds[0][1] && sounds[0][5], "Fehler ohne AutoClose falsch behandelt");
++    poll(0, {});
++    shutdown({Stop, Stop, Release});
++
++    reset();
++    plan.audio = false;
++    plan.next = {1, SMK_DONE};
++    opened(0, 0);
++    flics[0].frame = 0xffffffffu;
++    poll(1, {Clock, Next, Blit});
++    expect(flics[0].frame == 0, "Bildzähler lief nicht auf null über");
++    flics[0].frame = 2;
++    poll(0, {Clock, Next});
++    expect(flics[0].frame == 3 && !flics[0].playing, "Rückläufiges Ziel falsch behandelt");
++    shutdown({Release});
++
++    reset();
++    tick = 100;
++    plan.next = {SMK_DONE};
++    opened(0, 2);
++    tick = 110;
++    plan.first = SMK_ERROR;
++    opened(1, 0);
++    plan.first = SMK_DONE;
++    plan.audio = false;
++    opened(2, 1);
++    plan.first = hi;
++    opened(3, 0);
++    play(nil, 0, {Error});
++    poll(1, {Clock, Next, Stop, Stop, Release, Clock, Clock, Release, Clock, Blit});
++    expect(vacant(flics[0]) && flics[0].frame == 1 &&
++           flics[0].status == SMK_DONE && vacant(flics[2]),
++           "Frühes Ende oder AutoClose falsch behandelt");
++    expect(!flics[1].playing && flics[1].decoder == &decoders[1] &&
++           flics[1].frame == 0 && flics[3].playing && flics[3].frame == 0,
++           "Slotdurchlauf falsch");
++    opened(0, 0);
++    shutdown({Release, Stop, Stop, Release, Release});
++
++    reset();
++    opened(0, 1);
++    cut = Cut::Stop5;
++    closeSlot(0, {Stop, Stop}, true);
++    const auto& f = flics[0];
++    expect(f.playing && f.autoClose && f.decoder == &decoders[0] &&
++           f.soundId[1] == SOUND_ERROR && f.audio[1].empty() && !sounds[0][1] &&
++           f.soundId[5] == id(0, 5) && f.audio[5] == samples(0, 5) && sounds[0][5],
++           "Stop-Abbruch veränderte die aktuelle Spur");
++    cut = Cut::Decoder;
++    closeSlot(0, {Stop, Release}, true);
++    expect(f.playing && f.autoClose && f.decoder == &decoders[0] &&
++           decoders[0].live && f.soundId[5] == SOUND_ERROR && f.audio[5].empty(),
++           "Decoder-Abbruch veränderte den Slot oder ließ Ton zurück");
++    cut = Cut::None;
++    closeSlot(0, {Release});
++    expect(vacant(f), "Wiederholtes Schließen unvollständig");
++    closeSlot(0, {});
++    shutdown({});
++
++#ifdef P710_RUST_PLATFORM
++    if (!recording)
++        for (auto n : calls) guard(n > 0, "Rust-Dispatch in der Matrix nicht erreicht");
++#endif
++}
++
++#ifdef P710_RUST_PLATFORM
++static void dispatch()
++{
++    for (Echo probe : {Echo::Open, Echo::Slots, Echo::Close, Echo::Frame}) {
++        for (bool altered : {false, true}) {
++            reset();
++            plan.audio = false;
++            const auto before = mutations;
++            if (probe == Echo::Open) {
++                echo = altered ? probe : Echo::Normal;
++                if (altered) {
++                    play(nil, 0, {});
++                    check(vacant(flics[0]), "Open-End belegte einen Slot");
++                } else {
++                    opened(0, 0);
++                }
++            } else {
++                opened(0, 0);
++                echo = altered ? probe : Echo::Normal;
++                if (probe == Echo::Slots) {
++                    if (altered) poll(0, {Clock});
++                    else poll(1, {Clock, Blit});
++                    check(flics[0].playing == !altered && flics[0].decoder,
++                          "Slots-Stop nicht kausal");
++                } else if (probe == Echo::Close) {
++                    if (altered) closeSlot(0, {});
++                    else closeSlot(0, {Release});
++                    check((flics[0].decoder != nullptr) == altered &&
++                          decoders[0].live == altered, "Close-End nicht kausal");
++                } else {
++                    tick = 3;
++                    if (altered) poll(1, {Clock, Blit});
++                    else poll(1, {Clock, Next, Blit});
++                    check(flics[0].frame == (altered ? 0u : 1u) &&
++                          decoders[0].cursor == (altered ? 0u : 1u),
++                          "Frame-Zeitwert nicht kausal");
++                }
++            }
++            echo = Echo::Normal;
++            check(mutations == before + (altered ? 1u : 0u),
++                  "Dispatch-Probe nicht genau einmal verändert");
++            if (flics[0].decoder) closeSlot(0, {Release});
++            shutdown({});
++        }
++    }
++}
++
++#include "smk_play_check.h"
++
++static void abi()
++{
++    static_assert(sizeof(SmkOpenStep) == 16 && alignof(SmkOpenStep) == 8);
++    static_assert(sizeof(SmkSlotsStep) == 4 && sizeof(SmkCloseStep) == 2);
++    static_assert(sizeof(SmkFrameStep) == 8 && alignof(SmkFrameStep) == 4);
++    const auto open = [](uint8_t p, uint8_t i, int8_t s, double us, uint8_t ac) {
++        check(platform_calls::smkOpen(p, i, s, us, ac,
++                  __real_ja2_platform_smk_open(p, i, s, us, ac)),
++              "Falscher Auftrag oder falsche Felder beim Öffnen.");
++    };
++    const auto slots = [](uint8_t p, uint8_t i, uint8_t v, int8_t s, uint8_t ac, uint8_t a) {
++        check(platform_calls::smkSlots(p, i, v, s, ac, a,
++                  __real_ja2_platform_smk_slots(p, i, v, s, ac, a)),
++              "Falscher Auftrag oder falsche Felder bei der Slotsteuerung.");
++    };
++    const auto close = [](uint8_t p, uint8_t t, uint32_t v) {
++        check(platform_calls::smkClose(p, t, v, __real_ja2_platform_smk_close(p, t, v)),
++              "Falscher Auftrag oder falsche Felder beim Schließen.");
++    };
++    const auto frame = [](uint8_t p, int8_t s, uint32_t n, uint32_t b, uint32_t f, uint32_t t) {
++        check(platform_calls::smkFrame(p, s, n, b, f, t,
++                  __real_ja2_platform_smk_frame(p, s, n, b, f, t)),
++              "Falscher Auftrag oder falsche Felder bei der Bildsteuerung.");
++    };
++
++    using D = std::numeric_limits<double>;
++    constexpr auto umax = std::numeric_limits<uint32_t>::max();
++    constexpr uint32_t words[] = {0, 1, 2, 0x7fffffffu, 0x80000000u, umax - 1, umax};
++    constexpr uint8_t flags[] = {0, 1, 255};
++    constexpr uint8_t indices[] = {0, 1, 2, 3, 4, 255};
++    constexpr double times[] = {
++        -D::infinity(), D::lowest(), -D::min(), -D::denorm_min(), -0.0, 0.0,
++        D::denorm_min(), D::min(), 16666.625, D::max(), D::infinity(), D::quiet_NaN()
++    };
++
++    // Alle Bytewerte für previous und Index, auch in Kombination.
++    for (unsigned p = 0; p < 256; ++p) {
++        for (unsigned i = 0; i < 256; ++i) {
++            open(p, i, -1, 16666.625, 255);
++            slots(p, i, 255, -1, 255, 255);
++            close(p, i, 1);
++        }
++    }
++    for (unsigned p = 0; p <= SmkCloseAction_End; ++p)
++        for (unsigned t = 0; t < 256; ++t)
++            for (const auto v : words)
++                close(p, t, v);
++
++    for (int raw = -128; raw <= 127; ++raw) {
++        const auto s = static_cast<int8_t>(raw);
++        for (const auto i : indices) {
++            for (const auto ac : flags) {
++                for (unsigned p = 0; p <= SmkOpenAction_End; ++p)
++                    open(p, i, s, 16666.625, ac);
++                for (const auto us : times)
++                    open(SmkOpenAction_Timing, i, s, us, ac);
++                for (unsigned p = 0; p <= SmkSlotsAction_End; ++p)
++                    for (const auto v : flags)
++                        for (const auto a : flags)
++                            slots(p, i, v, s, ac, a);
++            }
++        }
++
++        for (unsigned p = 0; p < 256; ++p)
++            frame(p, s, 1, umax, umax, 2);
++
++        // Zeit- und Bildgrenzen getrennt variieren, damit vertauschte Eingaben auffallen.
++        for (unsigned p = 0; p <= SmkFrameAction_End; ++p) {
++            for (const auto a : words) {
++                for (const auto b : words) {
++                    frame(p, s, a, b, 17, 19);
++                    frame(p, s, 123, 456, a, b);
++                }
++            }
++        }
++    }
++}
++
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) fail("Genau einen Modus angeben");
++    const std::string_view mode(argv[1]);
++    if (mode == "--record") {
++        recording = true;
++        blob(std::string_view("SMK-NATIV-1"));
++        matrix();
++        guard(std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size() &&
++              std::fflush(stdout) == 0 && !std::ferror(stdout),
++              "Binärprotokoll konnte nicht geschrieben werden");
++        return 0;
++    }
++    if (mode == "--matrix") {
++        matrix();
++#ifdef P710_RUST_PLATFORM
++    } else if (mode == "--dispatch") {
++        dispatch();
++    } else if (mode == "--abi") {
++        abi();
++#endif
++    } else {
++        fail("Unbekannter oder in diesem Build nicht verfügbarer Modus");
++    }
++    guard(checks > 0, "Testmodus leer");
++    guard(std::printf("%zu native smkplay checks passed\n", checks) >= 0 &&
++          std::fflush(stdout) == 0 && !std::ferror(stdout),
++          "Testergebnis konnte nicht geschrieben werden");
++}

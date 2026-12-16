@@ -1,0 +1,160 @@
+--- a/sgp/STCI.h
++++ b/sgp/STCI.h
+@@ -5,5 +5,6 @@
+ 
+ BOOLEAN LoadSTCIFileToImage(HIMAGE hImage, UINT16 fContents);
+ BOOLEAN IsSTCIETRLEFile(CHAR8* ImageFile);
++BOOLEAN DecodeSTCIDeflate(const UINT8* input, UINT32 inputSize, UINT8* output, UINT32 outputSize);
+ 
+ #endif
+--- a/sgp/STCI.cpp
++++ b/sgp/STCI.cpp
+@@ -398,6 +398,17 @@
+ }
+ }
+ 
++BOOLEAN DecodeSTCIDeflate(const UINT8* input, UINT32 inputSize, UINT8* output, UINT32 outputSize)
++{
++	if (!input || !inputSize || !output || !outputSize) return FALSE;
++#ifdef P710_RUST_STCI
++	return ja2_stci_decode_deflate(input, inputSize, output, outputSize) == JA2_STCI_OK;
++#else
++	uLongf actual = outputSize;
++	return uncompress(output, &actual, input, inputSize) == Z_OK && actual == outputSize;
++#endif
++}
++
+ BOOLEAN LoadSTCIFileToImage(HIMAGE image, UINT16 contents)
+ try
+ {
+--- a/sgp/NativeSurface.cpp
++++ b/sgp/NativeSurface.cpp
+@@ -2,13 +2,13 @@
+ #include "clip_state.h"
+ #include "himage.h"
+ #include "shading.h"
++#include "STCI.h"
+ #include "vobject.h"
+ #include "etrle_blitters.h"
+ #ifdef P710_RUST_ETRLE_BLIT
+ #include "ja2_blit.h"
+ #endif
+ #include <array>
+-#include <zlib.h>
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+@@ -155,9 +155,9 @@
+     {
+         if (image->fFlags & IMAGE_TRLECOMPRESSED) return false;
+         const std::size_t required = count * (depth / 8);
++        if (required > (std::numeric_limits<UINT32>::max)()) return false;
+         expanded.resize(required);
+-        uLongf actual = static_cast<uLongf>(required);
+-        if (uncompress(expanded.data(), &actual, data, static_cast<uLong>(length)) != Z_OK || actual != required)
++        if (!DecodeSTCIDeflate(data, image->uiSizePixData, expanded.data(), static_cast<UINT32>(required)))
+             return false;
+         data = expanded.data(); length = required;
+     }
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -207,7 +207,8 @@
+       target_compile_definitions(p710_native_stci_deflate_tests PRIVATE P710_TEST_RUST_STCI)
+       target_link_libraries(p710_native_stci_deflate_tests PRIVATE ja2_stci_ffi)
+       target_link_options(p710_native_stci_deflate_tests PRIVATE
+-        "LINKER:--wrap=ja2_stci_validate_deflate" "LINKER:--wrap=inflateInit_"
++        "LINKER:--wrap=ja2_stci_validate_deflate" "LINKER:--wrap=ja2_stci_decode_deflate"
++        "LINKER:--wrap=inflateInit_"
+         "LINKER:--wrap=inflate" "LINKER:--wrap=inflateEnd")
+     endif()
+     list(APPEND P710_NATIVE_TARGETS p710_native_stci_deflate_tests)
+@@ -267,6 +268,12 @@
+     add_executable(p710_native_surface_resource_tests native_surface_resource_tests.cpp)
+     target_link_libraries(p710_native_surface_resource_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
++    if(P710_RUST_STCI)
++      target_compile_definitions(p710_native_surface_resource_tests PRIVATE P710_TEST_RUST_STCI_DECODE)
++      target_link_libraries(p710_native_surface_resource_tests PRIVATE ja2_stci_ffi)
++      target_link_options(p710_native_surface_resource_tests PRIVATE
++        "LINKER:--wrap=ja2_stci_decode_deflate" "LINKER:--wrap=uncompress")
++    endif()
+     list(APPEND P710_NATIVE_TARGETS p710_native_surface_resource_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_surface_resource_tests)
+     add_executable(p710_native_indexed_surface_tests native_indexed_surface_tests.cpp)
+--- a/tests/native-core/native_surface_resource_tests.cpp
++++ b/tests/native-core/native_surface_resource_tests.cpp
+@@ -5,6 +5,10 @@
+ #include "clip_state.h"
+ #include "FileManIO.h"
+ #include "FileManBackend.h"
++#ifdef P710_TEST_RUST_STCI_DECODE
++#include "ja2_stci.h"
++#include <zlib.h>
++#endif
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -26,6 +30,10 @@
+ namespace
+ {
+ unsigned checks=0;
++#ifdef P710_TEST_RUST_STCI_DECODE
++unsigned rustDeflateDecodes=0, zlibUncompresses=0;
++bool rejectRustDeflate=false;
++#endif
+ std::unordered_map<UINT32,std::string> surfaceContexts;
+ void check(bool okay, const std::string& label)
+ { ++checks; if (!okay) throw std::runtime_error(label); }
+@@ -314,7 +322,39 @@
+     UINT32 pitch=99; check(!LockVideoSurfaceBuffer(stale,&pitch) && pitch==0,"resource pointer tombstone remains invalid");
+     check(DeleteVideoSurfaceFromIndex(marker) && DeleteVideoSurfaceFromIndex(next),"cleanup failure tests");
+ }
++#ifdef P710_TEST_RUST_STCI_DECODE
++void rustDeflateDispatch()
++{
++    check(rustDeflateDecodes==5,"all zlib STCI surfaces used Rust decoding");
++    check(zlibUncompresses==0,"Rust STCI surfaces did not fall back to libz");
++    VSURFACE_DESC description{};
++    description.fCreateFlags=VSURFACE_CREATE_FROMFILE|VSURFACE_SYSTEM_MEM_USAGE;
++    std::strcpy(description.ImageFile,"indexed8_zlib.sti");
++    UINT32 id=999;
++    rejectRustDeflate=true;
++    check(!AddVideoSurface(&description,&id) && id==0,"forced Rust decode failure is atomic");
++    rejectRustDeflate=false;
++    check(rustDeflateDecodes==6 && zlibUncompresses==0,"Rust decode rejection has no C++ retry");
++}
++#endif
++}
++#ifdef P710_TEST_RUST_STCI_DECODE
++extern "C" uint32_t __real_ja2_stci_decode_deflate(
++    const uint8_t*, size_t, uint8_t*, size_t);
++extern "C" uint32_t __wrap_ja2_stci_decode_deflate(
++    const uint8_t* input, size_t inputSize, uint8_t* output, size_t outputSize)
++{
++    ++rustDeflateDecodes;
++    return rejectRustDeflate ? JA2_STCI_INVALID :
++        __real_ja2_stci_decode_deflate(input,inputSize,output,outputSize);
++}
++extern "C" int __real_uncompress(Bytef*,uLongf*,const Bytef*,uLong);
++extern "C" int __wrap_uncompress(Bytef* output,uLongf* outputSize,const Bytef* input,uLong inputSize)
++{
++    ++zlibUncompresses;
++    return __real_uncompress(output,outputSize,input,inputSize);
+ }
++#endif
+ int main(int argc, char** argv)
+ {
+     try
+@@ -331,7 +371,11 @@
+ 
+ 
+         SGPRect initialClip{0,0,640,480}; SetClippingRect(&initialClip);
+-        loadedResources(); indexedResources(); stretch(); shadow(); failures();
++        loadedResources(); indexedResources();
++#ifdef P710_TEST_RUST_STCI_DECODE
++        rustDeflateDispatch();
++#endif
++        stretch(); shadow(); failures();
+         check(ShutdownVideoSurfaceManager(),"surface manager shutdown"); shutdown();
+         std::cout << "PASS: " << checks << " resource-backed surface/stretch/shadow checks\n";
+         return 0;

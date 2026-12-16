@@ -1,0 +1,2943 @@
+"""Weiterleitende Aufrufzähler für private Spieltests mit den erzeugten C-Headern."""
+
+import re
+
+from parity_cache import RUST, require
+
+
+FIELD_WRITES = {"ja2_text_native_wide_to_utf16le": 0, "ja2_text_utf16le_to_native_wide": 1}
+XML_LANGUAGE = "ja2_text_xml_language"
+XML_LOCALE = "ja2_text_xml_locale"
+LANGUAGE_TAGS = ("en", "de", "ru", "nl", "pl", "fr", "it", "zh")
+XML_LOAD = "ja2_text_xml_load"
+LOAD_SCHEMAS = ("absender", "verlauf", "verfuegbar", "aufstieg", "mineralien", "ereignisse", "hinweise",
+                "archiv", "stimmen", "mails", "truppnamen", "briefings", "versand")
+XML_TABLE = "ja2_text_xml_table_event"
+XML_PAIR = "ja2_text_xml_pair_event"
+XML_MAP = "ja2_text_xml_map_event"
+XML_LIST = "ja2_text_xml_list_event"
+XML_RECORD = "ja2_text_xml_record_event"
+XML_FIELDS = {XML_TABLE: ("absender", "verlauf", "abgelehnt"),
+              XML_MAP: ("briefings", "versandziele", "briefing_sprache", "versand_sprache"),
+              XML_LIST: ("mails", "betreffe", "zeilen", "uebersetzt", "truppnamen"),
+              XML_PAIR: ("verfuegbar", "aufstieg", "mineralien", "abgelehnt"),
+              XML_RECORD: ("ereignisse", "hinweise", "archiv", "stimmen", "ereignisse_geloescht",
+                           "hinweise_geloescht", "ereignis_zu_lang", "hinweis_zu_lang", "unerwartet")}
+ACTION_FIELDS = {
+    "ja2_audio_slots": ("platz", "grenze", "ein", "aus"),
+    "ja2_audio_emitter": ("anlage", "pause", "kachel", "start", "pruefung", "mischen"),
+    "ja2_audio_gain": ("sprache", "effekte", "sprachpegel", "effektpegel"),
+    "ja2_audio_space": ("richtung", "position", "stufen", "entfernung"),
+    "ja2_audio_catalog": ("ende", "vorher", "vorgabe", "nummeriert"),
+    "ja2_audio_music": ("vor_start", "start_ergebnis", "gestoppt", "rueckruf", "pegel", "modus", "modus_fertig",
+                        "wahl", "nacht", "versuch", "blende", "schritt", "uebernommen", "ende", "nach_entladen",
+                        "bearbeitet", "tempo", "variante"),
+    "ja2_audio_control": ("aktiv", "stopp", "lautstaerke", "panorama", "pegel", "standard"),
+    "ja2_audio_select": ("alle", "fertig", "zufall", "aktiv"),
+    "ja2_audio_history": ("lesen", "entfernen", "speichern"),
+    "ja2_audio_cache_change": ("eintrag", "start", "sperren", "entsperren", "setzen", "entfernen",
+                               "zufall", "zufallsstopp"),
+    "ja2_audio_cache_admit": ("ungueltig", "zu_gross", "cache", "verdraengen", "gesamt", "platz", "aufnehmen"),
+    "ja2_audio_cache_rule": ("limit", "schwelle", "spielen", "freigeben", "gesamt"),
+    "ja2_audio_decode_frame": ("ungueltig", "neu", "weiter", "wechsel"),
+    "ja2_audio_decode_pcm": ("ungueltig", "daten", "leer"),
+    "ja2_audio_decode_step": ("beginn", "empfangen", "wandeln", "codecende", "senden", "freigeben", "spuelen",
+                              "gespuelt", "lesen", "dateiende", "ueberspringen", "halten", "bereit", "wandelfehler",
+                              "ende", "nachlauf", "empfangsfehler", "sendefehler", "stillstand", "spuelfehler",
+                              "lesefehler", "paketfehler", "limit", "ungueltig"),
+    "ja2_audio_decode_read": ("altfehler", "pufferfehler", "holen", "kopieren", "fertig", "ende",
+                              "fehler", "fehler_ende", "ungueltig"),
+    "ja2_audio_movie_time": ("beginn", "zeit", "dauer", "zeitfehler", "ruecklauf", "grenze", "bereit", "ungueltig"),
+    "ja2_audio_movie_step": ("beginn", "empfangen", "wandeln", "ende", "altfehler", "beendet", "dekodierfehler",
+                             "stillstand", "leeren", "leerfehler", "lesen", "dateiende", "lesefehler", "paketfehler",
+                             "ueberspringen", "senden", "sendefehler", "limit", "ungueltig"),
+    "ja2_audio_media_read": ("lesen", "ungueltig", "ende"),
+    "ja2_audio_media_seek": ("setzen", "ungueltig", "groesse"),
+    "ja2_platform_bink_slot": ("platz0", "platz1", "platz2", "platz3", "voll"),
+    "ja2_platform_bink_read": ("bereit", "fehler", "stillstand"),
+    "ja2_platform_bink_poll": ("beginn", "leer", "aktiv", "ton", "vergessen", "tonfehler", "uhr",
+                               "warten", "schliessen", "stopp", "zurueck", "rueckfehler", "reset",
+                               "lesen_schleife", "start", "bild", "fortschritt", "lesen"),
+    "ja2_platform_smk_open": ("beginn", "platz", "lesen", "oeffnen", "zeit", "dekodieren",
+                              "aktivieren", "erstes", "uhr", "ton", "erfolg", "voll", "ohne_decoder",
+                              "ohne_zeit", "ohne_video", "schliessen", "ende"),
+    "ja2_platform_smk_slots": ("abfrage", "start", "abbau", "pruefen", "fortschritt", "bild",
+                               "anhalten", "schliessen", "zuruecksetzen", "freigeben", "ende"),
+    "ja2_platform_smk_close": ("beginn", "pruefen", "anhalten", "leeren", "decoder", "ende"),
+    "ja2_platform_smk_frame": ("beginn", "uhr", "weiter", "ende"),
+    "ja2_platform_smk_audio": ("beginn", "info", "aktivieren", "reservieren", "erstes", "weiter",
+                               "groesse", "lesen", "fehler", "abschluss", "leeren", "schreiben",
+                               "start", "pruefen", "spielen", "ende"),
+    "ja2_platform_player_service": ("beginn", "stopp", "smk", "bink", "ende"),
+    "ja2_platform_player_state": ("leer", "smk", "bink", "ungueltig"),
+    "ja2_platform_player_open": ("beginn", "status", "stopp", "leer", "endung", "pruefe_smk",
+                                 "pruefe_bink", "ohne_endung", "smk", "bink", "erst_bink",
+                                 "dann_smk", "unbekannt", "erfolg", "abgelehnt"),
+    "ja2_platform_splash": ("beginn", "leeren", "hinweis", "warten", "bild", "anzeigen", "ende"),
+    "ja2_platform_logo": ("beginn", "primaer", "ersatz", "zeichnen", "fehler", "ende"),
+    "ja2_platform_boot": ("leer", "intro", "kopf", "initialisieren", "menue", "pause", "neu"),
+    "ja2_platform_intro_frame": ("ende", "eintritt", "eingabe", "aktualisieren", "schlange", "abschluss",
+                                 "verlassen", "rueckgabe"),
+    "ja2_platform_intro_media": ("eintritt", "aktualisieren", "start", "initialisieren", "erstes",
+                                 "erstes_abspielen", "vorbereiten", "status", "naechstes", "weiter",
+                                 "fertig", "bild", "oeffnen", "gueltigkeit", "ende"),
+    "ja2_platform_intro_event": ("ignorieren", "maus", "verlassen", "stopp", "neu_zeichnen"),
+    "ja2_platform_menu_toggle": ("leer", "anlegen", "entfernen"),
+    "ja2_platform_menu_geometry": ("neu", "netz", "laden", "optionen", "abspann", "ende"),
+    "ja2_platform_menu_pictures": ("normal", "demo"),
+    "ja2_platform_menu_frame": ("ende", "warten", "takt", "schatten", "schwarz", "musik", "splash",
+                                "cursor", "eintritt", "zeichnen", "knoepfe", "tasten", "auswahl",
+                                "verlassen", "bereit", "rueckgabe"),
+    "ja2_platform_menu_key": ("neu", "netz", "laden", "optionen", "abspann", "ende", "intro", "ignoriert"),
+    "ja2_platform_menu_button": ("still", "los", "druck", "beide", "einmal", "zweimal"),
+    "ja2_platform_menu_choice": ("stopp", "vertagt", "neu_plaetze", "lade_plaetze", "beitreten",
+                                 "neu_reset", "lade_reset", "neu_start", "netz_start", "alt",
+                                 "einstellungen", "spielstand", "optionen", "abspann", "ende"),
+    "ja2_platform_menu_style": ("ende", "strategie", "bewegung", "gesichter", "optionen", "freigabe",
+                                "punkte", "extern", "merkmale", "eigenschaften", "praezision", "sprueche",
+                                "heli", "moral", "ruf", "kreaturen", "rebellen", "erweiterung", "sicht",
+                                "neustart"),
+    "ja2_platform_panel_paint": ("stopp", "hell", "dunkel", "mitte", "hintergrund", "titel",
+                                 "wiederherstellen", "meldung", "hinweis", "fuellen", "rand", "innen",
+                                 "innenfuellung", "bereich", "warteschlange", "ende", "ausgabe"),
+    "ja2_platform_progress_poll": ("warten", "musik"),
+    "ja2_platform_progress_delay": ("sofort", "pause"),
+    "ja2_platform_loading_render": ("ende", "datei", "anlegen", "reparatur", "fehlt", "bild", "freigabe", "ausgabe"),
+    "ja2_platform_loading_rect": ("voll", "hoehe", "breit"),
+    "ja2_platform_loading_id": ("fertig", "start", "nochmal", "a9", "terrain", "zufall", "gelandefehler", "tiefenfehler"),
+    "ja2_platform_loading_source": ("fest", "heli", "lua", "xml"),
+    "ja2_platform_loading_field": ("leer", "tag", "alternativ", "nacht"),
+    "ja2_platform_loading_candidate": ("png", "sti"),
+    "ja2_platform_fade_request": ("leer", "ein", "aus"),
+    "ja2_platform_fade_callback": ("leer", "aufgerufen", "ohne_ein", "ohne_aus"),
+    "ja2_platform_fade_setup": ("aus", "ein"),
+    "ja2_platform_fade_due": ("warten", "bereit"),
+    "ja2_platform_fade_step": ("weiter", "fertig", "schwarz"),
+    "ja2_platform_fade_shade": ("wiederholt", "bild", "ende", "schatten"),
+    "ja2_platform_screen": ("Dispatch", "Pending", "EndMap", "ExitLaptop", "KeepBefore", "NotifyBefore",
+                            "KeepAfter", "NotifyAfter", "KeepHelp", "ResetHelp", "KeepRain", "StopRain",
+                            "KeepSteady", "StartSteady", "StopSteadyAndFire", "StopFire"),
+    "ja2_platform_main": ("Invalid", "Usage", "Validate", "Confirm", "Setup", "Splash",
+                          "Activate", "Frame", "Finish", "Shutdown", "Restore", "Done"),
+    "ja2_platform_step": (
+        "Done", "Boot", "CheckArguments", "FailArguments", "Validate",
+        "Configure", "Debug", "Memory", "File", "Objects",
+        "Video", "Input", "Vfs", "SaveDirectory", "MultiSaveDirectory",
+        "CheckStructure", "LoadStructure", "CheckXml", "CheckExport", "Export",
+        "Import", "Splash", "Clock", "Fonts", "CheckNoSound",
+        "DisableSound", "Sound", "Music", "GameClock", "AttachFrame",
+        "Game", "Stop", "CheckShuttingDown", "MarkStopped", "ClearTimers",
+        "DetachFrame", "CheckGameClock", "StopGameClock", "CheckStreams", "ServiceStreams",
+        "CheckGame", "StopGame", "CheckAttempt", "CloseLua", "StopButtons",
+        "StopMouse", "CheckSound", "StopSound", "CheckMusic", "StopMusic",
+        "CheckFonts", "StopFonts", "CheckClock", "StopClock", "CheckInput",
+        "StopInput", "CheckVideo", "StopVideo", "StopSurfaces", "CheckObjects",
+        "StopObjects", "CheckFile", "StopFile", "CheckVfs", "FlushLog",
+        "StopVfs", "ClearAllocator", "CheckMemory", "StopMemory", "CheckDebug",
+        "StopDebug", "Create", "CheckClockExists", "CreateClock", "CreateFrame"),
+    "ja2_ini_mount": ("ungueltig", "datei", "liste", "profil", "schreibprofil", "leseprofil", "ort",
+                      "standardprofil", "einbinden", "exklusiv", "ohne_dateien", "lesefehler",
+                      "ohne_profile", "doppelt", "ohne_orte", "einbindefehler"),
+    "ja2_ini_command": ("ungueltig", "hilfe", "pruefung", "profil", "temp", "einstellungen",
+                        "daten", "stumm", "fenster", "randlos", "zuweisung", "unbekannt"),
+    XML_LANGUAGE: (*LANGUAGE_TAGS, "unbekannt"),
+    XML_LOCALE: LANGUAGE_TAGS,
+    XML_LOAD: (*LOAD_SCHEMAS, "fehlt", "kein_parser", "offen", "groesse", "kein_speicher", "puffer",
+               "lesefehler", "gelesen", "abschluss", "abbruch", "geschlossen", "vorbereitet",
+               "syntaxfehler", "geparst", "gemeldet", "freigegeben", "abgelehnt", "fertig"),
+    "ja2_blt_video_refresh": ("start", "erzwingen", "sperren", "plan", "beginn", "erneut", "kopieren",
+                              "verschieben", "erster", "zweiter", "abschluss", "primaer", "ausgabe"),
+    "ja2_blt_video_transfer": ("bereiche", "vollbild", "streifen", "ausgabe"),
+    "ja2_blt_scroll_flow": ("start", "ende", "ziel", "folgen", "verwerfen", "tempo", "randzeit", "randreset",
+                            "pruefen", "schrittzeit", "schrittreset", "vormerken", "bewegen", "vollbild",
+                            "abbrechen", "anhalten", "abschliessen", "ungueltig"),
+    "ja2_blt_scroll_directions": ("pruefen", "bewegen"),
+    "ja2_blt_scroll_grid": ("feld", "zelle", "mitte"),
+    "ja2_blt_scroll_distance": ("bereich", "luftlinie", "quadrat", "maximum", "summe"),
+    "ja2_blt_scroll_turn": ("acht", "zweiunddreissig"),
+    "ja2_blt_scroll_sample": ("bild", "maus", "ausserhalb"),
+    "ja2_blt_scroll_map": ("neu", "treffer"),
+    "ja2_blt_scroll_dialog": ("weiter", "abbruch"),
+    "ja2_blt_scroll_limits": ("ohne", "einmal", "zweimal", "dreimal", "viermal"),
+    "ja2_input_confine": ("setzen", "wiederherstellen", "freigeben", "abfragen"),
+    "ja2_input_window": ("start", "position", "auslesen", "versetzen"),
+    "ja2_input_project": ("frei", "begrenzt", "ecken"),
+    "ja2_input_logical": ("punkt", "rechteck"),
+    "ja2_input_gui_resource": ("rahmen_laden", "symbol_laden", "rahmen_freigeben", "symbol_freigeben"),
+    "ja2_input_gui_bind_icon": ("abgelehnt", "entfernt", "intern", "extern", "index_zu_gross"),
+    "ja2_input_gui_style": ("initial", "text", "entfernt", "gesperrt", "breite", "schrift", "mehrfarbig",
+                            "normal", "gedrueckt", "hervorgehoben", "ausrichtung", "position", "versatz",
+                            "rahmentext", "bildtext"),
+    "ja2_input_gui_create": ("rahmen", "bild", "bildtext", "hotspot"),
+    "ja2_input_gui_draw": ("abbruch", "hotspot", "bild", "rahmen", "nicht_sichtbar", "ressource"),
+    "ja2_input_gui_forced": ("aus", "ein"),
+    "ja2_input_gui_ink": ("basis", "vordergrund", "schatten", "beide", "rgb", "rgb_vordergrund"),
+    "ja2_input_gui_wrap": ("ungueltig", "messen", "weiter", "ausgabe"),
+    "ja2_input_gui_flow": ("ende", "ton", "verlassen", "bewegung", "druck", "klick",
+                           "klicktonpruefung", "abschluss", "ungueltig"),
+    "ja2_input_gui_release": ("ohne", "innen", "aussen"),
+    "ja2_input_gui_sweep": ("uebersprungen", "fertig", "geschlossen", "wartet", "ungueltig"),
+    "ja2_input_gui_vacancy": ("abgelehnt", "frei"),
+    "ja2_input_gui_picture_add": ("abgelehnt", "besitz", "alias", "geliehen"),
+    "ja2_input_gui_picture_drop": ("behalten", "vormerken", "loesen", "uebertragen", "loeschen"),
+    "ja2_input_gui_picture_swap": ("abgelehnt", "angenommen", "freigabe"),
+    "ja2_input_gui_overlay": ("ohne", "schraffur", "schatten"),
+    "ja2_input_gui_pixels": ("fuellung", "schraffur", "schatten"),
+    "ja2_input_gui_control": ("aktivieren", "sperren", "verstecken", "anzeigen", "entfernen"),
+    "ja2_input_gui_paint": ("markieren", "loeschen", "verhindern", "pruefen", "gezeichnet"),
+    "ja2_input_gui_place": ("abgelehnt", "gueltig"),
+    "ja2_input_register": ("abgelehnt", "vergeben"),
+    "ja2_input_mutate": ("aktivieren", "sperren", "hilfe", "prioritaet", "position", "verschieben"),
+    "ja2_input_pick": ("ohne", "ziel", "stopp", "cursor"),
+    "ja2_input_notice": ("ohne", "verlassen", "betreten", "bewegung"),
+    "ja2_input_cursor": ("unveraendert", "gesetzt", "sofort"),
+    "ja2_input_help": ("loeschen", "reset", "verzoegerung", "aktivieren", "abschalten", "init"),
+    "ja2_input_help_frame": ("ohne", "timer", "zeichnen"),
+    "ja2_input_region": ("gesperrt", "erlaubt"),
+    "ja2_input_region_button": ("ohne", "gesetzt", "geloest"),
+    "ja2_input_focus": ("pruefen", "trennen", "schliessen", "verlust", "erhalten", "sichtbar", "verdeckt", "abschalten"),
+    "ja2_input_queue": ("einreihen", "entnehmen", "filtern", "vorschau", "maus", "leeren", "leer", "platz"),
+    "ja2_file_query": ("direkt", "seek", "position", "groesse", "ende", "zeile"),
+    "ja2_file_query_result": ("position", "groesse", "ende", "zeile"),
+    "ja2_file_find": ("behalten", "oeffnen", "weiter", "kopieren", "abbruch"),
+    "ja2_file_sound_search": ("stopp", "pruefen", "treffer", "ersatz"),
+}
+LIGHTING = "ja2_palette_rgb565_lighting_block"
+
+
+def status_test(name):
+    if name == "ja2_palette_light_path":
+        return "!query || mode > 2 || observed > 1"
+    if name == "ja2_palette_light_create":
+        return ("!host.context || !host.flags || !host.initialize || !host.probe || !host.load "
+                "|| has_name != 1 || observed.status || observed.answer < 0 || observed.answer >= 4096 "
+                "|| observed.answer != observed.slot || observed.flags_or != 1 || observed.template_index < 0 "
+                "|| observed.template_index >= 32 || observed.reserved[0] || observed.reserved[1] "
+                "|| observed.reserved[2]")
+    if name == "ja2_palette_light_template":
+        return ("!host.context || !host.open || !host.read || !host.close || !host.copy_name "
+                "|| !host.nodes || !host.project || !host.finish || name_valid != 1 || observed < 0 "
+                "|| observed >= 32 || (occupied & (1u << observed)) "
+                "|| (occupied & ((1u << observed) - 1)) != (1u << observed) - 1")
+    if name == "ja2_palette_light_ray":
+        return ("observed != 0 || !host.word || !host.node || !host.block || !host.paint || host.trace "
+                "|| input.template_index < 0 || input.template_index >= 32 || input.sprite >= 4096 "
+                "|| input.erase > 1 || input.reserved[0] || input.reserved[1] || input.reserved[2]")
+    if name == "ja2_palette_light_pass":
+        return "!light_pass_check::valid(input, observed)"
+    if name == "ja2_palette_light_sprite":
+        return "!light_sprite_check::valid(input, observed)"
+    if name == "ja2_palette_base_light":
+        return "!base_light_check::base(op, ambient, amount, observed)"
+    if name == "ja2_palette_shadows":
+        return "observed != (ambient < 8)"
+    if name == "ja2_palette_true_light":
+        return "!base_light_check::level(natural, sum, fake, bonus, observed)"
+    if name == "ja2_palette_light_bounds":
+        return "!base_light_check::bounds(x, y, cols, rows, improved, observed)"
+    if name == "ja2_palette_tile_light":
+        return "!tile_light_check::valid(input, observed)"
+    if name == XML_LANGUAGE:
+        return "!language_calls::valid(input, observed)"
+    if name == XML_LOCALE:
+        return "!language_calls::valid(tag, observed)"
+    if name in ("ja2_text_xml_faces", "ja2_text_xml_archive"):
+        return "!xml_post_calls::valid(input, observed)"
+    if name == XML_LOAD:
+        return "!xml_load_calls::valid(schema, localized, phase, status, size, observed)"
+    if name == "ja2_blt_scroll_bounds":
+        return "!grid_calls::bounds(old, proposed, cols, rows, observed)"
+    if name == "ja2_blt_scroll_step":
+        return "!grid_calls::step(old, increment, cols, rows, observed)"
+    if name == "ja2_blt_scroll_index":
+        return "!grid_calls::index(direction, observed)"
+    if name == "ja2_blt_scroll_grid":
+        return "!grid_calls::grid(position, cols, kind, shared, observed)"
+    if name == "ja2_blt_scroll_distance":
+        return "!grid_calls::distance(origin, dest, cols, rows, kind, observed)"
+    if name == "ja2_blt_scroll_turn":
+        return "!grid_calls::turn(origin, dest, extended, observed)"
+    if name == "ja2_blt_scroll_turns":
+        return "!grid_calls::turns(origin, dest, observed)"
+    if name == "ja2_blt_scroll_sample":
+        return "!iso_calls::sample(view, screen, mode, aliases, observed)"
+    if name == "ja2_blt_scroll_map":
+        return "!iso_calls::map(view, screen, inside, frame, old, cached, refresh, observed)"
+    if name == "ja2_blt_scroll_relative":
+        return "!iso_calls::relative(cell, start, end, center, overlap, observed)"
+    if name == "ja2_blt_scroll_absolute":
+        return "!iso_calls::absolute(x, y, world, offset, origin, overlap, observed)"
+    if name == "ja2_blt_scroll_inverse":
+        return "!iso_calls::inverse(screen, world, offset, origin, observed)"
+    if name == "ja2_blt_scroll_geometry":
+        return "!camera_calls::geometry(requested, world, offset, start, end, observed)"
+    if name == "ja2_blt_scroll_dialog":
+        return "!camera_calls::dialog(dialog, tl, br, size, observed)"
+    if name == "ja2_blt_scroll_limits":
+        return "!camera_calls::limits(frame, angles, origin, opposite, cursor, width, height, force, editor, observed)"
+    if name == "ja2_blt_scroll_correct":
+        return "!camera_calls::correct(render, start, end, step_x, step_y, observed)"
+    if name == "ja2_blt_scroll_commit":
+        return "!camera_calls::commit(frame, candidate, origin, observed)"
+    if name == "ja2_blt_scroll_flow":
+        return "!motion_calls::observe(phase, input, observed)"
+    if name == "ja2_blt_scroll_to_screen":
+        return "!world_calls::screen(x, y, observed)"
+    if name == "ja2_blt_scroll_to_cell":
+        return "!world_calls::cell(x, y, observed)"
+    if name == "ja2_blt_scroll_flags":
+        return "!world_calls::flags(flags, observed)"
+    if name == "ja2_blt_scroll_queue":
+        return "!world_calls::queue(pending, direction, step_x, step_y, observed)"
+    if name == "ja2_blt_scroll_directions":
+        return "!world.matches(observed)"
+    if name == "ja2_blt_video_refresh":
+        return "!refresh_calls::transition(phase, flags, success, strips, observed)"
+    if name == "ja2_blt_video_transfer":
+        return "!transfer.matches(observed) || !refresh_calls::transfer(kind, scrolling)"
+    if name == "ja2_input_confine":
+        return "!confine.matches(observed)"
+    if name == "ja2_input_window":
+        return "!coords_calls::window(kind, info, active, terminal, x, y, observed)"
+    if name == "ja2_input_project":
+        return "!coords_calls::project(kind, rect, x, y, observed)"
+    if name == "ja2_input_logical":
+        return "!coords_calls::logical(kind, left, top, right, bottom, observed)"
+    if name == "ja2_input_gui_resource":
+        return "!parts.matches(observed)"
+    if name == "ja2_input_gui_bind_icon":
+        return "!parts_calls::icon(kind, flags, icon, frame, x, y, observed)"
+    if name == "ja2_input_gui_style":
+        return "!style_calls::matches(state, edit, observed)"
+    if name == "ja2_input_gui_create":
+        return "!style_calls::created(kind, image, flags, font, width, height, observed)"
+    if name == "ja2_input_gui_draw":
+        return "!canvas.matches(observed)"
+    if name == "ja2_input_gui_forced":
+        return "!canvas_calls::forced(flags, held, pressed, observed)"
+    if name == "ja2_input_gui_ink":
+        return "!caption_calls::ink(flags, hover, colors, observed)"
+    if name == "ja2_input_gui_wrap":
+        return "!caption_calls::wrap(state, remaining, code, limit, measured, advance, observed)"
+    if name == "ja2_input_gui_flow":
+        return ("!flow_calls::same(flow_calls::expected(phase, flags, reason, sound, anchored, click, "
+                "moving, stop, invoke), observed)")
+    if name == "ja2_input_gui_release":
+        return "!flow_calls::same(flow_calls::released(flags, live, anchored, area, x, y), observed)"
+    if name == "ja2_input_gui_vacancy":
+        return "!sweep_calls::vacancy(occupied, count, initialized, closing, generation, observed)"
+    if name == "ja2_input_gui_sweep":
+        return "!sweep.matches(observed)"
+    if name == "ja2_input_gui_picture_add":
+        return "!pictures_calls::add(ledger, occupied, frames, count, kind, context, read, observed)"
+    if name == "ja2_input_gui_picture_drop":
+        return "!pictures_calls::drop(ledger, image, related, clients, read, observed)"
+    if name == "ja2_input_gui_picture_swap":
+        return "!pictures_calls::swap(flags, old, image, valid, observed)"
+    if name == "ja2_input_gui_overlay":
+        return "!decor_calls::overlay(area, outer, width, height, flags, style, text, gray, observed)"
+    if name == "ja2_input_gui_tiles":
+        return "!pieces.matches(observed)"
+    if name == "ja2_input_gui_pixels":
+        return "!before.matches(observed)"
+    if name == "ja2_input_gui_control":
+        return "!control_calls::control(state, hidden, anchored, previous, anchor_on, op, observed)"
+    if name == "ja2_input_gui_paint":
+        return "!control_calls::paint(flags, previous, op, observed)"
+    if name == "ja2_input_gui_place":
+        return "!control_calls::place(x, y, width, height, priority, kind, movement, click, observed)"
+    if name == "ja2_input_register":
+        return "!registry_calls::registration(next_id, priority, cursor, movement, button, count, read, observed)"
+    if name == "ja2_input_mutate":
+        return "!registry_calls::mutation(area, flags, priority, op, requested, current, observed)"
+    if name == "ja2_input_pick":
+        return "!pick_calls::search(start, count, x, y, mode, read, observed)"
+    if name == "ja2_input_notice":
+        return "!pick_calls::notice(flags, phase, trigger, observed)"
+    if name == "ja2_input_cursor":
+        return "!pick_calls::cursor(flags, previous, requested, observed)"
+    if name == "ja2_input_help":
+        return "!help_calls::control(op, delay, show, requested, observed)"
+    if name == "ja2_input_help_frame":
+        return "!help_calls::frame(now, previous, flags, timer, buttons, show, highlights, text, observed)"
+    if name == "ja2_input_region":
+        return "!region_calls::plan(pointer, target, action, observed)"
+    if name == "ja2_input_region_button":
+        return "!region_calls::button(plan, enabled, button_flag, callback, observed)"
+    if name == "ja2_input_barrier":
+        return "!barrier_calls::check(clip, area, observed)"
+    if name == "ja2_input_focus":
+        return "!focus_calls::check(state, op, observed)"
+    if name == "ja2_input_generation":
+        return "observed != previous + uint64_t(previous != UINT64_MAX)"
+    if name == "ja2_input_key":
+        return "!before.matches(state, keys, scan, num, down, observed)"
+    if name == "ja2_input_bound":
+        return "!key_calls::bound(state, code, buttons, observed)"
+    if name == "ja2_input_queue":
+        return "!input_calls::queue(ring, incoming, mask, operation, observed)"
+    if name == "ja2_input_queue_pending":
+        return "!input_calls::pending(ring, observed)"
+    if name == "ja2_laptop_first_arrival":
+        return "observed != (start + delay) / 60u"
+    if name == "ja2_laptop_contract_days":
+        return "extra > 1 || observed != uint32_t(length) + extra"
+    if name == "ja2_laptop_contract_end":
+        return "uint32_t(observed) != midnight + hour * 60u"
+    if name == "ja2_laptop_employment":
+        return ("observed.reserved || observed.apply != (length == 1 || length == 7 || length == 14) || "
+                "observed.clock != (length == 1 || length == 7) || "
+                "observed.sign != (length == 14 ? end : 0) || "
+                "observed.kind != (length == 14 ? 2 : length == 7 ? 1 : 0)")
+    if name == "ja2_laptop_due_hour":
+        return ("observed != (network ? uint32_t(start + delay - 86400u) / 3600u : "
+                "(arrival - arrival / 1440u * 1440u) / 60u)")
+    if name == "ja2_laptop_due_day":
+        return "observed != (end / 1440 <= int32_t(day))"
+    if name == "ja2_laptop_due_check":
+        return "observed != (soon ? current >= (hour > 2 ? hour - 2 : 0) : current == hour)"
+    if name == "ja2_laptop_contract":
+        return ("observed.days != (duration == 0 ? 1 : duration == 1 ? 7 : duration == 2 ? 14 : 0) || "
+                "observed.kind != (duration <= 2 ? duration : 0) || observed.funded != (balance >= amount)")
+    if name == "ja2_laptop_arrival":
+        return ("observed.tomorrow != (hour > 13) || observed.reserved || "
+                "observed.offset != (hour > 13 || hour < 2 ? 450 : hour < 8 ? 810 : 1170)")
+    if name == "ja2_laptop_outcome":
+        return "observed != (code == -1 ? 1 : code ? 2 : 0)"
+    if name == "ja2_laptop_booking":
+        return ("uint32_t(observed.fee) != uint32_t(deposit) - uint32_t(amount) || "
+                "observed.deposit != -int(deposit) || observed.separate != (medical != 0) || "
+                "observed.reserved[0] || observed.reserved[1] || observed.reserved[2]")
+    if name == "ja2_laptop_price":
+        return ("[&] { uint32_t amount = price.duration == 0 ? uint32_t(int32_t(price.daily)) : "
+                "price.duration == 1 ? price.weekly : price.duration == 2 ? price.biweekly : 0; "
+                "if (price.medical && !price.client) amount += price.deposit; if (price.buy) amount += price.extra; "
+                "return price.reserved || uint32_t(observed) != amount; }()")
+    if name == "ja2_laptop_lights":
+        return ("[&] { uint32_t mask = 0; for (unsigned i = 0; i < 5; ++i) { "
+                "const unsigned row = i < 3 ? i : i-3; const bool selected = row == (i < 3 ? duration : buy); "
+                "if (selected) mask |= 1u << i; const bool down = selected && (i < 3 ? press_duration : press_buy); "
+                "if (observed.y[i] != uint16_t(top + 23*row) + (down ? 8u : 7u)) return true; } "
+                "return observed.green != mask || observed.x[0] != uint16_t(left + 105) || "
+                "observed.x[1] != uint16_t(right + 105); }()")
+    if name == "ja2_laptop_terms":
+        return ("[&] { const bool enabled = flags & 1; const bool up = enabled && (reason & 8); "
+                "return observed.down != (enabled && (reason & 4)) || observed.up != up || "
+                "observed.lost != (enabled && (reason & 64)) || observed.clock != (up ? choice ? 2 : 1 : 0); }()")
+    if name == "ja2_laptop_consent":
+        return ("[&] { int h = state.hostile, b = state.buddy; "
+                "auto mismatch = [&](int a, int x = 0, int y = 0, int d = 0) { "
+                "return observed.action != a || observed.hostile != x || observed.buddy != y || observed.detail != d; }; "
+                "switch (state.action) { "
+                "case 0: if (data.hangover) return mismatch(9,0,0,1); break; "
+                "case 1: if (!reply) return mismatch(2,h,0,state.detail); ++h; break; "
+                "case 2: if (reply) break; ++h; break; "
+                "case 3: if (reply) return mismatch(4,h,b,state.detail); ++b; break; "
+                "case 4: if (!reply) return mismatch(8,0,0,h == 255 ? 0 : 2+b); ++b; break; "
+                "case 5: return mismatch(reply ? 8 : 6); "
+                "case 6: return reply ? mismatch(9,0,0,19) : mismatch(7); "
+                "case 7: return reply ? mismatch(9,0,0,20) : mismatch(8); "
+                "case 10: h = 255; break; default: return true; } "
+                "if (state.action <= 2 && !(state.action == 2 && reply)) { "
+                "for (; h < 6; ++h) if (data.hated[h] != 255 && (h < 5 || data.hate_count <= 0)) "
+                "return mismatch(1,h,0,data.hated[h]); return mismatch(5); } "
+                "for (; b < 6; ++b) if (data.buddies[b] != 255 && (b < 5 || data.like_count <= 0)) "
+                "return mismatch(3,h,b,data.buddies[b]); "
+                "if (h == 255) return mismatch(9); if (h == 5) return mismatch(9,0,0,13); "
+                "if (h >= 5) return true; return data.tolerance[h] < 24 ? mismatch(9,0,0,8+h) : mismatch(8,0,0,14+h); }()")
+    if name == "ja2_laptop_availability":
+        return ("[&] { const bool absent = status > 0 || status == -1 || status == -4; "
+                "const bool eligible = !day && !absent && (status > -5 || status < -8); "
+                "return observed.dead != (status == -5) || observed.hireable != eligible || "
+                "observed.call != (status == -3 ? 6 : absent ? 5 : 0) || "
+                "observed.reset != (status == -3 || status == -2 ? 0 : status); }()")
+    if name == "ja2_laptop_attitude":
+        return ("[&] { const auto elapsed = now - last; "
+                "const bool due = (level <= 1 && elapsed > 3000) || elapsed > 10000; "
+                "return observed.due != due || observed.action != (due && (level < 5 || level == 6) ? level : 0) || "
+                "observed.level != uint8_t(level + (due && level != 5 && level != 6)) || "
+                "observed.hang != (due && (level == 4 || level == 6)); }()")
+    if name == "ja2_laptop_annoyed":
+        return "observed != (status == 0 ? -2 : status == -2 ? -3 : status)"
+    if name == "ja2_laptop_expiry":
+        return "observed != jitter + (minutes + 360u)"
+    if name == "ja2_laptop_noise_tick":
+        return "observed != (now - last > 2500)"
+    if name == "ja2_laptop_noise_sample":
+        return ("observed != (value < 15 ? 1 : value < 25 ? 2 : value < 35 ? 4 : "
+                "value < 40 ? 5 : value < 80 ? 7 : value < 100 ? 6 : 0)")
+    if name == "ja2_laptop_noise_frame":
+        return ("[&] { const bool step = now - last > 100; const int end = int(limit) - 1; "
+                "int n = kind ? int(count) : int(int8_t(count)); "
+                "if (step && kind == 0) n = int8_t(forward ? (n > end ? 0 : n + 1) : (n <= 0 ? end : n - 1)); "
+                "if (step && kind != 0) n = n >= end ? 0 : n + 1; "
+                "if (kind != 2 && n >= limit) n = kind ? int(uint8_t(end)) : int(int8_t(end)); "
+                "const bool done = n == (!kind && !forward ? 0 : end); "
+                "const int next = done ? (!kind && forward ? 4 : kind == 1 && mode == 4 ? 7 : 0) : "
+                "(kind == 2 ? 5 : int(mode)); "
+                "return kind > 2 || observed.frame != uint16_t(n) || observed.next != next || "
+                "observed.count != (done ? 0 : uint8_t(n)) || observed.last != (step ? now : last); }()")
+    if name == "ja2_laptop_video_title":
+        return ("[&] { const int n = init ? (forward ? 1 : 17) : count; "
+                "const auto step = uint8_t(n + (forward ? 1 : -1)); "
+                "return observed.count != step || observed.done != (step == (forward ? 17 : 0)) || "
+                "observed.save != (forward ? n > 1 : n < 17) || observed.restore != (forward ? n > 2 : n < 16) || "
+                "observed.left != offset_x + uint16_t(int(331 - (206 / 18.f) * n)) || "
+                "observed.right != offset_x + uint16_t(int(405 + (85 / 18.f) * n)) || "
+                "observed.top != offset_y + uint16_t(int(401 - (305 / 18.f) * n)) || observed.bottom != observed.top + 21; }()")
+    if name == "ja2_laptop_video_frame":
+        return ("[&] { const bool done = state.count >= (snow ? 12 : limit); "
+                "const bool tick = !done && now - state.last > 30; "
+                "return observed.done != done || observed.last != (tick ? now : state.last) || "
+                "observed.frame != (!done && snow ? state.count % 6 : 0) || "
+                "observed.count != (done ? 0 : state.count + tick) || observed.reserved; }()")
+    if name == "ja2_laptop_video_speech":
+        return ("[&] { const bool add = request.new_quote; const bool defer = add && request.hang; "
+                "const bool fire = !add && !request.reset && state.waiting && now - state.last > state.delay; "
+                "return observed.action != (defer ? 1 : fire ? 2 : 0) || "
+                "observed.last != (add ? now : state.last) || observed.profile != (add ? request.profile : state.profile) || "
+                "observed.quote != (add ? request.quote : state.quote) || observed.delay != (add ? request.delay : state.delay) || "
+                "observed.waiting != (add ? 1 : request.reset ? 0 : state.waiting) || "
+                "observed.after != (defer ? 1 : state.after); }()")
+    if name == "ja2_laptop_member_move":
+        return ("[&] { const int last = int(count) - 1; const int step = ten ? 10 : 1; int expected; "
+                "if (forward) expected = index >= last ? 0 : control || index + step > last ? last : index + step; "
+                "else expected = !index ? last : control || index < step ? 0 : index - step; "
+                "return observed != uint8_t(expected); }()")
+    if name == "ja2_laptop_member_color":
+        return "observed != (value >= 80 ? 2 : value >= 20 ? 1 : 0)"
+    if name == "ja2_laptop_member_contact":
+        return ("[&] { const bool dismiss = popup != 2 && (source == 2 || (source == 1 && !dead)); "
+                "const bool call = (!source && !dead) || (dismiss && !video); "
+                "const bool leave = source == 3 && popup != 2; "
+                "return observed.video != (call ? 1 : leave && video ? 7 : video) || "
+                "observed.first != (call ? 1 : first) || observed.dismiss != dismiss || "
+                "observed.back != (leave && !video); }()")
+    if name == "ja2_laptop_aim_key":
+        return ("[&] { int target = 0, next = start, action = 3; "
+                "if (page == 11) { if (key == 'h') target = 18; if (key == 'l') target = 19; "
+                "if (key == 'p') target = 17; if (key == 'm' || key == 'e' || key == 13) { "
+                "if (first) action = 0; else target = 14; } } "
+                "else if (page == 14) { if (key == 8 || key == 'q') target = 11; "
+                "if (key == 'a') target = 16; if (key == 'f') target = 12; "
+                "if (key == 'e' || key == 'm' || key == 13) target = 13; } "
+                "else if (page == 13) { if (key == 8 || key == 'q') target = 14; "
+                "if (key == 'e' || key == 13) target = 12; "
+                "if (key == 250 || key == 'a' || key == 251 || key == 'd') { action = count > 40 ? 2 : 0; "
+                "if (count > 40) { if (key == 250 || key == 'a') next = start == 40 ? 0 : !start && count > 80 ? 80 : 40; "
+                "else next = !start ? 40 : start == 40 && count > 80 ? 80 : 0; } } } "
+                "return observed.action != (target ? 1 : action) || observed.mode != target || "
+                "observed.start != next || observed.reserved; }()")
+    if name == "ja2_laptop_page":
+        return "observed != (!start ? 40 : start == 40 && count > 80 ? 80 : 0)"
+    if name == "ja2_laptop_page_label":
+        return "observed >= 6 || observed != ((count > 80 ? 2 : count > 40 ? 0 : 5) + start / 40)"
+    if name == "ja2_laptop_face":
+        return ("[&] { const int mode = reason & 1 ? 0 : has_face && (reason & 8) ? 12 : (reason & 32) ? 14 : 0; "
+                "return observed.action != !!mode || observed.mode != mode || observed.reserved || "
+                "observed.start != (mode == 12 ? uint8_t(start + slot) : start); }()")
+    if name == "ja2_laptop_sort_init":
+        return ("observed.sort != 12 || observed.old_sort != 12 || observed.order != 14 || observed.old_order != 14 "
+                "|| observed.draw || observed.on || observed.off || observed.reserved")
+    if name == "ja2_laptop_select":
+        return ("[&] { const bool field = choice < 13; const bool change = !(reason & 1) && (reason & 8) "
+                "&& choice < 15 && choice != (field ? state.sort : state.order); "
+                "return observed.draw != change || observed.on != (change ? choice : 0) || "
+                "observed.off != (change ? (field ? state.old_sort : state.old_order) : 0) || "
+                "observed.sort != (change && field ? choice : state.sort) || "
+                "observed.old_sort != (change && field ? choice : state.old_sort) || "
+                "observed.order != (change && !field ? choice : state.order) || "
+                "observed.old_order != (change && !field ? choice : state.old_order) || observed.reserved; }()")
+    if name == "ja2_laptop_sort":
+        return ("[&] { if (observed.count != input.count) return true; unsigned pos[255]{}; "
+                "const auto before = [&](unsigned a, unsigned b) { "
+                "for (int k = 0; k < (sort == 12 ? 10 : 1); ++k) { const auto x = keys.rows[a].value[k]; "
+                "const auto y = keys.rows[b].value[k]; if (x != y) return order == 13 ? x < y : x > y; "
+                "if (!x) break; } return false; }; "
+                "for (unsigned i = 0; i < input.count; ++i) { unsigned j = i; "
+                "if (sort <= 12 && (order == 13 || order == 14)) while (j && before(i, pos[j-1])) "
+                "{ pos[j] = pos[j-1]; --j; } pos[j] = i; } "
+                "for (unsigned i = 0; i < 255; ++i) if (observed.ids[i] != input.ids[i < input.count ? pos[i] : i]) "
+                "return true; return false; }()")
+    if name == "ja2_laptop_title":
+        return ("[&] { if (state.init && state.active) return observed.draw || observed.done || "
+                "observed.count != state.count || observed.active != state.active; "
+                "const int step = state.init ? (state.forward ? 1 : 8) : state.count; "
+                "const bool done = step == (state.forward ? 9 : 0); "
+                "const auto pos = [step](int a, int b) { return step == 9 ? b : "
+                "int(int16_t(int(a + (b - a) / 9.0f * step))); }; "
+                "return observed.draw != 1 || observed.done != done || observed.reserved || "
+                "observed.active != (done ? 0 : state.init ? 1 : state.active) || "
+                "observed.count != (done ? step : step + (state.forward ? 1 : -1)) || "
+                "observed.restore != (state.forward ? step > 1 : step < 8) || "
+                "observed.save != (state.forward ? step > 0 : step < 9) || "
+                "observed.left != pos(state.left, state.offset_x + 111) || "
+                "observed.right != pos(state.right, state.offset_x + 610) || "
+                "observed.top != pos(state.top, state.offset_y + 25) || observed.bottom != observed.top + 24; }()")
+    if name == "ja2_laptop_disk":
+        return ("[&] { const int on = pending == 1 ? 1 : state.flicker; "
+                "const auto base = on && !state.base ? now : state.base; const auto delta = int32_t(now - base); "
+                "const bool stop = on && !pending && state.total > 3000; "
+                "const bool draw = on && !stop && delta > 50; "
+                "const auto total = !draw ? state.total : pending == 1 ? 0 : int32_t(uint32_t(state.total) + delta); "
+                "return observed.action != (stop ? 1 : draw ? 2 : 0) || observed.flicker != (stop ? 0 : on) || "
+                "observed.base != (stop ? 0u : base) || observed.total != (stop ? 0 : total) || observed.reserved; }()")
+    if name == "ja2_laptop_exit":
+        return ("[&] { const auto base = state.leaving ? state.base : now; "
+                "const bool done = int32_t(now - base) > 100; "
+                "return observed.done != done || observed.base != (done ? 0u : base) || observed.reserved || "
+                "observed.leaving != (done ? 0 : state.leaving ? state.leaving : 1); }()")
+    if name == "ja2_laptop_visit":
+        return ("[&] { const bool valid = id >= 0 && id <= 17 && id != 7 && (id != 8 || state.encyclopedia); "
+                "const bool off = id == 10 && !state.history; const bool load = valid && !off; "
+                "const bool broken = off || (id == 3 && state.down == 1 && !state.first); "
+                "return observed.action != (!valid ? 0 : broken ? 2 : 1) || "
+                "observed.visited != (load && !state.visited ? 1 : state.visited) || "
+                "observed.fast != (load && state.visited ? 1 : state.fast) || "
+                "observed.pending != (load ? 1 : state.pending); }()")
+    if name == "ja2_laptop_subpage":
+        return ("[&] { const bool change = mode != previous && mode >= 10 && previous >= 10 && "
+                "state.pending != 1 && state.done != 1; const bool pair = change && "
+                "((mode == 12 && previous == 13) || (mode == 13 && previous == 12)); "
+                "return observed.pair != pair || observed.visited != (change ? 1 : state.visited) || "
+                "observed.pending != (change ? !pair : state.pending) || "
+                "observed.connecting != (change ? 1 : state.connecting) || "
+                "observed.fast != (pair ? 0 : change && state.visited == 1 ? 1 : state.fast); }()")
+    if name == "ja2_laptop_show":
+        return "observed != (pending == 1 || mode < 10 ? 0 : bookmarks)"
+    if name == "ja2_laptop_hint":
+        return ("[&] { const auto shown = state.shown | state.held; "
+                "if (state.maximizing == 1 || state.minimizing == 1) "
+                "return observed.shown || observed.held != shown || observed.base != state.base || "
+                "observed.redraw != state.redraw; "
+                "const bool enabled = mode >= 10 && state.bookmarks != 1 && shown; "
+                "const bool update = enabled && state.base; "
+                "const bool live = enabled && !(update && int32_t(now - state.base) > 2000); "
+                "return observed.held != 0 || observed.shown != (live ? shown : 0) || "
+                "observed.base != (live ? (update ? state.base : now) : 0) || "
+                "observed.redraw != (update ? 1 : state.redraw); }()")
+    if name == "ja2_laptop_load":
+        return ("[&] { const bool disabled = state.disabled || state.instant || state.broken; "
+                "const int unit = disabled ? 1 : state.fast == 1 ? (state.connecting == 1 ? 2 : 3) : "
+                "state.connecting == 1 ? 25 : mode == 20 && !state.down ? 120 : 40; "
+                "const bool done = state.pending && state.total >= (disabled ? 1 : unit*30); "
+                "const bool active = state.pending && !done, draw = active && state.mail != 1; "
+                "const int delta = state.base ? int32_t(now - state.base) : 0; "
+                "const auto total = active ? int32_t(uint32_t(state.total) + (delta > unit ? delta : 0)) : 0; "
+                "int n = 0; if (draw) while (n < 31 && n * unit < total) ++n; "
+                "return observed.unit != unit || observed.action != (done ? 1 : draw ? 2 : 0) || "
+                "observed.disabled != (state.instant ? 1 : state.disabled) || "
+                "observed.total != total || observed.segments != n || "
+                "observed.base != (active ? (!state.base || delta > unit ? now : state.base) : 0) || "
+                "observed.pending != (active ? state.pending : 0) || observed.done != (active ? state.done : done) || "
+                "observed.fast != (active ? state.fast : 0) || observed.redraw != (done ? 1 : state.redraw) || "
+                "observed.connecting != (active ? state.connecting : 0); }()")
+    if name == "ja2_laptop_shelf_push":
+        return "!shelf_calls::push(item, observed)"
+    if name == "ja2_laptop_shelf_find":
+        return "!shelf_calls::find(code, observed)"
+    if name == "ja2_laptop_shelf_initial":
+        return "!shelf_calls::initial(start, observed)"
+    if name == "ja2_laptop_shelf_clear":
+        return "!shelf_calls::clear(observed)"
+    if name == "ja2_laptop_archive_insert":
+        return "!archive_insert(code, block, observed)"
+    if name == "ja2_laptop_archive_row":
+        return ("observed.left != x + 126 || observed.baseline != y + 88 + int64_t(index)*12 || "
+                "observed.highlight != (int64_t(index) == selected) || observed.vanilla != (code <= 6)")
+    if name == "ja2_laptop_archive_region":
+        return ("observed.left != uint16_t(x+126) || observed.right != uint16_t(x+226) || "
+                "observed.top != uint16_t(y+90+index*12) || observed.bottom != uint16_t(y+102+index*12)")
+    if name == "ja2_laptop_catalog_event":
+        return "!catalog_event(state, kind, tag, used, length, observed)"
+    if name == "ja2_laptop_catalog_valid":
+        return "observed != (exists && named && font <= 25 && code >= 100 && code <= 199)"
+    if name == "ja2_laptop_document_add":
+        return "!document_calls::add(block, observed)"
+    if name == "ja2_laptop_document_read":
+        return "!document_calls::read(handle, offset, observed)"
+    if name == "ja2_laptop_document_clear":
+        return "!document_calls::clear(observed)"
+    if name == "ja2_laptop_document_head":
+        return "observed != !document_calls::rows.empty()"
+    if name == "ja2_laptop_document_next":
+        return "observed != (handle && handle < document_calls::rows.size() ? handle + 1 : 0)"
+    if name == "ja2_laptop_paper_height":
+        return "!paper_calls::height(mode, at, size, page, height, observed)"
+    if name == "ja2_laptop_paper_adjust":
+        return "!paper_calls::adjust(cursor, record, width, delta, limit, observed)"
+    if name == "ja2_laptop_paper_measure":
+        return "!paper_calls::measure(cursor, height, limit, base, strict, observed)"
+    if name == "ja2_laptop_reader_select":
+        return ("observed.redraw != (row != -1) || "
+                "observed.row != (row >= 0 && uint32_t(row) < count ? row : -1) || "
+                "observed.page != (row >= 0 && uint32_t(row) < count ? 0 : page)")
+    if name == "ja2_laptop_reader_buttons":
+        return "observed != (selected == -1 ? 4 : ((page != 0) | (last != 1 ? 2 : 0)))"
+    if name == "ja2_laptop_reader_turn":
+        return ("[&] { const bool active = enabled && wait != 1; "
+                "const bool up = active && (action & 3) == 2 && clicked; "
+                "const int delta = !up ? 0 : forward ? (!last && page < INT32_MAX) : -(page > 0); "
+                "return observed.dirty != up || observed.page != page + delta || "
+                "observed.wait != (delta ? 1 : wait) || "
+                "observed.clicked != (up ? 0 : active && (action & 1) ? 1 : clicked); }()")
+    if name == "ja2_laptop_folio_append":
+        return "!letter_calls::append_page(index, first, last, observed)"
+    if name == "ja2_laptop_folio_get":
+        return "!letter_calls::page(index, observed)"
+    if name == "ja2_laptop_origin_plan":
+        return "!letter_calls::plan(version, length, observed)"
+    if name == "ja2_laptop_origin_row":
+        return "!letter_calls::line(version, length, offset, index, observed)"
+    if name == "ja2_laptop_paint_text":
+        return "!paint.text(x, y, flags, dirty, observed)"
+    if name == "ja2_laptop_paint_shadow":
+        return "!paint.shadow(x, y, observed)"
+    if name == "ja2_laptop_paint_rows":
+        return "!paint.rows(y, gap, observed)"
+    if name == "ja2_laptop_wrap_run":
+        return "(observed >> 16) != 1 || style.mode < 1 || style.mode > 3"
+    if name == "ja2_laptop_trim_strip":
+        return "!trim_calls::strip(input, budget, observed)"
+    if name == "ja2_laptop_trim_prefix":
+        return ("count >= 1024 || (uint32_t(total) <= width ? observed != -1 : "
+                "(observed != -2 && (observed < 0 || size_t(observed) + 3 > count)))")
+    if name == "ja2_laptop_flow_lines":
+        return "(observed >> 16) != 1"
+    if name == "ja2_laptop_letter_add":
+        return "!letter_calls::add(line, observed)"
+    if name == "ja2_laptop_letter_get":
+        return "!letter_calls::get(handle, observed)"
+    if name == "ja2_laptop_letter_clear":
+        return "!letter_calls::clear(observed)"
+    if name == "ja2_laptop_letter_fits":
+        return "observed != (static_cast<int64_t>(position) + height <= limit)"
+    if name == "ja2_laptop_letter_layout":
+        return "!letter_calls::layout(measured, font, minimum, limit, observed)"
+    if name == "ja2_laptop_letter_buttons":
+        return ("observed != (!show || count <= 2 ? 0 : (4 | (current != 0) | (following ? 2 : 0)))")
+    if name == "ja2_laptop_mail_swap":
+        return ("observed != (kind == 1 ? (upwards ? left > right : left < right) : "
+                "kind == 3 ? (left && !right) : "
+                "(kind == 0 || kind == 2) && (upwards ? text_order < 0 : text_order > 0))")
+    if name == "ja2_laptop_mail_unread":
+        return "observed != (found || !read)"
+    if name == "ja2_laptop_mail_notice":
+        return "observed != (previous == !!found ? 0 : found ? 1 : 2)"
+    if name == "ja2_laptop_envelope_row":
+        return "!envelope_calls::row(x, y, index, hover, read, version, date, observed)"
+    if name == "ja2_laptop_envelope_reduce":
+        return "observed != (pixels >= 244)"
+    if name == "ja2_laptop_controls_sort":
+        return "!controls_calls::sort(key, upward, reason, observed)"
+    if name == "ja2_laptop_controls_pointer":
+        return "observed != controls_calls::pointer(kind, reason, display)"
+    if name == "ja2_laptop_controls_button":
+        return "!controls_calls::button(policy, enabled, pressed, reason, observed)"
+    if name == "ja2_laptop_controls_page":
+        return "!controls_calls::page(page, total, last, forward, observed)"
+    if name == "ja2_laptop_post_scan":
+        return "!post_calls::scan(chunk, wanted, highest, observed)"
+    if name == "ja2_laptop_post_header":
+        return "!post_calls::header(input, observed)"
+    if name == "ja2_laptop_post_remove":
+        return "!post_calls::remove(id, nonempty, found, prev, next, observed)"
+    if name == "ja2_laptop_mail_begin":
+        return "observed.lowest != 9999999 || observed.chosen != -1"
+    if name == "ja2_laptop_mail_first":
+        return ("observed.lowest != ((!read && date < lowest) ? date : lowest) || "
+                "observed.chosen != ((!read && date < lowest) ? id : chosen)")
+    if name == "ja2_laptop_inbox_clear":
+        return "!inbox_calls::clear(observed)"
+    if name == "ja2_laptop_inbox_add":
+        return "!inbox_calls::add(id, observed)"
+    if name == "ja2_laptop_inbox_page":
+        return "!inbox_calls::page(current, hit, observed)"
+    if name == "ja2_laptop_inbox_step":
+        return "!inbox_calls::step(current, op, observed)"
+    if name == "ja2_laptop_bookmarks":
+        return ("[&] { int end = 0, pos = 0; while (end < 20 && list.ids[end] != -1) ++end; "
+                "while (pos < end && list.ids[pos] != id) ++pos; uint32_t found = 0; "
+                "switch (mode) { case 0: for (auto& slot : list.ids) slot = -1; break; "
+                "case 1: if (id != -2 && pos == end && end < 20) list.ids[end] = id; break; "
+                "case 2: found = pos != end; break; case 3: "
+                "for (auto& slot : list.ids) if (slot == id) { slot = -1; found = 1; break; } break; "
+                "case 4: if (id != -2 && pos < end) for (; pos < 19; ++pos) list.ids[pos] = list.ids[pos+1]; break; "
+                "default: return true; } return observed.found != found || std::memcmp(&observed.list, &list, 80); }()")
+    if name == "ja2_laptop_queue_init":
+        return "[&] { for (auto value : observed.ranks) if (value != 1) return true; return false; }()"
+    if name == "ja2_laptop_queue_open":
+        return ("[&] { if (uint32_t(program) >= 6) return true; for (int i = 0; i < 6; ++i) "
+                "if (uint32_t(observed.ranks[i]) != (program == i ? 1u : uint32_t(queue.ranks[i])+1u)) return true; "
+                "return false; }()")
+    if name == "ja2_laptop_queue_last":
+        return ("[&] { int best = 6, index = 6; for (int i = 0; i < 6; ++i) "
+                "if (states.ranks[i] && queue.ranks[i] < best) { best = queue.ranks[i]; index = i; } "
+                "return observed != index; }()")
+    if name == "ja2_laptop_restore":
+        return ("[&] { const uint32_t modes[]{7,10,4,2,1,3,0}; return uint32_t(program) > 6 || "
+                "observed.mode != modes[program] || observed.flag != (program == 1 ? 1u : bookmark); }()")
+    if name == "ja2_laptop_tab":
+        return ("[&] { const uint32_t modes[][11]{{7,7,1,2,3,4,4,10,4,4,4},{1,2,3,4,10,7,7,1,7,7,7}}; "
+                "const auto next = mode <= 10 ? modes[reverse != 0][mode] : (reverse ? 7u : 4u); "
+                "return observed.mode != (maximizing == 1 ? mode : next) || "
+                "observed.flag != (maximizing == 1 ? redraw : 1u); }()")
+    if name == "ja2_event_level":
+        return ("[&] { int32_t mode = current; bool apply = false, ask = false, clear = false; "
+                "if (screen > 2 || command > 2) return true; "
+                "if (!command && requested < 6) { apply = true; clear = requested == 0; "
+                "mode = screen == 1 ? 1 : screen == 2 && requested == 1 ? 0 : int32_t(requested); "
+                "ask = mode >= 2; } "
+                "ask |= (command == 1 && current < 4) || (command == 2 && current > 0); "
+                "if (command == 1 && current >= -1 && current < 4) { apply = true; "
+                "mode += screen == 2 && current == 0 ? 2 : 1; } "
+                "if (command == 2 && current > 0 && current <= 6) { apply = true; "
+                "mode -= screen == 2 && current == 2 ? 2 : 1; } "
+                "return observed.mode != mode || observed.apply != apply || "
+                "observed.permission != ask || observed.clear_stop != clear; }()")
+    if name == "ja2_event_running":
+        return "observed != (enabled && mode != 0 && !paused)"
+    if name == "ja2_event_pause":
+        return ("[&] { bool start = !paused && (command == 2 || command == 4); "
+                "bool stop = paused && (command == 3 || command == 4); "
+                "return command > 4 || observed.reason != (command == 0 ? request : reason) || "
+                "observed.locked != (command == 0 ? 1 : command == 1 ? 0 : locked) || "
+                "observed.paused != (start ? 1 : stop && !locked ? 0 : paused) || "
+                "observed.dirty != (start || (stop && !locked)) || observed.blocked != (stop && locked); }()")
+    if name == "ja2_map_sort_mode":
+        return ("[&] { const int key = requested == 0 && alternate ? 6 : requested; "
+                "return observed.method != key || observed.reverse != (key == previous && reverse < 2 ? !reverse : reverse); }()")
+    if name == "ja2_map_sort_pair":
+        return ("[&] { const int a = left.value, b = right.value; if (method < 0 || method > 6) return observed != 0; "
+                "if (method == 2) return observed != (a == !reverse && b == !!reverse); "
+                "if (method == 1 && a == vehicle && b == vehicle) return observed != (left.detail > right.detail); "
+                "return observed != (reverse ? a < b : a > b); }()")
+    if name == "ja2_map_sort_location":
+        return "observed != int16_t(sector + 1000 * depth)"
+    if name == "ja2_map_sort_expiry":
+        return "observed != (eligible ? end : 999999)"
+    if name == "ja2_map_time_click":
+        return ("[&] { int act = 0; if (control == 0) act = reason & 40 ? 2 : 0; "
+                "else if (control <= 2) { if (reason & 4) act = 3; "
+                "else if (reason & 8) act = flags & 2 ? (control == 1 ? 4 : 6) : 0; "
+                "else if (reason & 16) act = control == 1 ? 3 : 1; "
+                "else if ((reason & 32) && control == 1 && (flags & 2)) act = 5; } "
+                "return observed.action != act || observed.dirty != (act >= 4 || (act == 3 && (flags & 512))); }()")
+    if name == "ja2_map_time_guard":
+        return "observed != (help ? 1 : destination != -1 || air || militia ? 2 : 0)"
+    if name == "ja2_map_time_enabled":
+        return "observed != (more ? !active || mode != 4 : active && mode != 0)"
+    if name == "ja2_map_time_mask":
+        return "observed != (!allowed && in_map ? (created ? 0 : 1) : (created ? 2 : 0))"
+    if name == "ja2_map_time_flash":
+        return ("observed.update != (now-since >= 500) || "
+                "observed.green != ((mode && !paused) || (now-since < 500 ? !!green : !green))")
+    if name == "ja2_map_message_bar":
+        return ("[&] { const int last = count-visible; return observed.enabled != (last > 0) || "
+                "observed.up != (last > 0 && first != 0) || observed.down != (first < last) || "
+                "observed.offset != (last > 0 ? uint8_t(48*first/last) : 0); }()")
+    if name == "ja2_map_message_target":
+        return ("[&] { const int last = count-visible, delta = uint8_t(int64_t(mouse_y)-top); "
+                "const int target = delta <= 5 ? 0 : delta >= 53 ? last : ((delta-5)*last+24)/48; "
+                "return observed != (last <= 0 || target == first ? -1 : target); }()")
+    if name == "ja2_map_message_button":
+        return ("[&] { int act = 0, lines = 0, dirty = 0; "
+                "for (int bit : {4, 8, 256, 16, 32, 512}) if (bit & reason) { "
+                "if (bit == 4 || bit == 16) act = 1; "
+                "else if (bit == 8 || bit == 32) act = flags & 2 ? 2 : 0; "
+                "else if (now-last >= 100) act = 3; "
+                "if (act == 1 || act == 2) dirty = ((up && bit == 4 ? area : flags) & 512) != 0; "
+                "if (act >= 2) lines = bit == 32 || bit == 512 ? visible : 1; break; } "
+                "return observed.action != act || observed.lines != lines || observed.dirty != dirty; }()")
+    if name == "ja2_map_highlight":
+        return ("[&] { const int index = first + row; "
+                "if (row < 0 || row >= slots || index >= 260 || slots > 260 || !valid) return observed != 0; "
+                "auto set = [&](int pos) { return pos >= 0 && pos < 260 && marks.values[pos] != 0; }; "
+                "const bool group = (hot != -1 && set(first + int8_t(hot))) || set(destination); "
+                "return observed != (group ? set(first + int8_t(row)) : row == hot || destination == index); }()")
+    if name == "ja2_map_refresh":
+        return ("[&] { const int cap = resolution >= 0 && resolution < 2 ? (network ? 131 : 224) : "
+                "resolution < 5 ? (network ? 249 : 340) : (network ? 415 : 510); "
+                "const int h = int16_t((slots+1LL)*(font+2)+1); return observed != (h < cap ? h : cap); }()")
+    if name == "ja2_map_arrow_origin":
+        return "observed != (selected < first+visible ? first : uint16_t(selected+1-visible))"
+    if name == "ja2_map_arrow_y":
+        return "observed != int16_t(y + row*(font+2LL) - 1)"
+    if name == "ja2_map_arrow_row":
+        return "observed != (marked == 1 || (target_group && target_group == group))"
+    if name == "ja2_map_rows":
+        return ("observed != (resolution < 2 ? 22 : resolution < 4 ? 34 : "
+                "resolution == 4 ? (slots < 57 ? slots : 57) : (slots < 51 ? slots : 51))")
+    if name == "ja2_map_scroll":
+        return ("observed != (row < 0 ? first : row < first ? row : row-first < visible ? first : "
+                "visible == 0 ? 0 : row+1-visible)")
+    if name == "ja2_map_modifier":
+        return "observed != (!ctrl && !shift ? 0 : assignments ? (marked ? 4 : 3) : ctrl ? 1 : 2)"
+    if name == "ja2_map_group":
+        return ("observed != (row.assignment == 43 ? "
+                "((anchor.is_vehicle && anchor.vehicle_id == row.vehicle) || "
+                "(row.is_vehicle && row.vehicle_id == anchor.vehicle) || "
+                "(anchor.vehicle == row.vehicle && (remove || anchor.assignment == 43))) : "
+                "(row.assignment == anchor.assignment && row.level == anchor.level && "
+                "row.x == anchor.x && row.y == anchor.y && "
+                "((row.assignment != 50 && row.assignment != 51) || row.stat == anchor.stat)))")
+    if name == "ja2_map_select":
+        return ("[&] { if (command > 4) return true; for (int i = 0; i < 260; ++i) { "
+                "int v = before.values[i]; if (command == 4) v = i == first; "
+                "else if (command == 3) { if (first < 0 || last < 0 || first >= 260 || last >= 260) return true; "
+                "if ((first <= i && i <= last) || (last <= i && i <= first)) v = 1; } "
+                "else if (first == i) v = command == 2 ? !v : command == 0; "
+                "if (observed.values[i] != v) return true; } return false; }()")
+    if name == "ja2_map_counts":
+        return ("[&] { if (slots > 260) return true; int n = 0; "
+                "for (int i = 0; i < slots; ++i) n += entries.values[i] == 1; "
+                "return observed.total != n || observed.multiple != ((n & 255) > 1); }()")
+    if name == "ja2_map_walk":
+        return ("[&] { if (slots > 260 || command > 3 || current < -1 || current > slots) return true; int n = 0; "
+                "for (int i = 0; i < slots; ++i) { int j = i; "
+                "if (command == 0) j = current == slots-1 ? (i == 0 ? slots : i-1) : "
+                "((current == slots ? 0 : current+1) + i) % slots; "
+                "if (command == 2) j = slots-1-i; "
+                "if (command == 3) j = ((current <= 0 ? slots : current-1) + slots+1-i) % (slots+1); "
+                "if (j >= slots || (command == 2 && !j)) continue; if (observed.order[n++] != j) return true; } "
+                "return n != observed.count; }()")
+    if name == "ja2_map_view":
+        return ("[&] { const bool wide = resolution == 4, small = resolution < 2, big = resolution >= 4; "
+                "const int dx = big ? 43 : small ? 21 : 30, dy = big ? 35 : small ? 18 : 25; "
+                "const int bw = big ? 764 : small ? 380 : 540; const auto& r = observed.border; "
+                "const auto& v = observed.view; return r.x != width - (wide ? 0 : offset_x) - bw || "
+                "r.y != (wide ? 0 : offset_y) || r.width != bw || r.height != (wide ? 605 : big ? 647 : small ? 360 : 479) || "
+                "observed.grid.x != dx || observed.grid.y != dy || observed.font != big || observed.eta_font != (resolution > 4) || "
+                "v.x != r.x + 9 || v.y != r.y + 10 || v.width != 16*dx || v.height != 16*dy + (big ? 27 : small ? 10 : 17) || "
+                "observed.clock_x != v.x + v.width/2 || observed.start_y != v.y + v.height - 15 || "
+                "observed.popup.x != (wide ? observed.clock_x : 400 + screen_x) || "
+                "observed.upper_y != screen_y + (big ? -50 : small ? 50 : 10); }()")
+    if name == "ja2_map_border":
+        return ("[&] { const bool wide = resolution == 4, small = resolution < 2, big = resolution >= 5; "
+                "const int column[] = {746,788,917,960,746,788,831}; "
+                "const int dx = big ? 228 : small ? 35 : 115, dy = big ? 612 : small ? 325 : 444; "
+                "for (int i=0; i<7; ++i) { const auto& b = observed.buttons[i]; "
+                "const auto x = wide ? uint16_t(bottom_x + column[i]) : int64_t(border.x) + "
+                "(i < 6 ? dx + 43*i : big ? 560 : small ? 361 : 450); "
+                "const auto y = wide ? uint16_t(bottom_y + (i < 4 ? 1 : 38)) : int64_t(border.y) + dy; "
+                "if (b.x != x || b.y != y) return true; } return observed.marker.width != 55 || observed.marker.height != 8 || "
+                "observed.weather_y != uint16_t(observed.buttons[6].y) || observed.intel_y != observed.weather_y; }()")
+    if name == "ja2_map_hit":
+        return ("[&] { const int dx = int16_t(int64_t(x) - view.x), dy = int16_t(int64_t(y) - view.y); "
+                "const bool hit = grid.x && grid.y && dx >= 1 && dy >= 1 && dx >= grid.x && dy >= grid.y && "
+                "dx <= int64_t(view.width) + grid.x - 1 && dy <= int64_t(view.height) + 7; "
+                "return observed.valid != hit || observed.x != (hit ? dx/grid.x : 0) || observed.y != (hit ? dy/grid.y : 0); }()")
+    if name == "ja2_map_screen":
+        return ("observed.x != int16_t(int64_t(x) * grid.x + view.x) || "
+                "observed.y != int16_t(int64_t(y) * grid.y + view.y)")
+    if name == "ja2_map_display":
+        return ("[&] { const int target[] = {1, 3, 4, 5}; "
+                "if (command > 8) return true; "
+                "const unsigned raw = !!before.town + 2 * !!before.mine + 4 * !!before.teams + "
+                "8 * !!before.militia + 16 * !!before.items; "
+                "const unsigned exact = (before.town == 1) + 2 * (before.mine == 1) + 4 * (before.teams == 1) + "
+                "8 * (before.militia == 1) + 16 * (before.items == 1); "
+                "unsigned next = mode, clear = 0, write = 0, on = 0, dirty = 0, follow = 0; "
+                "if (command == 8) { write = 31; on = raw; "
+                "if (mode >= 1 && mode <= 5) { write |= 480; on |= mode <= 2 ? 32u : 8u << mode; } } "
+                "else { const int kind = command % 4, chosen = target[kind]; "
+                "if (command < 4 && mode == (kind ? chosen : 2)) { "
+                "next = 0; write = 32u << kind; dirty = kind ? 1 : 2; follow = !kind; } "
+                "else if (!kind || mode != chosen) { next = !kind && (mode == 1 || mode == 2) ? 2 : chosen; "
+                "clear = !kind ? raw & 19 : kind == 3 ? raw : exact; write = 480 | clear; "
+                "on = 32u << kind; follow = kind ? chosen : 2; dirty = kind ? 1 : 2; } } "
+                "return observed.mode != next || observed.clear != clear || observed.write != write || "
+                "observed.on != on || observed.follow != follow || observed.dirty != dirty; }()")
+    if name == "ja2_map_air_action":
+        return "observed != (entering ? selected != -1 : helicopter ? 1 : arrival ? 2 : 0)"
+    if name == "ja2_map_filters":
+        return ("[&] { if (command > 6 || observed.count > 5) return true; "
+                "const unsigned char a[] = {before.town, before.mine, before.teams, before.militia, before.items}; "
+                "const auto& v = observed.after; "
+                "const unsigned char b[] = {v.town, v.mine, v.teams, v.militia, v.items}; "
+                "const int target = command < 5 ? command : command == 5 ? 2 : 4; "
+                "const unsigned conflicts[] = {18, 17, 24, 20, 15}; "
+                "const bool off = command < 5 && a[target] == 1; "
+                "const bool on = !off && ((target != 2 && target != 4) || a[target] == 0); "
+                "unsigned n = 0; if ((off || on) && observed.order[n++] != target) return true; "
+                "for (int i = 0; i < 5; ++i) { "
+                "const bool clear = on && (conflicts[target] & (1u << i)) && a[i] == 1; "
+                "if (clear && observed.order[n++] != i) return true; "
+                "if (b[i] != (i == target && (on || off) ? on : clear ? 0 : a[i])) return true; } "
+                "return observed.count != n || observed.follow != (on && target == 3 ? 1 : on && target == 4 ? 2 : 0); }()")
+    if name == "ja2_map_items":
+        return "observed != (selected != -1 || helicopter || militia ? 1 : arrival ? 2 : 0)"
+    if name == "ja2_event_notice":
+        return ("[&] { int gap = int(highest) - current; "
+                "if (alert && !(flags & 32)) return observed != 1; "
+                "if (current >= 20 && !(flags & 1)) return observed != 2; "
+                "if (current >= 55 && !(flags & 2)) return observed != 3; "
+                "if (current >= 80 && !(flags & 4)) return observed != 4; "
+                "if (gap >= ((flags & 64) ? 5 : 15) && !(flags & 16)) return observed != 5; "
+                "if (gap >= 5 && !(flags & 24)) return observed != 6; "
+                "if (!gap && (flags & 8)) return observed != 7; return observed != (day > last ? 8 : 0); }()")
+    if name == "ja2_event_complaint":
+        return ("[&] { int n = uint8_t(idle + 1), code = 0; "
+                "for (int i = 1; i <= 3; ++i) if (n == i * tolerance) { "
+                "while (i <= 3 && (flags & (64 << i))) ++i; if (i <= 3) code = i; break; } "
+                "return observed.idle != n || observed.eligible != (n >= tolerance) || observed.number != code; }()")
+    if name == "ja2_event_loss_rate":
+        return "observed != (days ? uint8_t(uint32_t((losses * 100.0f) / days)) : 0)"
+    if name == "ja2_event_reputation":
+        return ("[&] { int value = int(previous) - delta; "
+                "return observed != (value < 0 ? 0 : value > 100 ? 100 : value); }()")
+    if name == "ja2_event_exceeds":
+        return "observed != (tolerance != 101 && value > tolerance)"
+    if name == "ja2_event_low_morale":
+        return "observed != (tolerance != 101 && morale < (100 - tolerance) / 2)"
+    if name == "ja2_event_debt":
+        return "observed != (salary > 0 && balance >= salary * days)"
+    if name == "ja2_event_inactive":
+        return ("[&] { int threshold = uint8_t(base); "
+                "if (trait_id == 10 || trait_id == 13) threshold += peace; "
+                "else if (trait_id == 7) threshold += aggressive; "
+                "uint8_t limit = threshold < 0 ? 0 : uint8_t(threshold); "
+                "return observed != (limit > 0 && elapsed >= limit); }()")
+    if name == "ja2_event_activity":
+        return ("observed.last != (day > previous ? day : previous) || "
+                "observed.idle != (day > previous ? 0 : idle)")
+    if name == "ja2_event_patience":
+        return "observed != (difficulty == 2 ? 4 : 5) + progress / 42"
+    if name == "ja2_event_carry_visits":
+        return "observed != (visits >= 3)"
+    if name == "ja2_event_time_request":
+        return ("command > 2 || observed != (command == 0 ? (running ? 2 : 1) : "
+                "command == 1 ? (running ? 3 : 5) : (running ? 4 : 6))")
+    if name == "ja2_event_compression":
+        return ("[&] { switch (stage) { "
+                "case 0: return observed != (on ? 0 : paused ? 1 : 2); "
+                "case 1: return observed != (paused ? 0 : 2); "
+                "case 2: return observed != (!permitted ? 3 : mode <= 1 ? 4 : 5); "
+                "case 3: return observed != 5; "
+                "case 4: return observed != (occurred ? 0 : 6); "
+                "case 5: return observed != (on ? 7 : 0); "
+                "default: return true; } }()")
+    if name == "ja2_event_player_pause":
+        return ("[&] { const int action = engaged ? 0 : paused && player ? 2 : 1; "
+                "const bool redraw = action == 2 && tactical; "
+                "return observed.action != action || observed.redraw != redraw || observed.reserved || "
+                "observed.mode != (redraw && !mode ? 1 : mode); }()")
+    if name == "ja2_event_pause_mask":
+        return ("observed != (created == 1 && (!region || !paused || !player) ? 2 : "
+                "!created && player == 1 ? 1 : 0)")
+    if name == "ja2_event_clock_rect":
+        return ("observed.left != uint16_t(x - 1) || observed.top != uint16_t(y - 1) || "
+                "observed.right != uint16_t(x + 67) || observed.bottom != uint16_t(y + 15)")
+    if name == "ja2_event_pause_box":
+        return ("[&] { const bool draw = player == 1 && paused == 1 && id != -1; "
+                "const int x = (width - box_width) / 2, y = (height - box_height) / 2; "
+                "return observed.reserved || observed.draw != draw || observed.left != (draw ? x : 0) || "
+                "observed.top != (draw ? y : 0) || observed.right != (draw ? int16_t(x + box_width) : 0) || "
+                "observed.bottom != (draw ? int16_t(y + box_height) : 0); }()")
+    if name == "ja2_event_record_encode":
+        return "value.reserved || std::memcmp(&value, observed.bytes, 15) != 0"
+    if name == "ja2_event_record_decode":
+        return "observed.reserved || std::memcmp(&observed, payload.bytes, 15) != 0"
+    if name == "ja2_event_clock_encode":
+        return "clockWireMismatch(fields, observed)"
+    if name == "ja2_event_clock_decode":
+        return "clockWireMismatch(observed, data)"
+    if name == "ja2_event_tick":
+        return "tickMismatch(observed, now, anchor, processed, slices, previous, resolution, rate)"
+    if name == "ja2_event_finish":
+        return "finishMismatch(observed, total, slices, rate, resolution)"
+    if name == "ja2_event_clock":
+        return ("observed.day != seconds/86400u || observed.hour != seconds/3600u%24u || "
+                "observed.minute != seconds/60u%60u")
+    if name == "ja2_event_minutes":
+        return "observed != seconds/60u"
+    if name == "ja2_event_minute_of_day":
+        return "observed != hour*60u+minute"
+    if name == "ja2_event_day_start":
+        return "observed != day*86400u"
+    if name == "ja2_event_day_minutes":
+        return "observed != day*86400u/60u"
+    if name == "ja2_event_midnight":
+        return "observed != seconds/60u+days*1440u-(hour*60u+minute)"
+    if name == "ja2_event_daylight":
+        return "observed != (hour >= 7 && hour < 21)"
+    if name == "ja2_event_daylight_plan":
+        return "!environment_check::daylight(night_on, night_off, prime_on, prime_off, observed)"
+    if name == "ja2_event_temperature":
+        return "!environment_check::temperature(code, observed)"
+    if name == "ja2_event_sector_temperature":
+        return "!environment_check::sector(depth, desert, weather, local, global, observed)"
+    if name == "ja2_event_sprite_power":
+        return "!light_check::power(flags, group, on, observed)"
+    if name == "ja2_event_ambient_light":
+        return "!light_check::ambient(environment, temperature, observed)"
+    if name == "ja2_event_weather_light":
+        return "!light_check::weather(ambient, environment, weather, observed)"
+    if name == "ja2_event_local_weather":
+        return "!weather_check::valid(input, random, observed)"
+    if name == "ja2_event_forecast_day":
+        return ("observed != 0 || !host.world_day || !host.env_day || !host.begin || !host.options || "
+                "!host.minute || !host.draw || !host.localize || !host.post")
+    if name == "ja2_event_weather_sector":
+        return "observed != (depth ? 256 : uint8_t((y - 1) * 16 + x - 1))"
+    if name == "ja2_event_change_weather":
+        return ("[&] { const bool valid = requested < 5; const bool write = valid && previous != requested; "
+                "const bool notify = write && sector == current; "
+                "return observed.invalid != !valid || observed.write != write || observed.notify != notify || "
+                "observed.relight != (notify && !covered); }()")
+    if name == "ja2_event_lightning_initial":
+        return ("[&] { for (auto v : observed.sounds) if (v) return true; "
+                "for (auto v : observed.padding) if (v) return true; "
+                "return observed.count != 10 || observed.index || observed.strike || observed.next_frame || "
+                "observed.last_update != UINT32_MAX || observed.visibility_until != UINT32_MAX || "
+                "observed.level || observed.previous_level || observed.progress || observed.seen || "
+                "observed.real_ambient || observed.requested || observed.turn_end || observed.was_turn_based || "
+                "observed.last_team; }()")
+    if name in {"ja2_event_lightning_tick", "ja2_event_lightning_turn"}:
+        limit = 0 if name == "ja2_event_lightning_tick" else 1
+        return f"observed > {limit} || !host.read || !host.write || !host.invoke || !host.pattern"
+    if name == "ja2_event_weather_loop":
+        return ("[&] { const bool wet = weather >= 1 && weather <= 3; "
+                "const bool start = enabled == 1 && wet && !active; "
+                "const bool stop = enabled == 1 && !wet && active; "
+                "const int action = start ? (weather == 3 ? 3 : 2) : (stop ? 1 : 0); "
+                "const int volume = start ? (weather == 1 ? 70 : weather == 2 ? 140 : 105) : 0; "
+                "return observed.action != action || observed.volume != volume || observed.check_lightning != wet; }()")
+    if name == "ja2_event_resolution":
+        return "observed != (ticks > 60 ? 60 : ticks)"
+    if name == "ja2_event_rate":
+        return ("[&] { uint32_t ticks = (unit == 0 ? value/60 : value) & 255u; "
+                "if (unit == 0 && value && !ticks) ticks = 1; "
+                "if (unit == 2) ticks = value == 1 ? 60 : 59; "
+                "return unit > 2 || observed.ok != 1 || "
+                "observed.seconds != value * (unit == 0 ? 1u : unit == 1 ? 60u : 3600u) || "
+                "observed.resolution != (ticks > 60 ? 60 : ticks); }()")
+    if name == "ja2_platform_bink_slot":
+        return "!platform_calls::binkSlot(open, observed)"
+    if name == "ja2_platform_bink_read":
+        return "!platform_calls::binkRead(has_frame, eof, error, observed)"
+    if name == "ja2_platform_bink_start":
+        return "!platform_calls::binkStart(flags, top, screen_height, video_height, observed)"
+    if name == "ja2_platform_bink_poll":
+        return "!platform_calls::binkPoll(previous, result, state, observed)"
+    if name == "ja2_platform_smk_open":
+        return "!platform_calls::smkOpen(previous, slot, status, micros, auto_close, observed)"
+    if name == "ja2_platform_smk_slots":
+        return "!platform_calls::smkSlots(previous, slot, value, status, auto_close, any, observed)"
+    if name == "ja2_platform_smk_close":
+        return "!platform_calls::smkClose(previous, track, value, observed)"
+    if name == "ja2_platform_smk_frame":
+        return "!platform_calls::smkFrame(previous, status, now, start, frame, target, observed)"
+    if name == "ja2_platform_smk_audio":
+        return "!platform_calls::smkAudio(previous, track, mask, status, length, observed)"
+    if name == "ja2_platform_smk_wav":
+        return "!platform_calls::smkWav(pcm_size, channels, bit_depth, rate, observed)"
+    if name == "ja2_platform_player_service":
+        return "!platform_calls::playerService(previous, types, shutdown, observed)"
+    if name == "ja2_platform_player_state":
+        return "!platform_calls::playerState(current, smk, bink, observed)"
+    if name == "ja2_platform_player_open":
+        return "!platform_calls::playerOpen(previous, value, observed)"
+    if name == "ja2_platform_splash":
+        return "!platform_calls::splash(previous, english, testing, loaded, observed)"
+    if name == "ja2_platform_logo":
+        return "!platform_calls::logo(previous, loaded, width, height, observed)"
+    if name == "ja2_platform_boot":
+        return "!platform_calls::boot(phase, english, finished, observed)"
+    if name == "ja2_platform_intro_frame":
+        return "!platform_calls::introFrame(previous, entry, exit, observed)"
+    if name == "ja2_platform_intro_media":
+        return "!platform_calls::introMedia(previous, value, mode, observed)"
+    if name == "ja2_platform_intro_event":
+        return "!platform_calls::introEvent(event, param, testing, observed)"
+    if name == "ja2_platform_menu_toggle":
+        return "!platform_calls::menuToggle(create, present, observed)"
+    if name == "ja2_platform_menu_origin":
+        return "!platform_calls::menuOrigin(width, height, x, y, spacing, observed)"
+    if name == "ja2_platform_menu_pictures":
+        return "!platform_calls::menuPictures(demo, observed)"
+    if name == "ja2_platform_menu_geometry":
+        return "!platform_calls::menuGeometry(x, y, spacing, index, width, foreign, observed)"
+    if name == "ja2_platform_menu_frame":
+        return "!platform_calls::menuFrame(previous, now, started, fade, flags, observed)"
+    if name == "ja2_platform_menu_key":
+        return "!platform_calls::menuKey(event, param, observed)"
+    if name == "ja2_platform_menu_button":
+        return "!platform_calls::menuButton(id, flags, reason, observed)"
+    if name == "ja2_platform_menu_choice":
+        return "!platform_calls::menuChoice(previous, choice, network, alt, observed)"
+    if name == "ja2_platform_menu_style":
+        return "!platform_calls::menuStyle(previous, expansion, observed)"
+    if name == "ja2_platform_panel_paint":
+        return "!platform_calls::panelPaint(state, observed)"
+    if name == "ja2_platform_panel_shades":
+        return "!platform_calls::panelShades(red, green, blue, observed)"
+    if name == "ja2_platform_progress_rect":
+        return "!platform_calls::progressRect(width, height, aspect, mode, observed)"
+    if name == "ja2_platform_progress_range":
+        return "observed.start != start * double(0.01f) || observed.end != end * double(0.01f)"
+    if name == "ja2_platform_progress_offset":
+        return "height != 720 || observed != 5"
+    if name == "ja2_platform_progress_title":
+        return "observed != uint16_t(left + (right - left) / 2 - pixels / 2)"
+    if name == "ja2_platform_progress_fill":
+        return "!platform_calls::progressFill(start, end, percentage, left, right, observed)"
+    if name == "ja2_platform_progress_poll":
+        return "observed != (now > previous + 200u)"
+    if name == "ja2_platform_progress_delay":
+        return "!platform_calls::progressDelay(enabled, seconds, hint, observed)"
+    if name == "ja2_platform_loading_render":
+        return "!platform_calls::loadingRender(phase, value, observed)"
+    if name == "ja2_platform_loading_aspect":
+        return "!width || !height || observed != static_cast<float>(width) / height"
+    if name == "ja2_platform_loading_rect":
+        return "!platform_calls::loadingRect(width, height, aspect, mode, observed)"
+    if name == "ja2_platform_loading_id":
+        return "!platform_calls::loadingId(phase, sector, depth, night, value, observed)"
+    if name == "ja2_platform_loading_source":
+        return "!platform_calls::loadingSource(id, named, observed)"
+    if name == "ja2_platform_loading_field":
+        return "!platform_calls::loadingField(id, alternate, has_format, observed)"
+    if name == "ja2_platform_loading_candidate":
+        return "!platform_calls::loadingCandidate(resolution, attempt, observed)"
+    if name == "ja2_platform_fade_request":
+        return "!platform_calls::fadeRequest(incoming, requested, observed)"
+    if name == "ja2_platform_fade_callback":
+        return "!platform_calls::fadeCallback(incoming, done, hook, observed)"
+    if name == "ja2_platform_fade_setup":
+        return "!platform_calls::fadeSetup(kind, observed)"
+    if name == "ja2_platform_fade_due":
+        return "observed != (uint32_t(now - base) > delay)"
+    if name == "ja2_platform_fade_step":
+        return "!platform_calls::fadeStep(count, limit, kind, observed)"
+    if name == "ja2_platform_fade_shade":
+        return "observed != (pass == -1 ? shown != count : pass >= 0 && pass < int(limit) - count)"
+    if name == "ja2_platform_screen":
+        return "!platform_calls::screenStep(phase, first, second, flags, observed)"
+    if name == "ja2_platform_main":
+        return "!platform_calls::mainStep(phase, value, failed, observed)"
+    if name == "ja2_platform_step":
+        return "!platform_calls::matches(previous, answer, observed)"
+    if name == "ja2_ini_mount":
+        return "!mount_calls::step(phase, writable_seen, result, more, observed)"
+    if name == "ja2_ini_virtual_path":
+        return "!mount_calls::path(data, length, observed)"
+    if name == "ja2_ini_command":
+        return "!option_calls::command(arg, length, roots, observed)"
+    if name == "ja2_ini_window_mode":
+        return "requested != 1 || observed != 1"
+    if name == "ja2_ini_display_target":
+        return 'length != 7 || !data || std::memcmp(data, "primary", 7) || observed != 1'
+    if name == "ja2_ini_ui_scale":
+        return "scale != 1 || observed != 1"
+    if name == "ja2_ini_numbers":
+        return "!iniNumbersMatch(incoming, tokens, length, kind, observed)"
+    if name == "ja2_ini_layer":
+        return ("[&] { const bool merged = mode & 1, alternate = mode & 2; "
+                "if (mode > 3 || phase > 3 || (phase == 1 && (merged || remaining)) || "
+                "(phase == 2 && !merged) || (phase == 3 && (mode != 3 || found))) return true; "
+                "if (!phase && !merged) return observed.phase != 1 || observed.index || observed.found; "
+                "const bool ok = !phase || (phase == 1 ? loaded : found && loaded); "
+                "const unsigned expected = remaining ? (alternate && !ok ? 3u : 2u) : (alternate ? 5u : 4u); "
+                "return observed.index != (remaining ? remaining - 1 : 0) || "
+                "observed.phase != expected || observed.found != ok; }()")
+    if name == "ja2_event_begin":
+        return ("observed.direct != clock + rate || observed.query != (mode ? clock : last) || "
+                "observed.poll != (mode != 0)")
+    if name == "ja2_event_commit":
+        return ("observed.clock != (current < previous ? previous : current) || "
+                "observed.backwards != (current < previous) || observed.clear != (reset && !occupied)")
+    if name == "ja2_event_tomorrow":
+        return "observed != uint32_t((uint64_t(day) + 1u) * 86400u + 29700u - clock)"
+    if name == "ja2_event_step":
+        return ("[&] { const uint32_t end = clock + remaining; "
+                "const bool skip = target && (time != end || (has_next && next <= end)); "
+                "const bool adjust = !skip && (target || time > clock); "
+                "return observed.action != (skip ? 0u : adjust ? 2u : 1u) || "
+                "observed.clock != (adjust ? time : clock) || "
+                "observed.remaining != (adjust ? remaining - (time - clock) : remaining); }()")
+    if name == "ja2_event_tail":
+        return "observed != (remaining && !interrupt ? clock + remaining : clock)"
+    if name == "ja2_event_remove":
+        return ("[&] { unsigned action = 0; const bool pending = flags & 2; "
+                "if (mode == 2) action = pending; "
+                "else if (!pending && id == wanted && (mode == 0 || (mode == 1 && param == needle))) "
+                "action = blocked ? 2 : 1; "
+                "return observed.action != action || observed.flags != (action == 2 ? flags | 2 : flags); }()")
+    if name == "ja2_event_schedule":
+        return ("[&] { if (mode >= 18 || observed.ok != 1) return true; "
+                "uint32_t scale = mode%2 ? 1 : 60, base = day*86400u, future = (day+days)*86400u; "
+                "uint32_t start = stamp*scale, duration = length*scale; "
+                "const uint32_t times[]{start, start, (base/60+stamp)*60, base+stamp, "
+                "(future/60+stamp)*60, (future/60)*60+stamp}; "
+                "uint32_t kind = mode < 6 ? 0 : mode < 12 ? 1 : mode < 14 ? 3 : 4; "
+                "uint32_t when = mode < 12 ? times[mode%6] : base+((mode==14 || mode==15) ? duration : start); "
+                "return observed.kind != kind || observed.time != when || "
+                "observed.offset != ((kind==1 || kind==4) ? duration : 0u); }()")
+    if name == "ja2_event_follow":
+        return ("observed.ok != uint32_t(kind == 1 || kind == 3 || kind == 4) || "
+                "(observed.ok && (observed.kind != (kind == 1 ? 2 : kind) || "
+                "observed.time != time + (kind == 3 ? 86400u : offset) || observed.offset != (kind == 4 ? offset : 0u)))")
+    if name == "ja2_event_due":
+        return "observed != uint32_t(time <= clock + adjustment)"
+    if name == "ja2_event_allowed":
+        return "observed != uint32_t(!processing || time > running)"
+    if name == "ja2_save_dossier_unread":
+        return "observed != (read ? selected : index)"
+    if name in {"ja2_save_dossier_decode", "ja2_save_dossier_encode"}:
+        decode = name.endswith("_decode")
+        item, data = ("observed", "data") if decode else ("record", "observed")
+        cmp = ("return std::memcmp(path, bytes, 127) || "
+               "path[127] != (std::memchr(bytes, 0, 128) ? bytes[127] : 0);" if decode else
+               "bool tail = false; for (unsigned i = 0; i < 128; ++i) { tail |= i == 127 || !path[i]; "
+               "if (bytes[i] != (tail ? 0 : path[i])) return true; } return false;")
+        return (f"[&] {{ const auto& item = {item}; const auto* p = {data}.bytes; "
+                "uint32_t date; std::memcpy(&date, p + 1, 4); "
+                "const auto differs = [](const uint8_t* path, const uint8_t* bytes) -> bool { " + cmp + " }; "
+                "return item.code != p[0] || item.date != date || item.format != p[261] || item.read != p[262] || "
+                "item.reserved || differs(item.first, p + 5) || differs(item.second, p + 133); }()")
+    if name == "ja2_save_posting":
+        return ("[&] { const bool track = code == 3 || code == 7 || code == 13 || code == 14 || "
+                "code == 15 || code == 22; const int category = code == 1 ? 0 : "
+                "(code == 16 || code == 17) ? 1 : code == 28 ? 2 : 3; "
+                "return observed.track != track || observed.category != category || observed.reserved || "
+                "observed.cost != (track ? 0u - uint32_t(amount) : 0u) || "
+                "uint32_t(observed.balance) != uint32_t(balance) + uint32_t(amount); }()")
+    if name == "ja2_save_cash_pack":
+        return ("[&] { for (unsigned i = 0; i < 4; ++i) "
+                "if (observed.bytes[i] != uint8_t(uint32_t(balance) >> (8 * i))) return true; "
+                "return false; }()")
+    if name == "ja2_save_cash_unpack":
+        return ("[&] { uint32_t value = 0; for (unsigned i = 0; i < 4; ++i) "
+                "value |= uint32_t(cash.bytes[i]) << (8 * i); return value != uint32_t(observed); }()")
+    if name == "ja2_save_finance_debits":
+        return "uint32_t(observed) != uint32_t(balance) - previous - mine - other"
+    if name == "ja2_save_finance_sum":
+        return ("[&] { const bool day = date / 1440u == query; "
+                "const bool accept[] = {amount > 0, amount < 0, day && amount < 0, day && amount > 0, "
+                "int32_t(date / 1440u) <= int32_t(query) / 1440}; "
+                "return mode >= 5 || observed != total + (accept[mode] ? uint32_t(amount) : 0u); }()")
+    if name == "ja2_save_finance_scan":
+        return ("[&] { if (mode >= 6 || state.stop) return true; "
+                "const uint32_t day = (row.date + 1500u) / 1440u, today = minutes / 1440u; "
+                "const uint32_t base = (minutes - 1440u) / 1440u; "
+                "const bool mine = row.code == 16 || row.code == 17; "
+                "bool stop = false, accept = state.eligible; uint32_t value = state.value; "
+                "if (mode < 2) { uint32_t target = mode ? today - 1 : base - 2; "
+                "if (day == target) value = row.balance; "
+                "stop = day == target || (!mode && (base < 2 || day < target)); } "
+                "else { const bool prior = mode == 2 || mode == 5; "
+                "stop = prior ? day <= today - 2 : day == today - 1; "
+                "if (prior ? day == today - 1 : day > today - 1) accept = true; "
+                "if (accept && (mode < 4 ? mine : !mine && row.amount > 0)) { "
+                "value += row.amount; if (!prior) accept = false; } } "
+                "return observed.date != row.date + 1500u || uint32_t(observed.value) != value || "
+                "observed.eligible != accept || observed.stop != stop; }()")
+    if name == "ja2_save_ledger_count":
+        return "observed != uint32_t(finance ? uint64_t(int32_t(uint32_t(size) - 1u)) / 14 : uint64_t(size) / 12)"
+    if name == "ja2_save_ledger_last":
+        return "observed != (finance ? (count - 1u) / 17u : count / 22u)"
+    if name == "ja2_save_history_page":
+        return ("observed.offset != (page - 1u) * 264u || observed.write_offset != observed.offset + 4u || "
+                "observed.last_index != (size - 1u) / 264u || observed.allowed != (page <= observed.last_index + 1u)")
+    if name == "ja2_save_finance_page":
+        return ("observed.offset != 4u + (page - 1u) * 238u || observed.write_offset != observed.offset || "
+                "observed.last_index != uint32_t((uint64_t(size) - 5u) / 238u) || "
+                "observed.allowed != (page <= (uint64_t(size) - 5u) / 238u + 1u)")
+    if name in {"ja2_save_history_encode", "ja2_save_history_decode",
+                "ja2_save_finance_encode", "ja2_save_finance_decode"}:
+        row, raw = ("record", "observed") if name.endswith("_encode") else ("observed", "data")
+        adjust = " + (full_file ? 1500u : 0u)" if name == "ja2_save_finance_decode" else ""
+        if "_history_" in name:
+            rest = ("std::memcmp(&item.x, p + 6, 2) || std::memcmp(&item.y, p + 8, 2) || "
+                    "uint8_t(item.z) != p[10] || item.color != p[11]")
+        else:
+            rest = ("std::memcmp(&item.amount, p + 6, 4) || std::memcmp(&item.balance, p + 10, 4) || "
+                    "item.reserved[0] || item.reserved[1]")
+        return (f"[&] {{ const auto& item = {row}; const auto* p = {raw}.bytes; "
+                "uint32_t date; std::memcpy(&date, p + 2, 4); "
+                f"return item.code != p[0] || item.secondary != p[1] || item.date != date{adjust} || {rest}; }}()")
+    if name == "ja2_save_message_plan":
+        return ("!route_calls::matches(channel, priority, disabled, compressed, filter, build, color, "
+                "debug_color, dialogue_color, beta_color, test_color, observed)")
+    if name == "ja2_save_message_display":
+        return "!display.matches(observed)"
+    if name == "ja2_save_message_age_line":
+        return ("[&] { uint32_t stamp = queue > 0 && index+1 == lines ? 10000u : last_update; "
+                "int n = queue < 0 ? 0 : (queue > 10 ? 10 : queue); "
+                "return observed.last_update != stamp || observed.remove != "
+                "(timer-stamp > uint32_t(10000-1000*n)); }()")
+    if name == "ja2_save_message_start_y":
+        return "uint16_t(observed) != uint16_t(screen_height - (new_inventory ? 210 : 150))"
+    if name == "ja2_save_message_count_begin":
+        return "observed != (count < 255 && begin == 1 ? count + 1 : count)"
+    if name == "ja2_save_message_line_y":
+        return "uint16_t(observed) != uint16_t(start - index*font_height - 5*count)"
+    if name == "ja2_save_message_resume":
+        return "observed != last_update + (now - pause_start)"
+    if name == "ja2_save_message_quote_expired":
+        return "observed != (now - last_quote > delay)"
+    if name == "ja2_save_message_length":
+        return "observed != (!bytes ? 1u : (bytes > 1024 || bytes%2) ? 0u : 2u)"
+    if name == "ja2_save_message_encode":
+        return ("message.reserved || observed.bytes[27] || "
+                "std::memcmp(observed.bytes+12, std::array<unsigned char, 12>{}.data(), 12) || "
+                "std::memcmp(observed.bytes, &message.font, 4) || "
+                "std::memcmp(observed.bytes+4, &message.time, 4) || "
+                "std::memcmp(observed.bytes+8, &message.flags, 4) || "
+                "std::memcmp(observed.bytes+24, &message.color, 2) || observed.bytes[26] != message.begin")
+    if name == "ja2_save_message_decode":
+        fields = {"font": 0, "time": 4, "flags": 8, "color": 24, "begin": 26}
+        return " || ".join(f"std::memcmp(&observed.{field}, wire.bytes+{offset}, sizeof(observed.{field}))"
+                           for field, offset in fields.items())
+    if name == "ja2_save_message_range":
+        return "observed != (end+256-start)%256"
+    if name == "ja2_save_message_push":
+        return "observed.end != uint8_t(end+1) || observed.start != uint8_t(start+(start == uint8_t(end+1)))"
+    if name == "ja2_save_sector_encode":
+        return "std::memcmp(&count, observed.bytes, 4) != 0"
+    if name == "ja2_save_sector_decode":
+        return "std::memcmp(&observed, input.bytes, 4) != 0"
+    if name == "ja2_save_sector_index":
+        return "observed != (x >= 1 && x <= 16 && y >= 1 && y <= 16 && z <= 3 ? 16*y+x-17 : -1)"
+    if name == "ja2_save_sector_search":
+        return ("(narrow || (x >= 0 && x <= 255 && y >= 0 && y <= 255)) "
+                "? observed.possible != 1 || observed.x != uint8_t(x) || observed.y != uint8_t(y) "
+                ": observed.possible || observed.x || observed.y")
+    if name == "ja2_save_sector_flags":
+        return ("observed.added != (flags | mask) || observed.removed != (flags & ~mask) "
+                "|| observed.present != bool(flags & mask)")
+    if name == "ja2_save_sector_visit":
+        return "observed.total != uint8_t(previous + 1) || observed.activity != (previous == 3)"
+    if name == "ja2_save_schedule_load":
+        return "observed != uint32_t(count) + (hosed ? 256u : 0u)"
+    if name == "ja2_save_schedule_count":
+        return "observed != (count > 32 ? 32 : count)"
+    if name == "ja2_save_schedule_order":
+        return ("[&] { for (int i = 0; i < 3; ++i) { int b = i; "
+                "for (int j = i + 1; j < 4; ++j) if (input.times[j] < input.times[b]) b = j; "
+                "if (observed.best[i] != b) return true; auto temp = input.times[i]; "
+                "input.times[i] = input.times[b]; input.times[b] = temp; } return false; }()")
+    if name == "ja2_save_schedule_pair":
+        return ("[&] { int a = -1, b = -1; for (int i = 3; i >= 0; --i) { "
+                "if (a < 0 && input.actions[i] == (doors ? 2 : 7)) a = i; "
+                "if (b < 0 && input.actions[i] == (doors ? 1 : 6)) b = i; } "
+                "return observed.first != a || observed.second != b; }()")
+    if name == "ja2_save_schedule_morning":
+        return ("[&] { uint32_t first = 100000; for (auto time : input.times) "
+                "if (time < 720 && time < first) first = time; return observed != first; }()")
+    if name == "ja2_save_schedule_awake":
+        return ("[&] { for (int i = 0; i < 4; ++i) if (input.times[i] < 720 && "
+                "events.actions[i] && events.actions[i] != 9) return observed != 1; return observed != 0; }()")
+    if name == "ja2_save_schedule_empty":
+        return ("[&] { int i = 0; while (i < 4 && input.actions[i]) ++i; "
+                "return observed != (i == 4 ? -1 : i); }()")
+    if name == "ja2_save_patrol_slots":
+        return "observed != (version < 162 ? 0 : 30)"
+    if name == "ja2_save_patrol_count":
+        return "std::memcmp(&observed, count.bytes, 4) != 0"
+    if name == "ja2_save_patrol_encode":
+        return "std::memcmp(&nodes, observed.count.bytes, 4) || std::memcmp(&group, observed.group.bytes, 2)"
+    if name == "ja2_save_patrol_group":
+        return ("[&] { int16_t id; std::memcpy(&id, group.bytes, 2); "
+                "return observed.valid != 1 || observed.id != id || id < -1 || id > 255; }()")
+    if name == "ja2_save_patrol_node":
+        return "observed != (sector < 324 && speed <= 1)"
+    if name == "ja2_save_vehicle_count":
+        return "observed != (count <= 10)"
+    if name == "ja2_save_vehicle_slot":
+        return "observed != (flag > 1 ? 2 : flag)"
+    if name == "ja2_save_vehicle_groups":
+        return "observed.stored != (legacy ? 5 : 10) || observed.create != (legacy ? 5 : 0)"
+    if name == "ja2_save_vehicle_encode":
+        return ("[&] { for (unsigned i = 0; i < 10; ++i) if (observed.codes[i] != "
+                "((seats.occupied & (1u << i)) ? seats.profiles[i] : 200)) return true; return false; }()")
+    if name == "ja2_save_vehicle_decode":
+        return ("[&] { unsigned used = 0; for (unsigned i = 0; i < 10; ++i) { "
+                "const bool active = (high & (1u << i)) || saved.codes[i] != (version < 86 ? 0 : 200); "
+                "if (active) used |= (1u << i); "
+                "if (observed.profiles[i] != (active ? saved.codes[i] : 0)) return true; } "
+                "return observed.occupied != used; }()")
+    if name == "ja2_save_roster_slots":
+        return ("[&] { int first = -1; unsigned n = 0; for (int i = 0; i < 10; ++i) "
+                "if (mask & (1u << i)) { if (!n) first = i; ++n; } "
+                "return observed.first != first || observed.count != n || observed.full != (n >= limit); }()")
+    if name == "ja2_save_roster_rows":
+        return ("[&] { int first = -1, empty = -1, last = 0; for (int i = 0; i < 40; ++i) "
+                "if (mask & (uint64_t{1} << i)) { if (first < 0) first = i; last = i; } "
+                "else if (empty < 0) empty = i; "
+                "return observed.first != first || observed.empty != empty || observed.last != last; }()")
+    if name == "ja2_save_roster_sector":
+        return ("observed != (member.moving != 1 && assignment != 44 && assignment != 59 && "
+                "assignment != 83 && assignment != 84 && (!has_leader || (member.x == leader.x && "
+                "member.y == leader.y && member.z == leader.z && leader.moving != 1)))")
+    if name == "ja2_save_squad_encode":
+        return ("[&] { for (unsigned i = 0; i < 10; ++i) if (observed.ids[i] != "
+                "((row.occupied & (1u << i)) ? int16_t(row.ids[i]) : -1)) return true; return false; }()")
+    if name == "ja2_save_squad_decode":
+        return ("[&] { unsigned mask = 0; for (unsigned i = 0; i < 10; ++i) { "
+                "if (saved.ids[i] < -1 || saved.ids[i] >= 1284) return true; "
+                "if (saved.ids[i] >= 0) mask |= 1u << i; "
+                "if (observed.ids[i] != (saved.ids[i] >= 0 ? saved.ids[i] : 0)) return true; } "
+                "return observed.occupied != mask; }()")
+    if name == "ja2_save_squad_order":
+        return ("[&] { uint8_t idx[] = {0,1,2,3,4,5,6,7,8,9}; "
+                "auto has = [&](int i) { return row.occupied & (1u << idx[i]); }; "
+                "for (int i = 0; i < 9; ++i) for (int j = compact ? 1 : i + 1; j < 10; ++j) { "
+                "int k = compact ? j - 1 : i; "
+                "if (has(j) && (compact ? !has(k) : has(k) && row.ids[idx[j]] < row.ids[idx[k]])) { "
+                "auto old = idx[k]; idx[k] = idx[j]; idx[j] = old; } } "
+                "return std::memcmp(observed.slots, idx, 10) != 0; }()")
+    if name == "ja2_save_movement_encode":
+        return "std::memcmp(&value, observed.bytes, sizeof(value)) != 0"
+    if name == "ja2_save_movement_decode":
+        return ("[&] { uint32_t n; std::memcpy(&n, word.bytes, sizeof(n)); "
+                "return observed.valid != (n <= 255) || observed.value != (n <= 255 ? n : 0); }()")
+    if name == "ja2_save_movement_layout":
+        return ("[&] { const bool valid = team < (version < 161 ? 2 : 11); "
+                "const int normalized = valid ? (version < 161 ? 1 - team : team) : 0; "
+                "return observed.team != normalized || observed.payload != "
+                "(!valid ? 255 : normalized ? 2 : size != 0); }()")
+    if name == "ja2_save_group_capacity":
+        return ("[&] { unsigned n = 0; for (unsigned i = 1; i < 256; ++i) "
+                "n += (mask.words[i/32] & (1u << (i%32))) == 0; return observed != (n >= required); }()")
+    if name == "ja2_save_group_allocate":
+        return ("[&] { unsigned i = 1; while (i < 256 && (mask.words[i/32] & (1u << (i%32)))) ++i; "
+                "if (i < 256) mask.words[i/32] |= 1u << (i%32); "
+                "return observed.id != (i == 256 ? 0 : i) || "
+                "std::memcmp(mask.words, observed.mask.words, sizeof(mask.words)) != 0; }()")
+    if name == "ja2_save_group_mark":
+        return ("[&] { if (present) mask.words[id/32] |= 1u << (id%32); "
+                "else mask.words[id/32] &= ~(1u << (id%32)); "
+                "return std::memcmp(mask.words, observed.words, sizeof(mask.words)) != 0; }()")
+    if name == "ja2_save_message_scroll":
+        return ("[&] { int last = std::max(0, count-visible); "
+                "if (action == 2) return observed != uint32_t(last); "
+                "int target = action == 0 ? std::min(last, first+lines) : std::max(0, first-lines); "
+                "return action > 1 || observed != (target == first ? UINT32_MAX : uint32_t(target)); }()")
+    if name == "ja2_save_mail_count":
+        return "observed != uint32_t(total >= 0 && uint64_t(count)*6 <= uint32_t(total))"
+    if name == "ja2_save_mail_subject":
+        return "observed != uint32_t(bytes && !(bytes%2) && bytes <= 256)"
+    if name == "ja2_save_mail_body":
+        return ("observed.ok != uint32_t(total >= 0 && uint64_t(units)*4 <= uint32_t(total)) || "
+                "(observed.ok && (observed.bytes != units*4 || observed.allocation != units*4+4))")
+    if name == "ja2_save_mail_decode":
+        fields = {"offset": 0, "length": 2, "sender": 4, "date": 8, "id": 12, "first": 16, "second": 20,
+                  "third": 24, "fourth": 28, "fifth": 32, "sixth": 36, "read": 40, "fresh": 41,
+                  "position": 44, "destination": 48}
+        return " || ".join(f"std::memcmp(&observed.{field}, wire.bytes+{offset}, sizeof(observed.{field}))"
+                           for field, offset in fields.items())
+    if name == "ja2_save_read":
+        return ("observed != uint32_t(start && current >= start && total >= 0 && size >= 0 && (!size || has_dst) && "
+                "size <= total && size_t(total) <= SIZE_MAX-start && current-start <= size_t(total-size))")
+    if name == "ja2_save_elements":
+        return ("observed != uint32_t(start && current >= start && total >= 0 && size_t(total) <= SIZE_MAX-start && "
+                "current-start <= size_t(total) && element && uint64_t(count)*element+trailing <= size_t(total)-(current-start))")
+    if name == "ja2_save_field":
+        return ("[&] { if (!element) return true; uint64_t up = (uint64_t(count)+element-1)/element*element; "
+                "uint32_t aligned = up > UINT32_MAX ? 0u : uint32_t(up); "
+                "return observed.ok != 1 || observed.padding != aligned-count || "
+                "observed.aligned != aligned || observed.next != aligned+size; }()")
+    if name == "ja2_save_slot":
+        return ("observed != (relative < 0 || relative >= 255 || start + relative >= 255 "
+                "? UINT32_MAX : uint32_t(start + relative))")
+    if name == "ja2_save_filename":
+        return ("observed.kind != (!slot ? uint32_t(quick != 0) : slot <= 5 ? 2u : slot <= 7 || slot == 248 ? 3u : 4u) || "
+                "observed.number != (!slot ? quick : slot <= 5 ? slot : slot <= 7 ? slot-6u : slot == 248 ? last : slot-7u)")
+    if name == "ja2_save_header":
+        return ("observed != uint32_t(std::find(description.wide, description.wide+128, 0) != description.wide+128 "
+                "&& std::memchr(version.bytes, 0, 16))")
+    if name == "ja2_save_version":
+        return ("observed != (!std::memchr(actual.bytes, 0, 16) || !std::memchr(expected.bytes, 0, 16) ? 4u : "
+                "uint32_t(saved != current) + 2u * (std::strncmp(reinterpret_cast<const char*>(actual.bytes), "
+                "reinterpret_cast<const char*>(expected.bytes), 16) != 0))")
+    if name == "ja2_file_find":
+        return "!file_registry::find(op, ready, size, length, capacity, observed)"
+    if name == "ja2_file_sound_search":
+        return "!file_registry::sound_search(stem_len, capacity, step, found, observed)"
+    if name == "ja2_file_date":
+        return ("observed.ok != uint32_t(local.year >= -1899 && local.year <= 8099) || "
+                "(observed.ok && (observed.year != local.year+1900 || observed.month != local.month+1 || "
+                "observed.day != local.day || observed.hour != local.hour || observed.minute != local.minute || "
+                "observed.second != local.second || observed.epoch != local.epoch || observed.nanos != local.nanos))")
+    if name == "ja2_file_join":
+        return ("observed.ok != 1 || observed.bytes != prefix.len + name.len + suffix.len || "
+                "(dst && (capacity != observed.bytes || (prefix.len && std::memcmp(dst, prefix.data, prefix.len)) || "
+                "(name.len && std::memcmp(dst+prefix.len, name.data, name.len)) || "
+                "(suffix.len && std::memcmp(dst+prefix.len+name.len, suffix.data, suffix.len))))")
+    if name == "ja2_file_publish":
+        return "!file_registry::publish(next, context, operations, write, observed)"
+    if name == "ja2_file_query":
+        return "!file_registry::query(id, op, has_dest, distance, how, observed)"
+    if name == "ja2_file_query_result":
+        return "!file_registry::query_result(action, position, size, observed)"
+    if name == "ja2_file_remove":
+        return "!file_registry::remove(id, observed)"
+    if name == "ja2_file_contains":
+        return "observed != file_registry::contains(context)"
+    if name == "ja2_file_invalidate":
+        return "observed != file_registry::invalidate(context)"
+    if name == "ja2_file_pop":
+        return "!file_registry::pop(observed)"
+    if name == "ja2_file_open":
+        return "!file_registry::opening(options, next, profile, observed)"
+    if name == "ja2_file_begin_io":
+        return "!file_registry::plan(id, write_request, has_buffer, bytes, observed)"
+    if name == "ja2_file_finish_io":
+        return "!file_registry::finish(bytes, actual, observed)"
+    if name == "ja2_file_size":
+        return "observed != (value > UINT32_MAX ? 0u : uint32_t(value))"
+    if name == "ja2_audio_ambient_file":
+        return "!ambient_check::file(id, observed)"
+    if name == "ja2_audio_ambient_record":
+        return "!ambient_check::record(raw, observed)"
+    if name == "ja2_audio_ambient_period":
+        return "!ambient_check::period(category, observed)"
+    if name == "ja2_audio_slots":
+        return "operation > 3 || count > 10 || !position_check::slots(operation, count, occupied, observed)"
+    if name == "ja2_audio_emitter":
+        return "operation > 5 || !position_check::emitter(operation, state, value, observed)"
+    if name == "ja2_audio_gain":
+        return "!observed.ok || !level_check::gain(operation, input, level, observed)"
+    if name == "ja2_audio_space":
+        return "observed == INT32_MIN || !level_check::space(operation, area, initial, observed)"
+    if name == "ja2_audio_catalog":
+        return ("ordinal != position || probe_hit > 1 || (probe_hit && position != 11) || "
+                "!catalog_check::matches(position, probe_hit, observed)")
+    if name == "ja2_audio_music":
+        return "!music_check::matches(state, event, value, context, observed)"
+    if name == "ja2_audio_control":
+        return "!voice_check::control(operation, flags, volume, pan, value, observed)"
+    if name == "ja2_audio_select":
+        return "!voice_check::selected(operation, flags, observed)"
+    if name == "ja2_audio_history":
+        return "!history_before.matches(*state, observed)"
+    if name == "ja2_audio_cache_key":
+        return "!cache_check::key(input, observed)"
+    if name == "ja2_audio_cache_change":
+        return "!cache_check::change(operation, flags, hits, value, observed)"
+    if name == "ja2_audio_cache_admit":
+        return "!cache_check::admit(phase, limit, requested, used, observed)"
+    if name == "ja2_audio_cache_rule":
+        return "!cache_check::rule(operation, value, used, observed)"
+    if name == "ja2_audio_decode_frame":
+        return "!decode_check::frame(samples, rate, channels, format, flags, input_rate, input_format, observed)"
+    if name == "ja2_audio_decode_limit":
+        return "!decode_check::limit(required, drain, observed)"
+    if name == "ja2_audio_decode_pcm":
+        return "!decode_check::pcm(pcm, samples, frames, observed)"
+    if name == "ja2_audio_decode_step":
+        return "!decode_check::step(previous, status, flags, work, packet_bytes, packet_stream, stream, observed)"
+    if name == "ja2_audio_decode_read":
+        return "!decode_check::read(capacity, written, position, frames, flags, observed)"
+    if name == "ja2_audio_movie_layout":
+        return "!movie_check::layout(width, height, observed)"
+    if name == "ja2_audio_movie_cadence":
+        return "!movie_check::cadence(num, den, observed)"
+    if name == "ja2_audio_movie_time":
+        return "!movie_check::time(input, observed)"
+    if name == "ja2_audio_movie_step":
+        return "!movie_check::step(previous, status, flags, work, packet_bytes, packet_stream, stream, observed)"
+    if name == "ja2_audio_media_read":
+        return "!media_check::read(size, position, total, requested, has_destination, observed)"
+    if name == "ja2_audio_media_seek":
+        return "!media_check::seek(size, position, offset, whence, observed)"
+    if name == "ja2_audio_button":
+        return "(observed.action == 8) == (observed.sample == UINT32_MAX) || observed.action > 9 || observed.action == 1 || (observed.action >= 5 && observed.action <= 7)"
+    if name == "ja2_audio_button_result":
+        return "observed != (playback == UINT32_MAX ? 6u : 7u)"
+    if name == "ja2_audio_scheme":
+        return "(scheme < 0 || scheme > 9) ? observed != UINT32_MAX : observed > 9"
+    if name == "ja2_audio_position":
+        return "observed != static_cast<uint32_t>(now) - started"
+    if name == "ja2_audio_random":
+        return "observed.ok != 1"
+    if name == "ja2_audio_pending":
+        return "observed > 1"
+    if name == "ja2_audio_throttle":
+        return "observed.slot != UINT32_MAX && (observed.slot >= 128 || observed.until != now + 50)"
+    if name == "ja2_audio_available":
+        return "!observed || observed > chunk || observed > remaining || count > capacity || observed > capacity - count"
+    if name == "ja2_audio_pass":
+        return "observed.action > 2"
+    if name in ("ja2_audio_pcm", "ja2_audio_stream", "ja2_audio_append", "ja2_audio_reserve"):
+        return "observed.ok != 1"
+    if name == "ja2_audio_allocate":
+        return "(observed.slot != UINT32_MAX && observed.slot >= 128) || ((observed.slot == UINT32_MAX) != (observed.id == UINT32_MAX))"
+    if name == "ja2_audio_settings":
+        return "observed.volume > 254 || observed.pan > 255"
+    if name == "ja2_audio_outcome":
+        return "observed < 1 || observed > 4"
+    if name == "ja2_audio_evict":
+        return "observed != UINT32_MAX && observed >= 128"
+    if name == "ja2_audio_limit":
+        return "observed != 1"
+    if name == "ja2_text_font_panel":
+        return "observed.width <= 0 || observed.height <= 0"
+    if name in ("ja2_text_font_frame", "ja2_text_font_restore"):
+        return "observed != 1"
+    if name in ("ja2_text_font_codes", "ja2_text_font_help"):
+        return "observed.ok != 1"
+    if name in ("ja2_text_font_english", "ja2_text_font_build_index", "ja2_text_font_validate",
+                "ja2_text_font_check", "ja2_text_font_draw"):
+        return "observed != 1"
+    if name in ("ja2_text_font_index", "ja2_text_font_measure"):
+        return "observed < 0"
+    if name.startswith("ja2_text_font_"):
+        return None
+    if name == "ja2_blt_video_regions":
+        return "observed.count > 2 || observed.full > 1"
+    if name in ("ja2_blt_viewport_fit", "ja2_blt_cursor_plan"):
+        return "observed.width <= 0 || observed.height <= 0"
+    if name == "ja2_blt_viewport_scaled":
+        return "observed.width <= 0 || observed.height <= 0"
+    if name == "ja2_blt_viewport_layout":
+        return ("requested != 4 || borderless || width || height || observed.resolution != 4 || "
+                "observed.width != 1280 || observed.height != 720 || observed.screen_x != 320 || "
+                "observed.screen_y != 120 || observed.offset_x != 240 || observed.offset_y != 60 || "
+                "observed.size_x != 800 || observed.size_y != 600")
+    if name == "ja2_blt_viewport_frame":
+        return ("running > 1 || quit > 1 || terminated > 1 || focused > 1 || "
+                "observed != (running && !quit && !terminated)")
+    if name == "ja2_blt_viewport_contains":
+        return None
+    if name in ("ja2_blt_viewport_to_logical", "ja2_blt_viewport_to_window"):
+        return "observed.status != 1"
+    if name == "ja2_blt_scroll":
+        return "observed.ok != 1"
+    if name == "ja2_blt_background_size":
+        return "observed == 0"
+    if name == "ja2_blt_surface_movie":
+        def visible(axis, origin):
+            return (f"({origin} >= destination_layout.{axis} ? 0u : "
+                    f"(source_layout.{axis} < destination_layout.{axis} - {origin} ? "
+                    f"source_layout.{axis} : destination_layout.{axis} - {origin}))")
+        return (f"observed.status != 0 || observed.width != {visible('width', 'left')} || "
+                f"observed.height != {visible('height', 'top')}")
+    if name.startswith("ja2_blt_surface_"):
+        return "observed != 0"
+    if name.startswith("ja2_blt") or name == "ja2_clock_initialize":
+        return "observed != 1"
+    if name.startswith(("ja2_slf_", "ja2_stci_", "ja2_kit_", "ja2_raster_")):
+        return "observed != 0"
+    if name.startswith(("ja2_text_", "ja2_game_timer_", "ja2_png_", "ja2_ini_")):
+        return "observed.status != 0"
+    return None
+
+
+def declarations(text):
+    # cbindgen erzeugt hier ausschließlich benannte, nicht variadische Parameter.
+    for result, name, params in re.findall(r"^((?:struct )?\w+) (ja2_\w+)\(([^()]*)\);", text, re.M):
+        args = []
+        if params != "void":
+            for param in params.split(","):
+                match = re.fullmatch(r"[\w *]+[ *]([a-zA-Z_]\w*)", param.strip())
+                require(match is not None, f"Unbekannter Parameter bei {name}")
+                args.append(match[1])
+        yield name, (result, params, ", ".join(args))
+
+
+def source(headers, names, *, subset=False, imp_page=False):
+    lines = ["#include <algorithm>", "#include <atomic>", "#include <cstdio>", "#include <cstring>", "#include <type_traits>"]
+    prototypes = {}
+    for header in sorted(headers):
+        lines.append(f'#include "{header.name}"')
+        for name, signature in declarations(header.read_text()):
+            if subset and name not in names:
+                continue
+            require(name not in prototypes, f"Doppelte ABI-Deklaration {name}")
+            prototypes[name] = signature
+    require(prototypes.keys() == names, "Unvollständige ABI-Deklarationen für die Aufrufzähler")
+    if imp_page:
+        require({"ja2_input_gui_wrap", "ja2_input_gui_line"} <= names, "Fehlender I.M.P.-Zeilenbeobachter")
+        lines.append('#include "imp_calls.h"')
+    if "ja2_event_clock_encode" in names or "ja2_event_clock_decode" in names:
+        lines.append('#include "event_wire_calls.h"')
+    if "ja2_event_tick" in names or "ja2_event_finish" in names:
+        lines.append('#include "event_clock_calls.h"')
+    if {"ja2_event_daylight_plan", "ja2_event_temperature", "ja2_event_sector_temperature"}.intersection(names):
+        lines.append('#include "../ja2-event-ffi/tests/environment_verify.h"')
+    if {"ja2_event_sprite_power", "ja2_event_ambient_light", "ja2_event_weather_light"}.intersection(names):
+        lines.append('#include "../ja2-event-ffi/tests/light_verify.h"')
+    if {"ja2_palette_base_light", "ja2_palette_true_light", "ja2_palette_light_bounds"}.intersection(names):
+        lines.append('#include "../ja2-palette-ffi/tests/base_light_verify.h"')
+    if "ja2_palette_light_pass" in names:
+        lines.append('#include "../ja2-palette-ffi/tests/light_pass_verify.h"')
+    if "ja2_palette_light_sprite" in names:
+        lines.append('#include "../ja2-palette-ffi/tests/light_sprite_verify.h"')
+    if "ja2_palette_tile_light" in names:
+        lines.append('#include "../ja2-palette-ffi/tests/tile_light_verify.h"')
+    if "ja2_event_local_weather" in names:
+        lines.append('#include "../ja2-event-ffi/tests/weather_verify.h"')
+    if any(name in names for name in ("ja2_audio_control", "ja2_audio_select", "ja2_audio_history")):
+        lines.append('#include "../ja2-audio-ffi/tests/voice_verify.h"')
+    if any(name.startswith("ja2_audio_ambient_") for name in names):
+        lines.append('#include "../ja2-audio-ffi/tests/ambient_verify.h"')
+    if "ja2_audio_slots" in names or "ja2_audio_emitter" in names:
+        lines.append('#include "../ja2-audio-ffi/tests/position_verify.h"')
+    if "ja2_audio_gain" in names or "ja2_audio_space" in names:
+        lines.append('#include "../ja2-audio-ffi/tests/levels_verify.h"')
+    if "ja2_audio_catalog" in names:
+        lines.append('#include "../ja2-audio-ffi/tests/catalog_verify.h"')
+    if "ja2_audio_music" in names:
+        lines.append('#include "../ja2-audio-ffi/tests/music_verify.h"')
+    if any(name.startswith("ja2_audio_cache_") for name in names):
+        lines.append('#include "../ja2-audio-ffi/tests/cache_verify.h"')
+    if any(name.startswith("ja2_audio_decode_") for name in names):
+        lines.append('#include "../ja2-audio-ffi/tests/decode_verify.h"')
+    if any(name.startswith("ja2_audio_movie_") for name in names):
+        lines.append('#include "../ja2-audio-ffi/tests/movie_verify.h"')
+    if any(name.startswith("ja2_audio_media_") for name in names):
+        lines.append('#include "../ja2-audio-ffi/tests/media_verify.h"')
+    if any(name.startswith("ja2_platform_") for name in names):
+        lines.append('#include "platform_calls.h"')
+    if "ja2_ini_mount" in names or "ja2_ini_virtual_path" in names:
+        lines.append('#include "mount_calls.h"')
+    if "ja2_ini_command" in names:
+        lines.append('#include "option_calls.h"')
+    if "ja2_ini_numbers" in names:
+        lines.append('#include "ini_numbers.h"')
+    if "ja2_laptop_envelope_row" in names:
+        lines.append('#include "envelope_calls.h"')
+    if "ja2_laptop_controls_sort" in names:
+        lines.append('#include "controls_calls.h"')
+    if "ja2_laptop_post_scan" in names:
+        lines.append('#include "post_calls.h"')
+    if "ja2_laptop_shelf_find" in names:
+        lines.append('#include "shelf_calls.h"')
+    if "ja2_laptop_archive_insert" in names:
+        lines.append('#include "archive_calls.h"')
+    if "ja2_laptop_catalog_event" in names:
+        lines.append('#include "catalog_calls.h"')
+    if "ja2_laptop_document_add" in names:
+        lines.append('#include "document_calls.h"')
+    if "ja2_laptop_paper_height" in names:
+        lines.append('#include "paper_calls.h"')
+    if "ja2_laptop_trim_strip" in names:
+        lines.append('#include "trim_calls.h"')
+    if "ja2_laptop_letter_add" in names:
+        lines.append('#include "letter_calls.h"')
+    if "ja2_laptop_inbox_add" in names:
+        lines.append('#include "inbox_calls.h"')
+    if {"ja2_input_gui_resource", "ja2_input_gui_bind_icon"} & names:
+        lines.append('#include "parts_calls.h"')
+    if {"ja2_input_gui_style", "ja2_input_gui_create"} & names:
+        lines.append('#include "style_calls.h"')
+    if {"ja2_input_gui_draw", "ja2_input_gui_forced"} & names:
+        lines.append('#include "canvas_calls.h"')
+    if {"ja2_input_gui_ink", "ja2_input_gui_wrap"} & names:
+        lines.append('#include "caption_calls.h"')
+    if {"ja2_input_gui_flow", "ja2_input_gui_release"} & names:
+        lines.append('#include "flow_calls.h"')
+    if {"ja2_input_gui_sweep", "ja2_input_gui_vacancy"} & names:
+        lines.append('#include "sweep_calls.h"')
+    if {"ja2_input_gui_picture_add", "ja2_input_gui_picture_drop", "ja2_input_gui_picture_swap"} & names:
+        lines.append('#include "pictures_calls.h"')
+    if {"ja2_input_gui_overlay", "ja2_input_gui_pixels", "ja2_input_gui_tiles"} & names:
+        lines.append('#include "decor_calls.h"')
+    if {"ja2_input_gui_control", "ja2_input_gui_paint", "ja2_input_gui_place"} & names:
+        lines.append('#include "control_calls.h"')
+    if {"ja2_input_register", "ja2_input_mutate"} & names:
+        lines.append('#include "registry_calls.h"')
+    if {"ja2_input_pick", "ja2_input_notice", "ja2_input_cursor"} & names:
+        lines.append('#include "pick_calls.h"')
+    if {"ja2_input_help", "ja2_input_help_frame"} & names:
+        lines.append('#include "help_calls.h"')
+    if {"ja2_input_region", "ja2_input_region_button"} & names:
+        lines.append('#include "region_calls.h"')
+    if "ja2_input_barrier" in names:
+        lines.append('#include "barrier_calls.h"')
+    if {"ja2_input_window", "ja2_input_project", "ja2_input_logical"} & names:
+        lines.append('#include "coords_calls.h"')
+    if any("ja2_blt_scroll_" + key in names for key in GRID_EXPORTS):
+        lines.append('#include "grid_calls.h"')
+    if any("ja2_blt_scroll_" + key in names for key in ("sample", "map", "relative", "absolute", "inverse")):
+        lines.append('#include "iso_calls.h"')
+    if any("ja2_blt_scroll_" + key in names for key in ("geometry", "dialog", "limits", "correct", "commit")):
+        lines.append('#include "camera_calls.h"')
+    if "ja2_blt_scroll_flow" in names:
+        lines.append('#include "motion_calls.h"')
+    if any(name.startswith("ja2_blt_scroll_") for name in names):
+        lines.append('#include "world_calls.h"')
+    if "ja2_input_confine" in names:
+        lines.append('#include "confine_calls.h"')
+    if {"ja2_blt_video_transfer", "ja2_blt_video_refresh"} & names:
+        require({"ja2_blt_video_transfer", "ja2_blt_video_refresh"} <= names, "Unvollständige Bildbeobachtung")
+        lines += ['#include "frame_calls.h"', '#include "refresh_calls.h"',
+                  "bool checkVideoFrame(const void* pixels, std::size_t bytes, std::size_t pitch) {",
+                  "    return frame_calls::present(pixels, bytes, pitch) && refresh_calls::presented();",
+                  "}", "bool checkVideoEnd() { return frame_calls::complete() && refresh_calls::complete(); }"]
+    if "ja2_input_focus" in names:
+        lines.append('#include "focus_calls.h"')
+    if {"ja2_input_key", "ja2_input_bound"} & names:
+        lines.append('#include "key_calls.h"')
+    if {"ja2_input_queue", "ja2_input_queue_pending"} & names:
+        lines.append('#include "input_calls.h"')
+    for symbol, kinds in ACTION_FIELDS.items():
+        if symbol in names:
+            lines.append(f"static std::atomic<unsigned long long> actions_{symbol}[{len(kinds)}]{{}};")
+    if "ja2_file_begin_io" in names:
+        lines.append("static std::atomic<unsigned long long> ioReads{0}, ioWrites{0};")
+    if "ja2_file_publish" in names:
+        lines += ['#include "file_registry_calls.h"',
+                  "static std::atomic<unsigned long long> publishedIds{0}, missingIds{0}, repeatedIds{0};"]
+    if any(n.startswith("ja2_laptop_paint_") for n in names):
+        lines.append('#include "paint_calls.h"')
+    if {"ja2_save_message_encode", "ja2_save_message_decode"} & names:
+        lines.append('#include "message_calls.h"')
+    if "ja2_save_message_decode" in names:
+        lines.append("static std::atomic<unsigned long long> messageTimes{0}, messagePadding{0};")
+    if "ja2_save_message_display" in names:
+        lines += ['#include "display_calls.h"', "static std::atomic<unsigned long long> displayRows{0};"]
+    if "ja2_save_message_plan" in names:
+        lines += ['#include "route_calls.h"', "static std::atomic<unsigned long long> routeMask{0};"]
+    if "ja2_laptop_flow_lines" in names:
+        lines.append("static std::atomic<unsigned long long> flowMarkers[2]{};")
+    if "ja2_laptop_wrap_run" in names:
+        lines.append("static std::atomic<unsigned long long> wrapModes[3]{};")
+    if "ja2_audio_button" in names:
+        lines.append('#include "button_audio_calls.h"')
+    lines.append("thread_local unsigned long long utf16Writes[2]{};")
+    if {"ja2_text_xml_faces", "ja2_text_xml_archive"} & names:
+        lines.append('#include "xml_post_calls.h"')
+    if {XML_LANGUAGE, XML_LOCALE} & names:
+        lines.append('#include "language_calls.h"')
+    if XML_LOAD in names:
+        lines.append('#include "xml_load_calls.h"')
+    if XML_TABLE in names:
+        lines.append("static std::atomic<unsigned long long> senders{0}, historyRows{0}, rejectedRows{0};")
+    if XML_PAIR in names:
+        lines.append("static std::atomic<unsigned long long> available{0}, levelUp{0}, minerals{0}, rejectedPairs{0};")
+    if XML_MAP in names:
+        lines.append("static std::atomic<unsigned long long> mapTotals[4]{};")
+    if XML_LIST in names:
+        lines.append("static std::atomic<unsigned long long> listTotals[5]{};")
+    if XML_RECORD in names:
+        lines += ['#include "xml_record_calls.h"', f"static_assert(record_calls::Count == {len(XML_FIELDS[XML_RECORD])});"]
+    rows = []
+    for name in sorted(names):
+        result, params, args = prototypes[name]
+        condition = status_test(name)
+        directions = name == "ja2_blt_scroll_directions"
+        if directions:
+            require(args == "flags, step_x, step_y, center, check, context, visit",
+                    "Unerwartete Übergabe für die Scrollrichtungen")
+            args = "flags, step_x, step_y, center, check, world.context(), world.visitor()"
+        confinement = name == "ja2_input_confine"
+        if confinement:
+            require(args == "request, context, visit", "Unerwartete Übergabe für die Mausbegrenzung")
+            args = "request, confine.context(), confine.visitor()"
+        resource = name == "ja2_input_gui_resource"
+        if resource:
+            require(args == "input, context, visit", "Unerwartete Übergabe für Rahmen und Symbole")
+            args = "input, parts.context(), parts.visitor()"
+        drawing = name == "ja2_input_gui_draw"
+        if drawing:
+            require(args == "context, visit", "Unerwartete Übergabe für den Zeichenablauf")
+            args = "canvas.context(), canvas.visitor()"
+        sweeping = name == "ja2_input_gui_sweep"
+        if sweeping:
+            require(args == "depth, dispatch, host", "Unerwartete Aufrufe zur Schaltflächenfreigabe")
+            args = "depth, dispatch, sweep.host()"
+        displaying = name == "ja2_save_message_display"
+        if displaying:
+            require(args == "width, height, interface_width, wide, host", "Unerwartete Meldungsanzeige")
+            args = args.removesuffix("host") + "display.host()"
+        tiles = name == "ja2_input_gui_tiles"
+        if tiles:
+            require(args == "area, clip, flags, tile, context, visit", "Unerwartete Übergabe der Rahmenteile")
+            args = "area, clip, flags, tile, &pieces, decor_calls::Trace::call"
+        painting = name.startswith("ja2_laptop_paint_")
+        if painting:
+            require(args.endswith(", host"), "Unerwartete Zeichenschnittstelle")
+            args = args.removesuffix("host") + "paint.host()"
+        position = {LIGHTING: "const auto position = ", "ja2_audio_catalog": "const auto ordinal = "}.get(name, "")
+        lines += [
+            f"static std::atomic<unsigned long long> calls_{name}{{0}};",
+            f"static std::atomic<unsigned long long> other_{name}{{0}};",
+            f'extern "C" decltype({name}) __real_{name};',
+            f'extern "C" {result} __wrap_{name}({params}) {{',
+            *(["    const int incoming = errno;"] if name == "ja2_ini_numbers" else []),
+            *(["    world_calls::Trace world(flags, step_x, step_y, center, check, context, visit);"]
+              if directions else []),
+            *(["    confine_calls::Trace confine(request, context, visit);"] if confinement else []),
+            *(["    parts_calls::Trace parts(input, context, visit);"] if resource else []),
+            *(["    canvas_calls::Trace canvas(context, visit);"] if drawing else []),
+            *(["    sweep_calls::Trace sweep(depth, dispatch, host);"] if sweeping else []),
+            *(["    display_calls::Trace display(width, height, interface_width, wide, host);"] if displaying else []),
+            *(["    paint_calls::Trace paint(host);"] if painting else []),
+            *(["    const key_calls::Before before(state, keys, num, down);"] if name == "ja2_input_key" else []),
+            *(["    decor_calls::Trace pieces(area, clip, flags, tile, context, visit);"] if tiles else []),
+            *(["    const decor_calls::Before before(data, bytes, pitch, width, height, rect, style, fill, shade, entries);"]
+              if name == "ja2_input_gui_pixels" else []),
+            *([f"    frame_calls::Before transfer({args});"] if name == "ja2_blt_video_transfer" else []),
+            *(["    const voice_check::History history_before(*state, operation, id, outcome);"]
+              if name == "ja2_audio_history" else []),
+            f"    auto observed = __real_{name}({args});",
+            *(["    imp_calls::line.step(state.cursor, remaining, code, limit, measured, observed.action, "
+               "observed.end, observed.next);"] if imp_page and name == "ja2_input_gui_wrap" else []),
+            *(["    imp_calls::line.align(wrap, pixels, align, observed);"]
+              if imp_page and name == "ja2_input_gui_line" else []),
+            *(["    displayRows.fetch_add(display.rows());"] if displaying else []),
+            f"    {position}calls_{name}.fetch_add(1, std::memory_order_relaxed);",
+        ]
+        if name in ACTION_FIELDS:
+            index = {"ja2_platform_step": "previous",
+                     "ja2_audio_slots": "operation",
+                     "ja2_audio_emitter": "operation",
+                     "ja2_audio_gain": "operation",
+                     "ja2_audio_space": "operation",
+                     "ja2_audio_music": "event",
+                     "ja2_audio_control": "operation",
+                     "ja2_audio_select": "operation",
+                     "ja2_audio_history": "operation",
+                     "ja2_audio_cache_admit": "observed",
+                     "ja2_audio_cache_change": "operation",
+                     "ja2_audio_cache_rule": "operation",
+                     "ja2_audio_decode_frame": "observed",
+                     "ja2_audio_decode_pcm": "observed",
+                     "ja2_audio_movie_time": "observed.action",
+                     "ja2_audio_movie_step": "observed.action",
+                     "ja2_audio_media_read": "observed.status",
+                     "ja2_audio_media_seek": "observed.status",
+                     "ja2_platform_bink_slot": "observed",
+                     "ja2_platform_bink_read": "observed",
+                     "ja2_platform_bink_poll": "observed.action",
+                     "ja2_platform_smk_open": "observed.action",
+                     "ja2_platform_smk_slots": "observed.action",
+                     "ja2_platform_smk_close": "observed.action",
+                     "ja2_platform_smk_frame": "observed.action",
+                     "ja2_platform_smk_audio": "observed.action",
+                     "ja2_platform_player_service": "observed",
+                     "ja2_platform_player_state": "observed",
+                     "ja2_platform_player_open": "observed",
+                     "ja2_platform_splash": "observed.action",
+                     "ja2_platform_logo": "observed.action",
+                     "ja2_platform_boot": "observed.action",
+                     "ja2_platform_intro_frame": "observed",
+                     "ja2_platform_intro_media": "observed",
+                     "ja2_platform_intro_event": "observed",
+                     "ja2_platform_menu_toggle": "observed",
+                     "ja2_platform_menu_geometry": "index",
+                     "ja2_platform_menu_pictures": "unsigned(demo != 0)",
+                     "ja2_platform_menu_frame": "observed",
+                     "ja2_platform_menu_key": "observed",
+                     "ja2_platform_menu_button": ("observed.redraws ? 3u + observed.redraws : "
+                                                  "2u * observed.press + observed.release"),
+                     "ja2_platform_menu_choice": "observed",
+                     "ja2_platform_menu_style": "observed",
+                     "ja2_platform_panel_paint": "platform_calls::panelBucket(observed.action)",
+                     "ja2_platform_progress_poll": "observed",
+                     "ja2_platform_progress_delay": "observed.wait",
+                     "ja2_platform_loading_render": "observed",
+                     "ja2_platform_loading_rect": "mode",
+                     "ja2_platform_loading_id": "observed.action",
+                     "ja2_platform_loading_source": "observed.route",
+                     "ja2_platform_loading_field": "observed.field",
+                     "ja2_platform_loading_candidate": "unsigned(observed.format) - 1u",
+                     "ja2_platform_fade_request": "!observed.begin ? 0u : (incoming ? 1u : 2u)",
+                     "ja2_platform_fade_callback": "!observed.consume ? 0u : observed.invoke ? 1u : incoming ? 2u : 3u",
+                     "ja2_platform_fade_setup": "observed.prepare",
+                     "ja2_platform_fade_due": "observed",
+                     "ja2_platform_fade_step": "observed.black ? 2u : unsigned(observed.finish)",
+                     "ja2_platform_fade_shade": "(pass == -1 ? 0u : 2u) + observed",
+                     "ja2_platform_screen": "platform_calls::screenBucket(phase, observed.action)",
+                     XML_LANGUAGE: "observed.known ? unsigned(observed.tag) : 8u", XML_LOCALE: "tag",
+                     XML_LOAD: "xml_load_calls::bucket(schema, phase, status)",
+                     "ja2_input_window": "kind", "ja2_input_project": "kind", "ja2_input_logical": "kind",
+                     "ja2_blt_video_transfer": "kind", "ja2_blt_video_refresh": "phase",
+                     "ja2_blt_scroll_grid": "kind", "ja2_blt_scroll_distance": "kind", "ja2_blt_scroll_turn": "extended",
+                     "ja2_blt_scroll_sample": "mode", "ja2_blt_scroll_map": "observed.hit",
+                     "ja2_blt_scroll_directions": "unsigned(check == 0)",
+                     "ja2_blt_scroll_dialog": "observed", "ja2_blt_scroll_limits": "observed.count",
+                     "ja2_input_confine": "request.kind",
+                     "ja2_input_gui_resource": "input.kind",
+                     "ja2_input_gui_bind_icon": "observed.source >= 2 && !observed.attach ? 4u : observed.source",
+                     "ja2_input_gui_style": "edit.op", "ja2_input_gui_create": "kind",
+                     "ja2_input_gui_draw": "canvas.bucket()",
+                     "ja2_input_gui_forced": "unsigned(pressed != 0)",
+                     "ja2_input_gui_ink": "observed.change_fore + 2u * observed.change_shadow + 4u * observed.rgb",
+                     "ja2_input_gui_release": "observed.previous + unsigned(observed.restore)",
+                     "ja2_input_gui_sweep": "observed.status",
+                     "ja2_input_gui_vacancy": "observed.valid",
+                     "ja2_input_gui_picture_add": "observed.slot < 0 ? 0u : unsigned(kind) + 1u",
+                     "ja2_input_gui_picture_drop": "observed.action",
+                     "ja2_input_gui_picture_swap": "observed.accepted + observed.release",
+                     "ja2_input_gui_overlay": "observed.style ? observed.style - 1u : 0u",
+                     "ja2_input_gui_pixels": "style ? style - 1u : 0u",
+                     "ja2_input_gui_control": "op", "ja2_input_gui_paint": "op",
+                     "ja2_input_gui_place": "observed.valid",
+                     "ja2_input_register": "unsigned(observed.id != 0)", "ja2_input_mutate": "op",
+                     "ja2_input_notice": "observed ? phase + 1u : 0u",
+                     "ja2_input_cursor": "observed.changed + unsigned(observed.apply)",
+                     "ja2_input_help": "op", "ja2_input_help_frame": "observed.write_timer + 2u * observed.draw",
+                     "ja2_input_region": "observed.allowed", "ja2_input_region_button": "observed.effect",
+                     "ja2_input_focus": "op", "ja2_input_queue": "operation",
+                     "ja2_file_query_result": "action - 2u"}.get(name, "observed.action")
+            lines += [
+                f"    const auto actionIndex = {index};",
+                f"    if (actionIndex < {len(ACTION_FIELDS[name])}) actions_{name}[actionIndex].fetch_add(1, std::memory_order_relaxed);",
+            ]
+        if name == "ja2_file_publish":
+            lines += [
+                "    if (observed.status == JA2_FILE_INSERTED) publishedIds.fetch_add(1, std::memory_order_relaxed);",
+                "    if (observed.status == JA2_FILE_MISSING) missingIds.fetch_add(1, std::memory_order_relaxed);",
+                "    if (observed.status == JA2_FILE_DUPLICATE) repeatedIds.fetch_add(1, std::memory_order_relaxed);",
+            ]
+        if name == "ja2_file_begin_io":
+            lines += [
+                "    if (observed.action == JA2_FILE_IO_READ) ioReads.fetch_add(1, std::memory_order_relaxed);",
+                "    if (observed.action == JA2_FILE_IO_WRITE) ioWrites.fetch_add(1, std::memory_order_relaxed);",
+            ]
+        if name == "ja2_save_message_encode":
+            lines.append("    message_calls::current.observe(false, observed.bytes);")
+        if name == "ja2_save_message_decode":
+            lines += [
+                "    message_calls::current.observe(true, wire.bytes);",
+                "    if (observed.time) messageTimes.fetch_add(1, std::memory_order_relaxed);",
+                "    constexpr unsigned char zero[12]{};",
+                "    if (wire.bytes[27] || std::memcmp(wire.bytes+12, zero, sizeof(zero)))",
+                "        messagePadding.fetch_add(1, std::memory_order_relaxed);",
+            ]
+        if name == "ja2_save_message_plan":
+            lines += [
+                "    if (channel < 3 && priority == 1 && !disabled && !compressed &&",
+                "        (color == 0x1af1 || color == 0x1af2)) {",
+                "        const unsigned enabled = color - 0x1af1;",
+                "        if (filter == (channel == 1 ? int(enabled) : -1))",
+                "            routeMask.fetch_or(1ULL << (3*enabled + channel));",
+                "    }",
+            ]
+        if name == "ja2_laptop_flow_lines":
+            lines += [
+                "    if (!single && !chinese && count && input && input[0] == 'R') {",
+                "        if (count == 3 && input[1] == 177 && input[2] == 'S') ++flowMarkers[0];",
+                "        const auto n = flowMarkers[1].load();",
+                "        if (n < 260 && count == 4 && input[1] == '0' + int(n / 100) &&",
+                "            input[2] == '0' + int(n / 10 % 10) && input[3] == '0' + int(n % 10)) ++flowMarkers[1];",
+                "    }",
+            ]
+        if name == "ja2_laptop_wrap_run":
+            lines.append("    if (style.mode >= 1 && style.mode <= 3) ++wrapModes[style.mode - 1];")
+        if name == LIGHTING:
+            lines += [
+                "    if (high != (position & 255u) || factor != (position < 256 ? 0.48f : 0.80f))",
+                f"        ++other_{name};",
+            ]
+        if condition:
+            lines.append(f"    if ({condition}) other_{name}.fetch_add(1, std::memory_order_relaxed);")
+        if name == "ja2_audio_button":
+            lines.append("    button_audio::begin(observed);")
+        if name == "ja2_audio_button_result":
+            lines.append("    button_audio::finish(playback, observed);")
+        if name in FIELD_WRITES:
+            lines.append(f"    if (destination && !observed.status && observed.length) ++utf16Writes[{FIELD_WRITES[name]}];")
+        if name == XML_TABLE:
+            lines += [
+                "    if (observed.status == JA2_XML_TABLE_OK && observed.action != JA2_XML_TABLE_ACTION_NONE) {",
+                "        if (event != JA2_XML_TABLE_EVENT_END || observed.action != JA2_XML_TABLE_ACTION_COMMIT ||",
+                "            observed.rejection != JA2_XML_TABLE_REJECTION_NONE || !observed.units ||",
+                "            observed.units > 128 || observed.index >= 500) ++rejectedRows;",
+                "        else if (schema == JA2_XML_TABLE_SCHEMA_SENDER_NAME_LIST) ++senders;",
+                "        else if (schema == JA2_XML_TABLE_SCHEMA_HISTORY) ++historyRows;",
+                "        else ++rejectedRows;",
+                "    }",
+            ]
+        if name == XML_PAIR:
+            lines += [
+                "    if (observed.status == JA2_XML_PAIR_OK && observed.action != JA2_XML_PAIR_ACTION_NONE) {",
+                "        const bool ore = schema == JA2_XML_PAIR_SCHEMA_MINERALS;",
+                "        if (event != JA2_XML_PAIR_EVENT_END || observed.action != JA2_XML_PAIR_ACTION_COMMIT ||",
+                "            observed.rejection != JA2_XML_PAIR_REJECTION_NONE || observed.index >= 255 ||",
+                "            !observed.first_units || observed.first_units > (ore ? 50u : 128u) ||",
+                "            !observed.second_units || observed.second_units > (ore ? 50u : 640u)) ++rejectedPairs;",
+                "        else if (schema == JA2_XML_PAIR_SCHEMA_EMAIL_MERC_AVAILABLE) ++available;",
+                "        else if (schema == JA2_XML_PAIR_SCHEMA_EMAIL_MERC_LEVEL_UP) ++levelUp;",
+                "        else if (ore) ++minerals;",
+                "        else ++rejectedPairs;",
+                "    }",
+            ]
+        if name == XML_MAP:
+            lines += [
+                "    if (observed.status == JA2_XML_MAP_OK && observed.action >= JA2_XML_MAP_SET_BRIEFING &&",
+                "        observed.action <= JA2_XML_MAP_TRANSLATE_DESTINATION && event == JA2_XML_MAP_END)",
+                "        ++mapTotals[observed.action - 1];",
+            ]
+        if name == XML_LIST:
+            lines += [
+                "    if (observed.status == JA2_XML_LIST_OK && observed.action >= JA2_XML_LIST_SENDER &&",
+                "        observed.action <= JA2_XML_LIST_NAME && event == JA2_XML_LIST_END)",
+                "        ++listTotals[observed.action - 1];",
+            ]
+        if name == XML_RECORD:
+            lines.append("    record_calls::observe(schema, localized, event, observed);")
+        lines += ["    return observed;", "}",
+                  f"static_assert(std::is_same_v<decltype({name}), decltype(__wrap_{name})>);"]
+        extra, values = "", ""
+        if name in ACTION_FIELDS:
+            length = len(ACTION_FIELDS[name])
+            extra, values = " %llu" * length, "".join(f", actions_{name}[{i}].load()" for i in range(length))
+        if name == "ja2_file_publish":
+            extra, values = " %llu %llu %llu", ", publishedIds.load(), missingIds.load(), repeatedIds.load()"
+        if name == "ja2_file_begin_io":
+            extra, values = " %llu %llu", ", ioReads.load(), ioWrites.load()"
+        if name == "ja2_save_message_decode":
+            extra, values = " %llu %llu", ", messageTimes.load(), messagePadding.load()"
+        if name == "ja2_save_message_display":
+            extra, values = " %llu", ", displayRows.load()"
+        if name == "ja2_save_message_plan":
+            extra, values = " %llu", ", routeMask.load()"
+        if name == "ja2_laptop_flow_lines":
+            extra = " %llu %llu"
+            values = ", flowMarkers[0].load(), flowMarkers[1].load()"
+        if name == "ja2_laptop_wrap_run":
+            extra = " %llu %llu %llu"
+            values = ", wrapModes[0].load(), wrapModes[1].load(), wrapModes[2].load()"
+        if name == "ja2_audio_button":
+            extra = " %llu %llu %llu %llu"
+            values = ", button_audio::samples.load(), button_audio::files.load(), button_audio::completed.load(), button_audio::errors.load()"
+        if name == XML_TABLE:
+            extra, values = " %llu %llu %llu", ", senders.load(), historyRows.load(), rejectedRows.load()"
+        elif name == XML_PAIR:
+            extra = " %llu %llu %llu %llu"
+            values = ", available.load(), levelUp.load(), minerals.load(), rejectedPairs.load()"
+        elif name == XML_MAP:
+            extra = " %llu" * len(XML_FIELDS[XML_MAP])
+            values = "".join(f", mapTotals[{idx}].load()" for idx in range(len(XML_FIELDS[XML_MAP])))
+        elif name == XML_LIST:
+            extra = " %llu" * len(XML_FIELDS[XML_LIST])
+            values = "".join(f", listTotals[{idx}].load()" for idx in range(len(XML_FIELDS[XML_LIST])))
+        elif name == XML_RECORD:
+            size = len(XML_FIELDS[XML_RECORD])
+            extra = " %llu" * size
+            values = "".join(f", record_calls::totals[{idx}].load()" for idx in range(size))
+        rows.append(f'    if (std::fprintf(file, "{name} %llu %llu{extra}\\n", calls_{name}.load(), '
+                    f'other_{name}.load(){values}) < 0) ok = false;')
+    if {"ja2_audio_slots", "ja2_audio_emitter"} <= names:
+        lines += ["unsigned long long soundSourceCalls(unsigned i) {",
+                  "    return i < 4 ? actions_ja2_audio_slots[i].load() : actions_ja2_audio_emitter[i - 4].load();",
+                  "}"]
+    if {"ja2_audio_gain", "ja2_audio_space"} <= names:
+        lines += ["unsigned long long soundLevelCalls(unsigned i) {",
+                  "    return i < 4 ? actions_ja2_audio_gain[i].load() : actions_ja2_audio_space[i - 4].load();",
+                  "}"]
+    if "ja2_input_barrier" in names:
+        lines.append("unsigned long long inputBarrierCalls() { return calls_ja2_input_barrier.load(); }")
+    if "ja2_input_confine" in names:
+        lines += ["unsigned long long inputConfineCalls(unsigned kind) {",
+                  "    return actions_ja2_input_confine[kind].load();",
+                  "}"]
+    if {"ja2_input_window", "ja2_blt_viewport_to_window"} <= names:
+        lines += ["unsigned long long inputWarpCalls(unsigned phase) {",
+                  "    if (!phase) return actions_ja2_input_window[3].load();",
+                  "    return calls_ja2_blt_viewport_to_window.load();",
+                  "}"]
+    if {"ja2_input_window", "ja2_input_project", "ja2_input_logical"} <= names:
+        lines += ["unsigned long long inputClipCalls(unsigned phase) {",
+                  "    if (!phase) return actions_ja2_input_window[2].load();",
+                  "    if (phase == 1) return actions_ja2_input_project[2].load();",
+                  "    return actions_ja2_input_logical[1].load();",
+                  "}"]
+    if "ja2_text_decode_fixed_utf16le_name" in names:
+        lines.append("unsigned long long fixedNameCalls() { return calls_ja2_text_decode_fixed_utf16le_name.load(); }")
+    if {"ja2_event_record_encode", "ja2_event_record_decode"} <= names:
+        lines += ["unsigned long long eventRecordCalls(bool loading) {",
+                  "    return loading ? calls_ja2_event_record_decode.load() : calls_ja2_event_record_encode.load();",
+                  "}"]
+    lines += ["bool writeRustCalls() {", '    auto* file = std::fopen("rust-calls.dat", "wx");',
+              "    if (!file) return false;", "    bool ok = true;", *rows,
+              "    return std::fclose(file) == 0 && ok;", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def compile_counters(link, names, *, subset=False, imp_page=False):
+    folders = [link.build / "foundation/generated", link.build / "generated"]
+    headers = [path for folder in folders for path in folder.glob("ja2_*.h")]
+    cpp, obj = link.work / "rust-calls.cpp", link.work / "rust-calls.o"
+    cpp.write_text(source(headers, names, subset=subset, imp_page=imp_page))
+    link.run(link.prefix + "zaehler", [link.compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+             "-iquote", RUST / "playtest", *("-I" + str(folder) for folder in folders), "-c", cpp, "-o", obj])
+    undefined = link.run(link.prefix + "weiterleitung", ["nm", "-u", obj])
+    require(set(re.findall(rb" U __real_(ja2_\w+)$", undefined, re.M)) == {s.encode() for s in names},
+            "Aufrufzähler leiten unvollständig an Rust weiter")
+    # Erst der Zähler referenziert die echten Funktionen in den statischen Rust-Archiven.
+    link.inputs.insert(0, obj)
+    return obj
+
+
+def parse(data, expected):
+    counts = {}
+    for line in data.splitlines():
+        match = re.fullmatch(r"(ja2_\w+) ([0-9]+) ([0-9]+)((?: [0-9]+)*)", line)
+        require(match is not None, "Ungültige Zählerzeile")
+        name, calls, other = match[1], int(match[2]), int(match[3])
+        require(name not in counts and other <= calls < 2**64, f"Ungültige Aufrufzahl {name}")
+        if name == LIGHTING:
+            require(calls == 512 and other == 0, "Falsche RGB565-Blockfolge beim Spielstart")
+        if status_test(name) is None:
+            require(other == 0, f"Unbekannte Statuszählung bei {name}")
+            other = None
+        counts[name] = {"aufrufe": calls, "status_abweichend": other}
+        fields = XML_FIELDS.get(name, ())
+        values = [int(n) for n in match[4].split()]
+        if name in ACTION_FIELDS:
+            kinds = ACTION_FIELDS[name]
+            require(len(values) == len(kinds) and sum(values) == calls, f"Ungültige Aktionszähler bei {name}")
+            counts[name].update(zip(kinds, values))
+            continue
+        if name == "ja2_file_publish":
+            require(len(values) == 3 and sum(values) == calls, "Ungültige Kennungszähler")
+            counts[name].update(zip(("eingetragen", "fehlend", "doppelt"), values))
+            continue
+        if name == "ja2_file_begin_io":
+            require(len(values) == 2 and sum(values) <= calls, "Ungültige Dateiübertragungszähler")
+            counts[name].update(zip(("lesen", "schreiben"), values))
+            continue
+        if name == "ja2_save_message_decode":
+            require(len(values) == 2 and max(values) <= calls, "Ungültige Zähler für Kartenmeldungen")
+            counts[name].update(zip(("zeit_ungleich_null", "fuellbytes_ungleich_null"), values))
+            continue
+        if name == "ja2_save_message_display":
+            require(len(values) == 1 and values[0] <= 255 * calls, "Ungültige Anzahl gezeichneter Kartenmeldungen")
+            counts[name]["zeilen"] = values[0]
+            continue
+        if name == "ja2_save_message_plan":
+            require(len(values) == 1 and values[0] < 64 and values[0].bit_count() <= calls,
+                    "Ungültige Meldungswege")
+            counts[name]["wege"] = values[0]
+            continue
+        if name == "ja2_laptop_flow_lines":
+            require(len(values) == 2 and sum(values) <= calls and values[1] <= 260, "Ungültige Meldungszähler")
+            counts[name].update(zip(("umbruch", "kurz"), values))
+            continue
+        if name == "ja2_laptop_wrap_run":
+            require(len(values) == 3 and sum(values) == calls, "Unvollständige Zähler für den Textumbruch")
+            counts[name].update(zip(("zeichnen", "seiten", "hoehe"), values))
+            continue
+        if name == "ja2_audio_button":
+            require(len(values) == 4 and values[3] == 0 and sum(values[:2]) == values[2] <= calls,
+                    "Unvollständige Weitergabe der Schaltflächenklänge")
+            counts[name].update(zip(("samples", "dateien", "abgeschlossen"), values))
+            continue
+        require(len(fields) == len(values), f"Unerwartete Tabellenzähler bei {name}")
+        if fields:
+            require(sum(values) <= calls - other, "Mehr XML-Ergebnisse als Aufrufe")
+            counts[name].update(zip(fields, values))
+    require(counts.keys() == expected, "Unvollständige Aufrufzählung")
+    return counts
+
+
+def check_media_rows(counts, *, sound, video):
+    read, seek = (counts["ja2_audio_media_" + name] for name in ("read", "seek"))
+    for name, row in (("read", read), ("seek", seek)):
+        fields = ACTION_FIELDS["ja2_audio_media_" + name]
+        require(not row["status_abweichend"] and row["aufrufe"] == sum(row[key] for key in fields),
+                f"Unvollständige Medienprüfung bei {name}")
+    if sound or video:
+        require(read["lesen"] > 0 and seek["groesse"] > 0, "Medienquelle ohne Lese- oder Größenabfrage")
+    else:
+        require(not read["aufrufe"] and not seek["aufrufe"], "Unerwartete Medienquelle bei abgeschalteter Ausgabe")
+
+
+def check_music_rows(counts, sound):
+    name = "ja2_audio_music"
+    row = counts.get(name, {})
+    fields = ACTION_FIELDS[name]
+    require(row.keys() == {"aufrufe", "status_abweichend", *fields}
+            and all(type(n) is int and n >= 0 for n in row.values()) and not row["status_abweichend"]
+            and row["aufrufe"] == sum(row[key] for key in fields), "Unvollständige Prüfung der Musiksteuerung")
+    require(row["vor_start"] == row["start_ergebnis"] and row["blende"] == row["ende"] > 0
+            and row["schritt"] == row["uebernommen"] <= row["blende"]
+            and row["modus"] >= row["modus_fertig"] and row["wahl"] >= row["modus_fertig"]
+            and row["ende"] >= row["bearbeitet"] >= row["nach_entladen"] and row["pegel"],
+            "Unvollständige Musikübergänge")
+    require(row["vor_start"] and row["modus_fertig"], "Startversuch und Moduswechsel nicht belegt")
+    require(bool(row["schritt"]) == sound, "Musikblende passt nicht zum Tonprofil")
+
+
+VOICE_EXPORTS = ("ja2_audio_control", "ja2_audio_select", "ja2_audio_history")
+
+
+def check_voice_rows(counts, sound):
+    for name in VOICE_EXPORTS:
+        row = counts.get(name, {})
+        fields = ACTION_FIELDS[name]
+        require(row.keys() == {"aufrufe", "status_abweichend", *fields}
+                and all(type(n) is int and n >= 0 for n in row.values()) and not row["status_abweichend"]
+                and row["aufrufe"] == sum(row[key] for key in fields), f"Fehlende Stimmenprüfung bei {name}")
+    controls, choices, history = (counts[k] for k in VOICE_EXPORTS)
+    require(history["entfernen"] == counts["ja2_audio_settings"]["aufrufe"]
+            and history["speichern"] <= history["entfernen"]
+            and choices["zufall"] * 128 == counts["ja2_audio_cache_change"]["zufallsstopp"],
+            "Unvollständige Prüfung von Kennungswechsel oder Zufallsstopp")
+    if sound:
+        require(history["entfernen"] and choices["fertig"] and controls["aufrufe"],
+                "Stimmensteuerung mit Ton nicht vollständig erreicht")
+    else:
+        require(not history["entfernen"], "Neue Stimmen trotz abgeschaltetem Ton")
+
+
+def check_cache_rows(counts, sound, *, cold=False):
+    prefix = "ja2_audio_cache_"
+    rows = {name.removeprefix(prefix): row for name, row in counts.items() if name.startswith(prefix)}
+    require(rows.keys() == {"key", "change", "rule", "admit"}, "Fehlende Zähler des Audiocaches")
+    for name, row in rows.items():
+        fields = ACTION_FIELDS.get(prefix + name, ())
+        require(row.keys() == {"aufrufe", "status_abweichend", *fields}
+                and all(type(n) is int and n >= 0 for n in row.values()) and not row["status_abweichend"]
+                and (not fields or row["aufrufe"] == sum(row[key] for key in fields)),
+                f"Unvollständige Prüfung des Audiocaches bei {name}")
+    change, admit, rule = rows["change"], rows["admit"], rows["rule"]
+    require(change["zufallsstopp"] % 128 == 0, "Unvollständiger Durchlauf der Zufallseinträge")
+    if not sound:
+        require(not admit["aufrufe"] and change["aufrufe"] == change["zufallsstopp"]
+                and not rule["spielen"] and not rule["gesamt"], "Audiocache ohne Wiedergabe befüllt")
+        return
+    require(not admit["ungueltig"] and not admit["zu_gross"]
+            and admit["cache"] == admit["aufnehmen"] == change["eintrag"]
+            and admit["aufnehmen"] <= admit["platz"] <= admit["gesamt"] <= admit["cache"] + admit["verdraengen"],
+            "Unerwartete Aufnahmefolge im Spiel")
+    if cold and not admit["aufrufe"]:
+        require(not change["start"] and rule["gesamt"] > 0, "Fehlende Speicherprüfung beim Kaltladen")
+        return
+    require(rows["key"]["aufrufe"] >= change["eintrag"] > 0 and change["start"] > 0 and rule["spielen"] > 0,
+            "Fehlende Wiedergabe aus dem Audiocache")
+
+
+def check_decode_rows(counts, sound):
+    prefix = "ja2_audio_decode_"
+    rows = {name.removeprefix(prefix): row for name, row in counts.items() if name.startswith(prefix)}
+    require(rows.keys() == {"frame", "limit", "pcm", "step", "read"}, "Fehlende Audiodecoder-Zähler")
+    for name, row in rows.items():
+        fields = ACTION_FIELDS.get(prefix + name, ())
+        require(row.keys() == {"aufrufe", "status_abweichend", *fields}
+                and all(type(n) is int and n >= 0 for n in row.values()) and not row["status_abweichend"]
+                and (not fields or row["aufrufe"] == sum(row[key] for key in fields))
+                and bool(row["aufrufe"]) == sound, f"Unvollständige Audiodecoder-Prüfung bei {name}")
+    if not sound:
+        return
+    frame, pcm, step, read = (rows[name] for name in ("frame", "pcm", "step", "read"))
+    require(frame["neu"] > 0 and frame["aufrufe"] == step["wandeln"] == frame["neu"] + frame["weiter"],
+            "Unvollständige Formatprüfung")
+    require(rows["limit"]["aufrufe"] == pcm["aufrufe"] == step["wandeln"] + step["nachlauf"]
+            and not pcm["ungueltig"] and pcm["daten"] > 0, "Fehlende PCM-Prüfung")
+    require(step["bereit"] + step["ende"] + step["nachlauf"] == read["holen"] > 0
+            and read["kopieren"] >= pcm["daten"] and read["fertig"] + read["ende"] > 0,
+            "Unvollständige Übergabe der PCM-Blöcke")
+    require(not any(step[key] for key in ACTION_FIELDS[prefix + "step"][16:])
+            and not step["beginn"] and not step["wandelfehler"]
+            and not any(read[key] for key in ("altfehler", "pufferfehler", "fehler", "fehler_ende", "ungueltig")),
+            "Unerwarteter Audiodecoder-Fehler im Spiel")
+
+
+def check_ambient_rows(counts, *, sector, save, cold):
+    observed = {}
+    for symbol, field in (("file", "dateien"), ("record", "eintraege"), ("period", "zeitfenster")):
+        row = counts.get("ja2_audio_ambient_" + symbol, {})
+        require(row.keys() == {"aufrufe", "status_abweichend"} and row["status_abweichend"] == 0
+                and type(row["aufrufe"]) is int and row["aufrufe"] >= 0,
+                f"Fehlende oder abweichende Prüfung der Umgebungsklänge bei {symbol}")
+        observed[field] = row["aufrufe"]
+    if sector:
+        # A9 hat zehn Einträge. Nur beim Kampagnenstart kommt die separate
+        # Tagesplanung hinzu. Der Ladeweg liest die Tabelle zweimal.
+        files = 2 if cold else 3 if save else 1
+        require(observed == {"dateien": files, "eintraege": 10 * files,
+                             "zeitfenster": 10 * (files + int(not cold))},
+                f"Abweichende Umgebungsgeräusche in A9 ({save=}, {cold=}) {observed}")
+    return observed
+
+
+def check_audio_rows(counts, audio):
+    rows = {name.removeprefix("ja2_audio_"): value for name, value in counts.items()
+            if name.startswith("ja2_audio_") and name not in VOICE_EXPORTS
+            and name not in {"ja2_audio_music", "ja2_audio_catalog", "ja2_audio_gain", "ja2_audio_space",
+                             "ja2_audio_slots", "ja2_audio_emitter"}
+            and not name.startswith(("ja2_audio_media_", "ja2_audio_movie_", "ja2_audio_decode_",
+                                     "ja2_audio_cache_", "ja2_audio_ambient_"))}
+    require(all(row["status_abweichend"] == 0 for row in rows.values()), "Audiopfad hat Eingaben abgelehnt")
+    calls = {name: row["aufrufe"] for name, row in rows.items()}
+    if "button" in rows:
+        require(rows["button"]["abgeschlossen"] == calls["button_result"], "Fehlendes Wiedergabeergebnis")
+        for name in ("button", "button_result", "scheme"):
+            del calls[name]
+    if audio is None:
+        require(not any(calls.values()), "Mischer trotz abgeschaltetem Spielton aktiv")
+        return
+    require(calls["allocate"] >= calls["settings"] > 0, "Fehlende Kanalwahl oder Wiedergabeparameter")
+    require(calls["limit"] == audio["bloecke"] > 0 and calls["pcm"] + calls["stream"] > 0,
+            "Keine gemischte Stimme oder keine Ausgabe mit aktiviertem Spielton")
+    require(not calls["pcm"] or calls["reserve"] > 0, "PCM ohne Speicherplanung")
+    require(calls["available"] == calls["pass"] >= calls["append"] and
+            (not calls["stream"] or calls["append"] > 0), "Unvollständiges Nachfüllen des Audiopuffers")
+
+
+GRID_EXPORTS = ("bounds", "step", "index", "grid", "distance", "turn", "turns")
+
+
+def check_grid_rows(counts, *, moved):
+    grid = {key: counts["ja2_blt_scroll_" + key] for key in GRID_EXPORTS}
+    require(all(not row["status_abweichend"] for row in grid.values()),
+            "Abweichung bei Rastergrenzen, Richtungen oder Entfernungen")
+    for key in ("grid", "distance", "turn"):
+        row = grid[key]
+        require(row["aufrufe"] == sum(row[k] for k in ACTION_FIELDS["ja2_blt_scroll_" + key]),
+                "Unbekannte Raster-, Richtungs- oder Abstandsberechnung")
+    if moved:
+        require(grid["grid"]["feld"] and grid["step"]["aufrufe"] and grid["index"]["aufrufe"]
+                and grid["distance"]["aufrufe"], "Rasterberechnung in A9 unvollständig")
+
+
+def check_iso_rows(counts, *, moved):
+    names = ("sample", "map", "relative", "absolute", "inverse")
+    iso = {key: counts["ja2_blt_scroll_" + key] for key in names}
+    require(all(not row["status_abweichend"] for row in iso.values()),
+            "Abweichung bei Mausposition, Raster oder Projektion")
+    for key in ("sample", "map"):
+        row = iso[key]
+        require(row["aufrufe"] == sum(row[k] for k in ACTION_FIELDS["ja2_blt_scroll_" + key]),
+                "Unbekannte Abfrage der Maus- oder Kartenposition")
+    if moved:
+        require(iso["map"]["neu"] and iso["map"]["treffer"],
+                "Mausposition in A9 nicht neu berechnet oder wiederverwendet")
+
+
+def check_camera_rows(counts, *, moved):
+    names = ("geometry", "dialog", "limits", "correct", "commit")
+    camera = {key: counts["ja2_blt_scroll_" + key] for key in names}
+    require(all(not row["status_abweichend"] for row in camera.values()),
+            "Abweichung bei Sichtgrenzen, Korrekturen oder Mittelpunkt")
+    dialog, limits = camera["dialog"], camera["limits"]
+    corrections = [limits[key] for key in ACTION_FIELDS["ja2_blt_scroll_limits"]]
+    require(camera["geometry"]["aufrufe"] == dialog["aufrufe"] == dialog["weiter"] + dialog["abbruch"] and
+            dialog["weiter"] == limits["aufrufe"] == sum(corrections) and
+            camera["commit"]["aufrufe"] <= limits["aufrufe"] and
+            camera["correct"]["aufrufe"] == sum(n * count for n, count in enumerate(corrections)),
+            "Unvollständige Prüfung oder Korrektur der Kameraposition")
+    if moved:
+        require(camera["commit"]["aufrufe"] and
+                camera["geometry"]["aufrufe"] >= counts["ja2_blt_scroll_directions"]["aufrufe"],
+                "Sichtgrenzen oder Übernahme der Kameraposition in A9 fehlen")
+
+
+def check_motion_rows(counts, *, moved):
+    flow = counts["ja2_blt_scroll_flow"]
+    direction = counts["ja2_blt_scroll_directions"]
+    require(not flow["status_abweichend"] and not flow["start"] and not flow["ungueltig"] and
+            flow["aufrufe"] == sum(flow[k] for k in ACTION_FIELDS["ja2_blt_scroll_flow"]),
+            "Ungültige Folge oder Entscheidung der Kamerasteuerung")
+    require(flow["pruefen"] == direction["pruefen"] == counts["ja2_blt_scroll_flags"]["aufrufe"] and
+            flow["bewegen"] == direction["bewegen"] and
+            flow["bewegen"] + flow["vormerken"] == flow["schrittreset"] <= flow["schrittzeit"] <= flow["pruefen"] and
+            flow["randreset"] <= flow["randzeit"] and flow["vollbild"] <= flow["bewegen"] and
+            flow["anhalten"] <= flow["abschliessen"], "Unvollständige Kameraaktionen")
+    if moved:
+        require(flow["vormerken"] and flow["bewegen"] and flow["anhalten"],
+                "Vormerken, Verschieben oder Anhalten der Kamera in A9 fehlt")
+
+
+def check_world_rows(counts, *, moved):
+    names = ("to_screen", "to_cell", "flags", "queue", "directions")
+    world = {key: counts["ja2_blt_scroll_" + key] for key in names}
+    require(all(not row["status_abweichend"] for row in world.values()),
+            "Abweichung bei ganzzahliger Projektion, Scrollanforderung oder Richtungsfolge")
+    route = world["directions"]
+    require(route["pruefen"] + route["bewegen"] == route["aufrufe"], "Fehlender Scrollmodus")
+    if moved:
+        require(all(row["aufrufe"] for row in world.values()) and route["pruefen"] and route["bewegen"],
+                "Unvollständige Scrollbewegung in A9")
+
+
+def fade_sequence(rows, *, loading):
+    sequence = []
+    for row in rows:
+        require(len(row) == 6 and all(type(value) is int and value >= 0 for value in row),
+                "Unvollständige Angaben zum Bildübergang")
+        kind, target, steps, _, visible, padding = row
+        require(kind in (5, 12) and target != 13 and target < 33 and steps == (9 if kind == 12 else 11)
+                and visible == 1280 * 720 * 2 and padding == 8 * 720,
+                "Falsches Ziel, unvollständiges Bild oder fehlender Übergangsschritt")
+        sequence.append([kind, target, steps, visible, padding])
+    require(not loading or any(row[0] == 12 for row in sequence), "Keine vollständige Einblendung beim Laden")
+    return sequence
+
+
+def check_fade_rows(counts, rows):
+    request, callback, setup, due, step, shade = (
+        counts["ja2_platform_fade_" + key] for key in ("request", "callback", "setup", "due", "step", "shade"))
+    for name in ("request", "callback", "setup", "due", "step", "shade"):
+        key = "ja2_platform_fade_" + name
+        row = counts[key]
+        require(not row["status_abweichend"] and row["aufrufe"] == sum(row[field] for field in ACTION_FIELDS[key]),
+                f"Falsche Entscheidung beim Bildübergang in {key}")
+    incoming = sum(record[0] == 12 for record in rows)
+    outgoing = len(rows) - incoming
+    frames = 9 * incoming + 11 * outgoing
+    require(request["ein"] == setup["ein"] == step["fertig"] == incoming
+            and request["aus"] == setup["aus"] == step["schwarz"] == outgoing
+            and due["warten"] == sum(record[3] for record in rows)
+            and due["bereit"] == step["aufrufe"] == shade["bild"] == frames
+            and not shade["wiederholt"] and shade["schatten"] == incoming * 36 and shade["ende"] == incoming * 9
+            and (not incoming or callback["aufgerufen"] + callback["ohne_ein"] > 0),
+            "Abweichung zwischen Fade-Screen, Rust-Rückgaben und sichtbaren Bildschritten")
+
+
+def check_loop_rows(counts, loops, sample):
+    require(isinstance(sample, list) and len(sample) == 4
+            and all(type(n) is int and n >= 0 for n in sample), "Ungültige Zähler der Spielschleife")
+    dispatched, checked, stopped, running = sample
+    main = counts["ja2_platform_main"]
+    require(dispatched == checked == loops > 0 and stopped in (0, loops) and running in (0, 1)
+            and main["Finish"] in (0, 1) and main["Frame"] == loops + 1 - main["Finish"]
+            and (not stopped or (not running and main["Finish"] == 1)),
+            "Mausereignisse, Abbruchpunkt und Hauptschleife passen nicht zusammen")
+    complete = loops - int(bool(stopped))
+    check_change_rows(counts, complete)
+    return dict(eintritte=loops, maus=dispatched, geprueft=checked, abbruch=stopped, bildschirm=complete)
+
+
+def check_change_rows(counts, loops):
+    row = counts["ja2_platform_screen"]
+    keys = ACTION_FIELDS["ja2_platform_screen"]
+    pending = row["Pending"] + row["EndMap"] + row["ExitLaptop"]
+    changes = row["NotifyBefore"] + row["NotifyAfter"]
+    require(row["status_abweichend"] == 0 and row["aufrufe"] == sum(row[key] for key in keys)
+            and row["Dispatch"] + pending == loops > 0
+            and row["KeepBefore"] + row["NotifyBefore"] == pending
+            and row["KeepAfter"] + row["NotifyAfter"] == loops
+            and row["KeepHelp"] + row["ResetHelp"] == row["KeepRain"] + row["StopRain"] == changes > 0
+            and sum(row[key] for key in ("KeepSteady", "StartSteady", "StopSteadyAndFire", "StopFire")) == changes,
+            "Unvollständige Bildschirmwechsel oder abweichende Entscheidungen für Hilfe und Ton")
+
+
+def check_main_rows(counts):
+    row = counts["ja2_platform_main"]
+    keys = ACTION_FIELDS["ja2_platform_main"]
+    frames = counts["ja2_blt_viewport_frame"]["aufrufe"]
+    require(row["status_abweichend"] == 0 and row["aufrufe"] == sum(row[key] for key in keys)
+            and row["Invalid"] == row["Usage"] == row["Confirm"] == row["Activate"] == 0
+            and row["Validate"] == row["Setup"] == row["Splash"] == 1
+            and row["Frame"] == frames > 0 and row["Finish"] <= 1
+            and row["Shutdown"] == row["Restore"] == row["Done"] == 1,
+            "Unvollständige Spielschleife oder fehlende Abschlussarbeit")
+
+
+def check_platform_rows(counts, *, sound):
+    row = counts["ja2_platform_step"]
+    fields = ACTION_FIELDS["ja2_platform_step"]
+    require(row["status_abweichend"] == 0 and row["aufrufe"] == sum(row[key] for key in fields),
+            "Ungültiger Übergang der Plattformdienste")
+    variable = {"Done", "FailArguments", "LoadStructure", "CheckExport", "Export", "Import",
+                "DisableSound", "Stop", "CheckShuttingDown", "Create", "CheckClockExists", "CreateClock", "CreateFrame"}
+    require(all(row[key] == 1 for key in fields if key not in variable)
+            and row["Done"] == row["FailArguments"] == 0 and row["LoadStructure"] <= 1
+            and row["Export"] <= row["CheckExport"] == row["Import"] <= 1
+            and row["DisableSound"] == int(not sound)
+            and row["Stop"] == row["CheckShuttingDown"] >= 1
+            and row["Create"] == row["CheckClockExists"] >= row["CreateClock"] == row["CreateFrame"],
+            "Unvollständiger Start oder Abschluss der Plattformdienste")
+
+
+def check_mount_rows(counts):
+    row = counts["ja2_ini_mount"]
+    keys = ACTION_FIELDS["ja2_ini_mount"]
+    writable = row["schreibprofil"]
+    inferred = row["standardprofil"]
+    require(row["status_abweichend"] == 0 and row["aufrufe"] == sum(row[key] for key in keys)
+            and row["ungueltig"] == 0 and not any(row[key] for key in keys[10:])
+            and row["datei"] > 0 and row["liste"] == row["exklusiv"] == 1
+            and writable + inferred == 1 and row["einbinden"] == writable
+            and row["profil"] == row["leseprofil"] + writable and row["ort"] >= row["leseprofil"] > 0,
+            "Unvollständiger VFS-Profilaufbau im Spiel")
+    paths = counts["ja2_ini_virtual_path"]
+    require(paths["status_abweichend"] == 0 and paths["aufrufe"] >= 3 * row["ort"] + 1,
+            "Fehlende Prüfung der virtuellen VFS-Pfade im Spiel")
+
+
+def check_options_rows(counts, *, sound, document):
+    commands = counts["ja2_ini_command"]
+    actions = ACTION_FIELDS["ja2_ini_command"]
+    expected = (0, 0, 0, 1, 1, 1, 1 + int(document), int(not sound), 1, 0, 0, 0)
+    require(commands["status_abweichend"] == 0 and commands["aufrufe"] == sum(expected)
+            and tuple(commands[k] for k in actions) == expected, "Falsche Startoptionen im Spiel")
+    for action in ("window_mode", "display_target", "ui_scale"):
+        row = counts["ja2_ini_" + action]
+        require(row["aufrufe"] == 1 and row["status_abweichend"] == 0,
+                f"Abweichende Anzeigeeinstellung bei {action}")
+
+
+def check_screen_rows(counts):
+    scale, layout, frame = (counts["ja2_blt_viewport_" + key] for key in ("scaled", "layout", "frame"))
+    require(scale["aufrufe"] == 0 and layout["aufrufe"] == 1 and frame["aufrufe"] > 0
+            and not any(row["status_abweichend"] for row in (scale, layout, frame)),
+            "Unerwartete Auflösung oder Fortsetzung der Spielschleife im Fenster")
+
+
+def check_frame_rows(counts, *, presents):
+    row = counts["ja2_blt_video_transfer"]
+    require(not row["status_abweichend"] and row["bereiche"] and row["vollbild"],
+            "Bildinhalte, Füllbytes oder Übertragungsarten weichen ab")
+    require(row["bereiche"] + row["vollbild"] == row["ausgabe"] == presents,
+            "Anzahl der Bildübertragungen und der erfolgreichen Ausgaben stimmt nicht überein")
+    flow = counts["ja2_blt_video_refresh"]
+    require(not flow["status_abweichend"] and
+            all(flow[key] == presents for key in ("start", "sperren", "kopieren", "primaer", "ausgabe")),
+            "Unvollständige Folge beim Bildaufbau")
+    require(flow["plan"] == flow["beginn"] == flow["erneut"] == flow["verschieben"] == flow["abschluss"]
+            and flow["zweiter"] <= flow["erster"] <= flow["plan"]
+            and flow["erster"] + flow["zweiter"] == row["streifen"]
+            and flow["erzwingen"] <= row["vollbild"] and flow["plan"] + flow["erzwingen"] <= presents,
+            "Unstimmige Scrollstreifen oder erzwungene Vollbilder")
+
+
+def check_confine_rows(counts, *, clips):
+    row = counts["ja2_input_confine"]
+    require(not row["status_abweichend"], "Falsche Folge oder Rückgabe der Mausbegrenzung")
+    require(row["setzen"] >= clips and row["abfragen"] >= clips, "Unvollständige Mausbegrenzung am Laptop")
+
+
+def check_coords_rows(counts, *, clips):
+    window, project, logical = (counts["ja2_input_" + key] for key in ("window", "project", "logical"))
+    require(not (window["status_abweichend"] or project["status_abweichend"] or logical["status_abweichend"]),
+            "Falsche Fensterdaten oder Mauskoordinaten")
+    require(window["start"] and window["position"] >= project["frei"] + project["begrenzt"] >= logical["punkt"]
+            and window["auslesen"] >= project["ecken"] >= logical["rechteck"] >= clips,
+            "Unvollständige Fensterprüfung oder Koordinatenumrechnung")
+    if clips:
+        require(project["begrenzt"] and logical["punkt"], "Kein Mausereignis mit Fensterbegrenzung")
+
+
+def check_parts_rows(counts, *, gallery):
+    resources, plans = (counts["ja2_input_gui_" + op] for op in ("resource", "bind_icon"))
+    require(not (resources["status_abweichend"] or plans["status_abweichend"]),
+            "Fehlerhafte Ladereihenfolge oder Symbolzuordnung")
+    if gallery:
+        require(plans["extern"] == plans["aufrufe"] == 13,
+                "Die Blumengalerie benötigt dreizehn externe Symbolzuordnungen")
+
+
+def check_style_rows(counts, *, panel):
+    style, create = (counts["ja2_input_gui_" + op] for op in ("style", "create"))
+    require(not (style["status_abweichend"] or create["status_abweichend"]),
+            "Falsche Schaltflächenattribute oder Erstellungsregeln")
+    require(style["initial"] <= create["aufrufe"] and style["rahmentext"] <= create["rahmen"]
+            and style["bildtext"] <= create["bildtext"]
+            and style["rahmentext"] + style["bildtext"] <= style["initial"],
+            "Mehr installierte Schaltflächen als Erstellungsaufträge")
+    if panel:
+        require(style["initial"] and style["bildtext"], "Keine Schaltfläche mit Bild und Text erstellt")
+
+
+def check_canvas_rows(counts, *, panel):
+    draw, forced, paint = (counts["ja2_input_gui_" + op] for op in ("draw", "forced", "paint"))
+    require(not (draw["status_abweichend"] or forced["status_abweichend"]),
+            "Falsche Zeichenfolge oder abweichender Kontrollkästchenzustand")
+    require(draw["bild"] + draw["rahmen"] == paint["gezeichnet"],
+            "Abweichung zwischen Zeichenerfolg und bestätigten Schaltflächen")
+    if panel:
+        require(paint["gezeichnet"], "Keine Schaltflächen fertig gezeichnet")
+
+
+def check_caption_rows(counts, *, panel):
+    ink = counts["ja2_input_gui_ink"]
+    wrap = counts["ja2_input_gui_wrap"]
+    require(not (ink["status_abweichend"] or wrap["status_abweichend"] or wrap["ungueltig"]),
+            "Abweichung bei Schaltflächenfarben oder Zeilenumbruch")
+    require(wrap["ausgabe"] == counts["ja2_input_gui_line"]["aufrufe"],
+            "Nicht alle umgebrochenen Zeilen wurden ausgerichtet")
+    if panel:
+        require(ink["aufrufe"], "Keine Schaltflächenbeschriftung erreicht")
+
+
+def check_flow_rows(counts, *, panel):
+    flow = counts["ja2_input_gui_flow"]
+    release = counts["ja2_input_gui_release"]
+    require(not (flow["status_abweichend"] or release["status_abweichend"] or flow["ungueltig"]),
+            "Abweichung bei Schaltflächenereignissen oder Mausbindung")
+    for action, op in (("druck", "press"), ("verlassen", "leave"), ("klicktonpruefung", "sound")):
+        require(flow[action] == counts["ja2_input_gui_" + op]["aufrufe"],
+                f"Abweichende Zahl der Schaltflächenaufrufe für {action}")
+    if panel:
+        require(flow["druck"] and flow["klick"] and release["aufrufe"],
+                "Schaltflächenrückruf oder Lösen der Mausbindung nicht erreicht")
+
+
+def check_sweep_rows(counts, *, panel):
+    sweep = counts["ja2_input_gui_sweep"]
+    vacancy = counts["ja2_input_gui_vacancy"]
+    require(not (sweep["status_abweichend"] or vacancy["status_abweichend"] or sweep["ungueltig"]),
+            "Abweichung bei Schaltflächenplatz oder Freigabereihenfolge")
+    if panel:
+        require(sweep["fertig"] and vacancy["frei"], "Platzsuche und Freigabe nicht erreicht")
+
+
+def check_picture_rows(counts, *, panel):
+    add, drop, swap = (counts["ja2_input_gui_picture_" + op] for op in ("add", "drop", "swap"))
+    require(all(row["status_abweichend"] == 0 for row in (add, drop, swap)),
+            "Abweichung bei Schaltflächenbildern oder Besitzübergabe")
+    if panel:
+        require(add["besitz"] and drop["loeschen"], "Schaltflächenbilder nicht geladen und freigegeben")
+
+
+def check_decor_rows(counts, *, panel):
+    overlay, pixels, tiles = (counts["ja2_input_gui_" + op] for op in ("overlay", "pixels", "tiles"))
+    require(all(row["status_abweichend"] == 0 for row in (overlay, pixels, tiles)),
+            "Abweichung bei Rahmen, Hintergrund oder gesperrter Schaltfläche")
+    require(all(overlay[k] == pixels[k] for k in ("schraffur", "schatten"))
+            and pixels["fuellung"] <= tiles["aufrufe"], "Fehlende oder zusätzliche Pixelausgabe")
+    if panel:
+        require(overlay["aufrufe"], "Keine Stilentscheidung für Schaltflächen")
+
+
+def check_control_rows(counts, *, panel):
+    control, paint, place = (counts["ja2_input_gui_" + op] for op in ("control", "paint", "place"))
+    require(all(row["status_abweichend"] == 0 for row in (control, paint, place)),
+            "Abweichung bei Schaltflächenzustand, Zeichnen oder Platzierung")
+    if panel:
+        require(place["gueltig"] and control["entfernen"] and paint["pruefen"] and paint["gezeichnet"],
+                "Schaltflächen im Spiel unvollständig erfasst")
+
+
+def check_registry_rows(counts, *, panel):
+    register = counts["ja2_input_register"]
+    mutate = counts["ja2_input_mutate"]
+    require(register["status_abweichend"] == 0 and mutate["status_abweichend"] == 0,
+            "Abweichung bei Registrierung oder Änderung einer Mausregion")
+    require(register["vergeben"] and not register["abgelehnt"], "Fehlende oder abgelehnte Regionskennung")
+    if panel:
+        require(mutate["aktivieren"] and mutate["sperren"], "Kein Ein- und Ausschalten von Mausregionen")
+
+
+def check_pick_rows(counts, *, panel):
+    pick = counts["ja2_input_pick"]
+    notice = counts["ja2_input_notice"]
+    cursor = counts["ja2_input_cursor"]
+    require(all(row["status_abweichend"] == 0 for row in (pick, notice, cursor)),
+            "Falsche Mausregion, Bewegungsmeldung oder Cursoränderung")
+    if panel:
+        require(pick["ziel"] and pick["cursor"], "Keine Zielregion oder kein Cursor im Postfachlauf")
+        require(notice["verlassen"] and notice["betreten"] and notice["bewegung"],
+                "Unvollständige Bewegungsmeldungen im Postfachlauf")
+
+
+def check_help_rows(counts, *, panel):
+    control = counts["ja2_input_help"]
+    frame = counts["ja2_input_help_frame"]
+    require(control["status_abweichend"] == 0 and frame["status_abweichend"] == 0,
+            "Abweichung bei Hilfetext oder Wartezeit")
+    require(control["init"] and control["reset"], "Keine Initialisierung oder Rücksetzung der Maushilfe")
+    if panel:
+        require(frame["timer"] and frame["zeichnen"], "Zeitablauf oder Anzeige der Postfachhilfe fehlt")
+
+
+def check_region_rows(counts, *, panel):
+    plan = counts["ja2_input_region"]
+    button = counts["ja2_input_region_button"]
+    require(plan["status_abweichend"] == 0 and button["status_abweichend"] == 0,
+            "Abweichung bei Mausregion oder Tastenzustellung")
+    require(button["aufrufe"] <= plan["erlaubt"], "Zusätzliche Tastenentscheidungen ohne passende Mausregion")
+    if panel:
+        require(button["gesetzt"] and button["geloest"], "Mausbindung im Postfach nicht gesetzt oder gelöst")
+
+
+def check_cursor_rows(counts):
+    plan = counts["ja2_blt_cursor_plan"]
+    draw = counts["ja2_blt_cursor_draw"]
+    require(plan["aufrufe"] > 0 and plan["status_abweichend"] == 0 and plan == draw,
+            "Fehlende, abgewiesene oder unvollständige Mauszeigerausgabe")
+
+
+def check_font_rows(counts, *, panel=False):
+    for suffix in ("english", "build_index", "validate", "check", "draw"):
+        row = counts["ja2_text_font_" + suffix]
+        require(row["aufrufe"] > 0 and row["status_abweichend"] == 0,
+                f"Fehlender oder abgewiesener Schriftaufruf {suffix}")
+    require(counts["ja2_text_font_check"]["aufrufe"] == counts["ja2_text_font_draw"]["aufrufe"],
+            "Nicht alle geprüften Bitmaptexte wurden im Spiel von Rust gezeichnet")
+    if panel:
+        calls = [counts["ja2_text_font_" + op] for op in ("panel", "frame", "restore")]
+        require(calls[0]["aufrufe"] > 0 and calls[0]["status_abweichend"] == 0
+                and calls[0] == calls[1] == calls[2], "Posthilfe nicht vollständig gezeichnet und zurückgesetzt")
+        require(counts["ja2_text_font_width"]["aufrufe"] > 0 and counts["ja2_text_font_index"]["aufrufe"] > 0
+                and counts["ja2_text_font_index"]["status_abweichend"] == 0,
+                "Zeichenmaße für die Posthilfe fehlen")
+
+
+def check_xml_rows(counts):
+    rows = counts[XML_TABLE]
+    require((rows["absender"], rows["verlauf"], rows["abgelehnt"], rows["status_abweichend"])
+            == (59, 81, 0, 0), "Unerwartete XML-Übernahmen beim englischen Spielstart")
+
+
+def check_pair_rows(counts):
+    rows = counts[XML_PAIR]
+    require((rows["verfuegbar"], rows["aufstieg"], rows["mineralien"], rows["abgelehnt"],
+             rows["status_abweichend"]) == (255, 255, 2, 0, 0),
+            "Unerwartete MERC- oder Mineralientabellen beim englischen Spielstart")
+
+
+def check_language_rows(counts, choice=0):
+    name, locales = counts[XML_LANGUAGE], counts[XML_LOCALE]
+    require(name["aufrufe"] == 1 and not name["status_abweichend"] and
+            name[ACTION_FIELDS[XML_LANGUAGE][choice]] == 1, "Unerwartete Sprachwahl")
+    require(locales["aufrufe"] == 8 and not locales["status_abweichend"] and
+            all(locales[tag] == 1 for tag in LANGUAGE_TAGS), "Sprachdaten nicht vollständig aufgebaut")
+
+
+def check_post_rows(counts):
+    for name in ("ja2_text_xml_faces", "ja2_text_xml_archive"):
+        row = counts[name]
+        require(row["aufrufe"] == 1 and row["status_abweichend"] == 0,
+                f"Unerwartete Tabellenaufbereitung bei {name}")
+
+
+def check_load_rows(counts, *, synthetic=False):
+    row = counts[XML_LOAD]
+    starts = tuple(row[name] for name in LOAD_SCHEMAS)
+    expected = (2,) * 8 + (1, 2, 1, 2, 2) if synthetic else (1,) * 13
+    total = sum(expected)
+    require(row["status_abweichend"] == 0 and starts == expected and row["aufrufe"] == 11 * total and
+            all(row[key] == total for key in ("offen", "groesse", "puffer", "gelesen", "abschluss",
+                                              "geschlossen", "vorbereitet", "geparst", "freigegeben", "fertig")),
+            "Unerwartete XML-Ladeabläufe")
+
+
+def check_map_rows(counts, *, synthetic=False):
+    row = counts[XML_MAP]
+    expected = (2, 3, 1, 1) if synthetic else (1, 17, 0, 0)
+    require(row["status_abweichend"] == 0 and tuple(row[k] for k in XML_FIELDS[XML_MAP]) == expected,
+            f"Unerwartete Briefing- oder Versandeinträge {row}")
+
+
+def check_list_rows(counts):
+    row = counts[XML_LIST]
+    require(row["status_abweichend"] == 0 and
+            tuple(row[k] for k in XML_FIELDS[XML_LIST]) == (76, 76, 210, 0, 41),
+            f"Unerwartete englische E-Mail- oder Truppliste {row}")
+
+
+def check_record_rows(counts, *, synthetic=False, hint_mod=False):
+    row = counts[XML_RECORD]
+    expected = (4, 4, 4, 4, 1, 1, 0, 0, 0) if synthetic else (16, 159, 28, 15, 1, 1, 1, 1, 0)
+    if hint_mod:
+        require(not synthetic, "Zwei unterschiedliche Hinweisprofile angefordert")
+        expected = (16, 16, 28, 15, 1, 1, 1, 0, 0)
+    require(row["status_abweichend"] == 0 and tuple(row[k] for k in XML_FIELDS[XML_RECORD]) == expected,
+            f"Unerwartete XML-Datensatzaktionen {row}")
+
+
+def field_cycles(data, *, save, cold, sector_save=False, empty_messages=False):
+    cycles = []
+    for line in data.splitlines():
+        match = re.fullmatch(r"(save|load) ([1-9][0-9]*) ([0-9]+)", line)
+        require(match is not None, "Fehlende UTF-16LE-Schreibaufrufe oder Meldungszahlen im Spielstandzyklus")
+        rows = int(match[3])
+        require(rows == 0 if empty_messages else 1 <= rows <= 256, "Abweichende Kartenmeldungen im Spielstandzyklus")
+        if match[1] == "load" and not cold:
+            require(cycles and cycles[-1][2] == rows, "Anzahl geladener Kartenmeldungen weicht ab")
+        cycles.append((match[1], int(match[2]), rows))
+    pairs = 1 if sector_save else 3 if save else 0
+    expected = ["load"] if cold else ["save", "load"] * pairs
+    require([action for action, _, _ in cycles] == expected, "Abweichende UTF-16LE-Spielstandzyklen")
+    return cycles

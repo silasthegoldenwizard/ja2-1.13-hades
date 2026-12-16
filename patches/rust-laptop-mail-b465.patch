@@ -1,0 +1,463 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index ddb10a2..99fbc4a 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -1375,6 +1375,37 @@ static void SortMessages(INT32 iCriteria)
+     if ( !pA->Next )
+         return;
+ 
++#ifdef P710_RUST_LAPTOP
++	static_assert(SENDER == 0 && RECEIVED == 1 && SUBJECT == 2 && READ == 3);
++	for (; pA; pA = pA->Next)
++	{
++		for (pB = pA->Next; pB; pB = pB->Next)
++		{
++			BOOLEAN exchange = FALSE;
++			switch (iCriteria)
++			{
++				case RECEIVED:
++					exchange = ja2_laptop_mail_swap(RECEIVED, fSortDateUpwards, pA->iDate, pB->iDate, 0);
++					break;
++				case SENDER:
++					exchange = ja2_laptop_mail_swap(SENDER, fSortSenderUpwards, 0, 0,
++						wcscmp(pSenderNameList[pA->ubSender], pSenderNameList[pB->ubSender]));
++					break;
++				case SUBJECT:
++					CleanOutControlCodesFromString(pA->pSubject, pSubjectA);
++					CleanOutControlCodesFromString(pB->pSubject, pSubjectB);
++					exchange = ja2_laptop_mail_swap(SUBJECT, fSortSubjectUpwards, 0, 0,
++						wcscmp(pA->pSubject, pB->pSubject));
++					break;
++				case READ:
++					exchange = ja2_laptop_mail_swap(READ, 0, pA->fRead, pB->fRead, 0);
++					break;
++			}
++			if (exchange)
++				SwapMessages(pA->iId, pB->iId);
++		}
++	}
++#else
+     pB = pA->Next;
+     switch ( iCriteria )
+     {
+@@ -1479,6 +1510,7 @@ static void SortMessages(INT32 iCriteria)
+             }
+             break;
+     }
++#endif
+ 
+     // place new list into pages of email
+     //PlaceMessagesinPages();
+@@ -1856,6 +1888,13 @@ void LookForUnread()
+ 	fUnReadMailFlag=FALSE;
+ 
+ 	// look for unread mail
++#ifdef P710_RUST_LAPTOP
++	for (; pA; pA = pA->Next)
++		fUnReadMailFlag = ja2_laptop_mail_unread(fUnReadMailFlag, pA->fRead);
++	const auto notice = ja2_laptop_mail_notice(fStatusOfNewEmailFlag, fUnReadMailFlag);
++	if (notice)
++		CreateFileAndNewEmailIconFastHelpText(LAPTOP_BN_HLP_TXT_YOU_HAVE_NEW_MAIL, notice == 2);
++#else
+ 	while(pA)
+ 	{
+ 		// unread mail found, set flag
+@@ -1869,6 +1908,7 @@ void LookForUnread()
+ 		//Since there is no new email, get rid of the hepl text
+ 		CreateFileAndNewEmailIconFastHelpText( LAPTOP_BN_HLP_TXT_YOU_HAVE_NEW_MAIL, (BOOLEAN )!fUnReadMailFlag );
+ 	}
++#endif
+ 
+ 	return;
+ }
+@@ -5496,6 +5536,12 @@ void DisplayWhichPageOfEmailProgramIsDisplayed( void )
+ void OpenMostRecentUnreadEmail( void )
+ {
+ 	// will open the most recent email the player has recieved and not read
++#ifdef P710_RUST_LAPTOP
++	auto first = ja2_laptop_mail_begin();
++	for (EmailPtr mail = pEmailList; mail; mail = mail->Next)
++		first = ja2_laptop_mail_first(first.lowest, first.chosen, mail->iDate, mail->iId, mail->fRead);
++	giMessageId = first.chosen;
++#else
+ 	INT32 iMostRecentMailId = -1;
+ 	EmailPtr pB=pEmailList;
+ 	UINT32 iLowestDate = 9999999;
+@@ -5515,6 +5561,7 @@ void OpenMostRecentUnreadEmail( void )
+ 
+ 	// set up id
+ 	giMessageId = iMostRecentMailId;
++#endif
+ 
+ 	// valid message, show it
+ 	if( giMessageId != -1 )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 4365641..af2e2d4 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -827,6 +827,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=DequeueSpecificEvent"
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
++  "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
+   "LINKER:--wrap=_Z32HandleKeyBoardShortCutsForLapToptjt"
+   "LINKER:--wrap=_Z17SpecifyButtonTextiPw"
+   "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx"
+@@ -850,12 +851,14 @@ add_test(NAME laptop.hire COMMAND p710_native_laptop_state_tests --hire)
+ add_test(NAME laptop.due COMMAND p710_native_laptop_state_tests --due)
+ add_test(NAME laptop.job COMMAND p710_native_laptop_state_tests --job)
+ add_test(NAME laptop.inbox COMMAND p710_native_laptop_state_tests --inbox)
++add_test(NAME laptop.mail COMMAND p710_native_laptop_state_tests --mail)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+       visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment
+-      inbox_clear inbox_add inbox_page inbox_step)
++      inbox_clear inbox_add inbox_page inbox_step
++      mail_swap mail_unread mail_notice mail_begin mail_first)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -873,6 +876,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.due_dispatch COMMAND p710_native_laptop_state_tests --due-dispatch)
+   add_test(NAME laptop.job_dispatch COMMAND p710_native_laptop_state_tests --job-dispatch)
+   add_test(NAME laptop.inbox_dispatch COMMAND p710_native_laptop_state_tests --inbox-dispatch)
++  add_test(NAME laptop.mail_dispatch COMMAND p710_native_laptop_state_tests --mail-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 0bd68ff..f5ffdeb 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -108,6 +108,7 @@ extern void SelectDescendBoxRegionCallBack(MOUSE_REGION*, INT32);
+ #include <array>
+ #include <cstdint>
+ #include <cstring>
++#include <cwchar>
+ #include <iostream>
+ #include <stdexcept>
+ #ifdef P710_RUST_LAPTOP
+@@ -4047,8 +4048,321 @@ void inboxDispatch()
+ }
+ #endif
+ 
++extern void FromCallback(GUI_BUTTON*, INT32);
++extern void SubjectCallback(GUI_BUTTON*, INT32);
++extern void DateCallback(GUI_BUTTON*, INT32);
++extern void ReadCallback(GUI_BUTTON*, INT32);
++extern void LookForUnread();
++extern void OpenMostRecentUnreadEmail();
++extern BOOLEAN fSortSenderUpwards, fSortDateUpwards, fSortSubjectUpwards, fJustStartedEmail;
++static unsigned mailHelpCalls;
++static bool mailHelpClear;
++extern "C" void __wrap__Z37CreateFileAndNewEmailIconFastHelpTextjh(UINT32 id, BOOLEAN clear) {
++    check(id == LAPTOP_BN_HLP_TXT_YOU_HAVE_NEW_MAIL, "mail help icon");
++    ++mailHelpCalls;
++    mailHelpClear = clear != FALSE;
++}
++
++static constexpr const wchar_t* mailNames[] = {
++    L"anna", L"Anna", L"\u00c9va", L"anna", L"\u6771", L""
++};
++static constexpr const wchar_t* mailSubjects[] = {
++    L"RE", L"re", L"\u03a9", L"RE", L"", L"\u6771"
++};
++static constexpr UINT32 mailDates[] = {
++    0xffffffffu, 0u, 9999999u, 0u, 9999998u, 9999998u, 1u
++};
++
++struct mailRow {
++    INT32 id, first;
++    UINT32 date, len;
++    unsigned read, fresh, sender;
++    const wchar_t* subject;
++};
++
++struct mailBox {
++    Email nodes[19]{};
++    wchar_t subjects[19][128]{}, bodies[19][24]{}, senders[6][128]{};
++    mailRow rows[19]{};
++    CHAR16 (*saved)[128] = pSenderNameList;
++
++    explicit mailBox(int n) {
++        GameInitEmail();
++        for (int i = 0; i < 6; ++i) std::wcscpy(senders[i], mailNames[i]);
++        pSenderNameList = senders;
++        for (int i = 0; i < n; ++i) {
++            auto& r = rows[i];
++            r = {100 + i, 300 + i, mailDates[i % 7], static_cast<UINT32>(i + 1),
++                 static_cast<unsigned>((i % 5) * 2), static_cast<unsigned>((i + 1) % 4),
++                 static_cast<unsigned>(i % 6), mailSubjects[i % 6]};
++            auto& e = nodes[i];
++            e.Next = i + 1 < n ? &nodes[i + 1] : nullptr;
++            e.Prev = i ? &nodes[i - 1] : nullptr;
++            e.iId = r.id;
++            e.iDate = r.date;
++            e.fRead = r.read;
++            e.fNew = r.fresh;
++            e.ubSender = static_cast<decltype(e.ubSender)>(r.sender);
++            e.pSubject = subjects[i];
++            std::wcscpy(subjects[i], r.subject);
++            e.pOrderBody = bodies[i];
++            for (unsigned j = 0; j < r.len; ++j) bodies[i][j] = L'A' + i;
++            e.uiOrderBodyLen = r.len;
++            e.iFirstData = r.first;
++            e.EmailVersion = 0;
++        }
++        pEmailList = n ? nodes : nullptr;
++    }
++
++    ~mailBox() {
++        inboxTestShutdown();
++        pSenderNameList = saved;
++    }
++
++    mailBox(const mailBox&) = delete;
++    mailBox& operator=(const mailBox&) = delete;
++};
++
++static bool mailSwapModel(int kind, bool up, const mailRow& a, const mailRow& b) {
++    if (kind == 2) return up ? a.date > b.date : a.date < b.date;
++    if (kind == 3) return a.read != 0 && b.read == 0;
++    const int c = kind == 0
++        ? std::wcscmp(mailNames[a.sender], mailNames[b.sender])
++        : std::wcscmp(a.subject, b.subject);
++    return up ? c < 0 : c > 0;
++}
++
++static GUI_BUTTON mailClick(void (*callback)(GUI_BUTTON*, INT32)) {
++    GUI_BUTTON button{};
++    button.uiFlags = BUTTON_CLICKED_ON;
++    callback(&button, MSYS_CALLBACK_REASON_LBUTTON_UP);
++    return button;
++}
++
++static void mailReadChooseMatrix() {
++    struct mailPick { UINT32 date; INT32 id; BOOLEAN read; };
++    const mailPick cases[][5] = {
++        {},
++        {{0, 11, 2}, {3, 12, 255}},
++        {{9999999u, 21, 0}, {0xffffffffu, 22, 0}, {0, 23, 2}},
++        {{9999999u, 31, 0}, {9999998u, 32, 0}},
++        {{8, 41, 0}, {3, 42, 0}, {3, 43, 0}, {0, 44, 2}, {6, 45, 0}},
++        {{2, 51, 0}, {0, 52, 0}, {0, 53, 0}},
++        {{4, 61, 0}, {1, -1, 0}, {1, 63, 0}, {2, 64, 0}},
++        {{4, -1, 0}, {2, 72, 0}}
++    };
++    const int sizes[] = {0, 2, 3, 2, 5, 3, 4, 2};
++    for (unsigned k = 0; k < sizeof sizes / sizeof *sizes; ++k) {
++        for (BOOLEAN old : std::array<BOOLEAN, 3>{0, 1, 2}) {
++            for (BOOLEAN shown : std::array<BOOLEAN, 3>{0, 1, 2}) {
++                mailBox box(sizes[k]);
++                BOOLEAN unread = 0;
++                UINT32 lowest = 9999999u;
++                INT32 chosen = -1;
++                for (int i = 0; i < sizes[k]; ++i) {
++                    const auto& p = cases[k][i];
++                    box.nodes[i].iDate = p.date;
++                    box.nodes[i].iId = p.id;
++                    box.nodes[i].fRead = p.read;
++                    if (!p.read) {
++                        unread = 1;
++                        if (p.date < lowest) {
++                            lowest = p.date;
++                            chosen = p.id;
++                        }
++                    }
++                }
++                fUnReadMailFlag = old;
++                mailHelpCalls = 0;
++                mailHelpClear = false;
++                LookForUnread();
++                check(fUnReadMailFlag == unread, "mail unread");
++                check(mailHelpCalls == static_cast<unsigned>(old != unread), "mail help count");
++                check(mailHelpClear == (old != unread && !unread), "mail help clear");
++                record32(fUnReadMailFlag);
++                record32(mailHelpCalls);
++                record32(mailHelpClear);
++
++                giMessageId = 765;
++                fDisplayMessageFlag = shown;
++                OpenMostRecentUnreadEmail();
++                check(giMessageId == chosen, "mail chosen");
++                check(fDisplayMessageFlag == (chosen != -1 ? 1 : shown), "mail display");
++                record32(static_cast<UINT32>(giMessageId));
++                record32(fDisplayMessageFlag);
++            }
++        }
++    }
++}
++
++void mailMatrix() {
++    void (*const callbacks[])(GUI_BUTTON*, INT32) = {
++        FromCallback, SubjectCallback, DateCallback, ReadCallback
++    };
++    BOOLEAN* const directions[] = {
++        &fSortSenderUpwards, &fSortSubjectUpwards, &fSortDateUpwards
++    };
++    for (int n : std::array<int, 4>{0, 1, 5, 19}) {
++        for (int kind = 0; kind < 4; ++kind) {
++            for (BOOLEAN initial : std::array<BOOLEAN, 3>{0, 1, 2}) {
++                mailBox box(n);
++                BOOLEAN expected[3]{};
++                for (int k = 0; k < 3; ++k)
++                    *directions[k] = expected[k] = k == kind ? initial : (initial + k) % 3;
++                if (kind < 3) expected[kind] = !initial;
++                int order[19]{};
++                for (int i = 0; i < n; ++i) order[i] = i;
++                for (int i = 0; i < n; ++i) {
++                    for (int j = i + 1; j < n; ++j) {
++                        if (mailSwapModel(kind, !initial, box.rows[order[i]], box.rows[order[j]])) {
++                            const int t = order[i];
++                            order[i] = order[j];
++                            order[j] = t;
++                        }
++                    }
++                }
++                const BOOLEAN redraw = initial == 2 ? 2 : 0;
++                fReDrawScreenFlag = redraw;
++                fJustStartedEmail = 2;
++                const auto button = mailClick(callbacks[kind]);
++                check(!(button.uiFlags & BUTTON_CLICKED_ON), "mail click cleared");
++                check(fJustStartedEmail == 0, "mail started cleared");
++                check(fReDrawScreenFlag == (n >= 2 ? 1 : redraw), "mail redraw");
++                check(pEmailList == (n ? box.nodes : nullptr), "mail head");
++                record32(button.uiFlags);
++                record32(fJustStartedEmail);
++                record32(fReDrawScreenFlag);
++                for (int k = 0; k < 3; ++k) {
++                    check(*directions[k] == expected[k], "mail direction");
++                    record32(*directions[k]);
++                }
++                for (int i = 0; i < n; ++i) {
++                    const auto& e = box.nodes[i];
++                    const int src = order[i];
++                    const auto& r = box.rows[src];
++                    check(e.Next == (i + 1 < n ? &box.nodes[i + 1] : nullptr)
++                          && e.Prev == (i ? &box.nodes[i - 1] : nullptr), "mail links");
++                    check(e.iId == r.id && e.iDate == r.date && e.fRead == r.read
++                          && e.fNew == r.fresh && e.ubSender == r.sender, "mail row");
++                    check(e.pSubject == box.subjects[i]
++                          && std::wcscmp(box.subjects[i], r.subject) == 0, "mail subject");
++                    check(e.pOrderBody == box.bodies[src] && e.uiOrderBodyLen == r.len
++                          && e.iFirstData == r.first && e.EmailVersion == 0, "mail body");
++                    for (unsigned j = 0; j < r.len; ++j)
++                        check(box.bodies[src][j] == L'A' + src, "mail body text");
++                    check(box.bodies[src][r.len] == 0, "mail body end");
++                    record32(static_cast<UINT32>(e.iId));
++                    record32(e.iDate);
++                    record32(e.fRead);
++                    record32(e.fNew);
++                    record32(e.ubSender);
++                    record32(e.uiOrderBodyLen);
++                    record32(static_cast<UINT32>(e.iFirstData));
++                }
++            }
++        }
++    }
++    mailReadChooseMatrix();
++}
++
++#ifdef P710_RUST_LAPTOP
++static unsigned mailCalls[5]{};
++static unsigned mailMutation;
++static constexpr int32_t mailInjectedId = 24680;
++
++extern "C" {
++uint8_t __real_ja2_laptop_mail_swap(uint8_t, uint8_t, uint32_t, uint32_t, int32_t);
++uint8_t __real_ja2_laptop_mail_unread(uint8_t, uint8_t);
++uint8_t __real_ja2_laptop_mail_notice(uint8_t, uint8_t);
++Ja2MailFirst __real_ja2_laptop_mail_begin();
++Ja2MailFirst __real_ja2_laptop_mail_first(uint32_t, int32_t, uint32_t, int32_t, uint8_t);
++
++uint8_t __wrap_ja2_laptop_mail_swap(uint8_t kind, uint8_t up, uint32_t left,
++                                   uint32_t right, int32_t order) {
++    ++mailCalls[0];
++    const auto real = __real_ja2_laptop_mail_swap(kind, up, left, right, order);
++    return mailMutation == 1 ? 1 : real;
++}
++uint8_t __wrap_ja2_laptop_mail_unread(uint8_t found, uint8_t read) {
++    ++mailCalls[1];
++    const auto real = __real_ja2_laptop_mail_unread(found, read);
++    return mailMutation == 2 ? 1 : real;
++}
++uint8_t __wrap_ja2_laptop_mail_notice(uint8_t previous, uint8_t found) {
++    ++mailCalls[2];
++    const auto real = __real_ja2_laptop_mail_notice(previous, found);
++    return mailMutation == 3 ? 2 : real;
++}
++Ja2MailFirst __wrap_ja2_laptop_mail_begin() {
++    ++mailCalls[3];
++    const auto real = __real_ja2_laptop_mail_begin();
++    return mailMutation == 4 ? Ja2MailFirst{0, mailInjectedId} : real;
++}
++Ja2MailFirst __wrap_ja2_laptop_mail_first(uint32_t lowest, int32_t chosen,
++                                       uint32_t date, int32_t id, uint8_t read) {
++    ++mailCalls[4];
++    const auto real = __real_ja2_laptop_mail_first(lowest, chosen, date, id, read);
++    return mailMutation == 5 && mailCalls[4] == 1 ? Ja2MailFirst{0, mailInjectedId} : real;
++}
++}
++
++void mailDispatch() {
++    for (unsigned m = 1; m <= 5; ++m) {
++        mailBox box(m == 1 || m == 5 ? 2 : 1);
++        for (auto& c : mailCalls) c = 0;
++        mailMutation = m;
++        if (m == 1) {
++            box.nodes[0].iDate = 0;
++            box.nodes[1].iDate = 1;
++            fSortDateUpwards = 0;
++            mailClick(DateCallback);
++            check(box.nodes[0].iId == 101 && box.nodes[1].iId == 100, "mail Rust swap");
++            record32(static_cast<UINT32>(box.nodes[0].iId));
++        } else if (m == 2 || m == 3) {
++            box.nodes[0].fRead = m == 2 ? 2 : 0;
++            fUnReadMailFlag = 0;
++            mailHelpCalls = 0;
++            mailHelpClear = false;
++            LookForUnread();
++            check(fUnReadMailFlag == 1, "mail Rust unread");
++            check(mailHelpCalls == 1 && mailHelpClear == (m == 3), "mail Rust notice");
++            record32(fUnReadMailFlag);
++            record32(mailHelpCalls);
++            record32(mailHelpClear);
++        } else {
++            box.nodes[0].iDate = m == 4 ? 0 : 8;
++            box.nodes[0].fRead = 0;
++            box.nodes[1].iDate = 4;
++            box.nodes[1].fRead = 0;
++            giMessageId = -1;
++            fDisplayMessageFlag = 0;
++            OpenMostRecentUnreadEmail();
++            check(giMessageId == mailInjectedId && fDisplayMessageFlag == 1, "mail Rust choice");
++            record32(static_cast<UINT32>(giMessageId));
++            record32(fDisplayMessageFlag);
++        }
++        mailMutation = 0;
++        check(mailCalls[m - 1] == (m == 5 ? 2u : 1u), "mail Rust call count");
++        for (auto c : mailCalls) record32(c);
++    }
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--mail-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--mail"))) {
++            mailMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " mail checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--mail-dispatch")) {
++            mailDispatch();
++            std::cout << "PASS: " << checks << " mail dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--inbox-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--inbox"))) {
+             inboxMatrix();

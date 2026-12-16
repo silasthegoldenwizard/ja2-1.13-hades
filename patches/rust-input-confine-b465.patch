@@ -1,0 +1,826 @@
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index 6c5df47..3da6b7d 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -2,6 +2,7 @@
+ #ifdef P710_RUST_INPUT
+ #include "ja2_input.h"
+ #include <cfenv>
++#include <exception>
+ #if defined(__x86_64__) && defined(__GLIBC__) && !defined(__FAST_MATH__)
+ #include <fpu_control.h>
+ #endif
+@@ -570,6 +571,217 @@ static bool inputBarrierRounding()
+ #endif
+ }
+ #endif
++#ifdef P710_RUST_INPUT
++namespace
++{
++static_assert(sizeof(Ja2InputClip) == 16 && alignof(Ja2InputClip) == 4);
++static_assert(sizeof(Ja2ConfineRequest) == 6 && alignof(Ja2ConfineRequest) == 1);
++static_assert(sizeof(Ja2ConfineReply) == 36 && alignof(Ja2ConfineReply) == 4);
++
++enum class ConfineKind : std::uint8_t { Set, Restore, Free, Query };
++
++enum class ConfinePhase : std::uint8_t
++{
++    Info = 0, Compute = 1, Owner = 2, Read = 3,
++    Apply = 4, Rollback = 5, Clear = 6,
++    Stop, Commit, Cleared, Restricted
++};
++
++struct ConfineCall
++{
++    Ja2ConfineRequest request{};
++    const SGPRect* supplied = nullptr;
++    ConfinePhase phase = ConfinePhase::Stop;
++    std::exception_ptr error;
++    int w = 0, h = 0, ww = 0, wh = 0;
++    SGPRect staged{};
++    sgp::NativePresentationGeometry geometry{};
++    SDL_Window* owner = nullptr;
++    SDL_Rect barrier{};
++    SDL_Rect previous{};
++    bool hadPrevious = false;
++};
++
++static SDL_Rect computeConfineBarrier(Ja2InputClip clip, const ConfineCall& call)
++{
++    const auto& g = call.geometry;
++    const int w = call.w, h = call.h, ww = call.ww, wh = call.wh;
++    if (inputBarrierRounding()) {
++        const auto plan = ja2_input_barrier(
++            {clip.left, clip.top, clip.right, clip.bottom},
++            {w, h, ww, wh, g.pixelWidth, g.pixelHeight,
++             g.contentX, g.contentY, g.contentWidth, g.contentHeight});
++        if (!plan.inexact || std::feraiseexcept(FE_INEXACT) == 0) {
++            if (plan.status == 1) return {};
++            if (plan.status == 2) return {plan.x, plan.y, plan.width, plan.height};
++        }
++    }
++
++    const auto edge = [](int logical, int offset, int extent, int logicalExtent,
++                         int windowExtent, int pixelExtent) {
++        const long double numerator = static_cast<long double>(
++            std::int64_t(offset) * logicalExtent + std::int64_t(logical) * extent) * windowExtent;
++        return numerator / (static_cast<long double>(logicalExtent) * pixelExtent);
++    };
++    SDL_Rect barrier{
++        static_cast<int>(std::ceil(edge(clip.left, g.contentX, g.contentWidth, w, ww, g.pixelWidth))),
++        static_cast<int>(std::ceil(edge(clip.top, g.contentY, g.contentHeight, h, wh, g.pixelHeight))),
++        0, 0};
++    barrier.w = static_cast<int>(std::floor(
++        edge(clip.right, g.contentX, g.contentWidth, w, ww, g.pixelWidth))) - barrier.x;
++    barrier.h = static_cast<int>(std::floor(
++        edge(clip.bottom, g.contentY, g.contentHeight, h, wh, g.pixelHeight))) - barrier.y;
++    return barrier;
++}
++
++extern "C" {
++static Ja2ConfineReply visitConfine(void* context, std::uint8_t action,
++                                  Ja2InputClip clip) noexcept
++{
++    if (!context) return {};
++    auto& call = *static_cast<ConfineCall*>(context);
++    if (call.error || action > 6 || action != static_cast<std::uint8_t>(call.phase)) return {};
++
++    const auto phase = call.phase;
++    call.phase = ConfinePhase::Stop;
++    const auto& req = call.request;
++    const auto kind = static_cast<ConfineKind>(req.kind);
++    Ja2ConfineReply reply{};
++
++    try {
++        switch (phase) {
++        case ConfinePhase::Info: {
++            const SGPRect* input = kind == ConfineKind::Set ? call.supplied : &call.staged;
++            if (!req.active || req.terminal ||
++                (kind == ConfineKind::Set ? !req.supplied || !input : !req.requested)) return {};
++            SDL_WindowID id = 0;
++            if (!sgp::NativeVideoInputInfo(id, call.w, call.h, call.ww, call.wh) ||
++                id != bound) return {};
++            call.phase = ConfinePhase::Compute;
++            return {{input->iLeft, input->iTop, input->iRight, input->iBottom},
++                    call.w, call.h, call.ww, call.wh, 1};
++        }
++        case ConfinePhase::Compute:
++            if (clip.left < 0 || clip.top < 0 ||
++                clip.left >= clip.right || clip.top >= clip.bottom ||
++                clip.right > call.w || clip.bottom > call.h ||
++                call.ww <= 0 || call.wh <= 0) return {};
++            if (!sgp::NativeVideoPresentationGeometry(call.geometry)) return {};
++            call.barrier = computeConfineBarrier(clip, call);
++            if (call.barrier.w <= 0 || call.barrier.h <= 0) return {};
++            call.staged = {clip.left, clip.top, clip.right, clip.bottom};
++            call.phase = ConfinePhase::Owner;
++            reply.ok = 1;
++            break;
++        case ConfinePhase::Owner:
++            if (kind == ConfineKind::Query && (!req.active || req.terminal || !req.bound)) return {};
++            call.owner = SDL_GetWindowFromID(bound);
++            reply.ok = call.owner != nullptr;
++            if (kind == ConfineKind::Free) {
++                call.phase = call.owner ? ConfinePhase::Clear : ConfinePhase::Cleared;
++            } else if (kind != ConfineKind::Query || (req.requested && call.owner)) {
++                call.phase = ConfinePhase::Read;
++            }
++            break;
++        case ConfinePhase::Read: {
++            const SDL_Rect* old = SDL_GetWindowMouseRect(call.owner);
++            reply.ok = old != nullptr;
++            if (kind == ConfineKind::Query) {
++                if (old) call.phase = ConfinePhase::Restricted;
++            } else {
++                call.hadPrevious = old != nullptr;
++                if (old) call.previous = *old;
++                call.phase = ConfinePhase::Apply;
++            }
++            break;
++        }
++        case ConfinePhase::Apply:
++            reply.ok = SDL_SetWindowMouseRect(call.owner, &call.barrier);
++            call.phase = reply.ok ? ConfinePhase::Commit : ConfinePhase::Rollback;
++            break;
++        case ConfinePhase::Rollback:
++            reply.ok = SDL_SetWindowMouseRect(call.owner, call.hadPrevious ? &call.previous : nullptr);
++            if (!reply.ok) call.phase = ConfinePhase::Cleared;
++            break;
++        case ConfinePhase::Clear:
++            reply.ok = SDL_SetWindowMouseRect(call.owner, nullptr);
++            if (reply.ok) call.phase = ConfinePhase::Cleared;
++            break;
++        default:
++            return {};
++        }
++    } catch (...) {
++        call.error = std::current_exception();
++        return {};
++    }
++    return reply;
++}
++}
++
++static bool runConfine(ConfineKind kind, const SGPRect* supplied = nullptr)
++{
++    ConfineCall call{};
++    call.request = {static_cast<std::uint8_t>(kind),
++                    static_cast<std::uint8_t>(active),
++                    static_cast<std::uint8_t>(terminal),
++                    static_cast<std::uint8_t>(bound != 0),
++                    static_cast<std::uint8_t>(restrictionRequested),
++                    static_cast<std::uint8_t>(supplied != nullptr)};
++    call.supplied = supplied;
++    switch (kind) {
++    case ConfineKind::Restore:
++        if (call.request.requested) call.staged = requestedRestriction;
++        [[fallthrough]];
++    case ConfineKind::Set:
++        call.phase = ConfinePhase::Info;
++        break;
++    case ConfineKind::Free:
++        call.phase = call.request.bound ? ConfinePhase::Owner : ConfinePhase::Cleared;
++        break;
++    case ConfineKind::Query:
++        call.phase = ConfinePhase::Owner;
++        break;
++    }
++
++    const auto result = ja2_input_confine(call.request, &call, visitConfine);
++    if (call.error) std::rethrow_exception(call.error);
++    if (result == 1 && call.phase == ConfinePhase::Commit) {
++        requestedRestriction = call.staged;
++        restrictionRequested = true;
++        restrictionGeometry = call.geometry;
++    } else if (result == 2 && call.phase == ConfinePhase::Cleared) {
++        restrictionRequested = false;
++    }
++    return result == 3 && call.phase == ConfinePhase::Restricted;
++}
++}
++
++extern "C" void RestrictMouseCursor(SGPRect* rectangle)
++{
++    runConfine(ConfineKind::Set, rectangle);
++}
++
++extern "C" void RestrictMouseToXYXY(UINT16 l, UINT16 t, UINT16 r, UINT16 b)
++{
++    SGPRect rectangle{l, t, r, b};
++    RestrictMouseCursor(&rectangle);
++}
++
++extern "C" void FreeMouseCursor(BOOLEAN)
++{
++    runConfine(ConfineKind::Free);
++}
++
++extern "C" void RestoreCursorClipRect()
++{
++    runConfine(ConfineKind::Restore);
++}
++
++extern "C" BOOLEAN IsCursorRestricted()
++{
++    return static_cast<BOOLEAN>(runConfine(ConfineKind::Query));
++}
++#else
+ extern "C" void RestrictMouseCursor(SGPRect* rectangle)
+ {
+     SDL_WindowID id=0; int w=0,h=0,ww=0,wh=0;
+@@ -581,18 +793,6 @@ extern "C" void RestrictMouseCursor(SGPRect* rectangle)
+     if (!sgp::NativeVideoPresentationGeometry(geometry)) return;
+ 
+ 
+-#ifdef P710_RUST_INPUT
+-    const auto computeBarrier = [&]() -> SDL_Rect {
+-        if (inputBarrierRounding()) {
+-            const auto plan = ja2_input_barrier({l,t,r,b},
+-                {w,h,ww,wh,geometry.pixelWidth,geometry.pixelHeight,
+-                 geometry.contentX,geometry.contentY,geometry.contentWidth,geometry.contentHeight});
+-            if (!plan.inexact || std::feraiseexcept(FE_INEXACT)==0) {
+-                if (plan.status==1) return {};
+-                if (plan.status==2) return {plan.x,plan.y,plan.width,plan.height};
+-            }
+-        }
+-#endif
+     const auto edge=[](int logical,int offset,int extent,int logicalExtent,int windowExtent,int pixelExtent) {
+         const long double numerator=static_cast<long double>(std::int64_t(offset)*logicalExtent+std::int64_t(logical)*extent)*windowExtent;
+         return numerator/(static_cast<long double>(logicalExtent)*pixelExtent);
+@@ -602,11 +802,6 @@ extern "C" void RestrictMouseCursor(SGPRect* rectangle)
+         static_cast<int>(std::ceil(edge(t,geometry.contentY,geometry.contentHeight,h,wh,geometry.pixelHeight))),0,0};
+     barrier.w=static_cast<int>(std::floor(edge(r,geometry.contentX,geometry.contentWidth,w,ww,geometry.pixelWidth)))-barrier.x;
+     barrier.h=static_cast<int>(std::floor(edge(b,geometry.contentY,geometry.contentHeight,h,wh,geometry.pixelHeight)))-barrier.y;
+-#ifdef P710_RUST_INPUT
+-        return barrier;
+-    };
+-    SDL_Rect barrier=computeBarrier();
+-#endif
+     if (barrier.w<=0 || barrier.h<=0) return;
+     SDL_Window* owner=SDL_GetWindowFromID(bound);
+     SDL_Rect previous{};
+@@ -638,6 +833,7 @@ extern "C" BOOLEAN IsCursorRestricted()
+     SDL_Window* owner=SDL_GetWindowFromID(bound);
+     return static_cast<BOOLEAN>(restrictionRequested && owner && SDL_GetWindowMouseRect(owner)!=nullptr);
+ }
++#endif
+ extern "C" void GetRestrictedClipCursor(SGPRect* rectangle)
+ {
+     if (!rectangle) return;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 2647a46..b3730bb 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -905,6 +905,7 @@ if(P710_IMAGES)
+       "LINKER:--wrap=_ZN3sgp21NativeWindowToLogicalERKNS_26NativePresentationGeometryEddRdS3_"
+       "LINKER:--wrap=_ZN3sgp26NativePresentationContainsERKNS_26NativePresentationGeometryEdd")
+     add_test(NAME input.coords_sequence COMMAND p710_native_keyboard_tests --coords)
++    add_test(NAME input.confine_sequence COMMAND p710_native_keyboard_tests --confine)
+     add_test(NAME input.clip_sequence COMMAND p710_native_keyboard_tests --clip)
+     add_test(NAME input.focus_sequence COMMAND p710_native_keyboard_tests --focus)
+     add_test(NAME input.key_sequence COMMAND p710_native_keyboard_tests --keys)
+@@ -916,7 +917,7 @@ if(P710_IMAGES)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS key bound focus generation barrier window project logical button wheel is_mouse release queue queue_pending inside)
++      foreach(symbol IN ITEMS key bound focus generation barrier window project logical confine button wheel is_mouse release queue queue_pending inside)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+@@ -924,7 +925,9 @@ if(P710_IMAGES)
+       add_test(NAME input.mouse_abi COMMAND p710_native_keyboard_tests --mouse-abi)
+       add_test(NAME input.mouse_dispatch COMMAND p710_native_keyboard_tests --mouse-dispatch)
+       add_test(NAME input.coords_abi COMMAND p710_native_keyboard_tests --coords-abi)
++      add_test(NAME input.confine_abi COMMAND p710_native_keyboard_tests --confine-abi)
+       add_test(NAME input.coords_dispatch COMMAND p710_native_keyboard_tests --coords-dispatch)
++      add_test(NAME input.confine_dispatch COMMAND p710_native_keyboard_tests --confine-dispatch)
+       add_test(NAME input.clip_abi COMMAND p710_native_keyboard_tests --clip-abi)
+       add_test(NAME input.clip_dispatch COMMAND p710_native_keyboard_tests --clip-dispatch)
+       add_test(NAME input.focus_abi COMMAND p710_native_keyboard_tests --focus-abi)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index c83880b..1b48263 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -360,6 +360,7 @@ static SDL_Window* clipWindow() {
+     return reinterpret_cast<SDL_Window*>(&clipStub);
+ }
+ struct CoordStub {
++    bool missingOwner=false, throwRead=false;
+     bool watching=false, failInfo=false, failGeometry=false, failAttach=false, failWarpProjection=false;
+     unsigned failAt=0, projections=0, warps=0, attaches=0;
+     SDL_WindowID id=1;
+@@ -432,20 +433,21 @@ extern "C" SDL_Window* SDLCALL __wrap_SDL_GetWindowFromID(SDL_WindowID id) {
+     if (!clipTesting) return __real_SDL_GetWindowFromID(id);
+     coords.note('D');
+     check(id == 1);
+-    return clipWindow();
++    return coords.missingOwner ? nullptr : clipWindow();
+ }
+ extern "C" const SDL_Rect* SDLCALL __real_SDL_GetWindowMouseRect(SDL_Window*);
+ extern "C" const SDL_Rect* SDLCALL __wrap_SDL_GetWindowMouseRect(SDL_Window* window) {
+     if (!clipTesting) return __real_SDL_GetWindowMouseRect(window);
+     coords.note('R');
+-    check(window == clipWindow());
++    check(window == (coords.missingOwner ? nullptr : clipWindow()));
++    if (coords.throwRead) throw std::runtime_error("test");
+     return clipStub.hasOld ? &clipStub.previous : nullptr;
+ }
+ extern "C" bool SDLCALL __real_SDL_SetWindowMouseRect(SDL_Window*, const SDL_Rect*);
+ extern "C" bool SDLCALL __wrap_SDL_SetWindowMouseRect(SDL_Window* window, const SDL_Rect* rect) {
+     if (!clipTesting) return __real_SDL_SetWindowMouseRect(window, rect);
+     coords.note('S');
+-    check(window == clipWindow() && clipStub.calls < 2);
++    check(window == (coords.missingOwner ? nullptr : clipWindow()) && clipStub.calls < 2);
+     const auto i = clipStub.calls++;
+     clipStub.cleared[i] = !rect;
+     clipStub.writes[i] = rect ? *rect : SDL_Rect{};
+@@ -1861,6 +1863,462 @@ static void clipRecord() {
+     clipWord(g.contentWidth); clipWord(g.contentHeight);
+ }
+ 
++void confineSequence(bool record) {
++    ClipDefaultEnv env;
++    const CoordGeometry one{32,20,52,40,52,40,10,10,32,20};
++    const CoordGeometry two{32,20,80,60,80,60,4,6,64,40};
++    const SDL_Rect first{10,12,32,18}, scaled{4,10,64,36};
++    const SDL_Rect second{10,14,12,16};
++    const SGPRect clamped{0,2,32,20}, xy{3,4,9,12};
++    SGPRect input{-3,2,40,30};
++    SGPRect saved{};
++    CoordGeometry snapshot{};
++    SDL_Rect physical{};
++    bool requested = false, present = false;
++    int caseNo = 0;
++
++    const auto fresh = [&] {
++        coordsReset(one);
++        saved = {};
++        snapshot = {};
++        physical = {};
++        requested = present = false;
++    };
++    const auto step = [&] {
++        std::memset(coords.order, 0, sizeof coords.order);
++        coords.used = clipStub.calls = 0;
++        clipStub.writes[0] = clipStub.writes[1] = {};
++        clipStub.cleared[0] = clipStub.cleared[1] = false;
++        clipStub.failFirst = clipStub.failSecond = false;
++        coords.failInfo = coords.failGeometry = coords.failAttach =
++            coords.failWarpProjection = coords.missingOwner = coords.throwRead = false;
++        coords.failAt = 0;
++    };
++    const auto save = [&](SGPRect r, CoordGeometry g) {
++        requested = true;
++        saved = r;
++        snapshot = g;
++    };
++    const auto verify = [&](const char* order, SDL_Rect a = {}, SDL_Rect b = {},
++                            int query = -1) {
++        check(std::strcmp(coords.order, order) == 0);
++        check(coords.used == std::strlen(order));
++        unsigned n = 0;
++        for (auto p = order; *p; ++p) if (*p == 'S') ++n;
++        check(clipStub.calls == n);
++        const SDL_Rect writes[]{a,b};
++        for (unsigned i = 0; i < 2; ++i) {
++            check(clipEqual(clipStub.writes[i], writes[i]));
++            check(clipStub.cleared[i] == (i < n && writes[i].w == 0));
++        }
++        if (n) {
++            physical = writes[n-1];
++            present = physical.w != 0;
++        }
++        check(clipStub.hasOld == present && clipEqual(clipStub.previous, physical));
++        check(restrictionRequested == requested && restrictionGeometry == snapshot);
++        const auto& r = requestedRestriction;
++        check(r.iLeft == saved.iLeft && r.iTop == saved.iTop &&
++              r.iRight == saved.iRight && r.iBottom == saved.iBottom);
++        ++caseNo;
++        const int queryOrCase = query < 0 ? caseNo : query;
++        if(record) { clipWord(queryOrCase); std::cout.write(coords.order, coords.used+1); clipRecord(); }
++    };
++    const auto query = [&](bool expected, const char* order) {
++        const auto result = IsCursorRestricted();
++        check(result == (expected ? TRUE : FALSE));
++        verify(order, {}, {}, result);
++    };
++    const auto throws = [&](auto read) {
++        bool caught = false;
++        try {
++            read();
++        } catch (const std::runtime_error& e) {
++            caught = true;
++            check(std::strcmp(e.what(), "test") == 0);
++        }
++        check(caught);
++    };
++    const auto seed = [&] {
++        RestrictMouseCursor(&input);
++        save(clamped, one);
++        verify("IGDRS", first);
++    };
++
++    fresh();
++    query(false, "D");
++    step();
++    RestoreCursorClipRect();
++    verify("");
++    step();
++    seed();
++    step();
++    query(true, "DR");
++    step();
++    clipStub.geometry = two;
++    RestoreCursorClipRect();
++    save(clamped, two);
++    verify("IGDRS", scaled);
++    step();
++    const CoordGeometry smaller{16,10,80,60,80,60,4,6,32,20};
++    clipStub.geometry = smaller;
++    RestoreCursorClipRect();
++    save({0,2,16,10}, smaller);
++    verify("IGDRS", {4,10,32,16});
++
++    step();
++    coords.missingOwner = true;
++    coords.throwRead = true;
++    query(false, "D");
++    step();
++    coords.throwRead = true;
++    throws([] { IsCursorRestricted(); });
++    verify("DR");
++    step();
++    coords.throwRead = true;
++    throws([] { RestoreCursorClipRect(); });
++    verify("IGDR");
++    step();
++    coords.throwRead = true;
++    throws([] { RestrictMouseToXYXY(3,4,9,12); });
++    verify("IGDR");
++    step();
++    focused = false;
++    coords.flags = 0;
++    coords.missingOwner = true;
++    clipStub.geometry = two;
++    RestrictMouseToXYXY(3,4,9,12);
++    save(xy, two);
++    verify("IGDRS", second);
++    step();
++    query(true, "DR");
++    step();
++    clipStub.failFirst = true;
++    FreeMouseCursor(FALSE);
++    verify("DS");
++    step();
++    query(false, "DR");
++    step();
++    coords.missingOwner = true;
++    FreeMouseCursor(TRUE);
++    requested = false;
++    verify("D");
++    step();
++    RestoreCursorClipRect();
++    verify("");
++
++    for (bool old : {false,true}) {
++        for (bool rollbackFails : {false,true}) {
++            fresh();
++            seed();
++            step();
++            if (!old) {
++                clipStub.hasOld = present = false;
++                clipStub.previous = physical = {};
++            }
++            clipStub.geometry = two;
++            clipStub.failFirst = true;
++            clipStub.failSecond = rollbackFails;
++            RestrictMouseToXYXY(3,4,9,12);
++            requested = !rollbackFails;
++            verify("IGDRSS", second, old ? first : SDL_Rect{});
++            step();
++            query(old && !rollbackFails, rollbackFails ? "D" : "DR");
++        }
++    }
++
++    fresh();
++    clipStub.failFirst = clipStub.failSecond = true;
++    RestrictMouseCursor(&input);
++    verify("IGDRSS", first);
++
++    fresh();
++    seed();
++    step();
++    RestrictMouseCursor(nullptr);
++    verify("");
++    step();
++    RestrictMouseToXYXY(9,4,3,12);
++    verify("I");
++    step();
++    RestrictMouseToXYXY(3,40,9,50);
++    verify("I");
++    step();
++    coords.failInfo = true;
++    RestoreCursorClipRect();
++    verify("I");
++    step();
++    coords.failGeometry = true;
++    RestoreCursorClipRect();
++    verify("IG");
++    step();
++    clipStub.geometry.windowWidth = 0;
++    RestoreCursorClipRect();
++    verify("I");
++    step();
++    clipStub.geometry = one;
++    clipStub.geometry.contentWidth = 0;
++    RestoreCursorClipRect();
++    verify("IG");
++    step();
++    bound = 0;
++    RestoreCursorClipRect();
++    verify("I");
++    step();
++    query(false, "");
++    step();
++    FreeMouseCursor(TRUE);
++    requested = false;
++    verify("");
++
++    for (bool ended : {false,true}) {
++        fresh();
++        seed();
++        step();
++        active = ended;
++        terminal = ended;
++        focused = false;
++        coords.flags = 0;
++        RestrictMouseToXYXY(3,4,9,12);
++        verify("");
++        step();
++        RestoreCursorClipRect();
++        verify("");
++        step();
++        query(false, "");
++        step();
++        FreeMouseCursor(ended ? TRUE : FALSE);
++        requested = false;
++        verify("DS");
++    }
++}
++
++#ifdef P710_RUST_INPUT
++namespace confine_abi_detail {
++static_assert(sizeof(Ja2InputClip) == 16 && alignof(Ja2InputClip) == 4);
++static_assert(offsetof(Ja2InputClip, left) == 0 && offsetof(Ja2InputClip, top) == 4 &&
++              offsetof(Ja2InputClip, right) == 8 && offsetof(Ja2InputClip, bottom) == 12);
++static_assert(sizeof(Ja2ConfineRequest) == 6 && alignof(Ja2ConfineRequest) == 1);
++static_assert(offsetof(Ja2ConfineRequest, kind) == 0 && offsetof(Ja2ConfineRequest, active) == 1 &&
++              offsetof(Ja2ConfineRequest, terminal) == 2 && offsetof(Ja2ConfineRequest, bound) == 3 &&
++              offsetof(Ja2ConfineRequest, requested) == 4 && offsetof(Ja2ConfineRequest, supplied) == 5);
++static_assert(sizeof(Ja2ConfineReply) == 36 && alignof(Ja2ConfineReply) == 4);
++static_assert(offsetof(Ja2ConfineReply, clip) == 0 && offsetof(Ja2ConfineReply, width) == 16 &&
++              offsetof(Ja2ConfineReply, height) == 20 && offsetof(Ja2ConfineReply, window_width) == 24 &&
++              offsetof(Ja2ConfineReply, window_height) == 28 && offsetof(Ja2ConfineReply, ok) == 32);
++
++struct Event { void* context; std::uint8_t action; Ja2InputClip clip; };
++using Replies = std::array<Ja2ConfineReply, 7>;
++struct Frame { Replies replies{}; std::array<Event, 6> events{}; std::size_t count{}; };
++inline thread_local Frame* recording = nullptr;
++
++extern "C" inline Ja2ConfineReply confineAbiRecord(void* context, std::uint8_t action,
++                                                  Ja2InputClip clip) noexcept {
++    auto* f = recording;
++    if (!f) return {};
++    if (f->count < f->events.size()) f->events[f->count++] = {context, action, clip};
++    else f->count = f->events.size() + 1u;
++    return action < f->replies.size() ? f->replies[action] : Ja2ConfineReply{};
++}
++
++struct Plan {
++    std::array<std::uint8_t, 6> actions{};
++    std::size_t count{};
++    std::uint32_t result{};
++    Ja2InputClip compute{};
++};
++
++inline Plan oracle(Ja2ConfineRequest q, const Replies& r) {
++    const auto ok = [&](std::size_t i) { return r[i].ok != 0u; };
++    if (q.kind == 2) {
++        const bool clear = q.bound && ok(2);
++        return {{2, 6}, clear ? 2u : q.bound ? 1u : 0u, (!clear || ok(6)) ? 2u : 0u, {}};
++    }
++    if (!q.active || q.terminal || q.kind > 3) return {};
++    if (q.kind == 3) {
++        if (!q.bound) return {};
++        const bool read = q.requested && ok(2);
++        return {{2, 3}, read ? 2u : 1u, (read && ok(3)) ? 3u : 0u, {}};
++    }
++    if (!(q.kind == 0 ? q.supplied : q.requested)) return {};
++    Plan p{{0, 1, 2, 3, 4, 5}, 1, 0, {}};
++    const auto& i = r[0];
++    if (!ok(0) || i.width < 0 || i.height < 0 || i.window_width < 1 || i.window_height < 1)
++        return p;
++    const auto edge = [](std::int32_t x, std::int32_t hi) { return std::max(0, std::min(x, hi)); };
++    const auto& c = i.clip;
++    p.compute = {edge(c.left, i.width), edge(c.top, i.height),
++                 edge(c.right, i.width), edge(c.bottom, i.height)};
++    if (p.compute.right <= p.compute.left || p.compute.bottom <= p.compute.top) return p;
++    p.count = !ok(1) ? 2u : ok(4) ? 5u : 6u;
++    p.result = !ok(1) ? 0u : ok(4) ? 1u : ok(5) ? 0u : 2u;
++    return p;
++}
++
++inline Ja2ConfineRequest request(unsigned kind, unsigned flags, unsigned salt) {
++    const auto flag = [&](unsigned bit) {
++        return static_cast<std::uint8_t>((flags & (1u << bit)) ? 1u + (salt + 53u * bit) % 255u : 0u);
++    };
++    return {static_cast<std::uint8_t>(kind), flag(0), flag(1), flag(2), flag(3), flag(4)};
++}
++
++inline void run(Ja2ConfineRequest q, Ja2ConfineReply info, unsigned mask, unsigned salt,
++                bool withVisitor = true, bool nullContext = false) {
++    Frame f{};
++    constexpr std::array<std::uint32_t, 6> truth{{1u, 2u, 0x100u, 0x10000u, 0x80000000u, 0xffffffffu}};
++    for (unsigned a = 0; a < f.replies.size(); ++a) {
++        auto& r = f.replies[a];
++        r = a == 0 ? info : Ja2ConfineReply{{-7, 19, -23, 41}, -1, -2, 0, -3, 0};
++        r.ok = (mask & (1u << a)) ? truth[(salt + a) % truth.size()] : 0u;
++    }
++    const Plan p = withVisitor ? oracle(q, f.replies) : Plan{};
++    void* context = nullContext ? nullptr : static_cast<void*>(&f);
++    auto* previous = recording;
++    recording = &f;
++    const auto result = ja2_input_confine(q, context, withVisitor ? &confineAbiRecord : nullptr);
++    recording = previous;
++    check(result == p.result);
++    check(f.count == p.count);
++    for (std::size_t n = 0; n < p.count; ++n) {
++        const auto& e = f.events[n];
++        const auto want = p.actions[n] == 1 ? p.compute : Ja2InputClip{};
++        check(e.context == context && e.action == p.actions[n]);
++        check(e.clip.left == want.left && e.clip.top == want.top &&
++              e.clip.right == want.right && e.clip.bottom == want.bottom);
++    }
++}
++}
++
++void confineAbi() {
++    using namespace confine_abi_detail;
++    constexpr auto lo = std::numeric_limits<std::int32_t>::min();
++    constexpr auto hi = std::numeric_limits<std::int32_t>::max();
++    constexpr Ja2ConfineReply base{{lo, 3, 17, hi}, 23, 31, 640, 480, 0};
++    constexpr Ja2ConfineReply geometry[] = {
++        {{lo, 3, 17, hi}, 23, 31, 1, hi, 0},
++        {{lo, 3, 17, hi}, 9, 11, 1920, 1080, 0},
++        {{2, 4, 7, 11}, hi, hi, hi, hi, 0},
++        {{lo, lo, hi, hi}, 1, 1, 1, 1, 0},
++        {{lo, lo, hi, hi}, -1, 9, 640, 480, 0},
++        {{lo, lo, hi, hi}, 9, -1, 640, 480, 0},
++        {{lo, lo, hi, hi}, 0, 9, 640, 480, 0},
++        {{lo, lo, hi, hi}, 9, 0, 640, 480, 0},
++        {{1, 2, 7, 8}, 9, 9, 0, 480, 0},
++        {{1, 2, 7, 8}, 9, 9, 640, -1, 0},
++        {{lo, 2, -1, 8}, 9, 9, 640, 480, 0},
++        {{1, 10, 7, hi}, 9, 9, 640, 480, 0},
++        {{7, 2, 1, 8}, 9, 9, 640, 480, 0},
++        {{1, 8, 7, 2}, 9, 9, 640, 480, 0}
++    };
++    for (unsigned kind = 0; kind < 256; ++kind)
++        for (unsigned flags = 0; flags < 32; ++flags)
++            run(request(kind, flags, kind + flags), base, 127, kind + flags);
++    for (unsigned kind = 0; kind < 4; ++kind) {
++        run(request(kind, 29, 254), base, 127, kind, false);
++        for (unsigned flags = 0; flags < 32; ++flags)
++            for (unsigned mask = 0; mask < 128; ++mask)
++                run(request(kind, flags, mask + flags), base, mask, mask, true, mask % 2u == 0u);
++    }
++    for (const auto& info : geometry)
++        for (unsigned kind = 0; kind < 2; ++kind)
++            for (unsigned mask = 0; mask < 64; ++mask)
++                run(request(kind, kind == 0 ? 17u : 9u, mask), info, mask, mask);
++}
++
++enum class ConfineChange { None, Veto, Resize, Suppress, Reenter, BadAction };
++static ConfineChange changeConfine;
++static unsigned confineEntries[4]{}, confineReturns, confineActions, nestedResult;
++struct ConfineForward {
++    void* context;
++    Ja2ConfineVisitor visit;
++};
++extern "C" Ja2ConfineReply forwardConfine(void* ptr, std::uint8_t action, Ja2InputClip clip) noexcept {
++    auto& host=*static_cast<ConfineForward*>(ptr);
++    ++confineActions;
++    if(changeConfine==ConfineChange::Resize && action==1) clip.right=13;
++    if(changeConfine==ConfineChange::BadAction && action==0)
++        return host.visit(host.context,4,{});
++    if(changeConfine==ConfineChange::Reenter && action==1) {
++        try {
++            nestedResult=static_cast<unsigned>(IsCursorRestricted());
++        } catch(...) {
++            nestedResult=2;
++        }
++    }
++    return host.visit(host.context,action,clip);
++}
++extern "C" decltype(ja2_input_confine) __real_ja2_input_confine;
++extern "C" std::uint32_t __wrap_ja2_input_confine(Ja2ConfineRequest q,void* context,Ja2ConfineVisitor visit) {
++    if(q.kind<4) ++confineEntries[q.kind];
++    if(changeConfine==ConfineChange::Veto) return 0;
++    ConfineForward host{context,visit};
++    const auto result=changeConfine==ConfineChange::None
++        ? __real_ja2_input_confine(q,context,visit)
++        : __real_ja2_input_confine(q,&host,visit ? forwardConfine : nullptr);
++    ++confineReturns;
++    return changeConfine==ConfineChange::Suppress ? 0u : result;
++}
++
++void confineDispatch() {
++    ClipDefaultEnv env;
++    constexpr CoordGeometry one{32,20,52,40,52,40,10,10,32,20};
++    const auto prepare=[&](ConfineChange mode,bool requested=false) {
++        coordsReset(one);
++        changeConfine=mode;
++        restrictionRequested=requested;
++        if(requested) {
++            requestedRestriction={2,4,22,10};
++            clipStub.hasOld=true;
++            clipStub.previous={12,14,20,6};
++            restrictionGeometry=one;
++        }
++    };
++    prepare(ConfineChange::Veto,true);
++    RestrictMouseToXYXY(0,0,31,20);
++    RestoreCursorClipRect();
++    FreeMouseCursor(TRUE);
++    check(!IsCursorRestricted());
++    for(unsigned n:confineEntries) check(n==1);
++    check(!coords.used && !confineReturns && restrictionRequested && requestedRestriction.iLeft==2);
++    prepare(ConfineChange::BadAction);
++    RestrictMouseToXYXY(0,0,31,20);
++    check(!coords.used && !restrictionRequested && confineActions==1 && confineReturns==1);
++    prepare(ConfineChange::Resize);
++    RestrictMouseToXYXY(0,0,31,20);
++    check(clipEqual(clipStub.previous,{10,10,13,20}) && restrictionRequested &&
++          requestedRestriction.iRight==13 && confineActions==6);
++    prepare(ConfineChange::Resize,true);
++    RestoreCursorClipRect();
++    check(clipEqual(clipStub.previous,{12,14,11,6}) && requestedRestriction.iRight==13);
++    prepare(ConfineChange::Suppress);
++    RestrictMouseToXYXY(0,0,31,20);
++    check(!restrictionRequested && !requestedRestriction.iRight && clipStub.calls==1);
++    prepare(ConfineChange::Suppress,true);
++    check(!IsCursorRestricted() && !std::strcmp(coords.order,"DR"));
++    FreeMouseCursor(FALSE);
++    check(restrictionRequested && clipStub.cleared[0]);
++    prepare(ConfineChange::Suppress,true);
++    clipStub.failFirst=clipStub.failSecond=true;
++    RestoreCursorClipRect();
++    check(restrictionRequested && clipStub.calls==2);
++    prepare(ConfineChange::Reenter,true);
++    const auto queries=confineEntries[3];
++    RestrictMouseToXYXY(0,0,31,20);
++    check(queries+1==confineEntries[3] && nestedResult==1 && !std::strcmp(coords.order,"IDRGDRS"));
++    check(restrictionRequested && requestedRestriction.iRight==31 && clipStub.calls==1);
++    prepare(ConfineChange::None,true);
++    const auto returns=confineReturns;
++    coords.throwRead=true;
++    bool caught=false;
++    try {
++        RestoreCursorClipRect();
++    } catch (const std::runtime_error& e) {
++        caught=!std::strcmp(e.what(),"test");
++    }
++    check(caught && confineReturns==returns+1 && !clipStub.calls && restrictionRequested);
++}
++#endif
++
+ void clipSequence(bool record) {
+     ClipDefaultEnv env;
+     using G = sgp::NativePresentationGeometry;
+@@ -2132,6 +2590,25 @@ int main(int argc,char** argv) {
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
+         const bool mouse = !std::strcmp(argv[1],"--mouse");
+         const bool queue = !std::strcmp(argv[1],"--queue");
++        const bool confineRecord = !std::strcmp(argv[1],"--confine-record");
++        if (confineRecord || !std::strcmp(argv[1],"--confine")) {
++            input_test::clipTesting=true;
++            input_test::confineSequence(confineRecord);
++            SDL_Quit();
++            if (!confineRecord) std::cout<<"PASS: "<<input_test::checks<<" confinement checks\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        const bool confineAbi = !std::strcmp(argv[1],"--confine-abi");
++        if (confineAbi || !std::strcmp(argv[1],"--confine-dispatch")) {
++            input_test::clipTesting=true;
++            if (confineAbi) input_test::confineAbi();
++            else input_test::confineDispatch();
++            SDL_Quit();
++            std::cout<<"PASS: "<<input_test::checks<<" confinement "<<(confineAbi?"ABI":"dispatch")<<" checks\n";
++            return 0;
++        }
++#endif
+         const bool coordsRecord = !std::strcmp(argv[1],"--coords-record");
+         if (coordsRecord || !std::strcmp(argv[1],"--coords")) {
+             input_test::clipTesting=true;

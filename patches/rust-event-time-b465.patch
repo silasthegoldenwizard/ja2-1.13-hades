@@ -1,0 +1,588 @@
+diff --git a/Strategic/Game Events.cpp b/Strategic/Game Events.cpp
+index 8f3ba72..d9be166 100644
+--- a/Strategic/Game Events.cpp	
++++ b/Strategic/Game Events.cpp	
+@@ -10,6 +10,9 @@
+ 	#include "MiniEvents.h"
+ 	#include "Text.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#endif
+ 
+ #ifdef JA2TESTVERSION
+ 
+@@ -167,7 +170,11 @@ BOOLEAN GameEventsPending( UINT32 uiAdjustment )
+ 	#endif
+ 	if( !gpEventList )
+ 		return FALSE;
++#ifdef P710_RUST_EVENTS
++	if (ja2_event_due(gpEventList->uiTimeStamp, GetWorldTotalSeconds(), uiAdjustment))
++#else
+ 	if( gpEventList->uiTimeStamp <= GetWorldTotalSeconds() + uiAdjustment )
++#endif
+ 		return TRUE;
+ 	return FALSE;
+ }
+@@ -263,7 +270,11 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 	//While we have events inside the time range to be updated, process them...
+ 	curr = gpEventList;
+ 	prev = NULL; //prev only used when warping time to target time.
++#ifdef P710_RUST_EVENTS
++	while (!gfTimeInterrupt && curr && ja2_event_due(curr->uiTimeStamp, guiGameClock, uiAdjustment))
++#else
+ 	while( !gfTimeInterrupt && curr && curr->uiTimeStamp <= guiGameClock + uiAdjustment )
++#endif
+ 	{
+ 		fDeleteEvent = FALSE;
+ 		//Update the time by the difference, but ONLY if the event comes after the current time.
+@@ -309,6 +320,14 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 		if( fDeleteEvent )
+ 		{
+ 			//Determine if event node is a special event requiring reposting
++#ifdef P710_RUST_EVENTS
++			const auto next = ja2_event_follow(curr->ubEventType, curr->uiTimeStamp, curr->uiTimeOffset);
++			if (next.ok)
++			{
++				pEvent = AddAdvancedStrategicEvent(static_cast<UINT8>(next.kind), curr->ubCallbackID, next.time, curr->uiParam);
++				if (pEvent) pEvent->uiTimeOffset = next.offset;
++			}
++#else
+ 			switch( curr->ubEventType )
+ 			{
+ 				case RANGED_EVENT:
+@@ -323,6 +342,7 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 					AddAdvancedStrategicEvent( EVERYDAY_EVENT, curr->ubCallbackID, curr->uiTimeStamp+NUM_SEC_IN_DAY, curr->uiParam );
+ 					break;
+ 			}
++#endif
+ 			if( curr == gpEventList )
+ 			{
+ 				gpEventList = gpEventList->next;
+@@ -375,6 +395,40 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ }
+ 
+ 
++#ifdef P710_RUST_EVENTS
++static BOOLEAN ScheduleEvent(UINT8 mode, UINT8 callback, UINT32 stamp, UINT32 length, UINT32 days, UINT32 param)
++{
++	static_assert(ONETIME_EVENT == 0 && RANGED_EVENT == 1 && ENDRANGED_EVENT == 2 &&
++	              EVERYDAY_EVENT == 3 && PERIODIC_EVENT == 4);
++	static_assert(NUM_SEC_IN_MIN == 60 && NUM_SEC_IN_DAY == 86400);
++	const auto plan = ja2_event_schedule(mode, GetWorldDay(), stamp, length, days);
++	if (!plan.ok) return FALSE;
++	auto* event = AddAdvancedStrategicEvent(static_cast<UINT8>(plan.kind), callback, plan.time, param);
++	if (!event) return FALSE;
++	event->uiTimeOffset = plan.offset;
++	return TRUE;
++}
++
++BOOLEAN AddSameDayStrategicEvent( UINT8 ubCallbackID, UINT32 uiMinStamp, UINT32 uiParam )
++{
++	return ScheduleEvent(2, ubCallbackID, uiMinStamp, 0, 0, uiParam);
++}
++
++BOOLEAN AddSameDayStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiSecondStamp, UINT32 uiParam )
++{
++	return ScheduleEvent(3, ubCallbackID, uiSecondStamp, 0, 0, uiParam);
++}
++
++BOOLEAN AddFutureDayStrategicEvent( UINT8 ubCallbackID, UINT32 uiMinStamp, UINT32 uiParam, UINT32 uiNumDaysFromPresent )
++{
++	return ScheduleEvent(4, ubCallbackID, uiMinStamp, 0, uiNumDaysFromPresent, uiParam);
++}
++
++BOOLEAN AddFutureDayStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiSecondStamp, UINT32 uiParam, UINT32 uiNumDaysFromPresent )
++{
++	return ScheduleEvent(5, ubCallbackID, uiSecondStamp, 0, uiNumDaysFromPresent, uiParam);
++}
++#else
+ BOOLEAN AddSameDayStrategicEvent( UINT8 ubCallbackID, UINT32 uiMinStamp, UINT32 uiParam )
+ {
+ 	return( AddStrategicEvent( ubCallbackID, uiMinStamp + GetWorldDayInMinutes(), uiParam ) );
+@@ -398,12 +452,17 @@ BOOLEAN AddFutureDayStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiSec
+ 	uiDay = GetWorldDay();
+ 	return( AddStrategicEventUsingSeconds( ubCallbackID, uiSecondStamp + GetFutureDayInMinutes( uiDay + uiNumDaysFromPresent ) * 60, uiParam ) );
+ }
++#endif
+ 
+ STRATEGICEVENT* AddAdvancedStrategicEvent( UINT8 ubEventType, UINT8 ubCallbackID, UINT32 uiTimeStamp, UINT32 uiParam )
+ {
+ 	STRATEGICEVENT		*pNode, *pNewNode, *pPrevNode;
+ 
++#ifdef P710_RUST_EVENTS
++	if (!ja2_event_allowed(gfProcessingGameEvents, guiTimeStampOfCurrentlyExecutingEvent, uiTimeStamp))
++#else
+ 	if( gfProcessingGameEvents && uiTimeStamp <= guiTimeStampOfCurrentlyExecutingEvent )
++#endif
+ 	{ //Prevents infinite loops of posting events that are the same time or earlier than the event
+ 		//currently being processed.
+ 		#ifdef JA2TESTVERSION
+@@ -476,6 +535,77 @@ STRATEGICEVENT* AddAdvancedStrategicEvent( UINT8 ubEventType, UINT8 ubCallbackID
+ 	return pNewNode ;
+ }
+ 
++#ifdef P710_RUST_EVENTS
++BOOLEAN AddStrategicEvent( UINT8 ubCallbackID, UINT32 uiMinStamp, UINT32 uiParam )
++{
++	return ScheduleEvent(0, ubCallbackID, uiMinStamp, 0, 0, uiParam);
++}
++
++BOOLEAN AddStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiSecondStamp, UINT32 uiParam )
++{
++	return ScheduleEvent(1, ubCallbackID, uiSecondStamp, 0, 0, uiParam);
++}
++
++BOOLEAN AddRangedStrategicEvent( UINT8 ubCallbackID, UINT32 uiStartMin, UINT32 uiLengthMin, UINT32 uiParam )
++{
++	return ScheduleEvent(6, ubCallbackID, uiStartMin, uiLengthMin, 0, uiParam);
++}
++
++BOOLEAN AddRangedStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiStartSeconds, UINT32 uiLengthSeconds, UINT32 uiParam )
++{
++	return ScheduleEvent(7, ubCallbackID, uiStartSeconds, uiLengthSeconds, 0, uiParam);
++}
++
++BOOLEAN AddSameDayRangedStrategicEvent( UINT8 ubCallbackID, UINT32 uiStartMin, UINT32 uiLengthMin, UINT32 uiParam)
++{
++	return ScheduleEvent(8, ubCallbackID, uiStartMin, uiLengthMin, 0, uiParam);
++}
++
++BOOLEAN AddSameDayRangedStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiStartSeconds, UINT32 uiLengthSeconds, UINT32 uiParam)
++{
++	return ScheduleEvent(9, ubCallbackID, uiStartSeconds, uiLengthSeconds, 0, uiParam);
++}
++
++BOOLEAN AddFutureDayRangedStrategicEvent( UINT8 ubCallbackID, UINT32 uiStartMin, UINT32 uiLengthMin, UINT32 uiParam, UINT32 uiNumDaysFromPresent )
++{
++	return ScheduleEvent(10, ubCallbackID, uiStartMin, uiLengthMin, uiNumDaysFromPresent, uiParam);
++}
++
++BOOLEAN AddFutureDayRangedStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiStartSeconds, UINT32 uiLengthSeconds, UINT32 uiParam, UINT32 uiNumDaysFromPresent )
++{
++	return ScheduleEvent(11, ubCallbackID, uiStartSeconds, uiLengthSeconds, uiNumDaysFromPresent, uiParam);
++}
++
++BOOLEAN AddEveryDayStrategicEvent( UINT8 ubCallbackID, UINT32 uiStartMin, UINT32 uiParam )
++{
++	return ScheduleEvent(12, ubCallbackID, uiStartMin, 0, 0, uiParam);
++}
++
++BOOLEAN AddEveryDayStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiStartSeconds, UINT32 uiParam )
++{
++	return ScheduleEvent(13, ubCallbackID, uiStartSeconds, 0, 0, uiParam);
++}
++
++BOOLEAN AddPeriodStrategicEvent( UINT8 ubCallbackID, UINT32 uiOnceEveryXMinutes, UINT32 uiParam )
++{
++	return ScheduleEvent(14, ubCallbackID, 0, uiOnceEveryXMinutes, 0, uiParam);
++}
++
++BOOLEAN AddPeriodStrategicEventUsingSeconds( UINT8 ubCallbackID, UINT32 uiOnceEveryXSeconds, UINT32 uiParam )
++{
++	return ScheduleEvent(15, ubCallbackID, 0, uiOnceEveryXSeconds, 0, uiParam);
++}
++
++BOOLEAN AddPeriodStrategicEventWithOffset( UINT8 ubCallbackID, UINT32 uiOnceEveryXMinutes, UINT32 uiOffsetFromCurrent, UINT32 uiParam )
++{
++	return ScheduleEvent(16, ubCallbackID, uiOffsetFromCurrent, uiOnceEveryXMinutes, 0, uiParam);
++}
++
++BOOLEAN AddPeriodStrategicEventUsingSecondsWithOffset( UINT8 ubCallbackID, UINT32 uiOnceEveryXSeconds, UINT32 uiOffsetFromCurrent, UINT32 uiParam )
++{
++	return ScheduleEvent(17, ubCallbackID, uiOffsetFromCurrent, uiOnceEveryXSeconds, 0, uiParam);
++}
++#else
+ BOOLEAN AddStrategicEvent( UINT8 ubCallbackID, UINT32 uiMinStamp, UINT32 uiParam )
+ {
+ 	if( AddAdvancedStrategicEvent( ONETIME_EVENT, ubCallbackID, uiMinStamp*60, uiParam ) )
+@@ -598,6 +728,7 @@ BOOLEAN AddPeriodStrategicEventUsingSecondsWithOffset( UINT8 ubCallbackID, UINT3
+ 	}
+ 	return FALSE;
+ }
++#endif
+ 
+ void DeleteAllStrategicEventsOfType( UINT8 ubCallbackID )
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 22b063d..84dae55 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -30,6 +30,7 @@ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in R
+ option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ option(P710_RUST_FILEMAN "Resolve FileMan access and transfer rules in Rust" OFF)
+ option(P710_RUST_SAVE "Resolve save slots, filenames and header checks in Rust" OFF)
++option(P710_RUST_EVENTS "Schedule strategic events in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+@@ -37,7 +38,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -252,6 +253,13 @@ foreach(module Editor Ja2 Laptop ModularizedTacticalAI sgp Strategic Tactical Ta
+   endif()
+   list(APPEND P710_ENGINE_TARGETS p710_engine_${module})
+ endforeach()
++if(P710_RUST_EVENTS)
++  include("${P710_RUST_WORKSPACE}/cmake/Events.cmake")
++  get_target_property(_p710_event_include ja2_event_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_EVENTS)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_event_include}")
++  add_dependencies(p710_engine_Strategic p710_rust_event_header)
++endif()
+ if(P710_RUST_SAVE)
+   include("${P710_RUST_WORKSPACE}/cmake/Save.cmake")
+   get_target_property(_p710_save_include ja2_save_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -347,6 +355,9 @@ set(P710_NATIVE_LINK_PROVIDERS
+   p710_sound p710_audio_decoder p710_format p710_text p710_clock p710_ini p710_memory
+   p710_game_timer p710_background p710_scroll p710_world_blitters p710_raw_blitters
+   p710_shadow_blitters p710_effect_blitters p710_tile_blitters bfVFS)
++if(P710_RUST_EVENTS)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_event_ffi)
++endif()
+ if(P710_RUST_SAVE)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_save_ffi)
+ endif()
+@@ -534,6 +545,19 @@ add_executable(p710_native_vehicle_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_vehicle_save_tests.cpp")
+ target_link_libraries(p710_native_vehicle_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_executable(p710_native_event_time_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_event_time_tests.cpp")
++target_link_libraries(p710_native_event_time_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME events.schedule COMMAND p710_native_event_time_tests)
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_event_time_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
++  foreach(symbol IN ITEMS schedule follow due allowed)
++    target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
++  endforeach()
++  add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
++endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+ target_link_libraries(p710_native_strategic_event_save_tests PRIVATE
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+new file mode 100644
+index 0000000..0aeba7c
+--- /dev/null
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -0,0 +1,311 @@
++#include "Game Events.h"
++#include "Game Clock.h"
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#endif
++
++extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
++extern BOOLEAN gfProcessingGameEvents;
++extern BOOLEAN GameEventsPending(UINT32);
++extern void ProcessPendingGameEvents(UINT32, UINT8);
++
++namespace {
++unsigned checks = 0;
++void check(bool value, const char* message) {
++    ++checks;
++    if (!value) throw std::runtime_error(message);
++}
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void record32(UINT32 value) {
++    digest=(digest^value)*1099511628211ULL;
++    if(recording) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++
++BOOLEAN schedule(UINT8 mode, UINT32 stamp, UINT32 length, UINT32 days, UINT32 param) {
++    switch (mode) {
++        case 0: return AddStrategicEvent(0, stamp, param);
++        case 1: return AddStrategicEventUsingSeconds(0, stamp, param);
++        case 2: return AddSameDayStrategicEvent(0, stamp, param);
++        case 3: return AddSameDayStrategicEventUsingSeconds(0, stamp, param);
++        case 4: return AddFutureDayStrategicEvent(0, stamp, param, days);
++        case 5: return AddFutureDayStrategicEventUsingSeconds(0, stamp, param, days);
++        case 6: return AddRangedStrategicEvent(0, stamp, length, param);
++        case 7: return AddRangedStrategicEventUsingSeconds(0, stamp, length, param);
++        case 8: return AddSameDayRangedStrategicEvent(0, stamp, length, param);
++        case 9: return AddSameDayRangedStrategicEventUsingSeconds(0, stamp, length, param);
++        case 10: return AddFutureDayRangedStrategicEvent(0, stamp, length, param, days);
++        case 11: return AddFutureDayRangedStrategicEventUsingSeconds(0, stamp, length, param, days);
++        case 12: return AddEveryDayStrategicEvent(0, stamp, param);
++        case 13: return AddEveryDayStrategicEventUsingSeconds(0, stamp, param);
++        case 14: return AddPeriodStrategicEvent(0, length, param);
++        case 15: return AddPeriodStrategicEventUsingSeconds(0, length, param);
++        case 16: return AddPeriodStrategicEventWithOffset(0, length, stamp, param);
++        case 17: return AddPeriodStrategicEventUsingSecondsWithOffset(0, length, stamp, param);
++        default: throw std::runtime_error("unknown mode");
++    }
++}
++
++void schedulingMatrix() {
++    struct Restore {
++        UINT32 day, clock, executing;
++        BOOLEAN processing;
++        ~Restore() {
++            DeleteAllStrategicEvents();
++            guiDay = day;
++            guiGameClock = clock;
++            guiTimeStampOfCurrentlyExecutingEvent = executing;
++            gfProcessingGameEvents = processing;
++        }
++    } restore{guiDay, guiGameClock, guiTimeStampOfCurrentlyExecutingEvent,
++              gfProcessingGameEvents};
++
++    DeleteAllStrategicEvents();
++    constexpr UINT32 top = static_cast<UINT32>(0xFFFFFFFFull);
++    const auto add = [](UINT32 a, UINT32 b) {
++        return static_cast<UINT32>(static_cast<unsigned long long>(a) + b);
++    };
++    const auto mul = [](UINT32 a, UINT32 b) {
++        return static_cast<UINT32>(static_cast<unsigned long long>(a) * b);
++    };
++
++    struct Sample { UINT32 day, stamp, length, days; };
++    const std::array<Sample, 12> samples{{
++        {0, 0, 0, 0}, {0, top, top, 0}, {0, 1, 1, 0},
++        {1, 59, 60, 1}, {59, 60, 59, 60}, {60, 49710, 49711, 59},
++        {49710, 49711, top, 0}, {49711, 0, 1, 0},
++        {49711, 1, 0, top}, {top, 60, 49710, 1},
++        {top, top, 60, top}, {1, top, 0, 49710}
++    }};
++    struct Expected { UINT32 time, param, offset; UINT8 kind; };
++    const auto verify = [](const STRATEGICEVENT* node, const Expected& e) {
++        check(node != nullptr, "missing event");
++        if (!node) return node;
++        record32(node->uiParam);
++        record32(node->uiTimeStamp);
++        record32(node->uiTimeOffset);
++        record32(node->ubCallbackID);
++        record32(node->ubEventType);
++        record32(node->ubFlags);
++        check(node->uiParam == e.param, "parameter or tie order");
++        check(node->uiTimeStamp == e.time, "timestamp");
++        check(node->uiTimeOffset == e.offset, "offset");
++        check(node->ubCallbackID == 0, "callback");
++        check(node->ubEventType == e.kind, "event type");
++        check(node->ubFlags == 0, "flags");
++        return static_cast<const STRATEGICEVENT*>(node->next);
++    };
++
++    guiGameClock = 0;
++    UINT32 param = 0;
++    for (UINT8 mode = 0; mode < 18; ++mode) {
++        for (const auto& s : samples) {
++            const UINT32 scale = mode % 2 == 0 ? 60 : 1;
++            const UINT32 base = mul(s.day, 86400);
++            const UINT32 future = mul(add(s.day, s.days), 86400);
++            const UINT32 scaled = mul(s.stamp, scale);
++            const UINT32 offset = mode < 6 || mode == 12 || mode == 13
++                                ? 0 : mul(s.length, scale);
++            const std::array<UINT32, 6> once{{
++                scaled, scaled, mul(add(base / 60, s.stamp), 60),
++                add(base, s.stamp), mul(add(future / 60, s.stamp), 60),
++                add(mul(future / 60, 60), s.stamp)
++            }};
++            const UINT32 time = mode < 12 ? once[mode % 6]
++                              : add(base, mode == 14 || mode == 15 ? offset : scaled);
++            const UINT8 kind = mode < 6 ? 0 : mode < 12 ? 1 : mode < 14 ? 3 : 4;
++            const auto run = [&](BOOLEAN processing, UINT32 executing, bool accept) {
++                guiDay = s.day;
++                gfProcessingGameEvents = processing;
++                guiTimeStampOfCurrentlyExecutingEvent = executing;
++                const Expected e{time, ++param, offset, kind};
++                const BOOLEAN result = schedule(mode, s.stamp, s.length, s.days, e.param);
++                record32(result);
++                check((result != 0) == accept, "schedule result");
++                const STRATEGICEVENT* tail = gpEventList;
++                if (accept) tail = verify(tail, e);
++                check(tail == nullptr, "unexpected event");
++                DeleteAllStrategicEvents();
++            };
++            run(0, top, true);
++            run(1, time, false);
++            run(1, add(time, 1), time == top);
++            run(1, add(time, top), time != 0);
++        }
++    }
++
++    guiDay = 0;
++    gfProcessingGameEvents = 0;
++    guiTimeStampOfCurrentlyExecutingEvent = top;
++    guiGameClock = top - 2;
++    const auto pending = [](UINT32 adjustment, bool expected) {
++        const BOOLEAN result = GameEventsPending(adjustment);
++        record32(result);
++        check((result != 0) == expected, "pending predicate");
++    };
++    const std::array<UINT32, 12> stamps{{top, 60, 0, 60, 1, top, 59, 0, 1, 60, top, 59}};
++    std::array<Expected, stamps.size()> expected{};
++    pending(2, false);
++    for (decltype(stamps.size()) i = 0; i < stamps.size(); ++i) {
++        expected[i] = Expected{stamps[i], ++param, 0, 0};
++        const BOOLEAN result = schedule(1, stamps[i], 0, 0, expected[i].param);
++        record32(result);
++        check(result != 0, "mixed insertion");
++        if (i == 0) {
++            pending(0, false);
++            pending(2, true);
++            pending(3, false);
++            pending(4, false);
++        }
++    }
++    std::stable_sort(expected.begin(), expected.end(),
++                     [](const Expected& a, const Expected& b) { return a.time < b.time; });
++    const STRATEGICEVENT* node = gpEventList;
++    for (const auto& e : expected) node = verify(node, e);
++    check(node == nullptr, "extra mixed event");
++    pending(0, true);
++    pending(2, true);
++    pending(3, true);
++    pending(4, true);
++}
++void recurrenceMatrix() {
++    DeleteAllStrategicEvents();
++    guiDay = 0;
++    for (UINT8 kind : {ONETIME_EVENT, RANGED_EVENT, ENDRANGED_EVENT, EVERYDAY_EVENT, PERIODIC_EVENT, QUEUED_EVENT}) {
++        for (UINT32 when : {100u, UINT32_MAX-1, UINT32_MAX}) for (UINT32 delay : {0u, 1u, 3u, UINT32_MAX}) {
++            guiGameClock = when;
++            auto* initial = AddAdvancedStrategicEvent(kind, 0, when, 73);
++            check(initial != nullptr, "initial event");
++            initial->uiTimeOffset = delay;
++            guiTimeStampOfCurrentlyExecutingEvent = 0;
++            ProcessPendingGameEvents(0, WARPTIME_PROCESS_EVENTS_NORMALLY);
++            const UINT32 next = when + (kind == EVERYDAY_EVENT ? 86400 : delay);
++            const bool again = (kind == PERIODIC_EVENT || kind == EVERYDAY_EVENT || kind == RANGED_EVENT) && next > when;
++            record32(guiTimeStampOfCurrentlyExecutingEvent);
++            record32(guiGameClock);
++            record32(gpEventList != nullptr);
++            check(guiTimeStampOfCurrentlyExecutingEvent == when && guiGameClock == when &&
++                  !gfProcessingGameEvents && bool(gpEventList) == again, "processed time");
++            if (gpEventList) {
++                record32(gpEventList->uiTimeStamp);
++                record32(gpEventList->uiTimeOffset);
++                record32(gpEventList->ubEventType);
++                check(gpEventList->uiTimeStamp == next && gpEventList->uiTimeOffset == (kind == PERIODIC_EVENT ? delay : 0) &&
++                      gpEventList->ubEventType == (kind == RANGED_EVENT ? ENDRANGED_EVENT : kind) &&
++                      gpEventList->uiParam == 73 && !gpEventList->ubCallbackID && !gpEventList->next, "follow-up");
++            }
++            DeleteAllStrategicEvents();
++        }
++    }
++    guiGameClock = 179;
++    check(AddRangedStrategicEventUsingSeconds(0, 180, 30, 11) &&
++          AddPeriodStrategicEventUsingSecondsWithOffset(0, 60, 180, 23), "tie setup");
++    ProcessPendingGameEvents(1, WARPTIME_PROCESS_TARGET_TIME_FIRST);
++    check(guiGameClock == 180 && gpEventList && gpEventList->uiParam == 11 &&
++          gpEventList->next && gpEventList->next->uiTimeStamp == 240 &&
++          !gpEventList->next->next, "last tie first");
++    ProcessPendingGameEvents(30, WARPTIME_PROCESS_EVENTS_NORMALLY);
++    check(guiGameClock == 210 && gpEventList && gpEventList->uiParam == 23 &&
++          gpEventList->uiTimeStamp == 240 && !gpEventList->next, "normal continuation");
++    record32(guiGameClock);
++    record32(gpEventList->uiTimeStamp);
++    DeleteAllStrategicEvents();
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventPlan) == 16 && offsetof(Ja2EventPlan, offset) == 12);
++enum class Alter { None, Schedule, Reject, Defer, Follow };
++Alter alter = Alter::None;
++unsigned plans[18]{}, follows = 0, permissions = 0, dueChecks = 0;
++extern "C" {
++Ja2EventPlan __real_ja2_event_schedule(uint8_t, uint32_t, uint32_t, uint32_t, uint32_t);
++Ja2EventPlan __wrap_ja2_event_schedule(uint8_t mode, uint32_t day, uint32_t stamp, uint32_t length, uint32_t days) {
++    auto plan = __real_ja2_event_schedule(mode, day, stamp, length, days);
++    if (mode < 18) ++plans[mode];
++    if (alter == Alter::Schedule && plan.ok) plan = {1, PERIODIC_EVENT, 345, 67};
++    return plan;
++}
++uint32_t __real_ja2_event_allowed(uint8_t, uint32_t, uint32_t);
++uint32_t __wrap_ja2_event_allowed(uint8_t processing, uint32_t running, uint32_t time) {
++    const auto ok = __real_ja2_event_allowed(processing, running, time);
++    ++permissions;
++    return alter == Alter::Reject ? 0 : ok;
++}
++uint32_t __real_ja2_event_due(uint32_t, uint32_t, uint32_t);
++uint32_t __wrap_ja2_event_due(uint32_t time, uint32_t clock, uint32_t adjustment) {
++    const auto ok = __real_ja2_event_due(time, clock, adjustment);
++    ++dueChecks;
++    return alter == Alter::Defer ? 0 : ok;
++}
++Ja2EventPlan __real_ja2_event_follow(uint8_t, uint32_t, uint32_t);
++Ja2EventPlan __wrap_ja2_event_follow(uint8_t kind, uint32_t time, uint32_t offset) {
++    auto plan = __real_ja2_event_follow(kind, time, offset);
++    ++follows;
++    if (alter == Alter::Follow && plan.ok) plan = {1, RANGED_EVENT, 501, 91};
++    return plan;
++}
++}
++
++void eventDispatch() {
++    check(!ja2_event_schedule(18, 0, 0, 0, 0).ok && !ja2_event_schedule(255, 0, 0, 0, 0).ok,
++          "unknown schedule");
++    check(!ja2_event_follow(QUEUED_EVENT, 1, 2).ok && !ja2_event_follow(255, 1, 2).ok, "unknown follow");
++    follows = 0;
++    guiDay = 0;
++    guiGameClock = 345;
++    gfProcessingGameEvents = FALSE;
++    for (UINT8 i = 0; i < 18; ++i) {
++        alter = Alter::Schedule;
++        check(schedule(i, 2, 1, 3, 73) && plans[i] == 1, "mode dispatch");
++        check(gpEventList && !gpEventList->next && gpEventList->uiParam == 73 &&
++              gpEventList->ubEventType == PERIODIC_EVENT && gpEventList->uiTimeStamp == 345 &&
++              gpEventList->uiTimeOffset == 67, "scheduled fields");
++        if (i != 17) DeleteAllStrategicEvents();
++    }
++    alter = Alter::Reject;
++    check(!AddAdvancedStrategicEvent(ONETIME_EVENT, 0, 410, 2) && permissions == 19 &&
++          !gpEventList->next, "permission dispatch");
++    alter = Alter::Defer;
++    check(!GameEventsPending(0) && dueChecks == 1, "pending dispatch");
++    ProcessPendingGameEvents(0, WARPTIME_PROCESS_EVENTS_NORMALLY);
++    check(dueChecks == 2 && !follows && gpEventList && gpEventList->uiTimeStamp == 345, "processing dispatch");
++    alter = Alter::Follow;
++    ProcessPendingGameEvents(0, WARPTIME_PROCESS_EVENTS_NORMALLY);
++    check(follows == 1 && gpEventList && gpEventList->ubEventType == RANGED_EVENT &&
++          gpEventList->uiTimeStamp == 501 && gpEventList->uiTimeOffset == 91 &&
++          gpEventList->uiParam == 73 && !gpEventList->next, "follow dispatch");
++    alter = Alter::None;
++}
++#endif
++
++}
++int main(int argc, char** argv) {
++    try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--record");
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
++            eventDispatch();
++            DeleteAllStrategicEvents();
++            std::cout << "PASS: " << checks << " event dispatch checks\n";
++            return 0;
++        }
++#endif
++        if (argc != 1 && !recording) return 2;
++        schedulingMatrix();
++        recurrenceMatrix();
++        if (!recording)
++            std::cout << "PASS: " << checks << " event checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        DeleteAllStrategicEvents();
++        std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n';
++        return 1;
++    }
++}

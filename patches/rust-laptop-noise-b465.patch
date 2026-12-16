@@ -1,0 +1,478 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index bc72faa..b754f58 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -3563,10 +3563,19 @@ void HandleVideoDistortion()
+ 					}
+ 
+ 					//DECIDE WHICH ONE TO BLIT NEXT
++#ifdef P710_RUST_LAPTOP
++					if( ja2_laptop_noise_tick(uiCurTime, GetJA2Clock()) )
++#else
+ 					if( (GetJA2Clock() - uiCurTime) > 2500)
++#endif
+ 					{
+ 						ubNum = (UINT8)Random( 200 );//125;
+ 
++#ifdef P710_RUST_LAPTOP
++						static_assert(VC_NO_STATIC == 0 && VC_FUZZY_LINE == 1 && VC_STRAIGHTLINE == 2 &&
++						              VC_BW_SNOW == 4 && VC_PIXELATE == 5 && VC_TRANS_SNOW_IN == 6 && VC_TRANS_SNOW_OUT == 7);
++						gubCurrentStaticMode = ja2_laptop_noise_sample(ubNum);
++#else
+ 						if( ubNum < 15)
+ 							gubCurrentStaticMode = VC_FUZZY_LINE;
+ 
+@@ -3584,6 +3593,7 @@ void HandleVideoDistortion()
+ 
+ 						else if( ubNum < 100)
+ 							gubCurrentStaticMode = VC_TRANS_SNOW_IN;
++#endif
+ 
+ 						uiCurTime = GetJA2Clock();
+ 					}
+@@ -3668,6 +3678,12 @@ UINT8 DisplayTransparentSnow(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMax
+ 
+ 	uiCurrentTime = GetJA2Clock();
+ 
++#ifdef P710_RUST_LAPTOP
++	const auto step = ja2_laptop_noise_frame(uiLastTime, uiCurrentTime, static_cast<UINT8>(bCount),
++	                                         0, ubMode, ubMaxImages, bForward);
++	uiLastTime = step.last;
++	bCount = static_cast<INT8>(step.frame);
++#else
+ 	if( (uiCurrentTime - uiLastTime) > 100)
+ 	{
+ 		if( bForward )
+@@ -3689,12 +3705,17 @@ UINT8 DisplayTransparentSnow(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMax
+ 
+ 	if( bCount >= ubMaxImages)
+ 		bCount = ubMaxImages - 1;
++#endif
+ 
+ 	// Get the snow background, and blit it
+ 	GetVideoObject(&hFuzzLineHandle, uiImageIdentifier);
+ 	BltVideoObject(FRAME_BUFFER, hFuzzLineHandle, bCount,AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, VO_BLT_SRCTRANSPARENCY,NULL);
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++	bCount = static_cast<INT8>(step.count);
++	return step.next;
++#else
+ 	if( bForward )
+ 	{
+ 		if( bCount == ubMaxImages-1)
+@@ -3715,6 +3736,7 @@ UINT8 DisplayTransparentSnow(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMax
+ 		else
+ 			return(ubMode);
+ 	}
++#endif
+ }
+ 
+ 
+@@ -3728,6 +3750,13 @@ UINT8 DisplayDistortionLine(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMaxI
+ 
+ 	uiCurrentTime = GetJA2Clock();
+ 
++#ifdef P710_RUST_LAPTOP
++	static_assert(VC_CONTACT_FUZZY_LINE_TIME == 100);
++	const auto step = ja2_laptop_noise_frame(uiLastTime, uiCurrentTime, ubCount,
++	                                         1, ubMode, ubMaxImages, FALSE);
++	uiLastTime = step.last;
++	ubCount = static_cast<UINT8>(step.frame);
++#else
+ 	if( (uiCurrentTime - uiLastTime) > VC_CONTACT_FUZZY_LINE_TIME)
+ 	{
+ 		if( ubCount >= ubMaxImages-1 )
+@@ -3739,11 +3768,16 @@ UINT8 DisplayDistortionLine(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMaxI
+ 
+ 	if( ubCount >= ubMaxImages)
+ 		ubCount = ubMaxImages - 1;
++#endif
+ 
+ 	// Get the snow background, and blit it
+ 	GetVideoObject(&hFuzzLineHandle, uiImageIdentifier);
+ 	BltVideoObject(FRAME_BUFFER, hFuzzLineHandle, ubCount,AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, VO_BLT_SRCTRANSPARENCY,NULL);
+ 
++#ifdef P710_RUST_LAPTOP
++	ubCount = step.count;
++	return step.next;
++#else
+ 	if( ubCount == ubMaxImages-1)
+ 	{
+ 		ubCount = 0;
+@@ -3754,6 +3788,7 @@ UINT8 DisplayDistortionLine(UINT8 ubMode, UINT32 uiImageIdentifier, UINT8 ubMaxI
+ 	}
+ 	else
+ 		return(ubMode);
++#endif
+ }
+ 
+ UINT8 DisplayPixelatedImage(UINT8 ubMaxImages)
+@@ -3764,6 +3799,13 @@ UINT8 DisplayPixelatedImage(UINT8 ubMaxImages)
+ 
+ 	uiCurrentTime = GetJA2Clock();
+ 
++#ifdef P710_RUST_LAPTOP
++	static_assert(VC_CONTACT_FUZZY_LINE_TIME == 100);
++	const auto step = ja2_laptop_noise_frame(uiLastTime, uiCurrentTime, ubCount,
++	                                         2, VC_PIXELATE, ubMaxImages, FALSE);
++	uiLastTime = step.last;
++	ubCount = static_cast<UINT8>(step.frame);
++#else
+ 	if( (uiCurrentTime - uiLastTime) > VC_CONTACT_FUZZY_LINE_TIME)
+ 	{
+ 		if( ubCount >= ubMaxImages-1 )
+@@ -3772,10 +3814,15 @@ UINT8 DisplayPixelatedImage(UINT8 ubMaxImages)
+ 			ubCount++;
+ 		uiLastTime = uiCurrentTime;
+ 	}
++#endif
+ 
+ //	PixelateVideoObjectRect(	FRAME_BUFFER, AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, AIM_MEMBER_VIDEO_FACE_X+AIM_MEMBER_VIDEO_FACE_WIDTH-1, AIM_MEMBER_VIDEO_FACE_Y+AIM_MEMBER_VIDEO_FACE_HEIGHT-1);
+ 	ShadowVideoSurfaceRect( FRAME_BUFFER, AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, AIM_MEMBER_VIDEO_FACE_X+AIM_MEMBER_VIDEO_FACE_WIDTH-1, AIM_MEMBER_VIDEO_FACE_Y+AIM_MEMBER_VIDEO_FACE_HEIGHT-1);
+ 
++#ifdef P710_RUST_LAPTOP
++	ubCount = step.count;
++	return step.next;
++#else
+ 	if( ubCount == ubMaxImages-1)
+ 	{
+ 		ubCount = 0;
+@@ -3783,6 +3830,7 @@ UINT8 DisplayPixelatedImage(UINT8 ubMaxImages)
+ 	}
+ 	else
+ 		return(VC_PIXELATE);
++#endif
+ }
+ 
+ void HandleMercAttitude()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e27ce98..26720f4 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -612,6 +612,7 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z22ShadowVideoSurfaceRectjiiii"
+   "LINKER:--wrap=_Z17CharacterDialoguehtihhh"
+   "LINKER:--wrap=_Z25ColorFillVideoSurfaceAreajiiiit"
+   "LINKER:--wrap=_Z10IsMercDeadh"
+@@ -633,11 +634,12 @@ add_test(NAME laptop.roster COMMAND p710_native_laptop_state_tests --roster)
+ add_test(NAME laptop.nav COMMAND p710_native_laptop_state_tests --nav)
+ add_test(NAME laptop.member COMMAND p710_native_laptop_state_tests --member)
+ add_test(NAME laptop.conf COMMAND p710_native_laptop_state_tests --conf)
++add_test(NAME laptop.noise COMMAND p710_native_laptop_state_tests --noise)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -647,6 +649,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.nav_dispatch COMMAND p710_native_laptop_state_tests --nav-dispatch)
+   add_test(NAME laptop.member_dispatch COMMAND p710_native_laptop_state_tests --member-dispatch)
+   add_test(NAME laptop.conf_dispatch COMMAND p710_native_laptop_state_tests --conf-dispatch)
++  add_test(NAME laptop.noise_dispatch COMMAND p710_native_laptop_state_tests --noise-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index e72257d..43469c3 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,12 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++extern UINT8 gubCurrentStaticMode;
++extern BOOLEAN gfIsAnsweringMachineActive;
++extern void HandleVideoDistortion();
++extern UINT8 DisplayTransparentSnow(UINT8, UINT32, UINT8, BOOLEAN);
++extern UINT8 DisplayDistortionLine(UINT8, UINT32, UINT8);
++extern UINT8 DisplayPixelatedImage(UINT8);
+ extern UINT32 guiVideoTitleBar, guiLastHandleMercTime, guiBWSnow;
+ extern UINT8 gubCurrentCount;
+ extern INT32 giMercFaceIndex;
+@@ -114,6 +120,8 @@ using DeviceRect = std::array<INT32, 4>;
+ 
+ DeviceEvent deviceEvents[5];
+ unsigned deviceUsed, deviceRandomCalls;
++bool noiseActive;
++UINT8 noiseSample;
+ 
+ template<class... T>
+ DeviceEvent deviceEvent(T... v)
+@@ -171,7 +179,8 @@ extern "C" void __wrap__Z16InvalidateRegioniiii(INT32 l, INT32 t, INT32 r, INT32
+ 
+ extern "C" UINT32 __wrap__Z9NewRandomj(UINT32 range)
+ {
+-    const UINT32 result = deviceRandomCalls++ & 1u;
++    const UINT32 result = noiseActive ? noiseSample : deviceRandomCalls & 1u;
++    ++deviceRandomCalls;
+     deviceLog(4, range, result);
+     return result;
+ }
+@@ -1293,6 +1302,234 @@ void confDispatch()
+ }
+ #endif
+ 
++extern "C" BOOLEAN __wrap__Z22ShadowVideoSurfaceRectjiiii(UINT32 dest, INT32 x, INT32 y, INT32 r, INT32 b)
++{
++    deviceLog(6, dest, x, y, r, b);
++    return TRUE;
++}
++
++void noiseSetup()
++{
++    iScreenWidthOffset = 320;
++    iScreenHeightOffset = 120;
++    gfFirstTimeInContactScreen = gfIsAnsweringMachineActive = FALSE;
++    gGameExternalOptions.fNewRandom = TRUE;
++    noiseActive = true;
++}
++
++UINT8 noiseIdle(UINT32 now, UINT8 input, bool due)
++{
++    guiBaseJA2Clock = now;
++    gubCurrentStaticMode = 0;
++    noiseSample = input;
++    deviceUsed = deviceRandomCalls = 0;
++    record32(now); record32(input);
++    HandleVideoDistortion();
++    check(deviceUsed == unsigned(due) && deviceRandomCalls == unsigned(due), "noise RNG count");
++    if (due) check(deviceEvents[0] == deviceEvent(4, 200, input), "noise RNG range");
++    record32(gubCurrentStaticMode);
++    return gubCurrentStaticMode;
++}
++
++std::array<UINT16, 2> noiseDraw(UINT32 now, UINT8 kind, UINT8 mode, UINT8 limit, bool forward)
++{
++    guiBaseJA2Clock = now;
++    deviceUsed = rosterLights = 0;
++    record32(now); record32(kind); record32(mode); record32(limit); record32(forward);
++    const UINT8 next = kind == 0 ? DisplayTransparentSnow(mode, 121, limit, forward)
++                     : kind == 1 ? DisplayDistortionLine(mode, 122, limit)
++                                 : DisplayPixelatedImage(limit);
++    check(rosterLights == unsigned(kind != 2) && deviceUsed == unsigned(kind == 2), "noise draw calls");
++    if (kind == 2)
++        check(deviceEvents[0] == deviceEvent(6, FRAME_BUFFER, 453, 263, 548, 348), "noise shadow");
++    record32(next);
++    return {next, kind == 2 ? UINT16(0xffff) : rosterImages[0]};
++}
++
++void noiseMatrix()
++{
++    noiseSetup();
++
++    const UINT32 top = static_cast<UINT32>(-1);
++    auto idle = [](UINT32 now, UINT8 input, bool due, UINT8 mode) {
++        record32(due);
++        check(noiseIdle(now, input, due) == mode, "idle mode");
++    };
++
++    const unsigned ends[] = {15, 25, 35, 40, 80, 100, 200};
++    const UINT8 modes[] = {1, 2, 4, 5, 7, 6, 0};
++    UINT32 idleLast = 0;
++    unsigned band = 0;
++    idle(0, 0, false, 0);
++    for (unsigned value = 0; value < 200; ++value) {
++        if (value == ends[band])
++            ++band;
++        const auto input = static_cast<UINT8>(value);
++        idle(idleLast + 2500u, input, false, 0);
++        idleLast += 2501u;
++        const UINT8 idleMode = modes[band];
++        idle(idleLast, input, true, idleMode);
++        idle(idleLast, idleMode == 0 ? 0 : 199, false, 0);
++    }
++    idle(idleLast + 2500u, 0, false, 0);
++    const UINT32 idleEdge = top - 1000u;
++    idle(idleEdge, 34, true, 4);
++    idle(idleEdge + 2500u, 99, false, 0);
++    idle(idleEdge + 2501u, 99, true, 6);
++    idle(idleEdge + 5001u, 199, false, 0);
++    idle(idleEdge + 5002u, 199, true, 0);
++
++    auto draw = [](UINT32 now, UINT8 kind, UINT8 mode, UINT8 limit, bool forward) {
++        const auto result = noiseDraw(now, kind, mode, limit, forward);
++        return result;
++    };
++    auto snow = [&](UINT32 now, bool forward, UINT8 limit, UINT16 next, UINT16 frame) {
++        const auto result = draw(now, 0, forward ? 6 : 7, limit, forward);
++        check(result[0] == next && result[1] == frame, "transparent snow");
++    };
++    auto line = [&](UINT32 now, UINT8 mode, UINT8 limit, UINT16 next, UINT16 frame) {
++        const auto result = draw(now, 1, mode, limit, false);
++        check(result[0] == next && result[1] == frame, "distortion line");
++    };
++    auto pixel = [&](UINT32 now, UINT8 limit, UINT16 next) {
++        const auto result = draw(now, 2, 5, limit, false);
++        check(result[0] == next && result[1] == 0xffff, "pixelate");
++    };
++
++    const UINT32 edge = top - 50u;
++    snow(0, true, 4, 6, 0);
++    snow(0, false, 4, 0, 0);
++    snow(100, true, 4, 6, 0);
++    snow(101, true, 4, 6, 1);
++    snow(201, true, 4, 6, 1);
++    snow(202, true, 4, 6, 2);
++    snow(303, true, 4, 4, 3);
++    snow(303, true, 4, 6, 0);
++    snow(404, false, 4, 7, 3);
++    snow(505, false, 4, 7, 2);
++    snow(606, false, 4, 7, 1);
++    snow(706, false, 4, 7, 1);
++    snow(707, false, 4, 0, 0);
++    snow(707, true, 4, 6, 0);
++    snow(edge, true, 4, 6, 1);
++    snow(edge + 100u, true, 4, 6, 1);
++    snow(edge + 101u, true, 4, 6, 2);
++
++    line(0, 4, 4, 7, 3);
++    line(0, 4, 4, 4, 0);
++    line(100, 2, 4, 2, 0);
++    line(101, 1, 4, 1, 1);
++    line(201, 2, 4, 2, 1);
++    line(202, 2, 4, 2, 2);
++    line(303, 4, 4, 7, 3);
++    line(303, 1, 4, 1, 0);
++    line(404, 2, 1, 0, 0);
++    line(edge, 4, 4, 4, 1);
++    line(edge + 100u, 4, 4, 4, 1);
++    line(edge + 101u, 4, 4, 4, 2);
++    line(edge + 101u, 2, 2, 0, 1);
++    line(edge + 101u, 2, 4, 2, 0);
++
++    pixel(0, 4, 5);
++    pixel(100, 4, 5);
++    pixel(101, 4, 5);
++    pixel(201, 4, 5);
++    pixel(202, 4, 5);
++    pixel(303, 4, 5);
++    pixel(303, 2, 5);
++    pixel(404, 4, 0);
++    pixel(404, 4, 5);
++    pixel(504, 1, 0);
++    pixel(505, 1, 0);
++    pixel(edge, 4, 5);
++    pixel(edge + 100u, 4, 5);
++    pixel(edge + 101u, 4, 5);
++    pixel(edge + 202u, 4, 0);
++    pixel(edge + 202u, 4, 5);
++
++    const UINT8 limits[] = {0, 1, 4, 5, 7, 128, 129, 255};
++    const UINT8 lineModes[] = {1, 2, 4};
++    const UINT32 steps[] = {0, 1, 99, 100, 101, 0, 2501, 17};
++    UINT32 now = edge + 202u;
++    for (unsigned i = 0; i < 640; ++i) {
++        switch (i % 97) {
++        case 0: now = edge; break;
++        case 1: now += 101u; break;
++        default: now += steps[i % 8]; break;
++        }
++        for (UINT8 kind = 0; kind < 3; ++kind) {
++            const bool forward = kind == 0 && (i + i / 5) % 2 == 0;
++            const UINT8 mode = kind == 0 ? (forward ? 6 : 7)
++                              : kind == 1 ? lineModes[(i + i / 7) % 3] : 5;
++            draw(now, kind, mode, limits[(i / 8 + i * 5 + kind * 3) % 8], forward);
++        }
++    }
++
++    now += 101u;
++    snow(now, false, 1, 0, 0);
++    for (int i = 1; i <= 132; ++i) {
++        now += 101u;
++        snow(now, true, 255, 6, static_cast<UINT16>(i < 128 ? i : i - 256));
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopNoiseFrame) == 8);
++extern "C" uint8_t __real_ja2_laptop_noise_tick(uint32_t, uint32_t);
++extern "C" uint8_t __real_ja2_laptop_noise_sample(uint8_t);
++extern "C" Ja2LaptopNoiseFrame __real_ja2_laptop_noise_frame(
++    uint32_t, uint32_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t);
++bool alterNoise;
++unsigned noiseTicks, noiseSamples, noiseFrames[3];
++
++extern "C" uint8_t __wrap_ja2_laptop_noise_tick(uint32_t last, uint32_t now)
++{
++    const auto due = __real_ja2_laptop_noise_tick(last, now);
++    if (!alterNoise) return due;
++    ++noiseTicks;
++    check(!due && last == 0 && now == 10, "noise tick input");
++    return 1;
++}
++
++extern "C" uint8_t __wrap_ja2_laptop_noise_sample(uint8_t value)
++{
++    const auto mode = __real_ja2_laptop_noise_sample(value);
++    if (!alterNoise) return mode;
++    ++noiseSamples;
++    check(!mode && value == 199, "noise sample input");
++    return 2;
++}
++
++extern "C" Ja2LaptopNoiseFrame __wrap_ja2_laptop_noise_frame(
++    uint32_t last, uint32_t now, uint8_t count, uint8_t kind, uint8_t mode, uint8_t limit, uint8_t forward)
++{
++    auto result = __real_ja2_laptop_noise_frame(last, now, count, kind, mode, limit, forward);
++    if (!alterNoise) return result;
++    check(kind < 3 && mode == (kind == 0 ? 6 : kind == 1 ? 1 : 5) && limit == 7 &&
++          forward == (kind == 0), "noise frame parameters");
++    if (noiseFrames[kind]++ == 0) {
++        check(last == 0 && count == (kind ? 255 : 0) && now == 110, "initial noise state");
++        return {177, 4, 2, 7};
++    }
++    check(last == 177 && count == 2 && now == 215, "returned noise state");
++    return result;
++}
++
++void noiseDispatch()
++{
++    noiseSetup();
++    alterNoise = true;
++    check(noiseIdle(10, 199, true) == 2 && noiseTicks == 1 && noiseSamples == 1, "idle dispatch");
++    for (UINT8 k = 0; k < 3; ++k) {
++        const UINT8 mode = k == 0 ? 6 : k == 1 ? 1 : 5;
++        auto out = noiseDraw(110, k, mode, 7, !k);
++        check(out[0] == 7 && (k == 2 || out[1] == 4), "noise result ignored");
++        out = noiseDraw(215, k, mode, 7, !k);
++        check(noiseFrames[k] == 2 && out[0] == mode && (k == 2 || out[1] == 2), "noise state ignored");
++    }
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -1920,6 +2157,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " conf checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--noise-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--noise"))) {
++            noiseMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " noise checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -1951,6 +2194,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " conf dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--noise-dispatch")) {
++            noiseDispatch();
++            std::cout << "PASS: " << checks << " noise dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

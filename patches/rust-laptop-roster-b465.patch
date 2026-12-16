@@ -1,0 +1,492 @@
+diff --git a/Laptop/AimSort.cpp b/Laptop/AimSort.cpp
+index 9628543..005009e 100644
+--- a/Laptop/AimSort.cpp
++++ b/Laptop/AimSort.cpp
+@@ -1,5 +1,8 @@
+ 	#include "laptop.h"
+ 	#include "AimSort.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 	#include "aim.h"
+ 	#include "WCheck.h"
+ 	#include "Utilities.h"
+@@ -191,9 +194,11 @@ void SelectDescendBoxRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason );
+ 
+ 
+ void DrawSelectLight(UINT8 ubMode, UINT8 ubImage);
++#ifndef P710_RUST_LAPTOP
+ INT32 QsortCompare( const void *pNum1, const void *pNum2);
+ INT32 CompareValue(const INT32 Num1, const INT32 Num2);
+ INT32 CompareName(const STR16 name1, const STR16 name2);
++#endif
+ BOOLEAN SortMercArray(void);
+ 
+ 
+@@ -211,10 +216,18 @@ void HandleAimSortKeyBoardInput();
+ void GameInitAimSort()
+ {
+ 	// initial sort is by name, ascending (A-Z)
++#ifdef P710_RUST_LAPTOP
++	const auto initial = ja2_laptop_sort_init();
++	gubCurrentSortMode = initial.sort;
++	gubOldSortMode = initial.old_sort;
++	gubCurrentListMode = initial.order;
++	gubOldListMode = initial.old_order;
++#else
+ 	gubCurrentSortMode=12;
+ 	gubOldSortMode=12;
+ 	gubCurrentListMode = AIM_DESCEND;
+ 	gubOldListMode = AIM_DESCEND;
++#endif
+ }
+ 
+ BOOLEAN EnterAimSort()
+@@ -600,6 +613,39 @@ void SelectToArchiveRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++static void SelectAimOption(UINT8 choice, INT32 reason)
++{
++	static_assert(AIM_ASCEND == 13 && AIM_DESCEND == 14);
++	static_assert(MSYS_CALLBACK_REASON_INIT == 1 && MSYS_CALLBACK_REASON_LBUTTON_UP == 8);
++	const auto result = ja2_laptop_select(Ja2LaptopSelection{
++		gubCurrentSortMode, gubOldSortMode, gubCurrentListMode, gubOldListMode, 0, 0, 0, 0},
++		choice, reason);
++	if (!result.draw) return;
++	gubCurrentSortMode = result.sort;
++	gubCurrentListMode = result.order;
++	DrawSelectLight(result.on, AIM_SORT_ON);
++	DrawSelectLight(result.off, AIM_SORT_OFF);
++	gubOldSortMode = result.old_sort;
++	gubOldListMode = result.old_order;
++}
++
++void SelectPriceBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(0, reason); }
++void SelectExpBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(1, reason); }
++void SelectMarkBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(2, reason); }
++void SelectMechanicalBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(3, reason); }
++void SelectExplosiveBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(4, reason); }
++void SelectMedicalBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(5, reason); }
++void SelectHealthBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(6, reason); }
++void SelectAgilityBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(7, reason); }
++void SelectDexterityBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(8, reason); }
++void SelectStrengthBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(9, reason); }
++void SelectLeadershipBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(10, reason); }
++void SelectWisdomBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(11, reason); }
++void SelectNameBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(12, reason); }
++void SelectAscendBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(AIM_ASCEND, reason); }
++void SelectDescendBoxRegionCallBack(MOUSE_REGION*, INT32 reason) { SelectAimOption(AIM_DESCEND, reason); }
++#else
+ void SelectPriceBoxRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
+ 	if (iReason & MSYS_CALLBACK_REASON_INIT)
+@@ -941,6 +987,7 @@ void SelectDescendBoxRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	{
+ 	}
+ }
++#endif
+ 
+ 
+ 
+@@ -964,7 +1011,45 @@ void DrawSelectLight(UINT8 ubMode, UINT8 ubImage)
+ 
+ BOOLEAN SortMercArray(void)
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(NUM_PROFILES == 255 && NICKNAME_LENGTH == 10 && sizeof(CHAR16) == 4);
++	Ja2LaptopRoster input{};
++	Ja2LaptopKeys keys{};
++	input.count = MAX_NUMBER_MERCS;
++	for (unsigned i = 0; i < input.count; ++i) {
++		const auto id = AimMercArray[i];
++		input.ids[i] = id;
++		if (input.count < 2) continue;
++		if (id >= NUM_PROFILES) return FALSE;
++		const auto& profile = gMercProfiles[id];
++		auto& key = keys.rows[i].value;
++		switch (gubCurrentSortMode) {
++			case 0: key[0] = static_cast<INT32>(profile.uiWeeklySalary); break;
++			case 1: key[0] = static_cast<INT32>(profile.bExpLevel); break;
++			case 2: key[0] = static_cast<INT32>(profile.bMarksmanship); break;
++			case 3: key[0] = static_cast<INT32>(profile.bMechanical); break;
++			case 4: key[0] = static_cast<INT32>(profile.bExplosive); break;
++			case 5: key[0] = static_cast<INT32>(profile.bMedical); break;
++			case 6: key[0] = static_cast<INT32>(profile.bLifeMax); break;
++			case 7: key[0] = static_cast<INT32>(profile.bAgility); break;
++			case 8: key[0] = static_cast<INT32>(profile.bDexterity); break;
++			case 9: key[0] = static_cast<INT32>(profile.bStrength); break;
++			case 10: key[0] = static_cast<INT32>(profile.bLeadership); break;
++			case 11: key[0] = static_cast<INT32>(profile.bWisdom); break;
++			case 12:
++				for (unsigned j = 0; j < NICKNAME_LENGTH; ++j) {
++					key[j] = profile.zNickname[j];
++					if (!key[j]) break;
++				}
++				break;
++			default: Assert(0); break;
++		}
++	}
++	const auto result = ja2_laptop_sort(input, keys, gubCurrentSortMode, gubCurrentListMode);
++	for (unsigned i = 0; i < input.count; ++i) AimMercArray[i] = result.ids[i];
++#else
+ 	qsort( (void*)AimMercArray, (size_t) MAX_NUMBER_MERCS, sizeof(UINT8), QsortCompare);
++#endif
+ 
+ 	return(TRUE);
+ }
+@@ -972,6 +1057,7 @@ BOOLEAN SortMercArray(void)
+ 
+ 
+ 
++#ifndef P710_RUST_LAPTOP
+ INT32 QsortCompare( const void *pNum1, const void *pNum2)
+ {
+ 	UINT8 Num1 = *(UINT8*)pNum1;
+@@ -1085,6 +1171,7 @@ INT32 CompareName(const STR16 name1, const STR16 name2)
+ 
+ 	return 0;
+ }
++#endif
+ 
+ void HandleAimSortKeyBoardInput()
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 89d5136..fecea0c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -266,8 +266,8 @@ endif()
+ if(P710_RUST_LAPTOP)
+   include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+@@ -610,6 +610,8 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx"
++  "LINKER:--wrap=_Z14GetVideoObjectPP12TAG_HVOBJECTj"
+   "LINKER:--wrap=_Z18BlitBufferToBufferjjtttt"
+   "LINKER:--wrap=_Z22BltStretchVideoSurfacejjiijP7SGPRectS0_"
+   "LINKER:--wrap=_Z16InvalidateRegioniiii"
+@@ -617,16 +619,18 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+ add_test(NAME laptop.state COMMAND p710_native_laptop_state_tests)
+ add_test(NAME laptop.web COMMAND p710_native_laptop_state_tests --web)
+ add_test(NAME laptop.device COMMAND p710_native_laptop_state_tests --device)
++add_test(NAME laptop.roster COMMAND p710_native_laptop_state_tests --roster)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit)
++      visit subpage show hint load title disk exit sort_init select sort)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+   add_test(NAME laptop.web_dispatch COMMAND p710_native_laptop_state_tests --web-dispatch)
+   add_test(NAME laptop.device_dispatch COMMAND p710_native_laptop_state_tests --device-dispatch)
++  add_test(NAME laptop.roster_dispatch COMMAND p710_native_laptop_state_tests --roster-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index ff6af68..c0e0540 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,30 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "aim.h"
++#include "AimSort.h"
++#include "Soldier Profile.h"
++#include "vobject.h"
++
++extern UINT8 gubCurrentSortMode, gubOldSortMode, gubCurrentListMode, gubOldListMode;
++extern UINT16 AimSortCheckBoxLoc[];
++extern BOOLEAN SortMercArray();
++extern void GameInitAimSort();
++extern void SelectPriceBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectExpBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectMarkBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectMechanicalBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectExplosiveBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectMedicalBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectHealthBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectAgilityBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectDexterityBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectStrengthBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectLeadershipBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectWisdomBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectNameBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectAscendBoxRegionCallBack(MOUSE_REGION*, INT32);
++extern void SelectDescendBoxRegionCallBack(MOUSE_REGION*, INT32);
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -347,6 +371,233 @@ void deviceDispatch()
+ }
+ #endif
+ 
++unsigned rosterLights;
++std::array<UINT16, 2> rosterImages;
++
++void rosterClick(UINT8 choice, INT32 reason)
++{
++    using Callback = void (*)(MOUSE_REGION*, INT32);
++    constexpr std::array<Callback, 15> callbacks{
++        SelectPriceBoxRegionCallBack,
++        SelectExpBoxRegionCallBack,
++        SelectMarkBoxRegionCallBack,
++        SelectMechanicalBoxRegionCallBack,
++        SelectExplosiveBoxRegionCallBack,
++        SelectMedicalBoxRegionCallBack,
++        SelectHealthBoxRegionCallBack,
++        SelectAgilityBoxRegionCallBack,
++        SelectDexterityBoxRegionCallBack,
++        SelectStrengthBoxRegionCallBack,
++        SelectLeadershipBoxRegionCallBack,
++        SelectWisdomBoxRegionCallBack,
++        SelectNameBoxRegionCallBack,
++        SelectAscendBoxRegionCallBack,
++        SelectDescendBoxRegionCallBack};
++    callbacks.at(choice)(nullptr, reason);
++}
++
++extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* obj, UINT32 index)
++{
++    record32(index);
++    *obj = nullptr;
++    return TRUE;
++}
++
++extern "C" BOOLEAN __wrap__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(
++    UINT32 dest, HVOBJECT, UINT16 image, INT32 x, INT32 y, UINT32 flags, blt_fx*)
++{
++    check(rosterLights < 2, "extra select light");
++    rosterImages[rosterLights++] = image;
++    record32(dest); record32(image); record32(x); record32(y); record32(flags);
++    return TRUE;
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2LaptopSelection __real_ja2_laptop_sort_init();
++extern "C" Ja2LaptopSelection __real_ja2_laptop_select(Ja2LaptopSelection, UINT8, INT32);
++extern "C" Ja2LaptopRoster __real_ja2_laptop_sort(Ja2LaptopRoster, Ja2LaptopKeys, UINT8, UINT8);
++bool rosterProbe;
++unsigned rosterInitHits, rosterSelectHits, rosterSortHits;
++
++extern "C" Ja2LaptopSelection __wrap_ja2_laptop_sort_init()
++{
++    auto out = __real_ja2_laptop_sort_init();
++    if (rosterProbe) { ++rosterInitHits; out.sort = 11; }
++    return out;
++}
++
++extern "C" Ja2LaptopSelection __wrap_ja2_laptop_select(Ja2LaptopSelection state, UINT8 choice, INT32 reason)
++{
++    auto out = __real_ja2_laptop_select(state, choice, reason);
++    if (rosterProbe) { ++rosterSelectHits; out.old_sort = 9; out.on = 5; }
++    return out;
++}
++
++extern "C" Ja2LaptopRoster __wrap_ja2_laptop_sort(Ja2LaptopRoster input, Ja2LaptopKeys keys, UINT8 mode, UINT8 order)
++{
++    auto out = __real_ja2_laptop_sort(input, keys, mode, order);
++    if (rosterProbe) { ++rosterSortHits; out.ids[0] = 4; }
++    return out;
++}
++
++void rosterDispatch()
++{
++    rosterProbe = true;
++    GameInitAimSort();
++    check(rosterInitHits == 1 && gubCurrentSortMode == 11, "initial sort not used");
++    rosterClick(0, 8);
++    check(rosterSelectHits == 1 && gubCurrentSortMode == 0 && gubOldSortMode == 9, "selection not used");
++    check(deviceUsed == 2 && deviceEvents[0][1] == AimSortCheckBoxLoc[10] &&
++          deviceEvents[0][2] == AimSortCheckBoxLoc[11], "selected light not used");
++    MAX_NUMBER_MERCS = 2;
++    AimMercArray[0] = 1;
++    AimMercArray[1] = 2;
++    gMercProfiles[1].uiWeeklySalary = 10;
++    gMercProfiles[2].uiWeeklySalary = 40;
++    check(SortMercArray() && rosterSortHits == 1 && AimMercArray[0] == 4 && AimMercArray[1] == 1,
++          "sorted list not used");
++    AimMercArray[1] = 255;
++    check(!SortMercArray() && rosterSortHits == 1 && AimMercArray[0] == 4 && AimMercArray[1] == 255,
++          "invalid index accepted");
++}
++#endif
++
++void rosterMatrix() {
++    const auto recordState = [] {
++        record32(gubCurrentSortMode);
++        record32(gubOldSortMode);
++        record32(gubCurrentListMode);
++        record32(gubOldListMode);
++    };
++    const auto setState = [](UINT8 sort, UINT8 prior, UINT8 order, UINT8 oldOrder) {
++        gubCurrentSortMode = sort;
++        gubOldSortMode = prior;
++        gubCurrentListMode = order;
++        gubOldListMode = oldOrder;
++    };
++
++    setState(3, 7, 13, 13);
++    GameInitAimSort();
++    recordState();
++    check(gubCurrentSortMode == 12 && gubOldSortMode == 12 &&
++          gubCurrentListMode == 14 && gubOldListMode == 14, "init state");
++
++    const auto click = [&](UINT8 choice, INT32 reason) {
++        record32(choice);
++        record32(static_cast<UINT32>(reason));
++        recordState();
++        auto sort = gubCurrentSortMode, prior = gubOldSortMode;
++        auto order = gubCurrentListMode, oldOrder = gubOldListMode;
++        const bool bySort = choice < 13;
++        const bool draw = !(reason & 1) && (reason & 8) &&
++                          choice != (bySort ? sort : order);
++        const auto off = bySort ? prior : oldOrder;
++        if (draw) {
++            if (bySort) sort = prior = choice;
++            else order = oldOrder = choice;
++        }
++        rosterLights = 0;
++        deviceUsed = 0;
++        rosterClick(choice, reason);
++        recordState();
++        check(gubCurrentSortMode == sort && gubOldSortMode == prior &&
++              gubCurrentListMode == order && gubOldListMode == oldOrder, "click state");
++        check(rosterLights == (draw ? 2u : 0u) &&
++              deviceUsed == (draw ? 2u : 0u), "click effects");
++        if (!draw) return;
++        check(rosterImages[0] == 0 && rosterImages[1] == 1, "blit sequence");
++        const std::array<UINT8, 2> indices{choice, off};
++        for (int i = 0; i < 2; ++i) {
++            const int x = AimSortCheckBoxLoc[2 * indices[i]];
++            const int y = AimSortCheckBoxLoc[2 * indices[i] + 1];
++            check(deviceEvents[i] == deviceInvalid({x, y, x + 10, y + 10}), "rectangle");
++        }
++    };
++    const std::array<INT32, 13> reasons{
++        0, 1, 2, 4, 7, 8, 9, 10, 12, 16, 24, -1, -2147483640
++    };
++    for (UINT8 choice = 0; choice < 15; ++choice)
++        for (int s = 0; s < 6; ++s)
++            for (const auto reason : reasons) {
++                setState((choice + s) % 13, (choice + 3 * s + 1) % 13,
++                         13 + ((choice + s + 1) % 2), 13 + ((s / 2) % 2));
++                click(choice, reason);
++                click(choice, reason);
++            }
++
++    const std::array<INT32, 17> salaries{
++        -2147483647 - 1, 0, 2147483647, -1, 1, -400, 400, 65536, -65536,
++        2147483646, -2147483647, 31, -31, 1000, -1000, 127, -128
++    };
++    const std::array<const wchar_t*, 17> names{
++        L"Ace", L"AceX", L"AceXX", L"ace", L"aCe", L"Merc", L"ABCDEFGHI",
++        L"\U0001F642", L"\U00010437Z", L"", L"Z", L"z", L"Ax", L"B",
++        L"AA", L"Merc", L"abcdefghi"
++    };
++    const auto group = [](UINT8 id) { return id % 17; };
++    for (int i = 0; i < 255; ++i) {
++        auto& p = gMercProfiles[i];
++        const int g = group(i);
++        p.uiWeeklySalary = static_cast<UINT32>(salaries[g]);
++        const std::array<INT8*, 11> attrs{
++            &p.bExpLevel, &p.bMarksmanship, &p.bMechanical, &p.bExplosive,
++            &p.bMedical, &p.bLifeMax, &p.bAgility, &p.bDexterity, &p.bStrength,
++            &p.bLeadership, &p.bWisdom
++        };
++        for (int j = 0; j < 11; ++j)
++            *attrs[j] = static_cast<INT8>((g * (17 + 2 * j) + 29 * j) % 256 - 128);
++        int k = 0;
++        for (; names[g][k]; ++k) p.zNickname[k] = names[g][k];
++        p.zNickname[k++] = L'\0';
++        for (; k < 10; ++k) p.zNickname[k] = static_cast<wchar_t>(1 + (i * 11 + k * 7) % 90);
++    }
++
++    const std::array<int, 7> sizes{0, 1, 2, 7, 40, 254, 255};
++    const std::array<UINT8, 7> head{2, 0, 17, 1, 0, 18, 34};
++    for (UINT8 mode = 0; mode < 13; ++mode)
++        for (UINT8 order = 13; order <= 15; ++order)
++            for (const int n : sizes) {
++                std::array<UINT8, 255> input{};
++                for (int i = 0; i < 255; ++i)
++                    AimMercArray[i] = input[i] = i < 7 ? head[i] : (73 * i + 19 * n) % 255;
++                MAX_NUMBER_MERCS = static_cast<UINT8>(n);
++                setState(mode, 12, order, 14);
++                record32(n);
++                recordState();
++                check(SortMercArray() != 0, "sort return");
++                recordState();
++                std::array<int, 17> next{};
++                const auto key = [&](UINT8 id) {
++                    const int g = group(id);
++                    return mode == 12 && g == 15 ? 5 : g;
++                };
++                INT32 salary = 0;
++                int prefix = -1;
++                for (int i = 0; i < 255; ++i) {
++                    const auto id = AimMercArray[i];
++                    record32(id);
++                    if (i >= n || order == 15) {
++                        check(id == input[i], "inactive or invalid order");
++                        continue;
++                    }
++                    const int g = key(id);
++                    int& j = next[g];
++                    while (j < n && key(input[j]) != g) ++j;
++                    check(j < n && id == input[j], "stable permutation");
++                    ++j;
++                    if (mode == 0) {
++                        const auto value = static_cast<INT32>(gMercProfiles[id].uiWeeklySalary);
++                        check(!i || (order == 13 ? salary <= value : salary >= value), "salary order");
++                        salary = value;
++                    }
++                    if (mode == 12 && g < 3) {
++                        check(prefix < 0 || (order == 13 ? prefix <= g : prefix >= g), "prefix order");
++                        prefix = g;
++                    }
++                }
++            }
++}
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -950,6 +1201,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " device checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--roster-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--roster"))) {
++            rosterMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " roster checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -961,6 +1218,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " device dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--roster-dispatch")) {
++            rosterDispatch();
++            std::cout << "PASS: " << checks << " roster dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

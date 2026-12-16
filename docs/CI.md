@@ -16,6 +16,11 @@ python3 .github/scripts/check_docs.py
 The [workflow](../.github/workflows/docs.yml) uses a GitHub-hosted runner and a read-only repository token.
 It uses no game assets, private secrets, or installed Python packages.
 
+For the Rust snapshot, run `python3 -B .github/scripts/check_docs.py --rust`
+locally to include the technical notes. The [Rust developer guide](RUST-PORT.md)
+lists the workspace tests and the additional inputs used for engine comparisons.
+The existing hosted native job checks the older public reconstruction.
+
 ## Merge process
 
 Open a pull request with a short title that describes the main change.

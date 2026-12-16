@@ -1,0 +1,782 @@
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index 3f3db1e..6c5df47 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -208,16 +208,50 @@ int normalized(SDL_Scancode s, SDL_Keymod mod)
+     }
+ }
+ #endif
++#ifdef P710_RUST_INPUT
++enum class WindowOp : UINT8 { Initialize, Move, ReadClip, Simulate };
++static_assert(sizeof(Ja2InputWindow)==24 && sizeof(Ja2InputWindowPlan)==24);
++static_assert(sizeof(Ja2WindowRect)==16 && sizeof(Ja2WindowProjection)==40);
++static_assert(sizeof(Ja2LogicalCoords)==20 && sizeof(SDL_WindowID)==sizeof(UINT32));
++
++Ja2InputWindowPlan windowPlan(WindowOp op, Ja2InputWindow& info, UINT32 x=0, UINT32 y=0)
++{
++    if (!sgp::NativeVideoInputInfo(info.id,info.width,info.height,
++                                   info.window_width,info.window_height)) return {};
++    info.bound=bound;
++    return ja2_input_window(static_cast<UINT8>(op),info,active,terminal,x,y);
++}
++
++Ja2WindowRect windowRect(const SDL_Rect& r) { return {r.x,r.y,r.w,r.h}; }
++#endif
++
+ bool move(float x, float y, bool* inside=nullptr)
+ {
++#ifdef P710_RUST_INPUT
++    Ja2InputWindow info{};
++    if (!std::isfinite(x) || !std::isfinite(y) || windowPlan(WindowOp::Move,info).status!=1) return false;
++#else
+     SDL_WindowID id=0; int w=0,h=0,ww=0,wh=0;
+     if (!std::isfinite(x) || !std::isfinite(y) || !sgp::NativeVideoInputInfo(id,w,h,ww,wh) || id!=bound || ww<=0 || wh<=0) return false;
++#endif
+     sgp::NativePresentationGeometry geometry{};
+     if (!sgp::NativeVideoPresentationGeometry(geometry)) return false;
+     if (inside) *inside=sgp::NativePresentationContains(geometry,x,y);
+     if (restrictionRequested && restrictionGeometry!=geometry) RestoreCursorClipRect();
+ 
+ 
++#ifdef P710_RUST_INPUT
++    const SDL_Rect* barrier=restrictionRequested && (!inside || *inside) ? SDL_GetWindowMouseRect(SDL_GetWindowFromID(bound)) : nullptr;
++    const auto point=ja2_input_project(barrier ? 1 : 0,barrier ? windowRect(*barrier) : Ja2WindowRect{},x,y);
++    double lx=0,ly=0;
++    if (point.ok!=1 || !sgp::NativeWindowToLogical(geometry,point.x,point.y,lx,ly)) return false;
++    const auto pos=ja2_input_logical(0,lx,ly,0,0);
++    if (pos.ok!=1 || pos.clip.left < -32768 || pos.clip.left > 32767 ||
++        pos.clip.top < -32768 || pos.clip.top > 32767) return false;
++    gusMouseXPos=static_cast<INT16>(pos.clip.left);
++    gusMouseYPos=static_cast<INT16>(pos.clip.top);
++    return true;
++#else
+     double px=x, py=y;
+     const SDL_Rect* barrier=restrictionRequested && (!inside || *inside) ? SDL_GetWindowMouseRect(SDL_GetWindowFromID(bound)) : nullptr;
+     if (barrier) {
+@@ -231,6 +265,7 @@ bool move(float x, float y, bool* inside=nullptr)
+     if (!sgp::NativeWindowToLogical(geometry,px,py,lx,ly)) return false;
+     gusMouseXPos=static_cast<INT16>(std::clamp(std::floor(lx),-32768.0,32767.0));
+     gusMouseYPos=static_cast<INT16>(std::clamp(std::floor(ly),-32768.0,32767.0)); return true;
++#endif
+ }
+ #ifdef P710_RUST_INPUT
+ enum class FocusOp : UINT8 { Normal, Detach, Close, Lost, Gained, InitVisible, InitHidden, Shutdown };
+@@ -422,9 +457,17 @@ bool NativeInputQueueEmpty() { return count==0; }
+ extern "C" BOOLEAN InitializeInputManager(void)
+ {
+     if (!SDL_IsMainThread()) return FALSE;
++#ifdef P710_RUST_INPUT
++    Ja2InputWindow info{};
++    const auto plan=windowPlan(WindowOp::Initialize,info);
++    if (plan.status==2) return TRUE;
++    if (plan.status!=1) return FALSE;
++    const auto id=info.id;
++#else
+     SDL_WindowID id=0; int w=0,h=0,ww=0,wh=0;
+     if (!sgp::NativeVideoInputInfo(id,w,h,ww,wh) || w>32768 || h>32768 || w<=0 || h<=0) return FALSE;
+     if (active) return static_cast<BOOLEAN>(bound==id && !terminal);
++#endif
+     if (!sgp::AttachNativeVideoInput(sink,&active)) return FALSE;
+ #ifdef P710_RUST_INPUT
+     discard(); bound=id; active=true; terminal=false; keyboard={};
+@@ -432,7 +475,12 @@ extern "C" BOOLEAN InitializeInputManager(void)
+     discard(); bound=id; active=true; terminal=false; modifiers=0; sides.fill(false); heldScan.fill(0); heldCount.fill(0);
+ #endif
+     std::memset(gfKeyState,0,sizeof(gfKeyState)); gfLeftButtonState=gfRightButtonState=gfMiddleButtonState=x1Button=x2Button=FALSE;
++#ifdef P710_RUST_INPUT
++    gusMouseXPos=plan.center_x; gusMouseYPos=plan.center_y;
++    gsMouseWheelDeltaValue=0; gfTrackMousePos=gfSGPInputReceived=FALSE;
++#else
+     gusMouseXPos=static_cast<INT16>(w/2); gusMouseYPos=static_cast<INT16>(h/2); gsMouseWheelDeltaValue=0; gfTrackMousePos=gfSGPInputReceived=FALSE;
++#endif
+ #ifdef P710_RUST_INPUT
+     const auto flags=SDL_GetWindowFlags(SDL_GetWindowFromID(id));
+     applyFocus((flags & SDL_WINDOW_HIDDEN) ? FocusOp::InitHidden : FocusOp::InitVisible,
+@@ -594,13 +642,30 @@ extern "C" void GetRestrictedClipCursor(SGPRect* rectangle)
+ {
+     if (!rectangle) return;
+     *rectangle={0,0,0,0};
++#ifdef P710_RUST_INPUT
++    Ja2InputWindow info{};
++    if (!active || terminal || windowPlan(WindowOp::ReadClip,info).status!=1) return;
++    const auto w=info.width,h=info.height;
++#else
+     SDL_WindowID id=0; int w=0,h=0,ww=0,wh=0;
+     if (!active || terminal || !sgp::NativeVideoInputInfo(id,w,h,ww,wh) || id!=bound || ww<=0 || wh<=0) return;
++#endif
+     sgp::NativePresentationGeometry geometry{};
+     if (!sgp::NativeVideoPresentationGeometry(geometry)) return;
+     if (restrictionRequested && restrictionGeometry!=geometry) RestoreCursorClipRect();
+     const SDL_Rect* barrier=SDL_GetWindowMouseRect(SDL_GetWindowFromID(bound));
+     if (!barrier) { *rectangle={0,0,w,h}; return; }
++#ifdef P710_RUST_INPUT
++    const auto edges=ja2_input_project(2,windowRect(*barrier),0,0);
++    double l=0,t=0,r=0,b=0;
++    if (edges.ok!=1 || !sgp::NativeWindowToLogical(geometry,edges.x,edges.y,l,t) ||
++        !sgp::NativeWindowToLogical(geometry,edges.right,edges.bottom,r,b)) return;
++    const auto result=ja2_input_logical(1,l,t,r,b);
++    if (result.ok==1) {
++        const auto& c=result.clip;
++        *rectangle={c.left,c.top,c.right,c.bottom};
++    }
++#else
+     double l=0,t=0,r=0,b=0;
+     if (!sgp::NativeWindowToLogical(geometry,barrier->x,barrier->y,l,t) ||
+         !sgp::NativeWindowToLogical(geometry,barrier->x+barrier->w,barrier->y+barrier->h,r,b)) return;
+@@ -608,14 +673,25 @@ extern "C" void GetRestrictedClipCursor(SGPRect* rectangle)
+     rectangle->iTop=static_cast<INT32>(std::floor(t));
+     rectangle->iRight=static_cast<INT32>(std::ceil(r));
+     rectangle->iBottom=static_cast<INT32>(std::ceil(b));
++#endif
+ }
+ extern "C" void SimulateMouseMovement(UINT32 x,UINT32 y)
+ {
++#ifdef P710_RUST_INPUT
++    if (!active || terminal) return;
++    Ja2InputWindow info{};
++    const auto plan=windowPlan(WindowOp::Simulate,info,x,y);
++    sgp::NativePresentationGeometry geometry{};
++    double wx=0,wy=0;
++    if (plan.status!=1 || !sgp::NativeVideoPresentationGeometry(geometry) ||
++        !sgp::NativeLogicalToWindow(geometry,plan.x,plan.y,wx,wy)) return;
++#else
+     SDL_WindowID id=0; int w=0,h=0,ww=0,wh=0;
+     if (!active || terminal || !sgp::NativeVideoInputInfo(id,w,h,ww,wh) || id!=bound || x>=static_cast<UINT32>(w) || y>=static_cast<UINT32>(h)) return;
+ 
+ 
+     sgp::NativePresentationGeometry geometry{}; double wx=0,wy=0;
+     if (!sgp::NativeVideoPresentationGeometry(geometry) || !sgp::NativeLogicalToWindow(geometry,double(x)+0.5,double(y)+0.5,wx,wy)) return;
++#endif
+     SDL_WarpMouseInWindow(SDL_GetWindowFromID(bound),static_cast<float>(wx),static_cast<float>(wy));
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 6ca81cc..2647a46 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -897,6 +897,14 @@ if(P710_IMAGES)
+         "LINKER:--wrap=SDL_GetTicks" "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
+       "LINKER:--wrap=_ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE")
+     add_test(NAME input.mouse_matrix COMMAND p710_native_keyboard_tests --mouse)
++    target_link_options(p710_native_keyboard_tests PRIVATE
++      "LINKER:--wrap=_ZN3sgp22AttachNativeVideoInputEPFvPvPK9SDL_EventES0_"
++      "LINKER:--wrap=SDL_GetWindowFlags"
++      "LINKER:--wrap=SDL_WarpMouseInWindow"
++      "LINKER:--wrap=_ZN3sgp21NativeLogicalToWindowERKNS_26NativePresentationGeometryEddRdS3_"
++      "LINKER:--wrap=_ZN3sgp21NativeWindowToLogicalERKNS_26NativePresentationGeometryEddRdS3_"
++      "LINKER:--wrap=_ZN3sgp26NativePresentationContainsERKNS_26NativePresentationGeometryEdd")
++    add_test(NAME input.coords_sequence COMMAND p710_native_keyboard_tests --coords)
+     add_test(NAME input.clip_sequence COMMAND p710_native_keyboard_tests --clip)
+     add_test(NAME input.focus_sequence COMMAND p710_native_keyboard_tests --focus)
+     add_test(NAME input.key_sequence COMMAND p710_native_keyboard_tests --keys)
+@@ -908,13 +916,15 @@ if(P710_IMAGES)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS key bound focus generation barrier button wheel is_mouse release queue queue_pending inside)
++      foreach(symbol IN ITEMS key bound focus generation barrier window project logical button wheel is_mouse release queue queue_pending inside)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+       add_test(NAME input.keyboard_dispatch COMMAND p710_native_keyboard_tests --dispatch)
+       add_test(NAME input.mouse_abi COMMAND p710_native_keyboard_tests --mouse-abi)
+       add_test(NAME input.mouse_dispatch COMMAND p710_native_keyboard_tests --mouse-dispatch)
++      add_test(NAME input.coords_abi COMMAND p710_native_keyboard_tests --coords-abi)
++      add_test(NAME input.coords_dispatch COMMAND p710_native_keyboard_tests --coords-dispatch)
+       add_test(NAME input.clip_abi COMMAND p710_native_keyboard_tests --clip-abi)
+       add_test(NAME input.clip_dispatch COMMAND p710_native_keyboard_tests --clip-dispatch)
+       add_test(NAME input.focus_abi COMMAND p710_native_keyboard_tests --focus-abi)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index 554a1b2..c83880b 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -359,21 +359,92 @@ alignas(std::max_align_t) static ClipStub clipStub{};
+ static SDL_Window* clipWindow() {
+     return reinterpret_cast<SDL_Window*>(&clipStub);
+ }
++struct CoordStub {
++    bool watching=false, failInfo=false, failGeometry=false, failAttach=false, failWarpProjection=false;
++    unsigned failAt=0, projections=0, warps=0, attaches=0;
++    SDL_WindowID id=1;
++    SDL_WindowFlags flags=SDL_WINDOW_INPUT_FOCUS;
++    double x[2]{}, y[2]{}, logicalX=0, logicalY=0;
++    float warpX=0, warpY=0;
++    char order[64]{};
++    unsigned used=0;
++    void note(char step) {
++        if(watching) { check(used+1<sizeof(order)); order[used++]=step; }
++    }
++};
++static CoordStub coords;
++using CoordGeometry=sgp::NativePresentationGeometry;
++extern "C" bool __real__ZN3sgp22AttachNativeVideoInputEPFvPvPK9SDL_EventES0_(sgp::PresentationEventSink,void*);
++extern "C" bool __wrap__ZN3sgp22AttachNativeVideoInputEPFvPvPK9SDL_EventES0_(sgp::PresentationEventSink target,void* context) {
++    if(!coords.watching) return __real__ZN3sgp22AttachNativeVideoInputEPFvPvPK9SDL_EventES0_(target,context);
++    check(target==sink && context==&active);
++    ++coords.attaches;
++    coords.note('A');
++    return !coords.failAttach;
++}
++extern "C" SDL_WindowFlags SDLCALL __real_SDL_GetWindowFlags(SDL_Window*);
++extern "C" SDL_WindowFlags SDLCALL __wrap_SDL_GetWindowFlags(SDL_Window* window) {
++    if(!coords.watching) return __real_SDL_GetWindowFlags(window);
++    check(window==clipWindow());
++    coords.note('F');
++    return coords.flags;
++}
++extern "C" void SDLCALL __real_SDL_WarpMouseInWindow(SDL_Window*,float,float);
++extern "C" void SDLCALL __wrap_SDL_WarpMouseInWindow(SDL_Window* window,float x,float y) {
++    if(!coords.watching) return __real_SDL_WarpMouseInWindow(window,x,y);
++    check(window==clipWindow());
++    ++coords.warps;
++    coords.warpX=x;
++    coords.warpY=y;
++    coords.note('W');
++}
++extern "C" bool __real__ZN3sgp21NativeLogicalToWindowERKNS_26NativePresentationGeometryEddRdS3_(
++    const CoordGeometry&,double,double,double&,double&);
++extern "C" bool __wrap__ZN3sgp21NativeLogicalToWindowERKNS_26NativePresentationGeometryEddRdS3_(
++    const CoordGeometry& g,double x,double y,double& px,double& py) {
++    if(coords.watching) {
++        coords.logicalX=x; coords.logicalY=y; coords.note('P');
++        if(coords.failWarpProjection) return false;
++    }
++    return __real__ZN3sgp21NativeLogicalToWindowERKNS_26NativePresentationGeometryEddRdS3_(g,x,y,px,py);
++}
++extern "C" bool __real__ZN3sgp21NativeWindowToLogicalERKNS_26NativePresentationGeometryEddRdS3_(
++    const CoordGeometry&,double,double,double&,double&);
++extern "C" bool __wrap__ZN3sgp21NativeWindowToLogicalERKNS_26NativePresentationGeometryEddRdS3_(
++    const CoordGeometry& g,double x,double y,double& lx,double& ly) {
++    if(coords.watching) {
++        check(coords.projections<2);
++        coords.x[coords.projections]=x; coords.y[coords.projections]=y;
++        coords.note('L');
++        if(++coords.projections==coords.failAt) return false;
++    }
++    return __real__ZN3sgp21NativeWindowToLogicalERKNS_26NativePresentationGeometryEddRdS3_(g,x,y,lx,ly);
++}
++extern "C" bool __real__ZN3sgp26NativePresentationContainsERKNS_26NativePresentationGeometryEdd(
++    const CoordGeometry&,double,double);
++extern "C" bool __wrap__ZN3sgp26NativePresentationContainsERKNS_26NativePresentationGeometryEdd(
++    const CoordGeometry& g,double x,double y) {
++    coords.note('C');
++    return __real__ZN3sgp26NativePresentationContainsERKNS_26NativePresentationGeometryEdd(g,x,y);
++}
+ extern "C" SDL_Window* SDLCALL __real_SDL_GetWindowFromID(SDL_WindowID);
+ extern "C" SDL_Window* SDLCALL __wrap_SDL_GetWindowFromID(SDL_WindowID id) {
+     if (!clipTesting) return __real_SDL_GetWindowFromID(id);
++    coords.note('D');
+     check(id == 1);
+     return clipWindow();
+ }
+ extern "C" const SDL_Rect* SDLCALL __real_SDL_GetWindowMouseRect(SDL_Window*);
+ extern "C" const SDL_Rect* SDLCALL __wrap_SDL_GetWindowMouseRect(SDL_Window* window) {
+     if (!clipTesting) return __real_SDL_GetWindowMouseRect(window);
++    coords.note('R');
+     check(window == clipWindow());
+     return clipStub.hasOld ? &clipStub.previous : nullptr;
+ }
+ extern "C" bool SDLCALL __real_SDL_SetWindowMouseRect(SDL_Window*, const SDL_Rect*);
+ extern "C" bool SDLCALL __wrap_SDL_SetWindowMouseRect(SDL_Window* window, const SDL_Rect* rect) {
+     if (!clipTesting) return __real_SDL_SetWindowMouseRect(window, rect);
++    coords.note('S');
+     check(window == clipWindow() && clipStub.calls < 2);
+     const auto i = clipStub.calls++;
+     clipStub.cleared[i] = !rect;
+@@ -389,7 +460,9 @@ extern "C" bool __wrap__ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_(
+ {
+     if (input_test::clipTesting) {
+         const auto& g = input_test::clipStub.geometry;
+-        id=1; w=g.logicalWidth; h=g.logicalHeight; ww=g.windowWidth; wh=g.windowHeight;
++        input_test::coords.note('I');
++        if(input_test::coords.failInfo) return false;
++        id=input_test::coords.id; w=g.logicalWidth; h=g.logicalHeight; ww=g.windowWidth; wh=g.windowHeight;
+         return true;
+     }
+     id=1; w=32; h=20; ww=52; wh=40;
+@@ -398,6 +471,8 @@ extern "C" bool __wrap__ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_(
+ extern "C" bool __wrap__ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE(
+     sgp::NativePresentationGeometry& g)
+ {
++    input_test::coords.note('G');
++    if(input_test::coords.failGeometry) return false;
+     g=input_test::clipTesting ? input_test::clipStub.geometry : sgp::NativePresentationGeometry{32,20,52,40,52,40,10,10,32,20};
+     return true;
+ }
+@@ -1320,6 +1395,451 @@ static void clipWord(int value) {
+     }
+ }
+ 
++static void coordsReset(CoordGeometry g) {
++    reset();
++    gfTrackMousePos=FALSE;
++    gsMouseWheelDeltaValue=0;
++    clipStub={};
++    clipStub.geometry=g;
++    ringClockActive=true;
++    ringClockCalls=0;
++    coords={};
++    coords.watching=true;
++}
++
++static void coordsRecord(bool record,const char* order,int ok=0,bool inside=false,SGPRect r={}) {
++    check(!std::strcmp(order,coords.order));
++    if(!record) return;
++    std::cout.write(coords.order,coords.used+1);
++    clipWord(ok); clipWord(inside);
++    clipWord(active); clipWord(terminal); clipWord(focused); clipWord(static_cast<int>(bound));
++    clipWord(gusMouseXPos); clipWord(gusMouseYPos); clipWord(gfTrackMousePos);
++    clipWord(gfLeftButtonState); clipWord(gfSGPInputReceived); clipWord(restrictionRequested);
++    clipWord(r.iLeft); clipWord(r.iTop); clipWord(r.iRight); clipWord(r.iBottom);
++    clipWord(static_cast<int>(coords.attaches)); clipWord(static_cast<int>(coords.projections));
++    clipWord(static_cast<int>(coords.warps)); clipWord(static_cast<int>(count));
++    if(count) {
++        const auto e=queueSlot(head);
++        clipWord(e.usEvent); clipWord(e.usKeyState); clipWord(static_cast<int>(e.usParam));
++        std::cout.write(reinterpret_cast<const char*>(&e.uiTimeStamp),sizeof(e.uiTimeStamp));
++        std::cout.write(reinterpret_cast<const char*>(&e.uiParam),sizeof(e.uiParam));
++    }
++    const auto write=[](auto value) { std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value)); };
++    for(int i=0;i<2;++i) { write(coords.x[i]); write(coords.y[i]); }
++    write(coords.logicalX); write(coords.logicalY);
++    write(coords.warpX); write(coords.warpY);
++}
++
++void coordsSequence(bool record)
++{
++    ClipDefaultEnv env;
++    using G = sgp::NativePresentationGeometry;
++    const G letter{32,20,52,40,52,40,10,10,32,20}, unit{32,20,32,20,32,20,0,0,32,20};
++    const G doubled{32,20,64,40,64,40,0,0,64,40};
++    const G noWidth{32,20,0,40,52,40,10,10,32,20}, noHeight{32,20,52,0,52,40,10,10,32,20};
++    const auto pos = [](int x, int y) { check(gusMouseXPos == x && gusMouseYPos == y); };
++    const auto rect = [](const SGPRect& a, const SGPRect& b) {
++        check(a.iLeft == b.iLeft && a.iTop == b.iTop && a.iRight == b.iRight && a.iBottom == b.iBottom);
++    };
++    const auto restrictTo = [&](const G& g, SDL_Rect r, bool present = true) {
++        restrictionRequested = true; restrictionGeometry = g; requestedRestriction = {2,3,8,9};
++        clipStub.hasOld = present; clipStub.previous = r;
++    };
++    enum { idle = 1, ended, badInfo, wrongId, zeroW, zeroH, badGeometry };
++    const char* const orders[]{"", "", "", "I", "I", "I", "I", "IG"};
++    const auto setup = [&](int mode) {
++        coordsReset(mode == zeroW ? noWidth : mode == zeroH ? noHeight : letter);
++        if (mode == idle) active = false;
++        if (mode == ended) terminal = true;
++        if (mode == badInfo) coords.failInfo = true;
++        if (mode == wrongId) coords.id = 2;
++        if (mode == badGeometry) coords.failGeometry = true;
++    };
++    const auto rejectMove = [&](float x, float y, const char* order) {
++        bool in = true; const auto ok = move(x,y,&in);
++        coordsRecord(record,order,ok,in);
++        check(!ok && in && coords.projections == 0); pos(0x1234,0x3456);
++    };
++    for (auto mode = int{badInfo}; mode <= badGeometry; ++mode) {
++        setup(mode); rejectMove(12,13,orders[mode]);
++    }
++    for (const auto v : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
++                         -std::numeric_limits<float>::infinity()}) {
++        coordsReset(unit); rejectMove(v,0,"");
++        coordsReset(unit); rejectMove(0,v,"");
++    }
++    struct Sample { float x,y; int lx,ly; bool pointer,restricted,present,in; double px,py; const char* order; };
++    for (const auto& s : std::array<Sample,7>{{
++        {12.75f,13.5f,2,3,false,false,false,false,12.75,13.5,"IGL"},
++        {9.75f,8.5f,-1,-2,true,false,false,false,9.75,8.5,"IGCL"},
++        {1.0e9f,-1.0e9f,32767,-32768,false,false,false,false,1.0e9,-1.0e9,"IGL"},
++        {40.5f,10.25f,8,5,true,true,true,true,18,15,"IGCDRL"},
++        {8.75f,31.5f,-2,21,true,true,true,false,8.75,31.5,"IGCL"},
++        {8.75f,31.5f,4,10,false,true,true,false,14,20,"IGDRL"},
++        {40.5f,10.25f,30,0,true,true,false,true,40.5,10.25,"IGCDRL"}
++    }}) {
++        coordsReset(letter);
++        if (s.restricted) restrictTo(letter,{14,15,5,6},s.present);
++        bool in = false; const auto ok = move(s.x,s.y,s.pointer ? &in : nullptr);
++        coordsRecord(record,s.order,ok,in);
++        check(ok && in == s.in && coords.projections == 1 && coords.x[0] == s.px && coords.y[0] == s.py);
++        pos(s.lx,s.ly);
++    }
++    for (const auto expected : {false,true}) {
++        coordsReset(letter); coords.failAt = 1;
++        bool in = !expected; const auto ok = move(expected ? 10.0f : 42.0f,10,&in);
++        coordsRecord(record,"IGCL",ok,in);
++        check(!ok && in == expected && coords.projections == 1); pos(0x1234,0x3456);
++    }
++    coordsReset(letter); restrictTo(letter,{14,15,5,6}); gfLeftButtonState = TRUE;
++    SDL_Event ev{}; ev.button.type = SDL_EVENT_MOUSE_BUTTON_UP; ev.button.windowID = 1;
++    ev.button.button = SDL_BUTTON_LEFT; ev.button.x = 8.75f; ev.button.y = 31.5f;
++    sink(nullptr,&ev); coordsRecord(record,"IGCL");
++    check(count==1 && queueSlot(head).usEvent==LEFT_BUTTON_UP && queueSlot(head).uiParam==position());
++    check(!gfLeftButtonState && coords.x[0] == 8.75 && coords.y[0] == 31.5); pos(-2,21);
++    for (const auto track : {false,true}) {
++        coordsReset(letter); restrictTo(letter,{14,15,5,6}); gfTrackMousePos = track; gfSGPInputReceived = FALSE;
++        ev = {}; ev.motion.type = SDL_EVENT_MOUSE_MOTION; ev.motion.windowID = 1;
++        ev.motion.x = 8.75f; ev.motion.y = 31.5f;
++        sink(nullptr,&ev); coordsRecord(record,"IGDRL");
++        check(count==unsigned(track) && (!track || (queueSlot(head).usEvent==MOUSE_POS &&
++              queueSlot(head).uiParam==position())));
++        check(gfSGPInputReceived && coords.x[0] == 14 && coords.y[0] == 20); pos(4,10);
++    }
++    const auto init = [&](const char* order, bool expected) {
++        const auto ok = InitializeInputManager(); coordsRecord(record,order,ok); check(bool(ok) == expected);
++    };
++    coordsReset(unit); coords.failInfo = true; init("I",false);
++    for (const auto n : {0,-1,32769}) for (const auto xAxis : {false,true}) {
++        coordsReset(G{xAxis ? n : 20,xAxis ? 20 : n,32,20,32,20,0,0,32,20}); init("I",false);
++    }
++    for (const auto mode : {0,int{ended},int{wrongId}}) { setup(mode); init("I",mode == 0); }
++    coordsReset(unit); active = false; coords.failAttach = true; init("IA",false);
++    check(!active && coords.attaches == 1); pos(0x1234,0x3456);
++    for(const int n : {1,3,32767,32768}) for(const bool hidden : {false,true}) {
++        coordsReset(G{n,32769-n,0,0,0,0,0,0,0,0});
++        active=false; bound=0; terminal=true;
++        if(hidden) coords.flags |= SDL_WINDOW_HIDDEN;
++        init("IADF",true);
++        pos(n/2,(32769-n)/2);
++        check(active && bound==1 && !terminal && focused!=hidden && coords.attaches==1);
++    }
++
++    const SGPRect zero{};
++    const auto read=[&](const char* order,SGPRect expected) {
++        SGPRect out{11,12,13,14};
++        GetRestrictedClipCursor(&out);
++        coordsRecord(record,order,0,false,out);
++        rect(out,expected);
++    };
++    coordsReset(unit);
++    GetRestrictedClipCursor(nullptr);
++    coordsRecord(record,"");
++    for(int m=idle;m<=badGeometry;++m) {
++        setup(m);
++        read(orders[m],zero);
++    }
++    coordsReset(letter); read("IGDR",{0,0,32,20});
++    for(unsigned fail : {0u,1u,2u}) {
++        coordsReset(doubled);
++        clipStub.previous={-3,3,8,6}; clipStub.hasOld=true; coords.failAt=fail;
++        read(fail==1?"IGDRL":"IGDRLL",fail?zero:SGPRect{-2,1,3,5});
++    }
++    coordsReset(unit); restrictTo(letter,{1,2,1,1});
++    read("IGIGDRSDRLL",{2,3,8,9});
++    coordsReset(unit); restrictTo(letter,{1,2,1,1});
++    bool in=false;
++    const auto ok=move(15.0f,1.0f,&in);
++    coordsRecord(record,"IGCIGDRSDRL",ok,in);
++    check(ok && in); pos(7,3);
++    for(bool both : {false,true}) {
++        coordsReset(unit); restrictTo(letter,{1,2,1,1});
++        clipStub.failFirst=true; clipStub.failSecond=both;
++        const auto moved=move(16,18);
++        coordsRecord(record,both?"IGIGDRSSL":"IGIGDRSSDRL",moved);
++        check(moved && restrictionRequested!=both);
++        pos(both?16:1,both?18:2);
++    }
++
++    const auto warp=[&](UINT32 x,UINT32 y,const char* order,bool success=false) {
++        SimulateMouseMovement(x,y);
++        coordsRecord(record,order);
++        check(coords.warps==unsigned(success));
++        if(success) check(coords.logicalX==x+0.5 && coords.logicalY==y+0.5);
++    };
++    for(int m : {int(idle),int(ended),int(badInfo),int(wrongId),int(badGeometry)}) {
++        setup(m); warp(1,2,orders[m]);
++    }
++    for(UINT32 x : {0u,31u,32u,UINT32_MAX}) for(UINT32 y : {0u,19u,20u,UINT32_MAX}) {
++        coordsReset(letter);
++        const bool valid=x<32 && y<20;
++        warp(x,y,valid?"IGPDW":"I",valid);
++        if(valid) check(coords.warpX==x+10.5 && coords.warpY==y+10.5);
++    }
++    coordsReset(unit); coords.failWarpProjection=true; warp(1,1,"IGP");
++    coordsReset(noWidth); warp(1,1,"IGP");
++    for(float x : {-32769.f,-32768.f,-0.5f,-0.0f,0.f,1.f,32767.f,32768.f}) {
++        for(float y : {-32769.f,-1.f,0.f,0.5f,32767.5f,32768.f}) {
++            coordsReset(unit);
++            const auto moved=move(x,y);
++            coordsRecord(record,"IGL",moved);
++            check(moved);
++            pos(static_cast<int>(std::clamp(std::floor(x),-32768.f,32767.f)),
++                static_cast<int>(std::clamp(std::floor(y),-32768.f,32767.f)));
++        }
++    }
++    coords.watching=false;
++    ringClockActive=false;
++}
++
++#ifdef P710_RUST_INPUT
++void coordsAbi() {
++    using I = std::int32_t;
++    using U = std::uint32_t;
++    using B = std::uint8_t;
++    constexpr I lo = std::numeric_limits<I>::min(), hi = std::numeric_limits<I>::max();
++    constexpr U umax = std::numeric_limits<U>::max();
++    constexpr double inf = std::numeric_limits<double>::infinity();
++    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
++    constexpr double big = std::numeric_limits<double>::max();
++
++    static_assert(sizeof(Ja2InputWindow) == 24 && alignof(Ja2InputWindow) == 4);
++    static_assert(offsetof(Ja2InputWindow, id) == 0 && offsetof(Ja2InputWindow, bound) == 4 &&
++                  offsetof(Ja2InputWindow, width) == 8 && offsetof(Ja2InputWindow, height) == 12 &&
++                  offsetof(Ja2InputWindow, window_width) == 16 && offsetof(Ja2InputWindow, window_height) == 20);
++    static_assert(sizeof(Ja2InputWindowPlan) == 24 && alignof(Ja2InputWindowPlan) == 8);
++    static_assert(offsetof(Ja2InputWindowPlan, x) == 0 && offsetof(Ja2InputWindowPlan, y) == 8 &&
++                  offsetof(Ja2InputWindowPlan, center_x) == 16 && offsetof(Ja2InputWindowPlan, center_y) == 18 &&
++                  offsetof(Ja2InputWindowPlan, status) == 20);
++    static_assert(sizeof(Ja2WindowRect) == 16 && alignof(Ja2WindowRect) == 4);
++    static_assert(offsetof(Ja2WindowRect, x) == 0 && offsetof(Ja2WindowRect, y) == 4 &&
++                  offsetof(Ja2WindowRect, width) == 8 && offsetof(Ja2WindowRect, height) == 12);
++    static_assert(sizeof(Ja2WindowProjection) == 40 && alignof(Ja2WindowProjection) == 8);
++    static_assert(offsetof(Ja2WindowProjection, x) == 0 && offsetof(Ja2WindowProjection, y) == 8 &&
++                  offsetof(Ja2WindowProjection, right) == 16 && offsetof(Ja2WindowProjection, bottom) == 24 &&
++                  offsetof(Ja2WindowProjection, ok) == 32 && offsetof(Ja2WindowProjection, reserved) == 36);
++    static_assert(sizeof(Ja2InputClip) == 16 && alignof(Ja2InputClip) == 4);
++    static_assert(offsetof(Ja2InputClip, left) == 0 && offsetof(Ja2InputClip, top) == 4 &&
++                  offsetof(Ja2InputClip, right) == 8 && offsetof(Ja2InputClip, bottom) == 12);
++    static_assert(sizeof(Ja2LogicalCoords) == 20 && alignof(Ja2LogicalCoords) == 4);
++    static_assert(offsetof(Ja2LogicalCoords, clip) == 0 && offsetof(Ja2LogicalCoords, ok) == 16);
++
++    const auto bits = [](double a, double b) {
++        return std::memcmp(&a, &b, sizeof a) == 0;
++    };
++    const auto w = [&](B k, Ja2InputWindow in, B active, B terminal,
++                       U x = 0, U y = 0, U status = 0, I cx = 0, I cy = 0,
++                       double ex = 0, double ey = 0) {
++        const auto got = ja2_input_window(k, in, active, terminal, x, y);
++        check(got.status == status && got.center_x == cx && got.center_y == cy &&
++              bits(got.x, ex) && bits(got.y, ey));
++    };
++
++    const Ja2InputWindow win{17, 17, 641, 479, 1281, 959};
++    const Ja2InputWindow other{0, umax, 641, 479, 1281, 959};
++    w(0, win, 0, 0, umax, umax, 1, 320, 239);
++    w(0, {0, umax, 1, 3, lo, 0}, 0, 255, 0, 0, 1, 0, 1);
++    w(0, {0, 0, 32768, 32767, 0, lo}, 0, 0, 0, 0, 1, 16384, 16383);
++    w(0, {umax, umax, 1, 32768, lo, 0}, 2, 0, umax, umax, 2);
++    w(0, win, 255, 2);
++    w(0, other, 2, 0);
++    for (I bad : std::array<I, 5>{lo, -1, 0, 32769, hi}) {
++        for (B active : std::array<B, 2>{0, 2}) {
++            w(0, {17, 17, bad, 32768, 1, 1}, active, 0);
++            w(0, {17, 17, 32768, bad, 1, 1}, active, 0);
++        }
++    }
++    for (B k : std::array<B, 2>{1, 2}) {
++        w(k, win, 0, 0, umax, umax, 1);
++        w(k, {umax, umax, lo, 0, 1, hi}, 2, 255, umax, umax, 1);
++        w(k, other, 0, 0);
++        for (I bad : std::array<I, 2>{0, lo}) {
++            w(k, {17, 17, 641, 479, bad, 1}, 2, 255);
++            w(k, {17, 17, 641, 479, 1, bad}, 2, 255);
++        }
++    }
++    w(3, win, 0, 0, 0, 0, 1, 0, 0, 0.5, 0.5);
++    w(3, win, 0, 255, 640, 478, 1, 0, 0, 640.5, 478.5);
++    w(3, win, 0, 0, 641, 478);
++    w(3, win, 0, 0, 640, 479);
++    w(3, other, 0, 0, 1, 2);
++    w(3, {17, 17, 0, 1, 1, 1}, 0, 0);
++    w(3, {17, 17, 1, 0, 1, 1}, 0, 0);
++    const Ja2InputWindow neg{17, 17, -1, lo, 0, lo};
++    w(3, neg, 2, 255, umax - 1, 2147483647u, 1, 0, 0, 4294967294.5, 2147483647.5);
++    w(3, neg, 0, 0, umax, 0);
++    w(3, neg, 0, 0, 0, 2147483648u);
++    w(4, win, 0, 0, 1, 2);
++    w(255, win, 2, 255);
++
++    const auto p = [&](B k, Ja2WindowRect in, double x, double y, U ok = 0,
++                       double ex = 0, double ey = 0, double er = 0, double eb = 0) {
++        const auto got = ja2_input_project(k, in, x, y);
++        check(got.ok == ok && got.reserved == 0 && bits(got.x, ex) && bits(got.y, ey) &&
++              bits(got.right, er) && bits(got.bottom, eb));
++    };
++    const Ja2WindowRect rect{-7, 13, 4, 9};
++    const double sub = std::numeric_limits<double>::denorm_min();
++    p(0, {hi, lo, 1, -1}, -0.0, 0.0, 1, -0.0, 0.0);
++    p(0, {0, 0, 0, 0}, big, -0.0, 1, big, -0.0);
++    p(0, rect, -sub, sub, 1, -sub, sub);
++    p(1, rect, -6.25, 19.75, 1, -6.25, 19.75);
++    p(1, rect, -big, big, 1, -7, 21);
++    p(1, rect, big, -big, 1, -4, 13);
++    p(1, rect, -3, 22, 1, -4, 21);
++    p(1, {0, -2, 1, 3}, -0.0, -0.0, 1, -0.0, -0.0);
++    p(1, {0, 0, 1, 1}, -sub, sub, 1, 0.0, 0.0);
++    p(1, {lo, hi - 1, 1, 1}, big, -big, 1, lo, hi - 1);
++    p(2, rect, nan, inf, 1, -7, 13, -3, 22);
++    p(2, {lo, hi - 1, 1, 1}, inf, nan, 1, lo, hi - 1, lo + 1, hi);
++    p(2, {4, -5, -3, -7}, -inf, nan, 1, 4, -5, 1, -12);
++    p(2, {lo, hi, 0, 0}, nan, nan, 1, lo, hi, lo, hi);
++    p(2, {0, 0, lo, hi}, 1, 2, 1, 0, 0, lo, hi);
++    for (I bad : std::array<I, 2>{0, -1}) {
++        p(1, {0, 0, bad, 1}, 0, 0);
++        p(1, {0, 0, 1, bad}, 0, 0);
++    }
++    for (B k : std::array<B, 2>{1, 2}) {
++        p(k, {hi, 0, 1, 1}, 0, 0);
++        p(k, {0, hi, 1, 1}, 0, 0);
++    }
++    p(2, {lo, 0, -1, 1}, 0, 0);
++    p(2, {0, lo, 1, -1}, 0, 0);
++    for (B k : std::array<B, 2>{0, 1}) {
++        for (double bad : std::array<double, 3>{nan, inf, -inf}) {
++            p(k, rect, bad, 16);
++            p(k, rect, -5, bad);
++        }
++    }
++    p(3, rect, -5, 16);
++    p(255, rect, -5, 16);
++
++    const auto l = [&](B k, double x, double y, double r, double b, U ok = 0,
++                       I el = 0, I et = 0, I er = 0, I eb = 0) {
++        const auto got = ja2_input_logical(k, x, y, r, b);
++        check(got.ok == ok && got.clip.left == el && got.clip.top == et &&
++              got.clip.right == er && got.clip.bottom == eb);
++    };
++    const double below = std::nextafter(-2.0, -inf), above = std::nextafter(-2.0, inf);
++    l(0, below, above, nan, -inf, 1, -3, -2);
++    l(0, -big, big, inf, nan, 1, -32768, 32767);
++    l(0, 32768, std::nextafter(-32768.0, -inf), 1, 2, 1, 32767, -32768);
++    l(0, 32766.75, -32767.25, 1, 2, 1, 32766, -32768);
++    l(0, -0.0, -sub, 1, 2, 1, 0, -1);
++    l(1, below, above, below, above, 1, -3, -2, -2, -1);
++    l(1, 8.25, 7.75, -3.25, -4.75, 1, 8, 7, -3, -4);
++    l(1, -0.0, 0.0, 0.0, -0.0, 1);
++    l(1, -sub, sub, -sub, sub, 1, -1, 0, 0, 1);
++
++    const double lm = std::nextafter(double(lo), -inf), lp = std::nextafter(double(lo), inf);
++    const double hm = std::nextafter(double(hi), -inf), hp = std::nextafter(double(hi), inf);
++    l(1, lo, hi, lo, hi, 1, lo, hi, lo, hi);
++    l(1, lp, hp, lm, hm, 1, lo, hi, lo, hi);
++    l(1, hp, lp, hm, lm, 1, hi, lo, hi, lo);
++    l(1, hm, hm, lp, lp, 1, hi - 1, hi - 1, lo + 1, lo + 1);
++    for (double bad : std::array<double, 7>{nan, inf, -inf, -big, big, lm, double(hi) + 1}) {
++        l(1, bad, 2, 3, 4);
++        l(1, 1, bad, 3, 4);
++    }
++    for (double bad : std::array<double, 7>{nan, inf, -inf, -big, big, double(lo) - 1, hp}) {
++        l(1, 1, 2, bad, 4);
++        l(1, 1, 2, 3, bad);
++    }
++    for (double bad : std::array<double, 3>{nan, inf, -inf}) {
++        l(0, bad, 2, 3, 4);
++        l(0, 1, bad, 3, 4);
++    }
++    l(2, 1, 2, 3, 4);
++    l(255, 1, 2, 3, 4);
++}
++
++enum class CoordChange {
++    None, Veto, Already, Center, Warp, NoPoint, WindowPoint, Edges, NoLogical, LogicalPoint, Clip
++};
++static CoordChange changeCoord;
++static unsigned windowOps[4]{}, projectOps[3]{}, logicalOps[2]{};
++extern "C" decltype(ja2_input_window) __real_ja2_input_window;
++extern "C" Ja2InputWindowPlan __wrap_ja2_input_window(UINT8 k,Ja2InputWindow info,UINT8 a,UINT8 t,UINT32 x,UINT32 y) {
++    auto r=__real_ja2_input_window(k,info,a,t,x,y);
++    if(k<4) ++windowOps[k];
++    if(changeCoord==CoordChange::Veto) return {};
++    if(changeCoord==CoordChange::Already) r.status=2;
++    if(changeCoord==CoordChange::Center) { r.center_x=5; r.center_y=7; }
++    if(changeCoord==CoordChange::Warp) { r.x=6.75; r.y=8.5; }
++    return r;
++}
++extern "C" decltype(ja2_input_project) __real_ja2_input_project;
++extern "C" Ja2WindowProjection __wrap_ja2_input_project(UINT8 k,Ja2WindowRect rect,double x,double y) {
++    auto r=__real_ja2_input_project(k,rect,x,y);
++    if(k<3) ++projectOps[k];
++    if(changeCoord==CoordChange::NoPoint) return {};
++    if(changeCoord==CoordChange::WindowPoint || changeCoord==CoordChange::Edges) {
++        r.x=4.25; r.y=6.5; r.right=8.75; r.bottom=11.5;
++    }
++    return r;
++}
++extern "C" decltype(ja2_input_logical) __real_ja2_input_logical;
++extern "C" Ja2LogicalCoords __wrap_ja2_input_logical(UINT8 k,double l,double t,double r,double b) {
++    auto result=__real_ja2_input_logical(k,l,t,r,b);
++    if(k<2) ++logicalOps[k];
++    if(changeCoord==CoordChange::NoLogical) return {};
++    if(changeCoord==CoordChange::LogicalPoint || changeCoord==CoordChange::Clip)
++        result.clip={2,4,9,16};
++    return result;
++}
++
++void coordsDispatch() {
++    const auto setup=[](CoordChange op) {
++        coordsReset({32,20,32,20,32,20,0,0,32,20});
++        changeCoord=op;
++    };
++    for(auto op : {CoordChange::Veto,CoordChange::Already,CoordChange::Center}) {
++        setup(op); active=false;
++        check(bool(InitializeInputManager())==(op!=CoordChange::Veto));
++        check(coords.attaches==unsigned(op==CoordChange::Center));
++        if(op==CoordChange::Center) check(gusMouseXPos==5 && gusMouseYPos==7);
++    }
++    for(auto op : {CoordChange::Veto,CoordChange::Warp}) {
++        setup(op);
++        SimulateMouseMovement(1,2);
++        check(coords.warps==unsigned(op==CoordChange::Warp));
++        if(coords.warps) check(coords.warpX==6.75f && coords.warpY==8.5f);
++    }
++    for(bool restricted : {false,true}) for(auto op : {CoordChange::Veto,CoordChange::NoPoint,
++          CoordChange::NoLogical,CoordChange::WindowPoint,CoordChange::LogicalPoint}) {
++        setup(op);
++        restrictionRequested=clipStub.hasOld=restricted;
++        restrictionGeometry=clipStub.geometry;
++        clipStub.previous={3,4,10,12};
++        const bool ok=move(17,19);
++        if(op==CoordChange::WindowPoint)
++            check(ok && coords.x[0]==4.25 && coords.y[0]==6.5 && gusMouseXPos==4 && gusMouseYPos==6);
++        else if(op==CoordChange::LogicalPoint) check(ok && gusMouseXPos==2 && gusMouseYPos==4);
++        else check(!ok && gusMouseXPos==0x1234 && gusMouseYPos==0x3456 &&
++                   coords.projections==unsigned(op==CoordChange::NoLogical));
++    }
++    for(auto op : {CoordChange::Veto,CoordChange::NoPoint,CoordChange::NoLogical,
++                   CoordChange::Edges,CoordChange::Clip}) {
++        setup(op);
++        clipStub.hasOld=true; clipStub.previous={1,1,1,1};
++        SGPRect r{5,6,7,8};
++        GetRestrictedClipCursor(&r);
++        if(op==CoordChange::Edges)
++            check(r.iLeft==4 && r.iTop==6 && r.iRight==9 && r.iBottom==12);
++        else if(op==CoordChange::Clip)
++            check(r.iLeft==2 && r.iTop==4 && r.iRight==9 && r.iBottom==16);
++        else check(!r.iLeft && !r.iTop && !r.iRight && !r.iBottom &&
++                   coords.projections==(op==CoordChange::NoLogical?2u:0u));
++    }
++    for(auto n:windowOps) check(n>0);
++    for(auto n:projectOps) check(n>0);
++    for(auto n:logicalOps) check(n>0);
++    changeCoord=CoordChange::None;
++    coords.watching=false;
++    ringClockActive=false;
++}
++#endif
++
+ static void clipRecord() {
+     const auto rect = [](SDL_Rect r) {
+         clipWord(r.x); clipWord(r.y); clipWord(r.w); clipWord(r.h);
+@@ -1612,6 +2132,25 @@ int main(int argc,char** argv) {
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
+         const bool mouse = !std::strcmp(argv[1],"--mouse");
+         const bool queue = !std::strcmp(argv[1],"--queue");
++        const bool coordsRecord = !std::strcmp(argv[1],"--coords-record");
++        if (coordsRecord || !std::strcmp(argv[1],"--coords")) {
++            input_test::clipTesting=true;
++            input_test::coordsSequence(coordsRecord);
++            SDL_Quit();
++            if (!coordsRecord) std::cout<<"PASS: "<<input_test::checks<<" coordinate checks\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        const bool coordsAbi = !std::strcmp(argv[1],"--coords-abi");
++        if (coordsAbi || !std::strcmp(argv[1],"--coords-dispatch")) {
++            input_test::clipTesting=true;
++            if (coordsAbi) input_test::coordsAbi();
++            else input_test::coordsDispatch();
++            SDL_Quit();
++            std::cout<<"PASS: "<<input_test::checks<<" coordinate "<<(coordsAbi?"ABI":"dispatch")<<" checks\n";
++            return 0;
++        }
++#endif
+         const bool clipRecord = !std::strcmp(argv[1],"--clip-record");
+         if (clipRecord || !std::strcmp(argv[1],"--clip")) {
+             input_test::clipTesting=true;

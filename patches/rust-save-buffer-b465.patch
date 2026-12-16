@@ -1,0 +1,405 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index 246af52..abdced5 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -2686,6 +2686,18 @@ INT32 ReadFieldByField(HWFILE hFile, PTR pDest, UINT32 uiFieldSize, UINT32 uiEle
+ 	UINT32	uiNumBytesRead;
+ 	char		padding[10];
+ 	UINT32	uiBytesRead = uiCurByteCount;	// used to track our new byte count
++#ifdef P710_RUST_SAVE
++	const auto field = ja2_save_field(uiCurByteCount, uiElementSize, uiFieldSize);
++	if (!field.ok) return static_cast<INT32>(uiCurByteCount);
++	for (UINT32 left = field.padding; left; )
++	{
++		const UINT32 request = left < sizeof(padding) ? left : sizeof(padding);
++		FileRead(hFile, padding, request, &uiNumBytesRead);
++		uiBytesRead += uiNumBytesRead;
++		if (uiNumBytesRead != request) break;
++		left -= request;
++	}
++#else
+ 	UINT32	sampleBytesRead = uiBytesRead;	// used to determine how much padding is needed
+ 
+ 	while((sampleBytesRead % uiElementSize) > 0)	// as long as we have a remainder
+@@ -2697,6 +2709,8 @@ INT32 ReadFieldByField(HWFILE hFile, PTR pDest, UINT32 uiFieldSize, UINT32 uiEle
+ 		uiBytesRead += uiNumBytesRead;
+ 	}
+ 
++#endif
++
+ 	// the actual file read
+ 	FileRead(hFile, pDest, uiFieldSize, &uiNumBytesRead );
+ 	uiBytesRead += uiNumBytesRead;
+@@ -2711,6 +2725,22 @@ INT32  giLoadBufferSize  = 0;
+ 
+ UINT32 ReadFieldByFieldFromBuffer(CHAR8** ppBuffer, PTR pDest, UINT32 uiFieldSize, UINT32 uiElementSize, UINT32  uiCurByteCount)
+ {
++#ifdef P710_RUST_SAVE
++	const auto field = ja2_save_field(uiCurByteCount, uiElementSize, uiFieldSize);
++	if (!field.ok)
++	{
++		gfBufferLoadFailed = TRUE;
++		return uiCurByteCount;
++	}
++	CHAR8* cursor = *ppBuffer;
++	char padding[10];
++	if (field.padding && !LoadDataFromBuffer(field.padding <= sizeof(padding) ? padding : nullptr,
++	                                        cursor, static_cast<INT32>(field.padding), "field padding"))
++		return field.aligned;
++	LoadDataFromBuffer(pDest, cursor, static_cast<INT32>(uiFieldSize), "field by field data");
++	*ppBuffer = cursor;
++	return field.next;
++#else
+ 	CHAR8* pBuffer = *ppBuffer;
+ 	char		padding[10];
+ 	UINT32	uiBytesRead = uiCurByteCount;	// used to track our new byte count
+@@ -2744,6 +2774,7 @@ UINT32 ReadFieldByFieldFromBuffer(CHAR8** ppBuffer, PTR pDest, UINT32 uiFieldSiz
+ 
+ 	*ppBuffer = pBuffer;
+ 	return uiBytesRead;
++#endif
+ }
+ 
+ BOOLEAN SOLDIERTYPE::Load(HWFILE hFile)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 74042a6..00698be 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -262,6 +262,9 @@ if(P710_RUST_SAVE)
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Ja2>:${_p710_save_include}>")
+   endforeach()
+   add_dependencies(p710_engine_Ja2 p710_rust_save_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SAVE)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  add_dependencies(p710_engine_sgp p710_rust_save_header)
+ endif()
+ if(P710_RUST_KIT)
+   include("${P710_RUST_WORKSPACE}/cmake/Kit.cmake")
+@@ -474,13 +477,15 @@ target_link_libraries(p710_native_save_header_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
++add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot filename header version)
++  foreach(symbol IN ITEMS slot filename header version field read elements)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
++  add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+diff --git a/sgp/BufferMan.cpp b/sgp/BufferMan.cpp
+index 45e0ba9..7e85131 100644
+--- a/sgp/BufferMan.cpp
++++ b/sgp/BufferMan.cpp
+@@ -1,4 +1,7 @@
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ #include <cstdint>
+ #include <limits>
+ 
+@@ -21,10 +24,14 @@ BOOLEAN LoadDataFromBuffer(PTR dst, CHAR8*& src, INT32 size, CHAR8* bufStart, IN
+     const auto current = reinterpret_cast<std::uintptr_t>(src);
+ 
+ 
++#ifdef P710_RUST_SAVE
++    if (!ja2_save_read(start, current, bufSize, size, dst != nullptr)) {
++#else
+     if (size < 0 || bufSize < 0 || !bufStart || !src || (size && !dst) ||
+         static_cast<std::uintptr_t>(bufSize) > std::numeric_limits<std::uintptr_t>::max() - start ||
+         current < start || current - start > static_cast<std::uintptr_t>(bufSize) ||
+         static_cast<std::uintptr_t>(size) > static_cast<std::uintptr_t>(bufSize) - (current - start)) {
++#endif
+         gfBufferLoadFailed = TRUE;
+         DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Save file corrupted: invalid buffer range for %s", label));
+         return FALSE;
+@@ -54,11 +61,15 @@ BOOLEAN LoadBufferContainsElements(CHAR8* src, UINT32 count, UINT32 elementSize,
+ 
+     const auto start = reinterpret_cast<std::uintptr_t>(gpLoadBufferStart);
+     const auto current = reinterpret_cast<std::uintptr_t>(cursor);
++#ifdef P710_RUST_SAVE
++    if (!ja2_save_elements(start, current, giLoadBufferSize, count, elementSize, trailingSize)) {
++#else
+     const auto offset = current - start;
+     const auto remaining = static_cast<std::uintptr_t>(giLoadBufferSize) - offset;
+     if (static_cast<std::uintptr_t>(trailingSize) > remaining ||
+         static_cast<std::uintptr_t>(count) >
+             (remaining - static_cast<std::uintptr_t>(trailingSize)) / elementSize) {
++#endif
+         gfBufferLoadFailed = TRUE;
+         DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+                  String("Save file corrupted: element count exceeds buffer for %s", label));
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 5e582cb..1b658c0 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1,6 +1,8 @@
+ 
+ 
+ #include "FileMan.h"
++#include "BufferMan.h"
++#include <limits>
+ #include "SaveLoadGame.h"
+ #include "SaveLoadScreen.h"
+ #include "GameVersion.h"
+@@ -472,6 +474,230 @@ void headerDispatch() {
+ }
+ #endif
+ 
++void bufferMatrix() {
++    struct Restore {
++        CHAR8* start;
++        INT32 size;
++        BOOLEAN failed;
++        ~Restore() {
++            gpLoadBufferStart = start;
++            giLoadBufferSize = size;
++            gfBufferLoadFailed = failed;
++        }
++    } restore{gpLoadBufferStart, giLoadBufferSize, gfBufferLoadFailed};
++
++    constexpr INT32 first = 2, span = 12, end = first + span;
++    constexpr UINT32 top = (std::numeric_limits<UINT32>::max)();
++    constexpr INT32 low = (std::numeric_limits<INT32>::min)();
++    std::array<CHAR8, 17> backing{'a','b','C','D','E','F','G','H','I','J','K','L','M','N','o','p','q'};
++    const auto original = backing;
++    using Bytes = std::array<unsigned char, 8>;
++    const Bytes seed{0xa1,0xb2,0xc3,0xd4,0xe5,0xf6,0x87,0x98};
++    const bool bits[]{false, true};
++    const INT32 positions[]{-1, first-1, first, first+6, end-2, end-1, end, end+1};
++    const INT32 bounds[]{low, -1, 0, span};
++    const INT32 sizes[]{low, -1, 0, 1, 2, 6};
++    const auto cursor = [&](INT32 pos) -> CHAR8* {
++        return pos < 0 ? nullptr : backing.data() + pos;
++    };
++    const auto fits = [&](INT32 pos, INT32 n, bool hasStart, INT32 bound) {
++        return hasStart && bound >= 0 && n >= 0 && pos >= first &&
++               pos-first <= bound && n <= bound-(pos-first);
++    };
++    const auto setGlobals = [&](CHAR8* start, INT32 bound, bool sticky) {
++        gpLoadBufferStart = start;
++        giLoadBufferSize = bound;
++        gfBufferLoadFailed = static_cast<BOOLEAN>(sticky);
++    };
++    const auto verify = [&](UINT32 actual, UINT32 expected, CHAR8* src, INT32 pos,
++                            bool failed, const Bytes& dst, INT32 from, UINT32 copied) {
++        UINT32 offset = src == nullptr ? top : top-1;
++        for (UINT32 i = 0; i < backing.size(); ++i)
++            if (src == backing.data()+i) offset = i;
++        record32(actual);
++        record32(offset);
++        record32(gfBufferLoadFailed);
++        static_assert(sizeof(UINT32) == 4);
++        for (UINT32 i = 0; i < dst.size(); i += sizeof(UINT32)) {
++            UINT32 chunk{};
++            std::memcpy(&chunk, dst.data()+i, sizeof chunk);
++            record32(chunk);
++        }
++        Bytes want = seed;
++        for (UINT32 i = 0; i < copied; ++i)
++            want[1+i] = static_cast<unsigned char>(original[from+i]);
++        check(actual == expected, "result");
++        check(offset == (pos < 0 ? top : static_cast<UINT32>(pos)), "cursor");
++        check(gfBufferLoadFailed == static_cast<BOOLEAN>(failed), "sticky failure");
++        check(dst == want, "destination bytes");
++        check(backing == original, "source bytes and canaries");
++    };
++
++    for (bool explicitBounds : bits) for (bool sticky : bits)
++        for (bool hasStart : bits) for (bool hasDst : bits)
++            for (INT32 bound : bounds) for (INT32 pos : positions) for (INT32 n : sizes) {
++                CHAR8* start = hasStart ? cursor(first) : nullptr;
++                setGlobals(explicitBounds ? nullptr : start, explicitBounds ? -1 : bound, sticky);
++                CHAR8* src = cursor(pos);
++                Bytes dst = seed;
++                void* out = hasDst ? dst.data()+1 : nullptr;
++                const bool ok = fits(pos, n, hasStart, bound) && (hasDst || n == 0);
++                const BOOLEAN actual = explicitBounds
++                    ? LoadDataFromBuffer(out, src, n, start, bound, "explicit")
++                    : LoadDataFromBuffer(out, src, n, "global");
++                verify(actual, ok, src, ok ? pos+n : pos, sticky || !ok, dst, pos, ok ? n : 0);
++            }
++
++    setGlobals(cursor(first), span, false);
++    CHAR8* src = cursor(end-2);
++    Bytes dst = seed;
++    BOOLEAN actual = LoadDataFromBuffer(dst.data()+1, src, 3, cursor(first), span, "too large");
++    verify(actual, 0, src, end-2, true, dst, end-2, 0);
++    actual = LoadDataFromBuffer(dst.data()+1, src, 2, "retry");
++    verify(actual, 1, src, end, true, dst, end-2, 2);
++
++    const struct { UINT32 count, width, tail; } elements[]{
++        {0,0,0}, {1,0,0}, {0,top,0}, {0,1,12}, {0,1,13}, {0,1,top},
++        {1,1,0}, {3,4,0}, {3,4,1}, {2,4,4}, {2,4,5},
++        {top,1,0}, {top-1,3,0}, {top,top,11}, {top,top,top},
++        {0x80000000u,2,0}, {1,1,top}
++    };
++    for (bool sticky : bits) for (bool hasStart : bits)
++        for (INT32 bound : bounds) for (INT32 pos : positions) for (const auto& e : elements) {
++            setGlobals(hasStart ? cursor(first) : nullptr, bound, sticky);
++            const std::uint64_t need = std::uint64_t{e.count} * e.width + e.tail;
++            const bool ok = fits(pos, 0, hasStart, bound) && e.width != 0 &&
++                            need <= static_cast<std::uint64_t>(bound-(pos-first));
++            CHAR8* probe = cursor(pos);
++            const BOOLEAN result = LoadBufferContainsElements(probe, e.count, e.width, e.tail, "elements");
++            verify(result, ok, probe, pos, sticky || !ok, seed, pos, 0);
++        }
++
++    const struct { UINT32 count, width; INT32 pad; } alignments[]{
++        {0,1,0}, {2,3,1}, {1,6,5}, {1,11,10}, {top,3,0},
++        {top-1,3,1}, {top-2,5,2}, {top,4,1}, {top-1,6,2}, {top-5,7,2}
++    };
++    const UINT32 fieldSizes[]{0, 1, 2, 6};
++    for (bool sticky : bits) for (bool hasDst : bits) for (INT32 pos : positions)
++        for (const auto& a : alignments) for (UINT32 n : fieldSizes) {
++                setGlobals(cursor(first), span, sticky);
++            CHAR8* read = cursor(pos);
++            Bytes field = seed;
++            const bool padOK = a.pad == 0 || fits(pos, a.pad, true, span);
++            const INT32 fieldPos = padOK ? pos+a.pad : pos;
++            const bool fieldOK = padOK && fits(fieldPos, static_cast<INT32>(n), true, span) &&
++                                 (hasDst || n == 0);
++            const UINT32 expected = a.count + static_cast<UINT32>(a.pad) + (padOK ? n : 0u);
++            const UINT32 result = ReadFieldByFieldFromBuffer(
++                &read, hasDst ? field.data()+1 : nullptr, n, a.width, a.count);
++            verify(result, expected, read, fieldOK ? fieldPos+static_cast<INT32>(n) : fieldPos,
++                   sticky || !fieldOK, field, fieldPos, fieldOK ? n : 0);
++        }
++
++    for (UINT32 length : {1u, 3u, 5u, 9u, 12u}) {
++        writeFixture(fixtureSlot, backing.data() + first, length);
++        auto path = filename();
++        for (const auto& a : alignments) for (UINT32 n : fieldSizes) {
++            const HWFILE file = FileOpen(path.data(), FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++            check(file != 0, "field input");
++            Bytes field = seed;
++            const auto result = static_cast<UINT32>(ReadFieldByField(file, field.data()+1, n, a.width, a.count));
++            const INT32 offset = FileGetPos(file);
++            FileClose(file);
++            const auto pad = std::min(length, static_cast<UINT32>(a.pad));
++            const auto read = std::min(length-pad, n);
++            auto want = seed;
++            std::memcpy(want.data()+1, original.data()+first+pad, read);
++            check(result == a.count + pad + read, "file field count");
++            check(offset == static_cast<INT32>(pad+read), "file cursor");
++            check(field == want, "file field data");
++            record32(result);
++            record32(static_cast<UINT32>(offset));
++            for (auto byte : field) record32(byte);
++        }
++    }
++}
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2SaveField) == 16 && offsetof(Ja2SaveField, next) == 12);
++enum class BufferChange { None, Read, Elements, Field };
++BufferChange bufferChange = BufferChange::None;
++unsigned bufferChanges = 0;
++extern "C" {
++uint32_t __real_ja2_save_read(size_t, size_t, int32_t, int32_t, uint8_t);
++uint32_t __wrap_ja2_save_read(size_t start, size_t current, int32_t total, int32_t size, uint8_t dest) {
++    const auto valid = __real_ja2_save_read(start, current, total, size, dest);
++    if (bufferChange == BufferChange::Read && valid) { ++bufferChanges; return 0; }
++    return valid;
++}
++uint32_t __real_ja2_save_elements(size_t, size_t, int32_t, uint32_t, uint32_t, uint32_t);
++uint32_t __wrap_ja2_save_elements(size_t start, size_t current, int32_t total,
++                                 uint32_t count, uint32_t size, uint32_t tail) {
++    const auto valid = __real_ja2_save_elements(start, current, total, count, size, tail);
++    if (bufferChange == BufferChange::Elements && valid) { ++bufferChanges; return 0; }
++    return valid;
++}
++Ja2SaveField __real_ja2_save_field(uint32_t, uint32_t, uint32_t);
++Ja2SaveField __wrap_ja2_save_field(uint32_t count, uint32_t width, uint32_t size) {
++    auto field = __real_ja2_save_field(count, width, size);
++    if (bufferChange == BufferChange::Field && count == 0 && width == 4 && size == 1 && field.ok) {
++        ++bufferChanges;
++        field = {1, 2, 9, 17};
++    }
++    return field;
++}
++}
++
++void bufferDispatch() {
++    check(!ja2_save_read(SIZE_MAX-2, SIZE_MAX-2, 3, 0, 0), "extent wrap");
++    check(ja2_save_read(SIZE_MAX-2, SIZE_MAX, 2, 0, 0), "last offset");
++    check(!ja2_save_elements(1, 1, INT32_MAX, UINT32_MAX, UINT32_MAX, 3), "element product");
++    check(!ja2_save_field(1, 0, 1).ok, "zero alignment");
++    const auto extreme = ja2_save_field(UINT32_MAX-1, 6, 9);
++    check(extreme.ok && extreme.padding == 2 && !extreme.aligned && extreme.next == 9, "alignment wrap");
++    CHAR8 bytes[]{1, 2, 3, 4};
++    CHAR8* cursor = bytes;
++    CHAR8 value = 99;
++    gpLoadBufferStart = bytes;
++    giLoadBufferSize = 4;
++    gfBufferLoadFailed = FALSE;
++    bufferChange = BufferChange::Read;
++    check(!LoadDataFromBuffer(&value, cursor, 1, "read") && gfBufferLoadFailed &&
++          cursor == bytes && value == 99 && bufferChanges == 1, "read dispatch");
++    gfBufferLoadFailed = FALSE;
++    bufferChange = BufferChange::Elements;
++    check(!LoadBufferContainsElements(cursor, 1, 4, 0, "elements") && gfBufferLoadFailed &&
++          bufferChanges == 2, "elements dispatch");
++    gfBufferLoadFailed = FALSE;
++    bufferChange = BufferChange::Field;
++    check(ReadFieldByFieldFromBuffer(&cursor, &value, 1, 4, 0) == 17 && !gfBufferLoadFailed &&
++          value == 3 && cursor == bytes+3 && bufferChanges == 3, "buffer field dispatch");
++    check(ReadFieldByFieldFromBuffer(&cursor, &value, 1, 4, 0) == 9 && gfBufferLoadFailed &&
++          value == 3 && cursor == bytes+3 && bufferChanges == 4, "padding failure dispatch");
++    writeFixture(fixtureSlot, bytes, sizeof(bytes));
++    auto path = filename();
++    const HWFILE file = FileOpen(path.data(), FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(file != 0, "field file");
++    value = 99;
++    check(ReadFieldByField(file, &value, 1, 4, 0) == 3 && value == 3 && FileGetPos(file) == 3 &&
++          bufferChanges == 5, "file field dispatch");
++    FileClose(file);
++    bufferChange = BufferChange::None;
++    CHAR8 large[16]{};
++    cursor = gpLoadBufferStart = large;
++    giLoadBufferSize = sizeof(large);
++    gfBufferLoadFailed = FALSE;
++    check(ReadFieldByFieldFromBuffer(&cursor, &value, 1, 12, 1) == 12 && gfBufferLoadFailed &&
++          cursor == large && value == 3, "oversize padding");
++    gfBufferLoadFailed = FALSE;
++    check(ReadFieldByFieldFromBuffer(&cursor, &value, 1, 0, 3) == 3 && gfBufferLoadFailed &&
++          cursor == large && value == 3, "zero alignment rejection");
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++}
++#endif
++
+ void cleanup() {
+     ShutdownFileManager();
+     vfs::Log::flushDeleteAll();
+@@ -488,6 +714,23 @@ int main(int argc, char** argv) {
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
+         if (argc != 1) {
++            const bool buffers = argc == 2 && !std::strcmp(argv[1], "--buffers");
++            recording = argc == 2 && !std::strcmp(argv[1], "--buffers-record");
++            if (buffers || recording) {
++                bufferMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " buffer checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--buffers-dispatch")) {
++                bufferDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " buffer dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
+             recording = argc == 2 && !std::strcmp(argv[1], "--headers-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--headers"))) {
+                 headerMatrix();

@@ -1,0 +1,513 @@
+diff --git a/Utils/WordWrap.cpp b/Utils/WordWrap.cpp
+index 2e8a7ab..b3f33d2 100644
+--- a/Utils/WordWrap.cpp
++++ b/Utils/WordWrap.cpp
+@@ -8,6 +8,11 @@
+ #include <language.hpp>
+ #ifdef P710_RUST_LAPTOP
+ #include "ja2_laptop.h"
++#include <algorithm>
++#include <cwchar>
++#include <exception>
++#include <stdexcept>
++#include <vector>
+ #endif
+ 
+ #define		SINGLE_CHARACTER_WORD_FOR_WORDWRAP
+@@ -562,10 +567,87 @@ BOOLEAN DrawTextToScreen(const CHAR16* pStr, UINT16 usLocX, UINT16 usLocY, UINT1
+ //					the gap in between the lines
+ //
+ 
++#ifdef P710_RUST_LAPTOP
++namespace {
++struct WrappedTextOutput
++{
++	CHAR16* text;
++	size_t capacity;
++	UINT8 background;
++	BOOLEAN dirty;
++	std::exception_ptr failure;
++	bool failedDraw = false;
++};
++
++UINT16 WrapOutput(void* context, Ja2WrapEvent event, const int32_t* units, size_t count) noexcept
++{
++	auto& out = *static_cast<WrappedTextOutput*>(context);
++	if (out.failure) return 0;
++	try
++	{
++		switch (event.kind)
++		{
++			case 1: return WFGetFontHeight(event.font);
++			case 3: SetFontShadow(event.color); return 0;
++			case 2: case 4: break;
++			default: throw std::logic_error("Invalid line wrap event");
++		}
++		if (count >= out.capacity || (count && !units))
++			throw std::length_error("Invalid line wrap text");
++		if (count) std::copy_n(units, count, out.text);
++		out.text[count] = 0;
++		if (event.kind == 2)
++			return static_cast<UINT16>(WFStringPixLength(out.text, event.font));
++		DrawTextToScreen(out.text, event.x, event.y, event.width, event.font, event.color,
++			out.background, out.dirty, event.centered ? CENTER_JUSTIFIED : LEFT_JUSTIFIED);
++	}
++	catch (...)
++	{
++		out.failure = std::current_exception();
++		out.failedDraw = event.kind == 4;
++	}
++	return 0;
++}
++
++UINT16 WrapText(UINT8 mode, UINT16 x, UINT16 y, UINT16 width, UINT8 gap, INT32 font,
++	UINT8 color, const CHAR16* text, UINT8 background, BOOLEAN dirty, UINT32 flags)
++{
++	if (!text) return 0;
++	const size_t count = std::wcslen(text);
++	int32_t localInput[640];
++	CHAR16 localOutput[642];
++	std::vector<int32_t> input;
++	std::vector<CHAR16> output;
++	if (count > 640)
++	{
++		input.resize(count);
++		output.resize(count + 2);
++	}
++	auto* units = input.empty() ? localInput : input.data();
++	std::copy_n(text, count, units);
++	WrappedTextOutput out{output.empty() ? localOutput : output.data(), count + 2, background, dirty, {}};
++	const Ja2WrapStyle style{font, FONT10ARIALBOLD, x, y, width, gap, color, mode,
++		static_cast<UINT8>(g_lang == i18n::Lang::zh), static_cast<UINT8>((flags & IAN_WRAP_NO_SHADOW) != 0)};
++	const auto result = ja2_laptop_wrap_run(units, count, style, {&out, WrapOutput});
++	if (out.failure)
++	{
++		if (out.failedDraw && mode == 1 && style.no_shadow) SetFontShadow(DEFAULT_SHADOW);
++		std::rethrow_exception(out.failure);
++	}
++	if ((result >> 16) != 1) throw std::runtime_error("Unable to lay out text");
++	return static_cast<UINT16>(result);
++}
++}
++#endif
++
+ UINT16 IanDisplayWrappedString(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT8 ubGap,
+ 															INT32 iFont, UINT8 ubColor, STR16 pString,
+ 															UINT8 ubBackGroundColor, BOOLEAN fDirty, UINT32 uiFlags)
+ {
++#ifdef P710_RUST_LAPTOP
++	return WrapText(1, usPosX, usPosY, usWidth, ubGap, iFont, ubColor,
++		pString, ubBackGroundColor, fDirty, uiFlags);
++#else
+ 
+ 	UINT16	usHeight;
+ 	UINT16	usSourceCounter=0,usDestCounter=0,usWordLengthPixels,usLineLengthPixels=0,usPhraseLengthPixels=0;
+@@ -575,11 +657,7 @@ UINT16 IanDisplayWrappedString(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UIN
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
+ 
+-#ifdef P710_RUST_LAPTOP
+-	CHAR16 zLineString[641]{}, zWordString[641]{};
+-#else
+ 	CHAR16	zLineString[128] = L"",zWordString[64]= L"";
+-#endif
+ 
+ 	usHeight = WFGetFontHeight( iFont );
+ 
+@@ -1034,6 +1112,7 @@ if(g_lang != i18n::Lang::zh) {
+ 
+ 	// return how many Y pixels we used
+ 	return(usLinesUsed * ( WFGetFontHeight(iFont) + ubGap ) ); // +ubGap
++#endif
+ }
+ 
+ 
+@@ -1132,6 +1211,11 @@ INT16 IanDisplayWrappedStringToPages(UINT16 usPosX, UINT16 usPosY, UINT16 usWidt
+ 															INT32 iFont, UINT8 ubColor, STR16 pString,
+ 															UINT8 ubBackGroundColor, BOOLEAN fDirty, UINT32 uiFlags, BOOLEAN *fOnLastPageFlag)
+ {
++#ifdef P710_RUST_LAPTOP
++	*fOnLastPageFlag = FALSE;
++	return static_cast<INT16>(WrapText(2, usPosX, usPosY, usWidth, ubGap, iFont, ubColor,
++		pString, ubBackGroundColor, fDirty, uiFlags));
++#else
+ 	UINT16	usHeight;
+ 	UINT16	usSourceCounter=0,usDestCounter=0,usWordLengthPixels,usLineLengthPixels=0,usPhraseLengthPixels=0;
+ 	UINT16	usLinesUsed=1,usLocalWidth=usWidth;
+@@ -1139,11 +1223,7 @@ INT16 IanDisplayWrappedStringToPages(UINT16 usPosX, UINT16 usPosY, UINT16 usWidt
+ 	UINT16	usJustification = LEFT_JUSTIFIED,usLocalPosX=usPosX;
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
+-#ifdef P710_RUST_LAPTOP
+-	CHAR16 zLineString[641]{}, zWordString[641]{};
+-#else
+ 	CHAR16	zLineString[640] = L"",zWordString[640]= L"";
+-#endif
+ 
+ 	usHeight = WFGetFontHeight(iFont);
+ 
+@@ -1493,6 +1573,7 @@ INT16 IanDisplayWrappedStringToPages(UINT16 usPosX, UINT16 usPosY, UINT16 usWidt
+ 
+ 	// return how many Y pixels we used
+ 	return(usLinesUsed * ( WFGetFontHeight(iFont) + ( UINT16 )ubGap )	); // +ubGap
++#endif
+ }
+ 
+ 
+@@ -1501,6 +1582,10 @@ UINT16 IanWrappedStringHeight(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT
+ 															INT32 iFont, UINT8 ubColor, STR16 pString,
+ 															UINT8 ubBackGroundColor, BOOLEAN fDirty, UINT32 uiFlags)
+ {
++#ifdef P710_RUST_LAPTOP
++	return WrapText(3, usPosX, usPosY, usWidth, ubGap, iFont, ubColor,
++		pString, ubBackGroundColor, fDirty, uiFlags);
++#else
+ 	UINT16	usHeight;
+ 	UINT16	usSourceCounter=0,usDestCounter=0,usWordLengthPixels,usLineLengthPixels=0,usPhraseLengthPixels=0;
+ 	UINT16	usLinesUsed=1,usLocalWidth=usWidth;
+@@ -1508,11 +1593,7 @@ UINT16 IanWrappedStringHeight(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT
+ 	UINT16	usJustification = LEFT_JUSTIFIED,usLocalPosX=usPosX;
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
+-#ifdef P710_RUST_LAPTOP
+-	CHAR16 zLineString[641]{}, zWordString[641]{};
+-#else
+ 	CHAR16	zLineString[640] = L"",zWordString[640]= L"";
+-#endif
+ 
+ 	usHeight = WFGetFontHeight(iFont);
+ 
+@@ -1829,6 +1910,7 @@ UINT16 IanWrappedStringHeight(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT
+ 
+ 	// return how many Y pixels we used
+ 	return( usLinesUsed * ( WFGetFontHeight(iFont) + ( UINT16 )ubGap) ); // +ubGap
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6871350..b5e20b7 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,8 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z12gprintfdirtyssPKwz"
++  "LINKER:--wrap=_Z28VarFindFontCenterCoordinatesssssiPsS_PKwz"
+   "LINKER:--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
+   "LINKER:--wrap=_Z15StringPixLengthPKwi"
+   "LINKER:--wrap=_Z17SetFontBackgroundh"
+@@ -885,6 +887,7 @@ add_test(NAME laptop.controls COMMAND p710_native_laptop_state_tests --controls)
+ add_test(NAME laptop.envelope COMMAND p710_native_laptop_state_tests --envelope)
+ add_test(NAME laptop.folio COMMAND p710_native_laptop_state_tests --folio)
+ add_test(NAME laptop.origin COMMAND p710_native_laptop_state_tests --origin)
++add_test(NAME laptop.wrap COMMAND p710_native_laptop_state_tests --wrap)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -903,7 +906,8 @@ if(P710_RUST_LAPTOP)
+       controls_sort controls_pointer controls_button controls_page
+       envelope_row envelope_reduce
+       folio_append folio_get
+-      origin_plan origin_row)
++      origin_plan origin_row
++      wrap_run)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -934,6 +938,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.envelope_dispatch COMMAND p710_native_laptop_state_tests --envelope-dispatch)
+   add_test(NAME laptop.folio_dispatch COMMAND p710_native_laptop_state_tests --folio-dispatch)
+   add_test(NAME laptop.origin_dispatch COMMAND p710_native_laptop_state_tests --origin-dispatch)
++  add_test(NAME laptop.wrap_dispatch COMMAND p710_native_laptop_state_tests --wrap-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 87edf68..003fe46 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -10,6 +10,7 @@
+ #include <list>
+ #include <cstring>
+ #include "WordWrap.h"
++#include <language.hpp>
+ #include "MemMan.h"
+ #include <string>
+ #include <limits>
+@@ -489,6 +490,31 @@ void rosterClick(UINT8 choice, INT32 reason)
+     callbacks.at(choice)(nullptr, reason);
+ }
+ 
++static bool wrapTracing;
++static bool wrapThrow, wrapDrawError;
++static UINT8 wrapShade;
++static UINT32 wrapPrints;
++static void wrapLog(UINT32 kind, INT32 a = 0, INT32 b = 0, const wchar_t* text = nullptr) {
++    record32(kind); record32(a); record32(b);
++    if (text) {
++        record32(static_cast<UINT32>(std::wcslen(text)));
++        while (*text) record32(*text++);
++    }
++}
++
++extern "C" UINT16 __wrap__Z12gprintfdirtyssPKwz(INT16 x, INT16 y, const wchar_t* s, ...) {
++    if (wrapTracing) wrapLog(8, x, y, s);
++    return 0;
++}
++extern "C" void __wrap__Z28VarFindFontCenterCoordinatesssssiPsS_PKwz(
++    INT16 x, INT16 y, INT16 w, INT16 h, INT32 font, INT16* cx, INT16* cy, const wchar_t* s, ...) {
++    if (wrapTracing) {
++        wrapLog(9, x, y, s); record32(w); record32(h); record32(font);
++    }
++    *cx = static_cast<INT16>(x + (w - static_cast<INT32>(std::wcslen(s))) / 2);
++    *cy = y;
++}
++
+ struct EnvelopeIcon { UINT16 image; INT32 x, y; };
+ struct EnvelopeText { INT32 x, y, font; std::wstring s; };
+ struct EnvelopeClip { INT32 x, y, right, bottom; };
+@@ -500,16 +526,19 @@ static std::vector<EnvelopeText> envelopeTexts;
+ static std::vector<EnvelopeClip> envelopeClips;
+ 
+ extern "C" BOOLEAN __wrap__Z7SetFonti(INT32 font) {
++    if (wrapTracing) wrapLog(1, font);
+     if (envelopeActive) record32(font);
+     return TRUE;
+ }
+ extern "C" void __wrap__Z17SetFontForegroundh(UINT8 ink) {
++    if (wrapTracing) wrapLog(2, ink);
+     if (envelopeActive) {
+         envelopeInks.push_back(ink);
+         record32(ink);
+     }
+ }
+ extern "C" void __wrap__Z17SetFontBackgroundh(UINT8 ink) {
++    if (wrapTracing) wrapLog(3, ink);
+     if (envelopeActive) check(ink == 0, "row background");
+ }
+ extern "C" BOOLEAN __wrap__Z17SetFontDestBufferjiiiih(UINT32 buffer, INT32 x, INT32 y, INT32 right,
+@@ -4429,11 +4458,24 @@ static UINT16 letterFont = 10;
+ 
+ extern "C" UINT16 __wrap__Z13GetFontHeighti(INT32) { return letterFont; }
+ static unsigned paperFontReads;
+-extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32) { ++paperFontReads; return letterFont; }
+-extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32) {
++extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32 font) {
++    if (wrapTracing) {
++        wrapLog(4, font);
++        return font == 18 ? 14 : 10;
++    }
++    ++paperFontReads;
++    return letterFont;
++}
++extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32 font) {
++    if (wrapThrow) throw std::runtime_error("test wrapping callback");
++    if (wrapTracing) {
++        wrapLog(5, font, 0, s);
++        if (s[0] == L'#') return -1;
++    }
+     return static_cast<INT16>(std::wcslen(s));
+ }
+ extern "C" void __wrap__Z13SetFontShadowh(UINT8 shade) {
++    if (wrapTracing) { wrapShade = shade; wrapLog(6, shade); }
+     if (envelopeActive) record32(shade);
+ }
+ 
+@@ -5589,7 +5631,9 @@ struct archivePrint { INT32 x, y; std::wstring s; };
+ static std::vector<archivePrint> archivePrints;
+ 
+ extern "C" UINT32 __wrap__Z7mprintfiiPKwz(INT32 x, INT32 y, const wchar_t* s, ...) {
+-    archivePrints.push_back({x, y, s});
++    if (wrapDrawError) throw std::runtime_error("test drawing error");
++    if (wrapTracing) { ++wrapPrints; wrapLog(7, x, y, s); }
++    else archivePrints.push_back({x, y, s});
+     return 0;
+ }
+ 
+@@ -6822,8 +6866,184 @@ void originDispatch() {
+ }
+ #endif
+ 
++extern "C" UINT16 __real__Z23IanDisplayWrappedStringttthihPwhhj(
++    UINT16, UINT16, UINT16, UINT8, INT32, UINT8, STR16, UINT8, BOOLEAN, UINT32);
++
++struct WrapRestore {
++    decltype(g_lang) lang = g_lang;
++    INT32 bold = gp10PointArialBold;
++    bool trace = wrapTracing;
++    UINT32 count = wrapPrints;
++    ~WrapRestore() {
++        g_lang = lang;
++        gp10PointArialBold = bold;
++        wrapTracing = trace;
++        wrapPrints = count;
++    }
++};
++
++static UINT16 wrapRun(unsigned mode, const std::wstring& input,
++                      UINT16 width, UINT8 gap, UINT16 x,
++                      UINT16 y, BOOLEAN dirty, UINT32 flags) {
++    std::wstring text = input;
++    BOOLEAN last = mode == 2 ? 1 : 0;
++    UINT16 height;
++    wrapPrints = 0;
++    if (mode == 1)
++        height = __real__Z23IanDisplayWrappedStringttthihPwhhj(
++            x, y, width, gap, 17, 7, text.data(), 0, dirty, flags);
++    else if (mode == 2)
++        height = static_cast<UINT16>(IanDisplayWrappedStringToPages(
++            x, y, width, 512, 0, 0, gap, 17, 7, text.data(),
++            0, dirty, flags, &last));
++    else
++        height = IanWrappedStringHeight(
++            x, y, width, gap, 17, 7, text.data(), 0, dirty, flags);
++
++    const UINT32 count = wrapPrints;
++    check(text == input && text.data()[text.size()] == L'\0', "wrap input changed");
++    check(mode != 2 || last == 0, "wrap pages last");
++    check(mode == 3 ? count == 0 : count > 0, "wrap print count");
++    record32(height);
++    record32(last);
++    record32(count);
++    return height;
++}
++
++void wrapMatrix() {
++    const WrapRestore restore;
++    wrapTracing = true;
++    gp10PointArialBold = 18;
++    const std::wstring inputs[] = {
++        L"", L"abc", L"  abc  d   ", L"   ", std::wstring(62, L'a'),
++        {L'a', L' ', 177, L' ', L'b'},
++        {178, L' ', L'a', L'b', L' ', 178, L' ', L'c'},
++        {179, L' ', L'a', L'b', L' ', 179, L' ', L'c'},
++        {180, 65, L' ', L'a', L' ', 181, L' ', L'b'},
++        {179, L' ', 180, 42, L' ', 178, L' ', L'a', L'b', L' ', 178,
++         L' ', L'c', L' ', 181, L' ', 179, L' ', L'd'},
++        {L'a', 255, 256, 20013, 12289, L' ', 25991, 12290, L'!', L'b'},
++        {177, 256, L'a', L' ', 178, 20013}, {L'a', L',', 256, L' ', 0x3001, L'?', 256},
++        {L'#', L' ', L'a', L' ', L'b'}, {L'a', L' ', 180, 39, L' ', L'b'},
++        {256, 255, L',', 20013, L' ', 65281, 256, L'.'}
++    };
++    const UINT16 widths[] = {0, 3, 7, 12, 65535};
++    const UINT8 gaps[] = {2, 0, 1, 4};
++
++    for (auto lang : {i18n::Lang::en, i18n::Lang::zh}) {
++        g_lang = lang;
++        const wchar_t alphabet[] = {L'#', L'a', 32, 177, 178, 179, 180, 181, 32, 255, 256,
++                                    44, 0xff0c, 0x3001, 0x3002, 0x4e2d, 32, 0xff09};
++        UINT32 seed = 103;
++        for (unsigned i = 0; i < 128; ++i) {
++            std::wstring sample;
++            for (unsigned n = 0; n < i % 37 + 1; ++n) {
++                seed = 1664525u * seed + 1013904223u;
++                sample.push_back(alphabet[(seed >> 8) % std::size(alphabet)]);
++            }
++            for (unsigned mode = 1; mode <= 3; ++mode)
++                wrapRun(mode, sample, i % 9, 2, 1, 65533, FALSE, i & 32);
++        }
++        for (const auto& input : inputs)
++            for (UINT16 width : widths)
++                for (unsigned v = 0; v < 4; ++v)
++                    for (unsigned mode = 1; mode <= 3; ++mode) {
++                        const UINT8 gap = gaps[v];
++                        const UINT16 height = wrapRun(
++                            mode, input, width, gap, v & 2 ? 65533 : 5,
++                            mode != 2 && (v & 2) ? 65531 : 7,
++                            static_cast<BOOLEAN>(v & 1), v & 2 ? 32u : 0u);
++                        check(height > 0 && height % (10u + gap) == 0, "wrap height");
++                        if (lang == i18n::Lang::en && input == L"abc" &&
++                            width == 3 && v == 0)
++                            check(height == (mode == 3 ? 12 : 24), "wrap abc height");
++                    }
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++struct WrapProbe {
++    unsigned calls[3]{};
++    size_t lengths[3]{};
++    bool mutate = false;
++};
++static WrapProbe* wrapProbe = nullptr;
++struct WrapProbeRestore {
++    WrapProbe* previous = wrapProbe;
++    ~WrapProbeRestore() { wrapProbe = previous; }
++};
++
++extern "C" UINT32 __real_ja2_laptop_wrap_run(const int32_t*, size_t, Ja2WrapStyle, Ja2WrapHost);
++extern "C" UINT32 __wrap_ja2_laptop_wrap_run(const int32_t* text, size_t length,
++                                           Ja2WrapStyle style, Ja2WrapHost host) {
++    const UINT32 result = __real_ja2_laptop_wrap_run(text, length, style, host);
++    if (!wrapProbe) return result;
++    const unsigned mode = static_cast<unsigned>(style.mode);
++    check(mode >= 1 && mode <= 3, "wrap Rust mode");
++    if (mode < 1 || mode > 3) return result;
++    ++wrapProbe->calls[mode - 1];
++    wrapProbe->lengths[mode - 1] = length;
++    const bool success = result >= 65536u && result < 131072u;
++    check(success, "wrap Rust success");
++    return wrapProbe->mutate && success ? 65536u + 77u : result;
++}
++
++void wrapDispatch() {
++    const WrapRestore restore;
++    WrapProbe state;
++    const WrapProbeRestore probeRestore;
++    wrapProbe = &state;
++    wrapTracing = true;
++    g_lang = i18n::Lang::en;
++    gp10PointArialBold = 18;
++    state.mutate = true;
++    for (unsigned mode = 1; mode <= 3; ++mode)
++        check(wrapRun(mode, L"abc", 3, 2, 5, 7, 0, 0) == 77, "wrap dispatch height");
++    for (unsigned count : state.calls) {
++        check(count == 1, "wrap dispatch count");
++        if (count != 1) return;
++    }
++
++    state = WrapProbe{};
++    const std::wstring longWord(800, L'a');
++    for (unsigned mode = 1; mode <= 3; ++mode)
++        check(wrapRun(mode, longWord, 403, 2, 5, 7, 0, 0) == 24, "wrap long height");
++    for (unsigned i = 0; i < 3; ++i)
++        check(state.calls[i] == 1 && state.lengths[i] > 640,
++              "wrap long Rust dispatch");
++
++    wrapThrow = true;
++    bool caught = false;
++    try { wrapRun(1, L"test", 300, 2, 1, 9, 0, 0); }
++    catch (const std::runtime_error& e) { caught = std::string(e.what()) == "test wrapping callback"; }
++    wrapThrow = false;
++    check(caught && wrapPrints == 0, "C++ error transfer");
++    wrapDrawError = true;
++    wrapShade = 7;
++    caught = false;
++    try { wrapRun(1, L"draw", 300, 2, 1, 9, 0, IAN_WRAP_NO_SHADOW); }
++    catch (const std::runtime_error& e) { caught = std::string(e.what()) == "test drawing error"; }
++    wrapDrawError = false;
++    check(caught && wrapShade == DEFAULT_SHADOW, "shadow after drawing error");
++    check(wrapRun(1, L"test", 300, 2, 1, 9, 0, 0) == 12, "callback recovery");
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--wrap-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--wrap"))) {
++            wrapMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " wrap checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--wrap-dispatch")) {
++            wrapDispatch();
++            std::cout << "PASS: " << checks << " wrap dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--origin-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--origin"))) {
+             originMatrix();

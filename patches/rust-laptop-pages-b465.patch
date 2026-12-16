@@ -1,0 +1,456 @@
+diff --git a/Laptop/finances.cpp b/Laptop/finances.cpp
+index ed77ee1..6d784b8 100644
+--- a/Laptop/finances.cpp
++++ b/Laptop/finances.cpp
+@@ -1775,7 +1775,11 @@ UINT32 ReadInLastElementOfFinanceListAndReturnIdNumber( void )
+ 	FileClose( hFileHandle );
+ 
+ 	// file size -1 / sizeof record in bytes is id
++#ifdef P710_RUST_SAVE
++	return ja2_save_ledger_count(iFileSize, 1);
++#else
+ 	return ( (	iFileSize - 1 ) / ( sizeof( INT32 ) + sizeof( UINT32 ) + sizeof( UINT8 )+ sizeof(UINT8) + sizeof( INT32 )) );
++#endif
+ 
+ }
+ 
+@@ -1811,7 +1815,11 @@ void SetLastPageInRecords( void )
+ 	// done with file, close it
+ 	FileClose( hFileHandle );
+ 
++#ifdef P710_RUST_SAVE
++	guiLastPageInRecordsList = ja2_save_ledger_last(ReadInLastElementOfFinanceListAndReturnIdNumber(), 1);
++#else
+ 	guiLastPageInRecordsList = ( ReadInLastElementOfFinanceListAndReturnIdNumber( ) - 1 )/ NUM_RECORDS_PER_PAGE;
++#endif
+ 
+ 	return;
+ }
+@@ -1909,16 +1917,26 @@ BOOLEAN LoadInRecords( UINT32 uiPage )
+ 	}
+ 
+ 	// is the file long enough?
++#ifdef P710_RUST_SAVE
++	const auto page = ja2_save_finance_page(FileGetSize(hFileHandle), uiPage);
++	if (!page.allowed)
++#else
+ 	if( ( FileGetSize( hFileHandle ) - sizeof( INT32 ) - 1) / ( NUM_RECORDS_PER_PAGE * ( sizeof( INT32 ) + sizeof( UINT32 ) + sizeof( UINT8 )+ sizeof(UINT8) + sizeof( INT32 ))	) + 1 < uiPage )
++#endif
+ 	{
+ 		// nope
+ 		FileClose( hFileHandle );
+ 	return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	FileSeek(hFileHandle, page.offset, FILE_SEEK_FROM_START);
++	uiByteCount = page.offset;
++#else
+ 	FileSeek( hFileHandle, sizeof( INT32 ) + ( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * ( sizeof( INT32 )+ sizeof( UINT32 ) + sizeof( UINT8 )+ sizeof(UINT8) + sizeof( INT32)), FILE_SEEK_FROM_START );
+ 
+ 	uiByteCount = sizeof( INT32 )+( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * ( sizeof( INT32 ) + sizeof( UINT32 ) + sizeof( UINT8 )+ sizeof(UINT8)	+ sizeof( INT32 ) );
++#endif
+ 	// file exists, read in data, continue until end of page
+ #ifdef P710_RUST_SAVE
+ 	Ja2SaveFinanceBytes data{};
+diff --git a/Laptop/history.cpp b/Laptop/history.cpp
+index e23a5f4..338e53c 100644
+--- a/Laptop/history.cpp
++++ b/Laptop/history.cpp
+@@ -603,8 +603,10 @@ BOOLEAN IncrementCurrentPageHistoryDisplay( void )
+ {
+ 	// run through list, from pCurrentHistory, to NUM_RECORDS_PER_PAGE +1 HistoryUnits
+ 	HWFILE hFileHandle;
++#ifndef P710_RUST_SAVE
+ 	UINT32	uiFileSize=0;
+ 	UINT32	uiSizeOfRecordsOnEachPage = 0;
++#endif
+ 
+ 	if ( ! (FileExists( HISTORY_DATA_FILE ) ) )
+ 		return( FALSE );
+@@ -625,12 +627,17 @@ BOOLEAN IncrementCurrentPageHistoryDisplay( void )
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const UINT32 next = static_cast<UINT32>(iCurrentHistoryPage) + 1;
++	if (!ja2_save_history_page(FileGetSize(hFileHandle), next).allowed)
++#else
+ 	uiFileSize = FileGetSize( hFileHandle ) - 1;
+ 	uiSizeOfRecordsOnEachPage = ( NUM_RECORDS_PER_PAGE * ( sizeof( UINT8 ) + sizeof( UINT32 ) + 3*sizeof( UINT8 )+ sizeof(INT16) + sizeof( INT16 ) ) );
+ 
+ 	// is the file long enough?
+ //	if( ( FileGetSize( hFileHandle ) - 1 ) / ( NUM_RECORDS_PER_PAGE * ( sizeof( UINT8 ) + sizeof( UINT32 ) + 3*sizeof( UINT8 )+ sizeof(INT16) + sizeof( INT16 ) ) ) + 1 < ( UINT32 )( iCurrentHistoryPage + 1 ) )
+ 	if( uiFileSize / uiSizeOfRecordsOnEachPage + 1 < ( UINT32 )( iCurrentHistoryPage + 1 ) )
++#endif
+ 	{
+ 		// nope
+ 		FileClose( hFileHandle );
+@@ -1415,16 +1422,26 @@ BOOLEAN LoadInHistoryRecords( UINT32 uiPage )
+ 	}
+ 
+ 	// is the file long enough?
++#ifdef P710_RUST_SAVE
++	const auto page = ja2_save_history_page(FileGetSize(hFileHandle), uiPage);
++	if (!page.allowed)
++#else
+ 	if( ( FileGetSize( hFileHandle ) - 1 ) / ( NUM_RECORDS_PER_PAGE * SIZE_OF_HISTORY_FILE_RECORD ) + 1 < uiPage )
++#endif
+ 	{
+ 		// nope
+ 		FileClose( hFileHandle );
+ 	return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	FileSeek(hFileHandle, page.offset, FILE_SEEK_FROM_START);
++	uiByteCount = page.offset;
++#else
+ 	FileSeek( hFileHandle, ( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * ( SIZE_OF_HISTORY_FILE_RECORD), FILE_SEEK_FROM_START );
+ 
+ 	uiByteCount = ( uiPage	- 1 ) * NUM_RECORDS_PER_PAGE * (SIZE_OF_HISTORY_FILE_RECORD );
++#endif
+ 	// file exists, read in data, continue until end of page
+ #ifdef P710_RUST_SAVE
+ 	Ja2SaveHistoryBytes data{};
+@@ -1527,7 +1544,12 @@ BOOLEAN WriteOutHistoryRecords( UINT32 uiPage )
+ 	}
+ 
+ 	// is the file long enough?
++#ifdef P710_RUST_SAVE
++	const auto page = ja2_save_history_page(FileGetSize(hFileHandle), uiPage);
++	if (!page.allowed)
++#else
+ 	if( ( FileGetSize( hFileHandle ) - 1 ) / ( NUM_RECORDS_PER_PAGE * SIZE_OF_HISTORY_FILE_RECORD ) + 1 < uiPage )
++#endif
+ 	{
+ 		// nope
+ 		FileClose( hFileHandle );
+@@ -1541,9 +1563,14 @@ BOOLEAN WriteOutHistoryRecords( UINT32 uiPage )
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	FileSeek(hFileHandle, page.write_offset, FILE_SEEK_FROM_START);
++	uiByteCount = page.offset;
++#else
+ 	FileSeek( hFileHandle, sizeof( INT32 ) + ( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * SIZE_OF_HISTORY_FILE_RECORD, FILE_SEEK_FROM_START );
+ 
+ 	uiByteCount = /*sizeof( INT32 )+ */( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * SIZE_OF_HISTORY_FILE_RECORD;
++#endif
+ 	// file exists, read in data, continue until end of page
+ 	while( ( iCount < NUM_RECORDS_PER_PAGE )&&( fOkToContinue ) )
+ 	{
+@@ -1663,7 +1690,11 @@ void SetLastPageInHistoryRecords( void )
+ 	// done with file, close it
+ 	FileClose( hFileHandle );
+ 
++#ifdef P710_RUST_SAVE
++	guiLastPageInHistoryRecordsList = ja2_save_ledger_last(ReadInLastElementOfHistoryListAndReturnIdNumber(), 0);
++#else
+ 	guiLastPageInHistoryRecordsList = ReadInLastElementOfHistoryListAndReturnIdNumber( ) / NUM_RECORDS_PER_PAGE;
++#endif
+ 
+ 	return;
+ }
+@@ -1703,7 +1734,11 @@ UINT32 ReadInLastElementOfHistoryListAndReturnIdNumber( void )
+ 	FileClose( hFileHandle );
+ 
+ 	// file size	/ sizeof record in bytes is id
++#ifdef P710_RUST_SAVE
++	return ja2_save_ledger_count(iFileSize, 0);
++#else
+ 	return ( (	iFileSize	) / ( SIZE_OF_HISTORY_FILE_RECORD ) );
++#endif
+ 
+ }
+ 
+@@ -1900,8 +1935,10 @@ void PerformCheckOnHistoryRecord( UINT32 uiErrorCode, INT16 sSectorX, INT16 sSec
+ INT32 GetNumberOfHistoryPages()
+ {
+ 	HWFILE hFileHandle;
++#ifndef P710_RUST_SAVE
+ 	UINT32	uiFileSize=0;
+ 	UINT32	uiSizeOfRecordsOnEachPage = 0;
++#endif
+ 	INT32		iNumberOfHistoryPages = 0;
+ 
+ 	if ( ! (FileExists( HISTORY_DATA_FILE ) ) )
+@@ -1923,10 +1960,14 @@ INT32 GetNumberOfHistoryPages()
+ 		return( 0 );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	iNumberOfHistoryPages = static_cast<INT32>(ja2_save_history_page(FileGetSize(hFileHandle), 1).last_index);
++#else
+ 	uiFileSize = FileGetSize( hFileHandle ) - 1;
+ 	uiSizeOfRecordsOnEachPage = ( NUM_RECORDS_PER_PAGE * ( sizeof( UINT8 ) + sizeof( UINT32 ) + 3*sizeof( UINT8 )+ sizeof(INT16) + sizeof( INT16 ) ) );
+ 
+ 	iNumberOfHistoryPages = (INT32)( uiFileSize / uiSizeOfRecordsOnEachPage );
++#endif
+ 
+ 	FileClose( hFileHandle );
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 9661b4c..604c7b9 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -507,16 +507,19 @@ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_t
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
++add_test(NAME save.pages_matrix COMMAND p710_native_save_header_tests --pages)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+   foreach(symbol IN ITEMS slot filename header version field read elements
+-      history_encode history_decode finance_encode finance_decode)
++      history_encode history_decode finance_encode finance_decode
++      history_page finance_page ledger_count ledger_last)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
++  add_test(NAME save.pages_dispatch COMMAND p710_native_save_header_tests --pages-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 1cc4aa4..98c3859 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -16,6 +16,15 @@ extern void ClearFinanceList();
+ extern BOOLEAN AppendHistoryToEndOfFile(HistoryUnitPtr);
+ extern BOOLEAN AppendFinanceToEndOfFile(FinanceUnitPtr);
+ extern BOOLEAN WriteOutHistoryRecords(UINT32);
++extern UINT32 ReadInLastElementOfHistoryListAndReturnIdNumber();
++extern UINT32 ReadInLastElementOfFinanceListAndReturnIdNumber();
++extern void SetLastPageInHistoryRecords();
++extern void SetLastPageInRecords();
++extern UINT32 guiLastPageInHistoryRecordsList;
++extern UINT32 guiLastPageInRecordsList;
++extern INT32 GetNumberOfHistoryPages();
++extern BOOLEAN IncrementCurrentPageHistoryDisplay();
++extern INT32 iCurrentHistoryPage;
+ #include "BufferMan.h"
+ #include <limits>
+ #include "SaveLoadGame.h"
+@@ -813,6 +822,72 @@ void ledgerCheckFile(const char* name, const LedgerBytes& expected) {
+     ledgerBytesEqual(actual.data(), expected.data(), static_cast<UINT32>(expected.size()));
+ }
+ 
++void pagesMatrix()
++{
++    for (UINT32 size = 1; size <= 810; ++size) {
++        const LedgerBytes bytes(size, 0);
++        writeLedger(HISTORY_DATA_FILE, bytes);
++        writeLedger(FINANCES_DATA_FILE, bytes);
++
++        const auto historyCount = ReadInLastElementOfHistoryListAndReturnIdNumber();
++        const auto financeCount = ReadInLastElementOfFinanceListAndReturnIdNumber();
++        SetLastPageInHistoryRecords();
++        const auto historyLast = guiLastPageInHistoryRecordsList;
++        SetLastPageInRecords();
++        const auto financeLast = guiLastPageInRecordsList;
++        const auto pages = GetNumberOfHistoryPages();
++        const auto last = static_cast<INT32>((size - 1) / 264);
++        iCurrentHistoryPage = last;
++        const auto advanced = IncrementCurrentPageHistoryDisplay();
++        const auto afterAdvance = iCurrentHistoryPage;
++        iCurrentHistoryPage = last + 1;
++        const auto rejected = IncrementCurrentPageHistoryDisplay();
++        const auto afterReject = iCurrentHistoryPage;
++
++        record32(historyCount);
++        record32(financeCount);
++        record32(historyLast);
++        record32(financeLast);
++        record32(pages);
++        record32(advanced);
++        record32(afterAdvance);
++        record32(rejected);
++        record32(afterReject);
++
++        const UINT32 expectedFinance = size < 14 ? 0 : (size - 1) / 14;
++        check(historyCount == size / 12, "History count");
++        check(financeCount == expectedFinance, "Finance count");
++        check(historyLast == size / 12 / 22, "History last page");
++        check(financeLast == (expectedFinance - 1u) / 17, "Finance last page");
++        check(pages == last, "History pages");
++        check(advanced == 1 && afterAdvance == last + 1, "History advance");
++        check(rejected == 0 && afterReject == last + 1, "History boundary");
++    }
++
++    const auto history = ledgerFixture(45, 12, 0, 22);
++    const auto finance = ledgerFixture(35, 14, 4, 17);
++    writeLedger(HISTORY_DATA_FILE, history);
++    writeLedger(FINANCES_DATA_FILE, finance);
++    const UINT32 testPages[] = {0, 1, 2, 3, 4, UINT32_MAX};
++    for (const auto page : testPages) {
++        ClearHistoryList();
++        ClearFinanceList();
++        const auto historyOk = LoadInHistoryRecords(page);
++        const auto financeOk = LoadInRecords(page);
++        record32(historyOk);
++        record32(financeOk);
++
++        const bool valid = page >= 1 && page <= 3;
++        const UINT32 first = valid ? page - 1 : 0;
++        check(historyOk == valid, "History load");
++        check(financeOk == valid, "Finance load");
++        ledgerCheckHistory(history, first * 22, valid ? (page == 3 ? 1 : 22) : 0);
++        ledgerCheckFinance(finance, first * 17, valid ? (page == 3 ? 1 : 17) : 0, false);
++    }
++    ClearHistoryList();
++    ClearFinanceList();
++}
++
+ void ledgerMatrix() {
+     const LedgerBytes history = ledgerFixture(45, 12, 0, 22);
+     const LedgerBytes finance = ledgerFixture(35, 14, 4, 17);
+@@ -886,6 +961,111 @@ void ledgerMatrix() {
+ static_assert(sizeof(Ja2SaveHistoryBytes) == 12 && sizeof(Ja2SaveHistory) == 12);
+ static_assert(sizeof(Ja2SaveFinanceBytes) == 14 && sizeof(Ja2SaveFinance) == 16);
+ unsigned historyReads = 0, historyWrites = 0, financeReads = 0, financeWrites = 0;
++static_assert(sizeof(Ja2SavePage) == 16 && alignof(Ja2SavePage) == 4);
++int pageDispatchMode = 0;
++
++extern "C" {
++    Ja2SavePage __real_ja2_save_history_page(UINT32, UINT32);
++    Ja2SavePage __real_ja2_save_finance_page(UINT32, UINT32);
++    UINT32 __real_ja2_save_ledger_count(INT32, UINT8);
++    UINT32 __real_ja2_save_ledger_last(UINT32, UINT8);
++
++    Ja2SavePage __wrap_ja2_save_history_page(UINT32 size, UINT32 page)
++    {
++        auto result = __real_ja2_save_history_page(size, page);
++        if (pageDispatchMode == 1) {
++            result.last_index = 0;
++            result.allowed = 0;
++        } else if (pageDispatchMode == 2 && page == 1) {
++            result.offset = 264;
++            result.write_offset = 0;
++        }
++        return result;
++    }
++
++    Ja2SavePage __wrap_ja2_save_finance_page(UINT32 size, UINT32 page)
++    {
++        auto result = __real_ja2_save_finance_page(size, page);
++        if (pageDispatchMode == 1) {
++            result.allowed = 0;
++        } else if (pageDispatchMode == 2 && page == 1) {
++            result.offset = 242;
++        }
++        return result;
++    }
++
++    UINT32 __wrap_ja2_save_ledger_count(INT32 size, UINT8 finance)
++    {
++        const auto result = __real_ja2_save_ledger_count(size, finance);
++        return result + (pageDispatchMode == 1 ? (finance ? 34u : 22u) : 0u);
++    }
++
++    UINT32 __wrap_ja2_save_ledger_last(UINT32 count, UINT8 finance)
++    {
++        const auto result = __real_ja2_save_ledger_last(count, finance);
++        return result + (pageDispatchMode == 1 ? (finance ? 200u : 100u) : 0u);
++    }
++}
++
++void pagesDispatch()
++{
++    const auto history = ledgerFixture(45, 12, 0, 22);
++    const auto finance = ledgerFixture(35, 14, 4, 17);
++    writeLedger(HISTORY_DATA_FILE, history);
++    writeLedger(FINANCES_DATA_FILE, finance);
++    ClearHistoryList();
++    ClearFinanceList();
++
++    pageDispatchMode = 1;
++    const auto historyCount = ReadInLastElementOfHistoryListAndReturnIdNumber();
++    const auto financeCount = ReadInLastElementOfFinanceListAndReturnIdNumber();
++    SetLastPageInHistoryRecords();
++    SetLastPageInRecords();
++    const auto pages = GetNumberOfHistoryPages();
++    iCurrentHistoryPage = 1;
++    const auto advanced = IncrementCurrentPageHistoryDisplay();
++    const auto current = iCurrentHistoryPage;
++    const auto historyRejected = LoadInHistoryRecords(1);
++    const auto financeRejected = LoadInRecords(1);
++    pageDispatchMode = 0;
++
++    check(historyCount == 67, "History count dispatch");
++    check(financeCount == 69, "Finance count dispatch");
++    check(guiLastPageInHistoryRecordsList == 103, "History last dispatch");
++    check(guiLastPageInRecordsList == 204, "Finance last dispatch");
++    check(pages == 0, "History pages dispatch");
++    check(!advanced && current == 1, "History increment dispatch");
++    check(!historyRejected, "History reject dispatch");
++    check(!financeRejected, "Finance reject dispatch");
++    ledgerCheckHistory(history, 0, 0);
++    ledgerCheckFinance(finance, 0, 0, false);
++
++    check(LoadInHistoryRecords(1), "History first page");
++    check(LoadInRecords(1), "Finance first page");
++    ledgerCheckHistory(history, 0, 22);
++    ledgerCheckFinance(finance, 0, 17, false);
++
++    ClearHistoryList();
++    ClearFinanceList();
++    pageDispatchMode = 2;
++    const auto historyLoaded = LoadInHistoryRecords(1);
++    const auto financeLoaded = LoadInRecords(1);
++    pageDispatchMode = 0;
++    check(historyLoaded, "History redirected load");
++    check(financeLoaded, "Finance redirected load");
++    ledgerCheckHistory(history, 22, 22);
++    ledgerCheckFinance(finance, 17, 17, false);
++
++    auto expected = history;
++    std::copy_n(history.begin() + 264, 264, expected.begin());
++    pageDispatchMode = 2;
++    check(WriteOutHistoryRecords(1), "History redirected write");
++    pageDispatchMode = 0;
++    ledgerCheckFile(HISTORY_DATA_FILE, expected);
++    ClearHistoryList();
++    ClearFinanceList();
++}
++
+ bool changeLedger = false;
+ extern "C" {
+ Ja2SaveHistory __real_ja2_save_history_decode(Ja2SaveHistoryBytes);
+@@ -963,7 +1143,8 @@ void cleanup() {
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+-        if (argc == 2 && !std::strncmp(argv[1], "--ledger", 8)) fs::create_directories(temporary.root / "TEMP");
++        if (argc == 2 && (!std::strncmp(argv[1], "--ledger", 8) || !std::strncmp(argv[1], "--pages", 7)))
++            fs::create_directories(temporary.root / "TEMP");
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         VAL_SLOT_START = 0;
+@@ -984,6 +1165,22 @@ int main(int argc, char** argv) {
+                 std::cout << "PASS: " << checks << " ledger dispatch checks\n";
+                 return std::cout ? 0 : 1;
+             }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--pages-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--pages"))) {
++                pagesMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " pages checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--pages-dispatch")) {
++                pagesDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " pages dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
+ #endif
+             const bool buffers = argc == 2 && !std::strcmp(argv[1], "--buffers");
+             recording = argc == 2 && !std::strcmp(argv[1], "--buffers-record");

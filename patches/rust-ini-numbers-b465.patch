@@ -1,0 +1,295 @@
+diff --git a/Utils/INIReader.cpp b/Utils/INIReader.cpp
+index 55d90ff..513b01c 100644
+--- a/Utils/INIReader.cpp
++++ b/Utils/INIReader.cpp
+@@ -11,6 +11,7 @@
+ #ifdef P710_RUST_INI
+ #include "ja2_ini.h"
+ #include <stdexcept>
++#include <cerrno>
+ #include <vector>
+ #endif
+ 
+@@ -76,6 +77,32 @@ size_t IniTokens(CHAR8* text)
+ 	RequireIni(size != 0 && text[size - 1] == 0);
+ 	return size;
+ }
++
++Ja2IniWords IniNumbers(CHAR8* text, uint8_t kind)
++{
++	static_assert(ERANGE == 34 && sizeof(long) == 8);
++	const size_t size = IniTokens(text);
++	Ja2IniTokens tokens{};
++	RequireIni(size <= sizeof(tokens.bytes));
++	memcpy(tokens.bytes, text, size);
++	const auto result = ja2_ini_numbers(tokens, size, kind);
++	RequireIni(result.status == JA2_INI_OK && result.report <= 1 &&
++	           result.count <= 256 - result.report && (result.count || result.report));
++	return result;
++}
++
++template<typename T>
++void AppendIniNumbers(const Ja2IniWords& result, std::vector<T>& values)
++{
++	static_assert(sizeof(T) == sizeof(result.values[0]));
++	for (uint32_t i = 0; i < result.count; ++i)
++	{
++		T value;
++		memcpy(&value, &result.values[i], sizeof(value));
++		values.push_back(value);
++	}
++	if (result.report) throw std::invalid_argument("INI list");
++}
+ }
+ #endif
+ 
+@@ -323,16 +350,11 @@ void CIniReader::ReadFloatArray(const CHAR8* szSection, const CHAR8* szKey, std:
+ 	ReadString(szSection, szKey, "", textBuffer, sizeof(textBuffer) / sizeof(textBuffer[0]));
+ 
+ #ifdef P710_RUST_INI
+-	const size_t size = IniTokens(textBuffer);
++	const auto numbers = IniNumbers(textBuffer, 1);
+ 	vec.clear();
+ 	try
+ 	{
+-		for (size_t i = 0; i < size;)
+-		{
+-			const CHAR8* token = textBuffer + i;
+-			vec.push_back(std::stof(token));
+-			i += strlen(token) + 1;
+-		}
++		AppendIniNumbers(numbers, vec);
+ 	}
+ #else
+ 	std::string str, token;
+@@ -374,16 +396,11 @@ void CIniReader::ReadINT32Array(const CHAR8* szSection, const CHAR8* szKey, std:
+ 	ReadString(szSection, szKey, "", textBuffer, sizeof(textBuffer) / sizeof(textBuffer[0]));
+ 
+ #ifdef P710_RUST_INI
+-	const size_t size = IniTokens(textBuffer);
++	const auto numbers = IniNumbers(textBuffer, 0);
+ 	vec.clear();
+ 	try
+ 	{
+-		for (size_t i = 0; i < size;)
+-		{
+-			const CHAR8* token = textBuffer + i;
+-			vec.push_back(std::stoi(token));
+-			i += strlen(token) + 1;
+-		}
++		AppendIniNumbers(numbers, vec);
+ 	}
+ #else
+ 	std::string str, token;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 9484e3e..05649c7 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -327,7 +327,7 @@ if(P710_VFS)
+     target_link_libraries(p710_ini PUBLIC ja2_ini_ffi)
+     add_dependencies(p710_native_ini_tests p710_rust_ini_header)
+     target_compile_definitions(p710_native_ini_tests PRIVATE P710_TEST_RUST_INI)
+-    foreach(symbol IN ITEMS i32 u32 f32 f64 boolean override_prefix text_len split_array layer)
++    foreach(symbol IN ITEMS i32 u32 f32 f64 boolean override_prefix text_len split_array layer numbers)
+       target_link_options(p710_native_ini_tests PRIVATE "LINKER:--wrap=ja2_ini_${symbol}")
+     endforeach()
+     add_test(NAME configuration.ini_rust_abi COMMAND p710_native_ini_tests --abi)
+diff --git a/tests/native-core/native_ini_tests.cpp b/tests/native-core/native_ini_tests.cpp
+index 9e00157..a076f4c 100644
+--- a/tests/native-core/native_ini_tests.cpp
++++ b/tests/native-core/native_ini_tests.cpp
+@@ -19,6 +19,9 @@
+ 
+ #ifdef P710_TEST_RUST_INI
+ #include "ja2_ini.h"
++#include <cerrno>
++#include <cstddef>
++#include <cmath>
+ #include <limits>
+ #include <algorithm>
+ 
+@@ -27,6 +30,21 @@ unsigned calls[8]{};
+ bool replaceInteger = false, rejectArray = false;
+ }
+ 
++unsigned numberCalls = 0, numberFault = 0;
++extern "C" Ja2IniWords __real_ja2_ini_numbers(Ja2IniTokens, size_t, uint8_t);
++extern "C" Ja2IniWords __wrap_ja2_ini_numbers(Ja2IniTokens tokens, size_t length, uint8_t kind) {
++    ++numberCalls;
++    auto words = __real_ja2_ini_numbers(tokens, length, kind);
++    if (numberFault == 1) words.values[0] = kind ? 0x80000000u : 41u;
++    if (numberFault == 2) {
++        words.count = 1;
++        words.report = 1;
++    }
++    if (numberFault == 3) words.status = 1;
++    if (numberFault == 4) words.count = 257;
++    return words;
++}
++
+ unsigned layerCalls = 0, layerProbe = 0, layerFault = 0;
+ extern "C" Ja2IniLayer __real_ja2_ini_layer(size_t, uint8_t, uint8_t, uint8_t, uint8_t);
+ extern "C" Ja2IniLayer __wrap_ja2_ini_layer(size_t count, uint8_t phase, uint8_t found,
+@@ -329,6 +347,146 @@ void abi() {
+     reject(ja2_ini_split_array(bytes.data() + 1, 512));
+     check(before == bytes, "interior NUL before writes");
+ }
++static_assert(sizeof(Ja2IniTokens) == 512 && offsetof(Ja2IniTokens, bytes) == 0);
++static_assert(sizeof(Ja2IniWords) == 1036 && offsetof(Ja2IniWords, values) == 0);
++static_assert(offsetof(Ja2IniWords, count) == 1024 &&
++              offsetof(Ja2IniWords, report) == 1028 &&
++              offsetof(Ja2IniWords, status) == 1032);
++static_assert(sizeof(int) == sizeof(uint32_t) && sizeof(float) == sizeof(uint32_t));
++
++bool numbersMatch(const Ja2IniTokens& tokens, std::size_t length, uint8_t kind,
++                  const Ja2IniWords& observed) {
++    struct RestoreErrno { int saved; ~RestoreErrno() { errno = saved; } };
++    const RestoreErrno restore{errno};
++    Ja2IniWords expected{};
++    int expectedErrno = EDOM;
++    errno = EDOM;
++    if (length == 0 || length > sizeof(tokens.bytes) || kind > 1 ||
++        tokens.bytes[length - 1] != 0) {
++        expected.status = 1;
++    } else {
++        const auto* p = tokens.bytes;
++        const auto* end = p + length;
++        while (p != end) {
++            const auto* z = static_cast<const uint8_t*>(
++                std::memchr(p, 0, static_cast<std::size_t>(end - p)));
++            if (!z || expected.count >= 256) return false;
++            const std::string token(reinterpret_cast<const char*>(p), static_cast<std::size_t>(z - p));
++            errno = expectedErrno;
++            try {
++                uint32_t& word = expected.values[expected.count];
++                if (kind == 0) {
++                    const int value = std::stoi(token, nullptr, 10);
++                    std::memcpy(&word, &value, sizeof(word));
++                } else {
++                    const float value = std::stof(token);
++                    std::memcpy(&word, &value, sizeof(word));
++                }
++                ++expected.count;
++            } catch (const std::invalid_argument&) {
++                expected.report = 1;
++            } catch (const std::out_of_range&) {
++                expected.report = 1;
++            }
++            expectedErrno = errno;
++            if (expected.report != 0) break;
++            p = z + 1;
++        }
++    }
++    return restore.saved == expectedErrno && observed.status == expected.status &&
++           observed.count == expected.count && observed.report == expected.report &&
++           std::memcmp(observed.values, expected.values, sizeof(expected.values)) == 0;
++}
++
++void numbersAbi() {
++    const int saved = errno;
++    const auto run = [](const std::string& packed, uint8_t kind) {
++        Ja2IniTokens tokens{};
++        const auto n = packed.size();
++        std::memcpy(tokens.bytes, packed.data(), n <= sizeof(tokens.bytes) ? n : sizeof(tokens.bytes));
++        errno = EDOM;
++        const Ja2IniWords observed = ja2_ini_numbers(tokens, n, kind);
++        check(numbersMatch(tokens, n, kind, observed), "ja2_ini_numbers result or errno");
++    };
++    const auto add = [](std::string& packed, const char* token) {
++        packed.append(token);
++        packed.push_back('\0');
++    };
++    const char* const cases[] = {
++        "42", "-0", "+17tail", "", "junk", "-", " \t", "\t\n -23suffix",
++        "2147483647", "-2147483648", "2147483648", "-2147483649",
++        "9223372036854775808", "010", "09", "0x10", "0x1.8p+2suffix",
++        "1e3", "-2.5E-2junk", "Inf", "-INFINITY", "NaN", "-nan(0x123)",
++        "1e9999", "-1e-9999", "0x1p-126", "0x1p-149", "-0x1p-149",
++        "0x1.fffffcp-127", "0x1p-150", "1e-40"
++    };
++    uint32_t rng = 0x6d2b79f5u;
++    for (uint8_t kind = 0; kind < 2; ++kind) {
++        for (const char* token : cases) {
++            std::string s;
++            add(s, "7"); add(s, token); add(s, "8");
++            run(s, kind);
++        }
++        run(std::string(), kind);
++        run(std::string(1, '\0'), kind);
++        run(std::string("1\0\0", 3), kind);
++        run(std::string(512, '\0'), kind);
++        run(std::string(513, '\0'), kind);
++        std::string full;
++        for (int i = 0; i < 256; ++i) add(full, "1");
++        run(full, kind);
++        std::string overflow;
++        add(overflow, "9999999999999999999999999999999999999999999999999999999999");
++        run(overflow, 2);
++        run(overflow + "7", kind);
++        for (std::size_t n = 1; n <= 512; ++n) {
++            std::string s;
++            while (s.size() < n) {
++                rng = rng * 1664525u + 1013904223u;
++                const std::size_t span = 2u + ((rng >> 16) % 7u);
++                const std::size_t left = n - s.size();
++                s.append((span < left ? span : left) - 1, static_cast<char>('0' + rng % 10u));
++                s.push_back('\0');
++            }
++            run(s, kind);
++            if (n % 17 == 0) { s.back() = 'x'; run(s, kind); }
++        }
++    }
++    errno = saved;
++}
++
++void numbersDispatch() {
++    check(numberCalls == 5, "unexpected INI numeric list count");
++    std::cout << ' ' << numberCalls;
++    CIniReader reader("Values.ini", TRUE);
++    clearErrors();
++    std::vector<INT32> integers;
++    std::vector<FLOAT> floats;
++    numberFault = 1;
++    reader.ReadINT32Array("Arrays", "int", integers);
++    reader.ReadFloatArray("Arrays", "float", floats);
++    check(integers == std::vector<INT32>{41, -2, 3}, "integer list changed");
++    check(floats.size() == 3 && floats[0] == 0 && std::signbit(floats[0]) &&
++          floats[1] == -2 && floats[2] == 3.25f, "float list bits changed");
++    numberFault = 2;
++    reader.ReadINT32Array("Arrays", "int", integers);
++    reader.ReadFloatArray("Arrays", "float", floats);
++    check(integers == std::vector<INT32>{1, 0} && floats == std::vector<FLOAT>{1.5f, 0} &&
++          iniErrorMessages.size() == 2, "short list report");
++    clearErrors();
++    for (numberFault = 3; numberFault <= 4; ++numberFault) {
++        bool caught = false;
++        integers = {72};
++        try {
++            reader.ReadINT32Array("Arrays", "int", integers);
++        } catch (const std::runtime_error&) {
++            caught = true;
++        }
++        check(caught && integers == std::vector<INT32>{72} && iniErrorMessages.empty(), "invalid numeric result");
++    }
++    numberFault = 0;
++}
++
+ void layerAbi() {
+     static_assert(sizeof(Ja2IniLayer) == 16 && offsetof(Ja2IniLayer, phase) == 8 &&
+                   offsetof(Ja2IniLayer, found) == 12);
+@@ -401,6 +559,7 @@ void dispatch() {
+     std::cout << "INI Rust dispatch:";
+     for (unsigned count : calls) std::cout << ' ' << count;
+     layerDispatch();
++    numbersDispatch();
+     CIniReader reader("Values.ini", TRUE);
+     clearErrors();
+     replaceInteger = true;
+@@ -428,6 +587,7 @@ int main(int argc, char** argv) {
+         if (argc == 2 && std::string(argv[1]) == "--abi") {
+             abi();
+             layerAbi();
++            numbersAbi();
+             std::cout << "INI Rust ABI: " << checks << " checks passed\n";
+             return 0;
+         }

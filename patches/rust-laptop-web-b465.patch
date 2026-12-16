@@ -1,0 +1,580 @@
+diff --git a/Laptop/laptop.cpp b/Laptop/laptop.cpp
+index 87aa58d..ac04307 100644
+--- a/Laptop/laptop.cpp
++++ b/Laptop/laptop.cpp
+@@ -4344,6 +4344,67 @@ void GoToWebPage(INT32 iPageId )
+ 	if( (gubQuest[ QUEST_FIX_LAPTOP ] != QUESTINPROGRESS) || (gGameUBOptions.LaptopQuestEnabled != TRUE) )
+ {
+ #endif
++#ifdef P710_RUST_LAPTOP
++	static_assert(TEXT_NUM_LAPTOP_BOOKMARKS == 18 && LAPTOP_MODE_BROKEN_LINK >= 18);
++	static_assert(AIM_BOOKMARK == 0);
++	static_assert(BOBBYR_BOOKMARK == 1);
++	static_assert(IMP_BOOKMARK == 2);
++	static_assert(MERC_BOOKMARK == 3);
++	static_assert(FUNERAL_BOOKMARK == 4);
++	static_assert(FLORIST_BOOKMARK == 5);
++	static_assert(INSURANCE_BOOKMARK == 6);
++	static_assert(CANCEL_STRING == 7);
++	static_assert(ENCYCLOPEDIA_BOOKMARK == 8);
++	static_assert(BRIEFING_ROOM_BOOKMARK == 9);
++	static_assert(CAMPAIGNHISTORY_BOOKMARK == 10);
++	static_assert(MERCCOMPARE_BOOKMARK == 11);
++	static_assert(WHO_BOOKMARK == 12);
++	static_assert(PMC_BOOKMARK == 13);
++	static_assert(MILITIAROSTER_BOOKMARK == 14);
++	static_assert(INTELMARKET_BOOKMARK == 15);
++	static_assert(PRODUCTION_BOOKMARK == 16);
++	static_assert(REBELCOMMAND_BOOKMARK == 17);
++#ifdef ENCYCLOPEDIA_WORKS
++	constexpr UINT8 encyclopedia = 1;
++	constexpr UINT32 encyclopediaPage = LAPTOP_MODE_ENCYCLOPEDIA;
++#else
++	constexpr UINT8 encyclopedia = 0;
++	constexpr UINT32 encyclopediaPage = 0;
++#endif
++	constexpr UINT32 destinations[]{
++		LAPTOP_MODE_AIM,
++		LAPTOP_MODE_BOBBY_R,
++		LAPTOP_MODE_CHAR_PROFILE,
++		LAPTOP_MODE_MERC,
++		LAPTOP_MODE_FUNERAL,
++		LAPTOP_MODE_FLORIST,
++		LAPTOP_MODE_INSURANCE,
++		0,
++		encyclopediaPage,
++		LAPTOP_MODE_BRIEFING_ROOM_PAGE,
++		LAPTOP_MODE_CAMPAIGNHISTORY_ABOUTTUS,
++		LAPTOP_MODE_MERCCOMPARE_MAIN,
++		LAPTOP_MODE_WHO_MAIN,
++		LAPTOP_MODE_PMC_MAIN,
++		LAPTOP_MODE_MILITIAROSTER_MAIN,
++		LAPTOP_MODE_INTELMARKET_BUYINFO,
++		LAPTOP_MODE_FACILITY_PRODUCTION,
++		LAPTOP_MODE_REBEL_COMMAND,
++	};
++	const bool valid = iPageId >= 0 && iPageId < TEXT_NUM_LAPTOP_BOOKMARKS;
++	const UINT8 visited = valid ? LaptopSaveInfo.fVisitedBookmarkAlready[iPageId] : 0;
++	const auto next = ja2_laptop_visit(iPageId, Ja2LaptopVisit{
++		0, visited, fFastLoadFlag, fLoadPendingFlag, LaptopSaveInfo.fMercSiteHasGoneDownYet,
++		LaptopSaveInfo.fFirstVisitSinceServerWentDown, gGameExternalOptions.fCampaignHistoryWebSite, encyclopedia});
++	if (valid && next.action) {
++		guiCurrentWWWMode = next.action == 2 ? static_cast<UINT32>(LAPTOP_MODE_BROKEN_LINK) : destinations[iPageId];
++		guiCurrentLaptopMode = guiCurrentWWWMode;
++		LaptopSaveInfo.fVisitedBookmarkAlready[iPageId] = next.visited;
++		fFastLoadFlag = next.fast;
++		fLoadPendingFlag = next.pending;
++		if (iPageId == IMP_BOOKMARK) iCurrentImpPage = IMP_HOME_PAGE;
++	}
++#else
+ 	switch(iPageId)
+ 	{
+ 		case AIM_BOOKMARK:
+@@ -4705,6 +4766,7 @@ void GoToWebPage(INT32 iPageId )
+ 		}
+ 		break;
+ 	}
++#endif
+ 
+ #ifdef JA2UB	
+ 	}
+@@ -4759,6 +4821,32 @@ BOOLEAN LoadLoadPending( void )
+ BOOLEAN DisplayLoadPending( void )
+ {
+ 	// this function will display the load pending and return if the load is done
++#ifdef P710_RUST_LAPTOP
++	static_assert(LAPTOP_MODE_MERC == 20 && LONG_UNIT_TIME == 120 && UNIT_TIME == 40 &&
++	              FAST_UNIT_TIME == 3 && FASTEST_UNIT_TIME == 2 && ALMOST_FAST_UNIT_TIME == 25);
++	static UINT32 base = 0;
++	static INT32 total = 0;
++#ifdef JA2UB
++	const UINT8 broken = guiCurrentLaptopMode == LAPTOP_MODE_BROKEN_LINK;
++#else
++	constexpr UINT8 broken = 0;
++#endif
++	const auto next = ja2_laptop_load(guiCurrentLaptopMode, GetJA2Clock(), Ja2LaptopLoad{
++		base, total, 0, fLoadPendingFlag, fDoneLoadPending, fFastLoadFlag, fConnectingToSubPage,
++		gfTemporaryDisablingOfLoadPendingFlag, LaptopSaveInfo.fMercSiteHasGoneDownYet,
++		fNewMailFlag, fPausedReDrawScreenFlag, gGameExternalOptions.fFastWWWSitesLoading, broken, 0, 0});
++	base = next.base;
++	total = next.total;
++	fLoadPendingFlag = next.pending;
++	fDoneLoadPending = next.done;
++	fFastLoadFlag = next.fast;
++	fConnectingToSubPage = next.connecting;
++	gfTemporaryDisablingOfLoadPendingFlag = next.disabled;
++	fPausedReDrawScreenFlag = next.redraw;
++	if (next.action != 2) return next.action == 1;
++	HVOBJECT hLapTopIconHandle;
++	INT16 sXPosition = 0, sYPosition = 0;
++#else
+ 	static INT32 iBaseTime=0;
+ 	static INT32 iTotalTime=0;
+ 	INT32 iTempTime=0;
+@@ -4869,6 +4957,7 @@ BOOLEAN DisplayLoadPending( void )
+ 	{
+ 		return( FALSE );
+ 	}
++#endif
+ 
+ 	RenderButtons( );
+ 
+@@ -4918,6 +5007,14 @@ BOOLEAN DisplayLoadPending( void )
+ 	// check to see if we are only updating screen, but not passed a new element in the load pending display
+ 
+ 
++#ifdef P710_RUST_LAPTOP
++	for (INT32 iCounter = 0; iCounter < next.segments; ++iCounter)
++	{
++		GetVideoObject(&hLapTopIconHandle, guiGRAPHBAR);
++		BltVideoObject(FRAME_BUFFER, hLapTopIconHandle, 0, LAPTOP_BAR_X + UNIT_WIDTH * iCounter,
++		               LAPTOP_BAR_Y, VO_BLT_SRCTRANSPARENCY, NULL);
++	}
++#else
+ 	iTempTime = iTotalTime;
+ 	// decide how many time units are to be displayed, based on amount of time passed
+ 	while(iTempTime >0)
+@@ -4933,6 +5030,7 @@ BOOLEAN DisplayLoadPending( void )
+ 			iTempTime = 0;
+ 		}
+ 	}
++#endif
+ 
+ 	InvalidateRegion(DOWNLOAD_X, DOWNLOAD_Y, DOWNLOAD_X + 150, DOWNLOAD_Y + 100);
+ 
+@@ -6929,6 +7027,21 @@ void NewFileIconCallback( MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ void HandleWWWSubSites( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(LAPTOP_MODE_AIM_MEMBERS == 12 && LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX == 13);
++	if (guiCurrentLaptopMode >= LAPTOP_MODE_MAX) return;
++	const auto next = ja2_laptop_subpage(guiCurrentLaptopMode, guiPreviousLaptopMode, Ja2LaptopSubpage{
++		fLoadPendingFlag, fDoneLoadPending, fConnectingToSubPage, fFastLoadFlag,
++		gfWWWaitSubSitesVisitedFlags[guiCurrentLaptopMode], 0, gfShowBookmarks, 0});
++	fLoadPendingFlag = next.pending;
++	fConnectingToSubPage = next.connecting;
++	fFastLoadFlag = next.fast;
++	gfWWWaitSubSitesVisitedFlags[guiCurrentLaptopMode] = next.visited;
++	if (next.pair) {
++		gfWWWaitSubSitesVisitedFlags[LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX] = TRUE;
++		gfWWWaitSubSitesVisitedFlags[LAPTOP_MODE_AIM_MEMBERS] = TRUE;
++	}
++#else
+ 	// check to see if WW Wait is needed for a sub site within the Web Browser
+ 
+ 	if( (guiCurrentLaptopMode == guiPreviousLaptopMode )||( guiCurrentLaptopMode < LAPTOP_MODE_WWW) ||( fLoadPendingFlag == TRUE ) ||( fDoneLoadPending == TRUE ) || ( guiPreviousLaptopMode < LAPTOP_MODE_WWW ) )
+@@ -6960,16 +7073,21 @@ void HandleWWWSubSites( void )
+ 		gfWWWaitSubSitesVisitedFlags[LAPTOP_MODE_AIM_MEMBERS_FACIAL_INDEX] = TRUE;
+ 		gfWWWaitSubSitesVisitedFlags[LAPTOP_MODE_AIM_MEMBERS] = TRUE;
+ 	}
++#endif
+ }
+ 
+ 
+ void UpdateStatusOfDisplayingBookMarks( void )
+ {
+ 	// this function will disable showing of bookmarks if in process of download or if we miniming web browser
++#ifdef P710_RUST_LAPTOP
++	gfShowBookmarks = ja2_laptop_show(guiCurrentLaptopMode, fLoadPendingFlag, gfShowBookmarks);
++#else
+ 	if ( (fLoadPendingFlag == TRUE) || (guiCurrentLaptopMode < LAPTOP_MODE_WWW) )
+ 	{
+ 		gfShowBookmarks = FALSE;
+ 	}
++#endif
+ }
+ 
+ 
+@@ -7148,6 +7266,18 @@ void DisplayWebBookMarkNotify( void )
+ 
+ void HandleWebBookMarkNotifyTimer( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(DISPLAY_TIME_FOR_WEB_BOOKMARK_NOTIFY == 2000);
++	static UINT32 base = 0;
++	static BOOLEAN held = FALSE;
++	const auto next = ja2_laptop_hint(guiCurrentLaptopMode, GetJA2Clock(), Ja2LaptopHint{
++		base, fShowBookmarkInfo, held, fReDrawBookMarkInfo, fMaximizingProgram,
++		fMinizingProgram, gfShowBookmarks, {}});
++	base = next.base;
++	held = next.held;
++	fShowBookmarkInfo = next.shown;
++	fReDrawBookMarkInfo = next.redraw;
++#else
+ 	static INT32 iBaseTime = 0;
+ 	INT32 iDifference = 0;
+ 	static BOOLEAN fOldShowBookMarkInfo = FALSE;
+@@ -7202,6 +7332,7 @@ void HandleWebBookMarkNotifyTimer( void )
+ 		iBaseTime = 0;
+ 		fShowBookmarkInfo = FALSE;
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 8c3dc83..6e998af 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -610,13 +610,16 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME laptop.state COMMAND p710_native_laptop_state_tests)
++add_test(NAME laptop.web COMMAND p710_native_laptop_state_tests --web)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+-  foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab)
++  foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
++      visit subpage show hint load)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
++  add_test(NAME laptop.web_dispatch COMMAND p710_native_laptop_state_tests --web-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 6ba784f..f71106b 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -1,5 +1,8 @@
+ #include "laptop.h"
+ #include "LaptopSave.h"
++#include "CharProfile.h"
++#include "GameSettings.h"
++#include "email.h"
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -19,6 +22,13 @@ extern INT32 FindLastProgramStillOpen();
+ extern void SetCurrentToLastProgramOpened();
+ extern void HandleAltTabKeyInLaptop();
+ extern void HandleShiftAltTabKeyInLaptop();
++extern UINT32 guiBaseJA2Clock;
++extern BOOLEAN fMinizingProgram, gfTemporaryDisablingOfLoadPendingFlag;
++extern BOOLEAN gfWWWaitSubSitesVisitedFlags[LAPTOP_MODE_MAX];
++extern void HandleWWWSubSites();
++extern void UpdateStatusOfDisplayingBookMarks();
++extern void HandleWebBookMarkNotifyTimer();
++extern BOOLEAN DisplayLoadPending();
+ 
+ namespace {
+ bool recording = false;
+@@ -35,6 +45,199 @@ void record32(UINT32 value) {
+     if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof(value));
+ }
+ 
++void webMatrix()
++{
++    constexpr UINT8 encyclopedia =
++#ifdef ENCYCLOPEDIA_WORKS
++        1;
++#else
++        0;
++#endif
++    for (INT32 id = -2; id <= 18; ++id) {
++        for (unsigned flags = 0; flags < 8; ++flags) {
++            std::array<BOOLEAN, 20> visits{};
++            for (unsigned i = 0; i < visits.size(); ++i)
++                visits[i] = i % 3;
++            if (id >= 0 && id < 20)
++                visits[id] = 0;
++            for (unsigned repeat = 0; repeat < 2; ++repeat) {
++                guiCurrentLaptopMode = 12;
++                guiCurrentWWWMode = 13;
++                fLoadPendingFlag = 0;
++                fFastLoadFlag = 0;
++                gfShowBookmarks = 1;
++                fReDrawScreenFlag = 0;
++                iCurrentImpPage = -1;
++                std::copy(visits.begin(), visits.end(), LaptopSaveInfo.fVisitedBookmarkAlready);
++                LaptopSaveInfo.fMercSiteHasGoneDownYet = flags & 1;
++                LaptopSaveInfo.fFirstVisitSinceServerWentDown = (flags >> 1) & 1;
++                gGameExternalOptions.fCampaignHistoryWebSite = (flags >> 2) & 1;
++
++                GoToWebPage(id);
++
++                const bool valid = id >= 0 && id < TEXT_NUM_LAPTOP_BOOKMARKS && id != CANCEL_STRING &&
++                                   (id != ENCYCLOPEDIA_BOOKMARK || encyclopedia);
++                const bool historyOff = id == CAMPAIGNHISTORY_BOOKMARK && !(flags & 4);
++                const bool broken = historyOff || (id == 3 && (flags & 3) == 1);
++                const bool loads = valid && !historyOff;
++                check(gfShowBookmarks == 0 && fReDrawScreenFlag == 1,
++                    "Visit updates the bookmark and redraw flags");
++                check(fLoadPendingFlag == loads && fFastLoadFlag == (loads && repeat),
++                    "Visit distinguishes first and repeat loads");
++                check(valid ? guiCurrentLaptopMode == guiCurrentWWWMode
++                            : guiCurrentLaptopMode == 12 && guiCurrentWWWMode == 13,
++                    "Visit updates both modes only for a valid page");
++                if (id == 0 || broken)
++                    check(guiCurrentLaptopMode == (broken ? LAPTOP_MODE_BROKEN_LINK : LAPTOP_MODE_AIM),
++                        "Visit opens the expected target");
++                if (id == 2)
++                    check(iCurrentImpPage == IMP_HOME_PAGE, "IMP opens at its home page");
++                if (loads)
++                    visits[id] = 1;
++                for (unsigned i = 0; i < visits.size(); ++i) {
++                    const auto actual = LaptopSaveInfo.fVisitedBookmarkAlready[i];
++                    check(actual == visits[i], "Visit changes only the selected bookmark");
++                    record32(actual);
++                    visits[i] = actual;
++                }
++                for (UINT32 v : std::array<UINT32, 10>{guiCurrentLaptopMode,
++                    guiCurrentWWWMode, fLoadPendingFlag, fFastLoadFlag, gfShowBookmarks,
++                    fReDrawScreenFlag, static_cast<UINT32>(iCurrentImpPage),
++                    LaptopSaveInfo.fMercSiteHasGoneDownYet,
++                    LaptopSaveInfo.fFirstVisitSinceServerWentDown,
++                    gGameExternalOptions.fCampaignHistoryWebSite})
++                    record32(v);
++            }
++        }
++    }
++
++    constexpr std::array<UINT32, 5> modes{4, 10, 12, 13, 20};
++    for (auto mode : modes) {
++        for (auto previous : modes) {
++            for (unsigned seed = 0; seed < 81; ++seed) {
++                const UINT8 pending = seed % 3, done = seed / 3 % 3;
++                const UINT8 visited = seed / 9 % 3, mark = seed / 27;
++                guiCurrentLaptopMode = mode;
++                guiPreviousLaptopMode = previous;
++                fLoadPendingFlag = pending;
++                fDoneLoadPending = done;
++                fConnectingToSubPage = mark;
++                fFastLoadFlag = mark;
++                gfShowBookmarks = mark;
++                std::fill_n(gfWWWaitSubSitesVisitedFlags, LAPTOP_MODE_MAX, 0);
++                gfWWWaitSubSitesVisitedFlags[mode] = visited;
++
++                HandleWWWSubSites();
++
++                const bool enter = mode != previous && mode >= 10 && previous >= 10
++                    && pending != 1 && done != 1;
++                const bool pair = enter && ((mode == 12 && previous == 13)
++                    || (mode == 13 && previous == 12));
++                const UINT8 expectedPending = enter ? !pair : pending;
++                check(fLoadPendingFlag == expectedPending && fDoneLoadPending == done
++                    && fConnectingToSubPage == (enter ? 1 : mark)
++                    && fFastLoadFlag == (pair ? 0 : enter && visited == 1 ? 1 : mark),
++                    "Subpage respects transition guards and the members/index exception");
++                check(gfWWWaitSubSitesVisitedFlags[mode] == (enter ? 1 : visited)
++                    && (mode == previous || gfWWWaitSubSitesVisitedFlags[previous] == pair)
++                    && gfShowBookmarks == mark, "Subpage preserves unrelated state");
++                record32(gfShowBookmarks);
++                UpdateStatusOfDisplayingBookMarks();
++                check(gfShowBookmarks == (expectedPending == 1 || mode < 10 ? 0 : mark),
++                    "Bookmark visibility follows mode and pending state");
++                for (UINT32 v : std::array<UINT32, 11>{guiCurrentLaptopMode,
++                    guiPreviousLaptopMode, fLoadPendingFlag, fConnectingToSubPage,
++                    fDoneLoadPending, fFastLoadFlag, gfWWWaitSubSitesVisitedFlags[12],
++                    gfWWWaitSubSitesVisitedFlags[13], gfWWWaitSubSitesVisitedFlags[mode],
++                    gfWWWaitSubSitesVisitedFlags[previous], gfShowBookmarks})
++                    record32(v);
++            }
++        }
++    }
++
++    for (UINT32 start : std::array<UINT32, 2>{100, UINT32{0} - 1000}) {
++        for (bool maximize : {false, true}) {
++            auto hint = [&](UINT32 elapsed, UINT8 shown, UINT8 redraw) {
++                guiBaseJA2Clock = start + elapsed;
++                fReDrawBookMarkInfo = 0;
++                HandleWebBookMarkNotifyTimer();
++                check(fShowBookmarkInfo == shown && fReDrawBookMarkInfo == redraw,
++                    "Bookmark hint preserves its timer through a freeze and expires after the delay");
++                for (UINT32 v : std::array<UINT32, 7>{guiBaseJA2Clock, guiCurrentLaptopMode,
++                    fShowBookmarkInfo, fReDrawBookMarkInfo, gfShowBookmarks,
++                    fMaximizingProgram, fMinizingProgram})
++                    record32(v);
++            };
++            guiCurrentLaptopMode = 4;
++            fShowBookmarkInfo = gfShowBookmarks = fMaximizingProgram = fMinizingProgram = 0;
++            hint(0, 0, 0);
++            guiCurrentLaptopMode = 10;
++            fShowBookmarkInfo = 1;
++            hint(0, 1, 0);
++            fMaximizingProgram = maximize;
++            fMinizingProgram = !maximize;
++            hint(100, 0, 0);
++            hint(150, 0, 0);
++            fMaximizingProgram = fMinizingProgram = 0;
++            hint(200, 1, 1);
++            hint(2000, 1, 1);
++            hint(2001, 0, 1);
++            fShowBookmarkInfo = gfShowBookmarks = 1;
++            hint(2002, 0, 0);
++        }
++    }
++
++    for (UINT32 mode : std::array<UINT32, 2>{10, 20}) {
++        for (UINT32 start : std::array<UINT32, 2>{100, UINT32{0} - 16}) {
++            for (unsigned seed = 0; seed < 216; ++seed) {
++                const UINT8 fast = seed % 3, connecting = seed / 3 % 3;
++                const UINT8 down = seed / 9 % 3;
++                const bool disabled = (seed / 27) & 1, instant = (seed / 54) & 1;
++                const bool shortLoad = disabled || instant;
++                const UINT32 unit = shortLoad ? 1 : fast == 1 ? (connecting == 1 ? 2 : 3)
++                    : connecting == 1 ? 25 : mode == 20 && down == 0 ? 120 : 40;
++                const UINT32 delay = shortLoad ? 1 : unit * 30;
++                guiCurrentLaptopMode = mode;
++                LaptopSaveInfo.fMercSiteHasGoneDownYet = down;
++                fNewMailFlag = 1;
++                fPausedReDrawScreenFlag = 0;
++                fLoadPendingFlag = 0;
++                gfTemporaryDisablingOfLoadPendingFlag = 0;
++                gGameExternalOptions.fFastWWWSitesLoading = 0;
++                auto load = [&](UINT32 elapsed, UINT8 pending, UINT8 done, UINT8 redraw) {
++                    guiBaseJA2Clock = start + elapsed;
++                    const BOOLEAN ret = DisplayLoadPending();
++                    check(ret == done && fLoadPendingFlag == pending
++                        && fDoneLoadPending == done && fPausedReDrawScreenFlag == redraw,
++                        "Mail suppresses drawing and load completes only on the following call");
++                    for (UINT32 v : std::array<UINT32, 12>{ret, guiBaseJA2Clock,
++                        guiCurrentLaptopMode, fLoadPendingFlag, fDoneLoadPending,
++                        fFastLoadFlag, fConnectingToSubPage, gfTemporaryDisablingOfLoadPendingFlag,
++                        LaptopSaveInfo.fMercSiteHasGoneDownYet, fPausedReDrawScreenFlag,
++                        gGameExternalOptions.fFastWWWSitesLoading, fNewMailFlag})
++                        record32(v);
++                };
++                load(0, 0, 0, 0);
++                fLoadPendingFlag = 1;
++                fFastLoadFlag = fast;
++                fConnectingToSubPage = connecting;
++                gfTemporaryDisablingOfLoadPendingFlag = disabled;
++                gGameExternalOptions.fFastWWWSitesLoading = instant;
++                load(0, 1, 0, 0);
++                load(unit, 1, 0, 0);
++                load(unit + 1, 1, 0, 0);
++                const UINT32 last = shortLoad ? unit + 1 : delay + (seed >= 108 ? unit : 0);
++                if (!shortLoad)
++                    load(last, 1, 0, 0);
++                load(last, 0, 1, 1);
++                check(fFastLoadFlag == 0 && fConnectingToSubPage == 0
++                    && gfTemporaryDisablingOfLoadPendingFlag == shortLoad,
++                    "Completion clears transition flags and preserves the load override");
++            }
++        }
++    }
++}
++
+ void laptopMatrix()
+ {
+     using Books = std::array<INT32, 20>;
+@@ -195,6 +398,96 @@ void laptopMatrix()
+ 
+ #ifdef P710_RUST_LAPTOP
+ static_assert(sizeof(Ja2LaptopEdit) == 84 && sizeof(Ja2LaptopQueue) == 24 && sizeof(Ja2LaptopFocus) == 8);
++static_assert(sizeof(Ja2LaptopVisit) == 8 && sizeof(Ja2LaptopSubpage) == 8);
++static_assert(sizeof(Ja2LaptopHint) == 12 && sizeof(Ja2LaptopLoad) == 24);
++bool webDispatchActive = false;
++
++extern "C" {
++    Ja2LaptopVisit __real_ja2_laptop_visit(INT32, Ja2LaptopVisit);
++    Ja2LaptopSubpage __real_ja2_laptop_subpage(UINT32, UINT32, Ja2LaptopSubpage);
++    UINT8 __real_ja2_laptop_show(UINT32, UINT8, UINT8);
++    Ja2LaptopHint __real_ja2_laptop_hint(UINT32, UINT32, Ja2LaptopHint);
++    Ja2LaptopLoad __real_ja2_laptop_load(UINT32, UINT32, Ja2LaptopLoad);
++
++    Ja2LaptopVisit __wrap_ja2_laptop_visit(INT32 id, Ja2LaptopVisit state)
++    {
++        auto out = __real_ja2_laptop_visit(id, state);
++        if (webDispatchActive)
++            out.pending = 0;
++        return out;
++    }
++
++    Ja2LaptopSubpage __wrap_ja2_laptop_subpage(UINT32 mode, UINT32 previous, Ja2LaptopSubpage state)
++    {
++        auto out = __real_ja2_laptop_subpage(mode, previous, state);
++        if (webDispatchActive)
++            out.visited = 1;
++        return out;
++    }
++
++    UINT8 __wrap_ja2_laptop_show(UINT32 mode, UINT8 pending, UINT8 bookmarks)
++    {
++        const auto out = __real_ja2_laptop_show(mode, pending, bookmarks);
++        return webDispatchActive ? 1 : out;
++    }
++
++    Ja2LaptopHint __wrap_ja2_laptop_hint(UINT32 mode, UINT32 now, Ja2LaptopHint state)
++    {
++        auto out = __real_ja2_laptop_hint(mode, now, state);
++        if (webDispatchActive)
++            out.shown = 1;
++        return out;
++    }
++
++    Ja2LaptopLoad __wrap_ja2_laptop_load(UINT32 mode, UINT32 now, Ja2LaptopLoad state)
++    {
++        auto out = __real_ja2_laptop_load(mode, now, state);
++        if (webDispatchActive) {
++            out.action = 1;
++            out.done = out.redraw = 1;
++            out.pending = out.fast = out.connecting = out.segments = 0;
++            out.base = out.total = 0;
++        }
++        return out;
++    }
++}
++
++void webDispatch()
++{
++    webDispatchActive = true;
++    fLoadPendingFlag = fFastLoadFlag = 0;
++    LaptopSaveInfo.fVisitedBookmarkAlready[0] = 0;
++    GoToWebPage(0);
++    check(guiCurrentLaptopMode == LAPTOP_MODE_AIM && fLoadPendingFlag == 0,
++        "Visit consumes the Rust pending override");
++
++    guiCurrentLaptopMode = guiPreviousLaptopMode = 20;
++    gfWWWaitSubSitesVisitedFlags[20] = 0;
++    HandleWWWSubSites();
++    check(gfWWWaitSubSitesVisitedFlags[20] == 1, "Subpage consumes the Rust visited override");
++
++    guiCurrentLaptopMode = 4;
++    gfShowBookmarks = 0;
++    UpdateStatusOfDisplayingBookMarks();
++    check(gfShowBookmarks == 1, "Bookmark display consumes the Rust visibility override");
++
++    guiBaseJA2Clock = 100;
++    fMaximizingProgram = fMinizingProgram = fShowBookmarkInfo = fReDrawBookMarkInfo = 0;
++    HandleWebBookMarkNotifyTimer();
++    check(fShowBookmarkInfo == 1, "Bookmark timer consumes the Rust shown override");
++
++    guiCurrentLaptopMode = 10;
++    fNewMailFlag = fLoadPendingFlag = fFastLoadFlag = fConnectingToSubPage = 1;
++    fDoneLoadPending = fPausedReDrawScreenFlag = gfTemporaryDisablingOfLoadPendingFlag = 0;
++    gGameExternalOptions.fFastWWWSitesLoading = 0;
++    const BOOLEAN ret = DisplayLoadPending();
++    record32(ret);
++    check(ret == 1 && fLoadPendingFlag == 0 && fDoneLoadPending == 1
++        && fFastLoadFlag == 0 && fConnectingToSubPage == 0 && fPausedReDrawScreenFlag == 1,
++        "Load display consumes the Rust completion override without drawing");
++    webDispatchActive = false;
++}
++
+ bool laptopProbe = false;
+ 
+ extern "C" {
+@@ -343,7 +636,18 @@ void laptopDispatch()
+ 
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--web-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--web"))) {
++            webMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " web checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
++            webDispatch();
++            std::cout << "PASS: " << checks << " web dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

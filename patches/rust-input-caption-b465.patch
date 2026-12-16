@@ -1,0 +1,417 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 5c8232c..353ccce 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -560,6 +560,16 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+     INT16 fore=b->sForeColor;
+     if (b->sShadowColor!=-1) SetFontShadow(static_cast<UINT8>(b->sShadowColor));
+ 
++#ifdef P710_RUST_INPUT
++    static_assert(BUTTON_16BPPCOLOURTEXT==65536);
++    const auto ink=ja2_input_gui_ink(b->uiFlags,(b->Area.uiFlags&MSYS_MOUSE_IN_AREA)!=0,
++        {fore,b->sShadowColor,b->sForeColorDown,b->sShadowColorDown,b->sForeColorHilited,b->sShadowColorHilited});
++    fore=ink.fore;
++    if (ink.change_fore) SetFontForeground(static_cast<UINT8>(fore));
++    if (ink.change_shadow) SetFontShadow(static_cast<UINT8>(ink.shadow));
++    if (ink.rgb) SetRGBFontForeground(static_cast<UINT16>(fore));
++    if (ink.rgb_shadow) SetRGBFontShadow(UINT16(1));
++#else
+     const bool hilite=(b->uiFlags & BUTTON_ENABLED) && (b->Area.uiFlags & MSYS_MOUSE_IN_AREA);
+     if (hilite && b->sForeColorHilited!=-1) { fore=b->sForeColorHilited; SetFontForeground(static_cast<UINT8>(fore)); }
+     else if ((b->uiFlags & BUTTON_CLICKED_ON) && b->sForeColorDown!=-1) { fore=b->sForeColorDown; SetFontForeground(static_cast<UINT8>(fore)); }
+@@ -569,7 +579,6 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+         SetRGBFontForeground(static_cast<UINT16>(fore));
+         if (b->sShadowColor<1) SetRGBFontShadow(UINT16(1));
+     }
+-#ifndef P710_RUST_INPUT
+     if ((b->uiFlags & BUTTON_CLICKED_ON) && b->fShiftText) { ++x; ++y; }
+ #endif
+     if (b->sWrappedWidth!=-1) {
+@@ -591,6 +600,30 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+             const std::wstring text(b->string);
+             std::size_t begin=0;
+             while (begin<text.size()) {
++#ifdef P710_RUST_INPUT
++                const auto remaining=text.size()-begin;
++                Ja2WrapScan scan{};
++                std::size_t end=0,next=0;
++                for (;;) {
++                    if (scan.cursor>remaining) return FALSE;
++                    const auto ch=text[begin+scan.cursor];
++                    const auto code=static_cast<UINT32>(ch);
++                    auto step=ja2_input_gui_wrap(scan,remaining,code,b->sWrappedWidth,0,0);
++                    if (step.action==1) {
++                        CHAR16 glyph[2]{ch,0};
++                        const INT16 advance=StringPixLength(glyph,b->usFont);
++                        step=ja2_input_gui_wrap(scan,remaining,code,b->sWrappedWidth,1,advance);
++                    }
++                    if (step.action==2 && step.scan.cursor>scan.cursor) {
++                        scan=step.scan;
++                        continue;
++                    }
++                    if (step.action!=3 || !step.next || step.end>step.next || step.next>remaining) return FALSE;
++                    end=begin+step.end;
++                    next=begin+step.next;
++                    break;
++                }
++#else
+                 std::size_t end=begin, lastSpace=std::wstring::npos;
+                 INT32 used=0;
+                 for (;end<text.size();++end) {
+@@ -605,10 +638,11 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+                 if (end<text.size() && (text[end]==177 || text[end]==L'\n')) ++next;
+                 else if (end<text.size() && lastSpace!=std::wstring::npos && lastSpace>begin) {end=lastSpace; next=lastSpace+1;}
+                 if (end==begin && next==begin) {++end;next=end;}
++#endif
+                 const std::wstring line=text.substr(begin,end-begin);
+ #ifdef P710_RUST_INPUT
+-                const INT32 lineX=x+ja2_input_gui_line(b->sWrappedWidth,StringPixLength(line.c_str(),b->usFont),
+-                                                        b->bJustification);
++                const INT16 pixels=StringPixLength(line.c_str(),b->usFont);
++                const INT32 lineX=x+ja2_input_gui_line(b->sWrappedWidth,pixels,b->bJustification);
+ #else
+                 INT32 lineX=x, pixels=StringPixLength(line.c_str(),b->usFont);
+                 if (b->bJustification==BUTTON_TEXT_RIGHT) lineX+=b->sWrappedWidth-pixels;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index cf89c59..c437174 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1022,20 +1022,25 @@ if(P710_IMAGES)
+     set(layout_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/generic-buttons")
+     add_test(NAME input.layout_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout)
+     add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
++    target_link_options(p710_native_generic_button_tests PRIVATE
++      "LINKER:--wrap=_Z15StringPixLengthPKwi" "LINKER:--wrap=_ZN3sgp18DrawNativeFontTextEiiPKwb")
++    add_test(NAME input.caption_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption)
+     add_test(NAME input.decor_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor)
+-    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+       add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
++      add_test(NAME input.caption_abi COMMAND p710_native_generic_button_tests --caption-abi)
++      add_test(NAME input.caption_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption-dispatch)
+       add_test(NAME input.decor_abi COMMAND p710_native_generic_button_tests --decor-abi)
+       add_test(NAME input.decor_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor-dispatch)
+-      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index f9a6848..82e5c7b 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -606,6 +606,271 @@ void decorMatrix(INT32 font) {
+ #endif
+ }
+ 
++bool captionRecording=false;
++GUI_BUTTON* captionResize=nullptr;
++INT32 captionX=0;
++unsigned captionMeasured=0,captionDraws=0;
++void captionWord(UINT32 word) {
++    layoutDigest=(layoutDigest^word)*1099511628211ULL;
++    if (layoutRecord) std::cout.write(reinterpret_cast<const char*>(&word),sizeof(word));
++}
++void captionText(const CHAR16* text) {
++    while (*text) captionWord(static_cast<UINT32>(*text++));
++    captionWord(0);
++}
++extern "C" INT16 __real__Z15StringPixLengthPKwi(const CHAR16*,INT32);
++extern "C" INT16 __wrap__Z15StringPixLengthPKwi(const CHAR16* text,INT32 font) {
++    const auto value=__real__Z15StringPixLengthPKwi(text,font);
++    if (captionRecording) {
++        ++captionMeasured;
++        captionWord(1); captionText(text); captionWord(static_cast<UINT16>(value));
++        if (captionResize && text[0]==L'A' && text[1]==L'B') captionResize->sWrappedWidth=15;
++    }
++    return value;
++}
++extern "C" UINT32 __real__ZN3sgp18DrawNativeFontTextEiiPKwb(INT32,INT32,const CHAR16*,bool);
++extern "C" UINT32 __wrap__ZN3sgp18DrawNativeFontTextEiiPKwb(INT32 x,INT32 y,const CHAR16* text,bool multi) {
++    if (captionRecording) {
++        const auto font=sgp::CaptureNativeFontState();
++        ++captionDraws; captionX=x;
++        captionWord(2); captionWord(static_cast<UINT32>(x)); captionWord(static_cast<UINT32>(y));
++        captionWord(font.foreground); captionWord(font.background); captionWord(font.shadow);
++        captionWord(multi); captionText(text);
++    }
++    return __real__ZN3sgp18DrawNativeFontTextEiiPKwb(x,y,text,multi);
++}
++#ifdef P710_RUST_INPUT
++void captionAbi() {
++    static_assert(sizeof(Ja2CaptionColors) == 12 && offsetof(Ja2CaptionColors, fore) == 0 &&
++                  offsetof(Ja2CaptionColors, shadow) == 2 && offsetof(Ja2CaptionColors, down_fore) == 4 &&
++                  offsetof(Ja2CaptionColors, down_shadow) == 6 && offsetof(Ja2CaptionColors, hover_fore) == 8 &&
++                  offsetof(Ja2CaptionColors, hover_shadow) == 10);
++    static_assert(sizeof(Ja2CaptionInk) == 8 && offsetof(Ja2CaptionInk, fore) == 0 &&
++                  offsetof(Ja2CaptionInk, shadow) == 2 && offsetof(Ja2CaptionInk, change_fore) == 4 &&
++                  offsetof(Ja2CaptionInk, change_shadow) == 5 && offsetof(Ja2CaptionInk, rgb) == 6 &&
++                  offsetof(Ja2CaptionInk, rgb_shadow) == 7);
++    static_assert(sizeof(std::size_t) == 8 && sizeof(Ja2WrapScan) == 24 &&
++                  offsetof(Ja2WrapScan, cursor) == 0 && offsetof(Ja2WrapScan, space) == 8 &&
++                  offsetof(Ja2WrapScan, used) == 16);
++    static_assert(sizeof(Ja2WrapStep) == 48 && offsetof(Ja2WrapStep, scan) == 0 &&
++                  offsetof(Ja2WrapStep, end) == 24 && offsetof(Ja2WrapStep, next) == 32 &&
++                  offsetof(Ja2WrapStep, action) == 40);
++
++    constexpr std::int16_t lo = -32768, hi = 32767;
++    constexpr std::int32_t imin = -2147483647 - 1, imax = 2147483647;
++    constexpr std::size_t top = static_cast<std::size_t>(-1);
++    const Ja2CaptionColors palettes[] = {
++        {7, 0, -1, -1, -1, -1}, {lo, hi, hi, lo, 0, 1},
++        {5, 0, 5, 0, 5, 0}, {7, -1, 8, 9, -1, 10},
++        {7, 1, 8, -1, 9, -1}, {7, lo, -1, 3, -1, 4},
++        {-1, 0, -1, -1, hi, -1}, {0, 1, -1, -1, -1, -1}
++    };
++    const std::uint8_t hovers[] = {0, 1, 2, 255};
++    for (auto c : palettes) for (std::uint32_t bits = 0; bits != 16; ++bits) for (auto h : hovers) {
++        const std::uint32_t f = (bits & 3u) | ((bits & 4u) ? 65536u : 0u) |
++                                ((bits & 8u) ? 0x80000000u : 0u);
++        Ja2CaptionInk want{c.fore, c.shadow, 0, 0, 0, 0};
++        if (f & 1u) {
++            if (h) {
++                if (c.hover_fore != -1) { want.fore = c.hover_fore; want.change_fore = 1; }
++                if (c.hover_shadow != -1) { want.shadow = c.hover_shadow; want.change_shadow = 1; }
++            }
++        }
++        if (f & 2u) {
++            if (!want.change_fore && c.down_fore != -1) { want.fore = c.down_fore; want.change_fore = 1; }
++            if (!want.change_shadow && c.down_shadow != -1) { want.shadow = c.down_shadow; want.change_shadow = 1; }
++        }
++        if (!want.change_shadow) {
++            if (f & 65536u) {
++                want.rgb = 1;
++                if (c.shadow < 1) want.rgb_shadow = 1;
++            }
++        }
++        const auto got = ja2_input_gui_ink(f, h, c);
++        check(got.fore == want.fore && got.shadow == want.shadow, "ink colors");
++        check(got.change_fore == want.change_fore && got.change_shadow == want.change_shadow &&
++              got.rgb == want.rgb && got.rgb_shadow == want.rgb_shadow, "ink flags");
++    }
++
++    const auto step = [](Ja2WrapScan s, std::size_t n, std::uint32_t code, std::int16_t limit,
++                         std::uint8_t measured, std::int16_t advance, std::uint8_t action,
++                         Ja2WrapScan want, std::size_t end = 0, std::size_t next = 0) {
++        const auto r = ja2_input_gui_wrap(s, n, code, limit, measured, advance);
++        check(r.action == action && r.end == end && r.next == next, "wrap response");
++        check(r.scan.cursor == want.cursor && r.scan.space == want.space && r.scan.used == want.used,
++              "wrap scan");
++        if (action == 3) check(end <= next && next != 0 && next <= n, "wrap progress");
++        return r.scan;
++    };
++    struct Glyph { std::uint32_t code; std::int16_t advance; };
++    struct Line { std::size_t start, stop, end, next; };
++    const auto trace = [&](const auto& text, std::int16_t limit, const auto& lines,
++                           std::size_t want_reads, std::size_t want_measures) {
++        const std::size_t n = text.size();
++        std::size_t base = 0, reads = 0, measures = 0;
++        for (const auto& line : lines) {
++            check(base == line.start && base < n, "line start");
++            Ja2WrapScan s{};
++            for (std::size_t at = base; ; ++at) {
++                check(at <= n && at <= line.stop && s.cursor == at - base, "read offset");
++                const Glyph g = at == n ? Glyph{0, 0} : text[at];
++                ++reads;
++                const bool glyph = g.code != 0 && g.code != 10 && g.code != 177;
++                if (glyph) {
++                    step(s, n - base, g.code, limit, 0, hi, 1, s);
++                    ++measures;
++                }
++                if (at == line.stop) {
++                    step(s, n - base, g.code, limit, glyph ? 255 : 0, g.advance,
++                         3, s, line.end - base, line.next - base);
++                    base = line.next;
++                    break;
++                }
++                check(glyph, "unexpected break");
++                const auto space = g.code == 32 && s.cursor != 0 ? s.cursor : s.space;
++                s = step(s, n - base, g.code, limit, 1, g.advance, 2,
++                         {s.cursor + 1, space, s.used + g.advance});
++            }
++        }
++        check(base == n && reads == want_reads && measures == want_measures, "trace totals");
++    };
++    trace(std::array<Glyph,3>{{{65,3},{32,2},{66,4}}}, 4, std::array<Line,2>{{{0,1,1,2},{2,3,3,3}}}, 4, 3);
++    trace(std::array<Glyph,3>{{{32,7},{32,1},{65,4}}}, 4, std::array<Line,2>{{{0,1,1,2},{2,3,3,3}}}, 4, 3);
++    trace(std::array<Glyph,2>{{{32,7},{65,1}}}, 4, std::array<Line,2>{{{0,1,1,1},{1,2,2,2}}}, 4, 3);
++    trace(std::array<Glyph,7>{{{65,1},{32,1},{66,1},{32,1},{67,1},{68,1},{69,2}}}, 6,
++          std::array<Line,2>{{{0,6,3,4},{4,7,7,7}}}, 11, 10);
++    trace(std::array<Glyph,6>{{{10,hi},{10,lo},{177,hi},{177,lo},{65,1},{177,hi}}}, 4,
++          std::array<Line,5>{{{0,0,0,1},{1,1,1,2},{2,2,2,3},{3,3,3,4},{4,5,5,6}}}, 6, 1);
++
++    const Ja2WrapScan z{}, one{1,0,hi};
++    step(z, 0, 0, hi, 0, 0, 0, z);
++    step(one, 0, 10, hi, 0, 0, 0, one);
++    for (auto s : {Ja2WrapScan{2,0,9}, Ja2WrapScan{1,1,9}, Ja2WrapScan{1,top,9}})
++        step(s, 1, 0, hi, 1, 0, 0, s);
++    step(z, 1, 0, hi, 1, 0, 0, z);
++    step(one, 1, 177, hi, 0, 0, 0, one);
++    step(z, 2, 65, hi, 1, hi, 2, one);
++    step(one, 2, 65, hi, 0, hi, 1, one);
++    step(one, 2, 65, lo, 1, lo, 3, one, 1, 1);
++    step(z, 1, 65, lo, 1, lo, 2, {1,0,lo});
++    step({1,0,-1}, 2, 65, lo, 1, lo, 2, {2,0,-32769});
++    step({1,0,imin + 1}, 2, 65, lo, 1, -1, 2, {2,0,imin});
++    const Ja2WrapScan low{1,0,imin}, high{2,1,imax}, zero_high{0,0,imax};
++    step(low, 2, 65, lo, 1, -1, 0, low);
++    step(high, 3, 65, hi, 1, hi, 3, high, 1, 2);
++    step(zero_high, 1, 65, hi, 1, 0, 2, {1,0,imax});
++    step(zero_high, 1, 65, hi, 1, 1, 0, zero_high);
++    const Ja2WrapScan penult{top - 1,top - 2,hi}, last{top,top - 1,hi};
++    step(penult, top, 32, hi, 1, 0, 2, last);
++    step(penult, top, 32, hi, 1, 1, 3, penult, top - 1, top);
++    step(penult, top, 177, lo, 0, hi, 3, penult, top - 1, top);
++    step(last, top, 0, lo, 0, hi, 3, last, top, top);
++    step(last, top, 10, hi, 1, 0, 0, last);
++    step(last, top - 1, 0, hi, 0, 0, 0, last);
++}
++enum class CaptionChange { none, red, split, reject };
++CaptionChange captionChange=CaptionChange::none;
++unsigned captionInks=0;
++std::array<unsigned,4> captionSteps{};
++extern "C" Ja2CaptionInk __real_ja2_input_gui_ink(UINT32,UINT8,Ja2CaptionColors);
++extern "C" Ja2CaptionInk __wrap_ja2_input_gui_ink(UINT32 flags,UINT8 hover,Ja2CaptionColors colors) {
++    auto ink=__real_ja2_input_gui_ink(flags,hover,colors);
++    ++captionInks;
++    if (captionChange==CaptionChange::red) { ink.change_fore=1; ink.fore=1; }
++    return ink;
++}
++extern "C" Ja2WrapStep __real_ja2_input_gui_wrap(Ja2WrapScan,std::size_t,UINT32,INT16,UINT8,INT16);
++extern "C" Ja2WrapStep __wrap_ja2_input_gui_wrap(Ja2WrapScan scan,std::size_t remaining,UINT32 code,
++                                                INT16 limit,UINT8 measured,INT16 advance) {
++    auto r=__real_ja2_input_gui_wrap(scan,remaining,code,limit,measured,advance);
++    if (r.action<captionSteps.size()) ++captionSteps[r.action];
++    if (captionChange==CaptionChange::split && !measured && scan.cursor==1 && remaining>1) {
++        r.action=3; r.end=1; r.next=1;
++    }
++    if (captionChange==CaptionChange::reject) { r.action=3; r.end=1; r.next=0; }
++    return r;
++}
++void captionDispatch(INT32 font) {
++    const auto image=skin(true);
++    wchar_t text[]=L"A B";
++    const auto id=CreateTextButton(text,static_cast<UINT32>(font),2,0,image,2,2,24,18,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id); check(b!=nullptr,"caption dispatch resource");
++    SpecifyButtonTextOffsets(id,5,3,FALSE);
++    b->sWrappedWidth=16;
++    SpecifyButtonTextJustification(id,BUTTON_TEXT_LEFT);
++    captionRecording=true;
++    clear(); check(DrawButton(id) && captionDraws==1 && captionInks==1,"one line");
++    const auto green=pixels();
++    check(green[5*32+9]==0x07e0,"base foreground");
++    captionChange=CaptionChange::red;
++    clear(); check(DrawButton(id) && pixels()[5*32+9]==0xf800,"accept alternate foreground");
++    captionChange=CaptionChange::split;
++    captionDraws=0;
++    clear(); check(DrawButton(id) && captionDraws==3 && pixels()!=green,"honor new line bounds");
++    const auto saved=sgp::CaptureNativeFontState();
++    captionChange=CaptionChange::reject;
++    clear(); check(!DrawButton(id),"reject a result without progress");
++    const auto after=sgp::CaptureNativeFontState();
++    check(saved.foreground==after.foreground && saved.font==after.font && saved.dest==after.dest &&
++          saved.shadow==after.shadow && saved.background==after.background && captionInks==4,
++          "restore font after failure");
++    captionRecording=false;
++    captionChange=CaptionChange::none;
++    RemoveButton(id);
++    check(UnloadGenericButtonImage(image),"caption dispatch cleanup");
++}
++#endif
++void captionMatrix(INT32 font) {
++    const auto image=skin(true);
++    const auto id=CreateTextButton(nullptr,static_cast<UINT32>(font),2,0,image,2,2,24,18,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(b!=nullptr,"caption resource");
++    const UINT32 base=b->uiFlags&~UINT32(BUTTON_ENABLED|BUTTON_CLICKED_ON|BUTTON_16BPPCOLOURTEXT);
++    const auto saved=sgp::CaptureNativeFontState();
++    captionRecording=true;
++    for (std::wstring text:{L"A B",L" A  B ",L"AA BB A",L"ABBA",L"\nA\n\nB\n",L"\u00b1\u00b1B",
++                            L"A \u00b1 B",L"A\U00010400B"}) {
++        SpecifyButtonText(id,text.data());
++        for (INT16 limit:std::array<INT16,4>{-1,1,4,9}) for (unsigned m=0;m<64;++m) {
++            b->uiFlags=base|BUTTON_DIRTY|(m&1?BUTTON_ENABLED:0u)|(m&2?BUTTON_CLICKED_ON:0u)|
++                (m&4?BUTTON_16BPPCOLOURTEXT:0u);
++            if (m&8) b->Area.uiFlags|=MSYS_MOUSE_IN_AREA;
++            else b->Area.uiFlags&=~UINT32(MSYS_MOUSE_IN_AREA);
++            b->sForeColor=m&4 ? INT16(0x7e0) : 2;
++            b->sShadowColor=m&16 ? -1 : 0;
++            b->sForeColorHilited=m&32 ? 3 : -1;
++            b->sShadowColorHilited=m&16 ? 5 : -1;
++            b->sForeColorDown=m&16 ? 4 : -1;
++            b->sShadowColorDown=m&32 ? 6 : -1;
++            b->sWrappedWidth=limit;
++            b->bJustification=static_cast<INT8>(static_cast<int>(m%3)-1);
++            b->bTextXOffset=m&32 ? 5 : -1; b->bTextYOffset=m&16 ? 3 : -1;
++            b->bTextXSubOffSet=-1; b->bTextYSubOffSet=1;
++            recordLayout(id);
++            const auto after=sgp::CaptureNativeFontState();
++            check(saved.foreground==after.foreground && saved.font==after.font && saved.dest==after.dest &&
++                  saved.shadow==after.shadow && saved.background==after.background,"restore caption font");
++        }
++    }
++    wchar_t changed[]=L"AB";
++    SpecifyButtonText(id,changed);
++    SpecifyButtonTextOffsets(id,5,3,FALSE);
++    b->bTextXSubOffSet=b->bTextYSubOffSet=0;
++    b->bJustification=BUTTON_TEXT_RIGHT;
++    b->sWrappedWidth=10;
++    b->uiFlags=base|BUTTON_ENABLED;
++    const auto width=StringPixLength(changed,font);
++    captionResize=b;
++    recordLayout(id);
++    captionResize=nullptr;
++    check(b->sWrappedWidth==15 && captionX==2+5+15-width,"use width after full line measurement");
++    captionRecording=false;
++    check(captionDraws>2049 && captionMeasured>captionDraws,"observe line and glyph calls");
++    captionWord(captionDraws); captionWord(captionMeasured);
++    RemoveButton(id);
++    check(UnloadGenericButtonImage(image),"caption cleanup");
++}
++
+ void layoutMatrix(INT32 font) {
+     const auto image=skin(true);
+     const auto icon=LoadGenericButtonIcon("generic_icon.sti");
+@@ -825,6 +1090,11 @@ void cleanup(){ShutdownButtonSystem();MSYS_Shutdown();ShutdownFontManager();Shut
+ }
+ int main(int argc,char** argv){try{
+ #ifdef P710_RUST_INPUT
++    if(argc==2 && !std::strcmp(argv[1],"--caption-abi")) {
++        captionAbi();
++        std::cout<<"PASS: "<<checks<<" caption ABI checks\n";
++        return 0;
++    }
+     if(argc==2 && !std::strcmp(argv[1],"--decor-abi")) {
+         decorAbi();
+         std::cout<<"PASS: "<<checks<<" decoration ABI checks\n";
+@@ -846,6 +1116,21 @@ int main(int argc,char** argv){try{
+     VSURFACE_DESC d{};d.fCreateFlags=VSURFACE_CREATE_DEFAULT;d.usWidth=32;d.usHeight=24;d.ubBitDepth=16;
+     check(AddVideoSurface(&d,&target)&&SetButtonDestBuffer(target),"real offscreen RGB565 destination");SGPRect all{0,0,32,24};SetClippingRect(&all);
+     if(argc==3) {
++        layoutRecord=!std::strcmp(argv[2],"--caption-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--caption")) {
++            captionMatrix(font);
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" caption checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--caption-dispatch")) {
++            captionDispatch(font);
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" caption dispatch checks\n";
++            return 0;
++        }
++#endif
+         layoutRecord=!std::strcmp(argv[2],"--decor-record");
+         if (layoutRecord || !std::strcmp(argv[2],"--decor")) {
+             decorMatrix(font);

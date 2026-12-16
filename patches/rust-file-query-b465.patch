@@ -1,0 +1,585 @@
+diff --git a/sgp/FileManIO.cpp b/sgp/FileManIO.cpp
+index cdc732f..506d020 100644
+--- a/sgp/FileManIO.cpp
++++ b/sgp/FileManIO.cpp
+@@ -86,6 +86,47 @@ BOOLEAN runFileIo(HWFILE file, bool write, void* dest, const void* source,
+     catch (...) { failIO(entry); throw; }
+ }
+ #endif
++
++#ifdef P710_RUST_FILEMAN
++std::int64_t runFileQuery(HWFILE file, UINT32 op, std::string* dest = nullptr,
++                          UINT32 distance = 0, UINT8 how = 0)
++{
++    using Origin = fileman::Origin;
++    static_assert(FILE_SEEK_FROM_START==1 && FILE_SEEK_FROM_END==2 && FILE_SEEK_FROM_CURRENT==4);
++    static_assert(unsigned(Origin::Begin)==JA2_FILE_ORIGIN_BEGIN && unsigned(Origin::Current)==JA2_FILE_ORIGIN_CURRENT &&
++                  unsigned(Origin::End)==JA2_FILE_ORIGIN_END);
++    std::lock_guard<std::recursive_mutex> lock(mutex);
++    const auto plan = ja2_file_query(file, op, dest != nullptr, distance, how);
++    if (plan.action == JA2_FILE_QUERY_RETURN) return plan.value;
++    const auto entry = decodeEntry(plan.entry);
++    const auto& backend = entry.file;
++    const auto* ops = backend.operations;
++    const auto ctx = backend.context;
++    std::uint64_t position = 0, size = 0;
++    switch (plan.action)
++    {
++        case JA2_FILE_QUERY_SEEK:
++            ops->seek(ctx, plan.value, static_cast<Origin>(plan.origin), entry.write);
++            return TRUE;
++        case JA2_FILE_QUERY_POSITION:
++            position = ops->tell(ctx, entry.write);
++            break;
++        case JA2_FILE_QUERY_SIZE:
++            size = ops->size(ctx);
++            break;
++        case JA2_FILE_QUERY_EOF:
++        case JA2_FILE_QUERY_LINE:
++            position = ops->tell(ctx, entry.write);
++            size = ops->size(ctx);
++            break;
++        default:
++            return FALSE;
++    }
++    const auto result = ja2_file_query_result(plan.action, position, size);
++    if (result.read_line) return dest && ops->readLine(ctx, *dest);
++    return result.value;
++}
++#endif
+ }
+ 
+ HWFILE FileOpen(STR filename, UINT32 options, BOOLEAN  , STR profile)
+@@ -180,23 +221,17 @@ BOOLEAN FileRead(HWFILE file, PTR dest, UINT32 bytes, UINT32* bytesRead)
+ 
+ BOOLEAN FileReadLine(HWFILE file, std::string* dest)
+ {
+-    std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context || entry.write || !dest) return FALSE;
++    return runFileQuery(file, JA2_FILE_QUERY_LINE, dest) != 0;
+ #else
++    std::lock_guard<std::recursive_mutex> lock(mutex);
+     const auto it = files.find(file);
+     if (it == files.end() || it->second.write || !dest) return FALSE;
+     const Entry entry = it->second;
+-#endif
+-#ifdef P710_RUST_FILEMAN
+-    const auto position=entry.file.operations->tell(entry.file.context,false);
+-    if (ja2_file_eof(position,entry.file.operations->size(entry.file.context))) return FALSE;
+-#else
+     if (entry.file.operations->tell(entry.file.context, false) >=
+         entry.file.operations->size(entry.file.context)) return FALSE;
+-#endif
+     return entry.file.operations->readLine(entry.file.context, *dest);
++#endif
+ }
+ 
+ BOOLEAN FileWrite(HWFILE file, const void* source, UINT32 bytes, UINT32* bytesWritten)
+@@ -223,25 +258,14 @@ BOOLEAN FileWrite(HWFILE file, const void* source, UINT32 bytes, UINT32* bytesWr
+ 
+ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+ {
+-    std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return FALSE;
++    return runFileQuery(file, JA2_FILE_QUERY_SEEK, nullptr, distance, how) != 0;
+ #else
++    std::lock_guard<std::recursive_mutex> lock(mutex);
+     const auto it = files.find(file);
+     if (it == files.end()) return FALSE;
+     const Entry entry = it->second;
+-#endif
+ 
+-#ifdef P710_RUST_FILEMAN
+-    using Origin=fileman::Origin;
+-    static_assert(FILE_SEEK_FROM_START==1 && FILE_SEEK_FROM_END==2 && FILE_SEEK_FROM_CURRENT==4);
+-    static_assert(unsigned(Origin::Begin)==JA2_FILE_ORIGIN_BEGIN && unsigned(Origin::Current)==JA2_FILE_ORIGIN_CURRENT &&
+-                  unsigned(Origin::End)==JA2_FILE_ORIGIN_END);
+-    const auto plan=ja2_file_seek(distance,how);
+-    const auto offset=plan.offset;
+-    const auto origin=static_cast<Origin>(plan.origin);
+-#else
+     std::int64_t offset = distance;
+     if (distance > static_cast<UINT32>(std::numeric_limits<INT32>::max()))
+         offset -= (std::int64_t{1} << 32);
+@@ -252,26 +276,21 @@ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+         origin = fileman::Origin::End;
+         if (offset > 0) offset = -offset;
+     }
+-#endif
+     entry.file.operations->seek(entry.file.context, offset, origin, entry.write);
+     return TRUE;
++#endif
+ }
+ 
+ INT32 FileGetPos(HWFILE file)
+ {
+-    std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return -1;
++    return static_cast<INT32>(runFileQuery(file, JA2_FILE_QUERY_POSITION));
+ #else
++    std::lock_guard<std::recursive_mutex> lock(mutex);
+     const auto it = files.find(file);
+     if (it == files.end()) return -1;
+     const Entry entry = it->second;
+-#endif
+     const auto position = entry.file.operations->tell(entry.file.context, entry.write);
+-#ifdef P710_RUST_FILEMAN
+-    return ja2_file_position(position);
+-#else
+     if (position > static_cast<std::uint64_t>(std::numeric_limits<INT32>::max())) return -1;
+     return static_cast<INT32>(position);
+ #endif
+@@ -279,19 +298,14 @@ INT32 FileGetPos(HWFILE file)
+ 
+ UINT32 FileGetSize(HWFILE file)
+ {
+-    std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return 0;
++    return static_cast<UINT32>(runFileQuery(file, JA2_FILE_QUERY_SIZE));
+ #else
++    std::lock_guard<std::recursive_mutex> lock(mutex);
+     const auto it = files.find(file);
+     if (it == files.end()) return 0;
+     const Entry entry = it->second;
+-#endif
+     const auto size = entry.file.operations->size(entry.file.context);
+-#ifdef P710_RUST_FILEMAN
+-    return ja2_file_size(size);
+-#else
+     if (size > std::numeric_limits<UINT32>::max()) return 0;
+     return static_cast<UINT32>(size);
+ #endif
+@@ -299,19 +313,13 @@ UINT32 FileGetSize(HWFILE file)
+ 
+ BOOLEAN FileCheckEndOfFile(HWFILE file)
+ {
+-    std::lock_guard<std::recursive_mutex> lock(mutex);
+ #ifdef P710_RUST_FILEMAN
+-    const Entry entry=decodeEntry(ja2_file_lookup(file));
+-    if (!entry.file.context) return FALSE;
++    return runFileQuery(file, JA2_FILE_QUERY_EOF) != 0;
+ #else
++    std::lock_guard<std::recursive_mutex> lock(mutex);
+     const auto it = files.find(file);
+     if (it == files.end()) return FALSE;
+     const Entry entry = it->second;
+-#endif
+-#ifdef P710_RUST_FILEMAN
+-    const auto position=entry.file.operations->tell(entry.file.context,entry.write);
+-    return ja2_file_eof(position,entry.file.operations->size(entry.file.context))!=0;
+-#else
+     return entry.file.operations->tell(entry.file.context, entry.write) >=
+            entry.file.operations->size(entry.file.context);
+ #endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index e5c445c..6120914 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -157,6 +157,7 @@ target_link_libraries(p710_native_fileman_tests PRIVATE p710_fileman)
+ add_executable(p710_native_fileman_rules_tests native_fileman_rules_tests.cpp)
+ target_include_directories(p710_native_fileman_rules_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+ target_link_libraries(p710_native_fileman_rules_tests PRIVATE Threads::Threads)
++add_test(NAME fileman.query_cycle COMMAND p710_native_fileman_rules_tests --query-cycle)
+ add_test(NAME fileman.open_cycle COMMAND p710_native_fileman_rules_tests --open-cycle)
+ add_test(NAME fileman.cycle COMMAND p710_native_fileman_rules_tests --cycle)
+ add_test(NAME fileman.lifetime COMMAND p710_native_fileman_rules_tests --lifetime)
+@@ -167,7 +168,7 @@ if(P710_RUST_FILEMAN)
+     target_compile_definitions(${target} PRIVATE P710_RUST_FILEMAN)
+     target_link_libraries(${target} PUBLIC ja2_file_ffi)
+   endforeach()
+-  foreach(symbol IN ITEMS open begin_io finish_io seek position size eof publish lookup remove contains invalidate pop)
++  foreach(symbol IN ITEMS open begin_io finish_io query query_result publish remove contains invalidate pop)
+     target_link_options(p710_native_fileman_rules_tests PRIVATE "LINKER:--wrap=ja2_file_${symbol}")
+   endforeach()
+   add_test(NAME fileman.lifetime_dispatch COMMAND p710_native_fileman_rules_tests --lifetime-dispatch)
+diff --git a/tests/native-core/native_fileman_rules_tests.cpp b/tests/native-core/native_fileman_rules_tests.cpp
+index cb0c1b1..51547b8 100644
+--- a/tests/native-core/native_fileman_rules_tests.cpp
++++ b/tests/native-core/native_fileman_rules_tests.cpp
+@@ -620,7 +620,198 @@ void matrix()
+ }
+ }
+ 
++namespace query_cycle {
++enum Op : UINT32 { None, Open, Close, Tell, Size, Seek, Line };
++
++struct Object {
++    UINT32 id;
++    std::uint64_t pos, size;
++    const char* text;
++};
++
++static constexpr std::uint64_t low = (std::uint64_t{1} << 40) + 9;
++static constexpr std::uint64_t high = (std::uint64_t{1} << 42) + 1;
++static Object old{1, low, (std::uint64_t{1} << 41) + 3, "old"};
++static Object fresh{2, 4, 17, "new line"};
++static Object* opening = &old;
++static HWFILE original{}, replacement{};
++static bool recycle = false;
++
++struct Event {
++    Op op;
++    UINT32 id;
++    std::uint64_t value;
++    UINT32 mode;
++};
++
++struct Fault {};
++static const Fault token{};
++static Op armed = None;
++static Event events[8]{};
++static std::size_t used = 0;
++
++static Event event(Op op, const Object& obj, std::uint64_t value = 0,
++                   UINT32 mode = 0) {
++    return {op, obj.id, value, mode};
++}
++
++static void note(Event e) {
++    if (used < sizeof(events) / sizeof(events[0])) events[used] = e;
++    ++used;
++    if (armed == e.op) throw &token;
++}
++
++template<class... E>
++static void trace(E... expected) {
++    const Event want[]{expected...};
++    check(used == sizeof...(E), "query-cycle event count");
++    record32(static_cast<UINT32>(used));
++    for (std::size_t i = 0; i < used; ++i) {
++        const auto& a = events[i];
++        const auto& b = want[i];
++        check(a.op == b.op && a.id == b.id &&
++              a.value == b.value && a.mode == b.mode, "query-cycle event");
++        record32(static_cast<UINT32>(a.op));
++        record32(a.id);
++        record64(a.value);
++        record32(a.mode);
++    }
++    used = 0;
++}
++
++static HWFILE open() {
++    char filename[] = "query-cycle";
++    return FileOpen(filename, FILE_ACCESS_READ, FALSE);
++}
++
++static const fileman::Operations ops{
++    [](void* p) { note(event(Close, *static_cast<Object*>(p))); },
++    [](void* p) {
++        const auto& obj = *static_cast<Object*>(p);
++        note(event(Size, obj, obj.size));
++        return obj.size;
++    },
++    [](void* p, bool write) {
++        const auto& obj = *static_cast<Object*>(p);
++        const auto pos = obj.pos;
++        note(event(Tell, obj, pos, static_cast<UINT32>(write)));
++        if (recycle && &obj == &old) {
++            recycle = false;
++            FileClose(original);
++            const std::uint64_t saved = nextId;
++            nextId = static_cast<std::uint64_t>(original);
++            opening = &fresh;
++            replacement = open();
++            opening = &old;
++            nextId = saved;
++        }
++        return pos;
++    },
++    [](void* p, std::int64_t offset, fileman::Origin origin, bool write) {
++        note(event(Seek, *static_cast<Object*>(p),
++                   static_cast<std::uint64_t>(offset),
++                   (static_cast<UINT32>(origin) << 1) | static_cast<UINT32>(write)));
++    },
++    [](void*, void*, UINT32) -> std::size_t { return 0; },
++    [](void*, const void*, UINT32) -> std::size_t { return 0; },
++    [](void* p, std::string& dest) {
++        const auto& obj = *static_cast<Object*>(p);
++        note(event(Line, obj));
++        dest = obj.text;
++        return &obj == &old;
++    }
++};
++
++fileman::BackendFile backend() {
++    note(event(Open, *opening));
++    return {opening, &ops};
++}
++
++static void result(bool got, bool want) {
++    check(got == want, "query-cycle result");
++    record32(static_cast<UINT32>(got));
++}
++
++template<class F, class... E>
++static void fault(Op op, F call, E... expected) {
++    armed = op;
++    const Fault* caught = nullptr;
++    try {
++        call();
++    } catch (const Fault* p) {
++        caught = p;
++    }
++    armed = None;
++    result(caught == &token, true);
++    trace(expected...);
++    const auto pos = FileGetPos(original);
++    result(pos == -1, true);
++    record32(static_cast<UINT32>(pos));
++    trace(event(Tell, old, old.pos));
++}
++
++void matrix() {
++    original = open();
++    check(original != 0, "query-cycle open");
++    trace(event(Open, old));
++
++    std::string out;
++    for (const bool eof : {false, true}) {
++        old.pos = eof ? high : low;
++        out = "untouched";
++        const auto t = event(Tell, old, old.pos);
++        const auto s = event(Size, old, old.size);
++        result(FileReadLine(original, &out) != FALSE, !eof);
++        result(out == (eof ? "untouched" : old.text), true);
++        if (eof) trace(t, s);
++        else trace(t, s, event(Line, old));
++        result(FileCheckEndOfFile(original) != FALSE, eof);
++        trace(t, s);
++    }
++
++    old.pos = low;
++    const auto t = event(Tell, old, old.pos);
++    const auto s = event(Size, old, old.size);
++    const auto line = [&] { (void)FileReadLine(original, &out); };
++    const auto eof = [] { (void)FileCheckEndOfFile(original); };
++    fault(Tell, line, t);
++    fault(Size, line, t, s);
++    fault(Line, line, t, s, event(Line, old));
++    fault(Tell, eof, t);
++    fault(Size, eof, t, s);
++    fault(Tell, [] { (void)FileGetPos(original); }, t);
++    fault(Size, [] { (void)FileGetSize(original); }, s);
++    fault(Seek, [] { (void)FileSeek(original, 0xfffffffdu, FILE_SEEK_FROM_START); },
++          event(Seek, old, static_cast<std::uint64_t>(-3),
++                static_cast<UINT32>(fileman::Origin::Begin) << 1));
++
++    out.clear();
++    recycle = true;
++    result(FileReadLine(original, &out) != FALSE, true);
++    result(!recycle && replacement == original && out == old.text, true);
++    trace(t, event(Close, old), event(Open, fresh), s, event(Line, old));
++    record64(static_cast<std::uint64_t>(replacement));
++
++    const auto pos = FileGetPos(original);
++    check(pos == 4, "query-cycle replacement position");
++    record32(static_cast<UINT32>(pos));
++    trace(event(Tell, fresh, fresh.pos));
++    const auto size = FileGetSize(original);
++    check(size == fresh.size, "query-cycle replacement size");
++    record32(size);
++    trace(event(Size, fresh, fresh.size));
++
++    result(FileReadLine(original, &out) != FALSE, false);
++    result(out == fresh.text, true);
++    trace(event(Tell, fresh, fresh.pos), event(Size, fresh, fresh.size),
++          event(Line, fresh));
++    FileClose(original);
++    trace(event(Close, fresh));
++}
++}
++
+ fileman::BackendFile fileman::OpenBackend(const fileman::OpenRequest& r) {
++    if (!std::strcmp(r.filename,"query-cycle")) return query_cycle::backend();
+     if (!std::strcmp(r.filename,"id-cycle")) return open_cycle::backend();
+     if (!std::strcmp(r.filename,"io-cycle")) return io_cycle::backend();
+     if (!std::strcmp(r.filename,"lifecycle")) return lifecycle::backend();
+@@ -801,14 +992,16 @@ void matrix() {
+ 
+ #ifdef P710_RUST_FILEMAN
+ namespace probe {
+-static_assert(sizeof(Ja2FileSeek)==16 && offsetof(Ja2FileSeek,origin)==8);
++static_assert(sizeof(Ja2FileQueryPlan)==40 && offsetof(Ja2FileQueryPlan,value)==24 &&
++              offsetof(Ja2FileQueryPlan,action)==32 && offsetof(Ja2FileQueryPlan,origin)==36);
++static_assert(sizeof(Ja2FileQueryResult)==16 && offsetof(Ja2FileQueryResult,read_line)==8);
+ extern "C" UINT32 __real_ja2_file_open(UINT32,U64,UINT8);
+ extern "C" Ja2FileIoPlan __real_ja2_file_begin_io(UINT32,UINT8,UINT8,UINT32);
+ extern "C" Ja2FileIoResult __real_ja2_file_finish_io(UINT32,std::size_t);
+-extern "C" Ja2FileSeek __real_ja2_file_seek(UINT32,UINT8);
+-extern "C" INT32 __real_ja2_file_position(U64);
+-extern "C" UINT32 __real_ja2_file_size(U64);
+-extern "C" UINT32 __real_ja2_file_eof(U64,U64);
++extern "C" Ja2FileQueryPlan __real_ja2_file_query(UINT32,UINT32,UINT8,UINT32,UINT8);
++extern "C" Ja2FileQueryResult __real_ja2_file_query_result(UINT32,U64,U64);
++bool rejectLine=false, redirectPosition=false;
++unsigned rejected=0;
+ bool change=false;
+ std::array<unsigned,7> routes{};
+ extern "C" UINT32 __wrap_ja2_file_open(UINT32 flags,U64 next,UINT8 present) {
+@@ -831,25 +1024,30 @@ extern "C" Ja2FileIoResult __wrap_ja2_file_finish_io(UINT32 bytes,std::size_t ac
+     if (change && r.status==JA2_FILE_IO_EXACT) r={JA2_FILE_IO_SHORT,1};
+     return r;
+ }
+-extern "C" Ja2FileSeek __wrap_ja2_file_seek(UINT32 bytes,UINT8 how) {
+-    auto r=__real_ja2_file_seek(bytes,how);
+-    ++routes[3];
+-    return change ? Ja2FileSeek{-18,JA2_FILE_ORIGIN_END} : r;
+-}
+-extern "C" INT32 __wrap_ja2_file_position(U64 p) {
+-    auto r=__real_ja2_file_position(p);
+-    ++routes[4];
+-    return change ? r+7 : r;
+-}
+-extern "C" UINT32 __wrap_ja2_file_size(U64 s) {
+-    auto r=__real_ja2_file_size(s);
+-    ++routes[5];
+-    return change ? r+1 : r;
++extern "C" Ja2FileQueryPlan __wrap_ja2_file_query(UINT32 id,UINT32 op,UINT8 dest,UINT32 distance,UINT8 how) {
++    auto r=__real_ja2_file_query(id,op,dest,distance,how);
++    if (rejectLine && r.action==JA2_FILE_QUERY_LINE) {
++        ++rejected;
++        return {{},0,JA2_FILE_QUERY_RETURN,0};
++    }
++    if (change && r.action==JA2_FILE_QUERY_SEEK) {
++        ++routes[3];
++        r.value=-18;
++        r.origin=JA2_FILE_ORIGIN_END;
++    }
++    if (redirectPosition && r.action==JA2_FILE_QUERY_POSITION) r.action=JA2_FILE_QUERY_SIZE;
++    return r;
+ }
+-extern "C" UINT32 __wrap_ja2_file_eof(U64 p,U64 s) {
+-    auto r=__real_ja2_file_eof(p,s);
+-    ++routes[6];
+-    return change ? 1u-r : r;
++extern "C" Ja2FileQueryResult __wrap_ja2_file_query_result(UINT32 action,U64 position,U64 length) {
++    auto r=__real_ja2_file_query_result(action,position,length);
++    if (!change) return r;
++    switch (action) {
++        case JA2_FILE_QUERY_POSITION: ++routes[4]; r.value+=7; break;
++        case JA2_FILE_QUERY_SIZE: ++routes[5]; ++r.value; break;
++        case JA2_FILE_QUERY_EOF: ++routes[6]; r.value=!r.value; break;
++        case JA2_FILE_QUERY_LINE: ++routes[6]; r.read_line=!r.read_line; break;
++    }
++    return r;
+ }
+ void dispatch() {
+     change=true;
+@@ -865,12 +1063,16 @@ void dispatch() {
+     check(FileGetPos(h)==8 && FileGetSize(h)==18,"position and size decisions");
+     std::string lineOut;
+     check(FileCheckEndOfFile(h) && !FileReadLine(h,&lineOut) && !calls[Line],"EOF decisions");
++    redirectPosition=true;
++    const auto tells=calls[Tell], sizes=calls[Size];
++    check(FileGetPos(h)==18 && calls[Tell]==tells && calls[Size]==sizes+1,"plan selects size");
++    redirectPosition=false;
+     FileClose(h);
+     const auto writer=open(true);
+     check(!FileWrite(writer,bytes,1,&n) && !n && !calls[Write],"write transfer decision");
+     check(!FileWrite(writer,bytes,2,&n) && n==1 && calls[Write]==1,"write count decision");
+     FileClose(writer);
+-    check(routes==std::array<unsigned,7>{3,4,2,1,1,1,2},"Rust calls");
++    check(routes==std::array<unsigned,7>{3,4,2,1,1,2,2},"Rust calls");
+ }
+ }
+ #endif
+@@ -880,16 +1082,15 @@ namespace registry_test {
+ static_assert(sizeof(Ja2FileEntry)==24 && offsetof(Ja2FileEntry,write)==16 && offsetof(Ja2FileEntry,last)==17);
+ static_assert(sizeof(Ja2FilePublication)==16 && offsetof(Ja2FilePublication,status)==12);
+ extern "C" Ja2FilePublication __real_ja2_file_publish(std::uint64_t,void*,const void*,UINT8);
+-extern "C" Ja2FileEntry __real_ja2_file_lookup(UINT32);
+ extern "C" Ja2FileEntry __real_ja2_file_remove(UINT32);
+ extern "C" UINT32 __real_ja2_file_contains(void*);
+ extern "C" std::size_t __real_ja2_file_invalidate(void*);
+ extern "C" Ja2FileEntry __real_ja2_file_pop();
+-std::array<unsigned,6> routed{};
++std::array<unsigned,5> routed{};
+ unsigned alternateCloses=0;
+ void alternate(void*) { ++alternateCloses; }
+ const fileman::Operations hooks{alternate,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
+-bool refuse=false, flip=false, substitute=false, redirect=false;
++bool refuse=false, substitute=false, redirect=false;
+ std::size_t invalidated=0;
+ 
+ extern "C" Ja2FilePublication __wrap_ja2_file_publish(std::uint64_t next,void* context,
+@@ -903,30 +1104,24 @@ extern "C" Ja2FilePublication __wrap_ja2_file_publish(std::uint64_t next,void* c
+     }
+     return __real_ja2_file_publish(next,context,operations,write);
+ }
+-extern "C" Ja2FileEntry __wrap_ja2_file_lookup(UINT32 id) {
+-    auto entry=__real_ja2_file_lookup(id);
+-    ++routed[1];
+-    if(flip) entry.write=!entry.write;
+-    return entry;
+-}
+ extern "C" Ja2FileEntry __wrap_ja2_file_remove(UINT32 id) {
+     auto entry=__real_ja2_file_remove(id);
+-    ++routed[2];
++    ++routed[1];
+     if(substitute && entry.last) entry.operations=&hooks;
+     return entry;
+ }
+ extern "C" UINT32 __wrap_ja2_file_contains(void* context) {
+-    ++routed[3];
++    ++routed[2];
+     return __real_ja2_file_contains(context);
+ }
+ extern "C" std::size_t __wrap_ja2_file_invalidate(void* context) {
+-    ++routed[4];
++    ++routed[3];
+     invalidated=__real_ja2_file_invalidate(context);
+     return invalidated;
+ }
+ extern "C" Ja2FileEntry __wrap_ja2_file_pop() {
+     auto entry=__real_ja2_file_pop();
+-    ++routed[5];
++    ++routed[4];
+     if(substitute && entry.last) entry.operations=&hooks;
+     return entry;
+ }
+@@ -938,11 +1133,11 @@ void dispatch() {
+     check(h==2,"failed insert consumed id");
+     refuse=true;
+     check(!FileOpen(probe::path,1,FALSE) && probe::calls[probe::Close]==1,"live context on allocation failure");
+-    refuse=false; flip=true;
++    refuse=false; probe::rejectLine=true;
+     UINT32 n=7;
+     std::string text;
+-    check(!FileReadLine(h,&text) && !probe::calls[probe::Tell],"lookup direction");
+-    flip=false; substitute=true;
++    check(!FileReadLine(h,&text) && !probe::calls[probe::Tell] && probe::rejected==1,"rejected line plan");
++    probe::rejectLine=false; substitute=true;
+     FileClose(h);
+     check(alternateCloses==1,"close uses returned operations");
+     const auto a=FileOpen(probe::path,1,FALSE);
+@@ -955,7 +1150,7 @@ void dispatch() {
+     const auto c=FileOpen(probe::path,1,FALSE);
+     fileman::CloseAll();
+     check(c==6 && alternateCloses==2 && probe::calls[probe::Close]==2,"shutdown uses returned operations");
+-    check(routed==std::array<unsigned,6>{6,1,1,2,1,2},"registry call counts");
++    check(routed==std::array<unsigned,5>{6,1,2,1,2},"registry call counts");
+     substitute=false;
+     redirect=true;
+     const auto changed=FileOpen(probe::path,1,FALSE);
+@@ -973,6 +1168,12 @@ void dispatch() {
+ int main(int argc,char** argv) {
+     try {
+         if(argc!=2) return 2;
++        if(!std::strcmp(argv[1],"--query-cycle") || !std::strcmp(argv[1],"--query-cycle-record")) {
++            recording=!std::strcmp(argv[1],"--query-cycle-record");
++            query_cycle::matrix();
++            if(!recording) std::cout<<"PASS: "<<checks<<" query cycle checks digest=0x"<<std::hex<<digest<<"\n";
++            return std::cout ? 0 : 1;
++        }
+         if(!std::strcmp(argv[1],"--open-cycle") || !std::strcmp(argv[1],"--open-cycle-record")) {
+             recording=!std::strcmp(argv[1],"--open-cycle-record");
+             open_cycle::matrix();

@@ -1,0 +1,415 @@
+diff --git a/Strategic/Game Events.cpp b/Strategic/Game Events.cpp
+index 38cbb50..15412e2 100644
+--- a/Strategic/Game Events.cpp	
++++ b/Strategic/Game Events.cpp	
+@@ -180,9 +180,45 @@ BOOLEAN GameEventsPending( UINT32 uiAdjustment )
+ 	return FALSE;
+ }
+ 
++#ifdef P710_RUST_EVENTS
++static BOOLEAN RemoveMatchingEvents(UINT8 mode, UINT8 callback, UINT32 param)
++{
++	static_assert(SEF_DELETION_PENDING == 2);
++	BOOLEAN deleted = FALSE;
++	auto** link = &gpEventList;
++	while (auto* item = *link)
++	{
++		const auto result = ja2_event_remove(mode, item->ubFlags, gfPreventDeletionOfAnyEvent,
++		                                     item->ubCallbackID, callback, item->uiParam, param);
++		if (result.action == 1)
++		{
++			*link = item->next;
++			MemFree(item);
++			deleted = TRUE;
++		}
++		else
++		{
++			if (result.action == 2)
++			{
++				item->ubFlags = result.flags;
++				gfEventDeletionPending = TRUE;
++			}
++			link = &item->next;
++		}
++		if (mode == 1 && result.action) break;
++	}
++	return deleted;
++}
++#endif
++
+ //returns TRUE if any events were deleted
+ BOOLEAN DeleteEventsWithDeletionPending()
+ {
++#ifdef P710_RUST_EVENTS
++	const BOOLEAN deleted = RemoveMatchingEvents(2, 0, 0);
++	gfEventDeletionPending = FALSE;
++	return deleted;
++#else
+ 	STRATEGICEVENT *curr, *prev, *temp;
+ 	BOOLEAN fEventDeleted = FALSE;
+ 	//ValidateGameEvents();
+@@ -220,9 +256,16 @@ BOOLEAN DeleteEventsWithDeletionPending()
+ 	}
+ 	gfEventDeletionPending = FALSE;
+ 	return fEventDeleted;
++#endif
+ }
+ 
+ 
++#ifdef P710_RUST_EVENTS
++static void AdjustClockToEventStamp(Ja2EventStep step, UINT32* puiAdjustment)
++{
++	guiGameClock = step.clock;
++	*puiAdjustment = step.remaining;
++#else
+ static void AdjustClockToEventStamp( STRATEGICEVENT *pEvent, UINT32 *puiAdjustment )
+ {
+ 	UINT32 uiDiff;
+@@ -230,6 +273,7 @@ static void AdjustClockToEventStamp( STRATEGICEVENT *pEvent, UINT32 *puiAdjustme
+ 	uiDiff = pEvent->uiTimeStamp - guiGameClock;
+ 	guiGameClock += uiDiff;
+ 	*puiAdjustment -= uiDiff;
++#endif
+ 
+ 	//Calculate the day, hour, and minutes.
+ #ifdef P710_RUST_EVENTS
+@@ -285,6 +329,21 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 		//Update the time by the difference, but ONLY if the event comes after the current time.
+ 		//In the beginning of the game, series of events are created that are placed in the list
+ 		//BEFORE the start time.	Those events will be processed without influencing the actual time.
++#ifdef P710_RUST_EVENTS
++		const bool target = ubWarpCode == WARPTIME_PROCESS_TARGET_TIME_FIRST;
++		const auto* next = target ? curr->next : nullptr;
++		const auto step = ja2_event_step(curr->uiTimeStamp, guiGameClock, uiAdjustment,
++		                                 target, next != nullptr, next ? next->uiTimeStamp : 0);
++		if (!step.action)
++		{
++			prev = curr;
++			curr = curr->next;
++			continue;
++		}
++		if (step.action == 2) AdjustClockToEventStamp(step, &uiAdjustment);
++		fDeleteEvent = ExecuteStrategicEvent(curr);
++		if (target && curr && prev && fDeleteQueuedEvent) prev->next = curr->next;
++#else
+ 		if( curr->uiTimeStamp > guiGameClock && ubWarpCode != WARPTIME_PROCESS_TARGET_TIME_FIRST )
+ 		{
+ 			AdjustClockToEventStamp( curr, &uiAdjustment );
+@@ -322,6 +381,7 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 			curr = curr->next;
+ 			continue;
+ 		}
++#endif
+ 		if( fDeleteEvent )
+ 		{
+ 			//Determine if event node is a special event requiring reposting
+@@ -393,8 +453,12 @@ void ProcessPendingGameEvents( UINT32 uiAdjustment, UINT8 ubWarpCode )
+ 		DeleteEventsWithDeletionPending();
+ 	}
+ 
++#ifdef P710_RUST_EVENTS
++	guiGameClock = ja2_event_tail(guiGameClock, uiAdjustment, gfTimeInterrupt);
++#else
+ 	if( uiAdjustment && !gfTimeInterrupt )
+ 		guiGameClock += uiAdjustment;
++#endif
+ 
+ 	DebugMsg (TOPIC_JA2,DBG_LEVEL_3,"ProcessPendingGameEvents done");
+ }
+@@ -737,6 +801,9 @@ BOOLEAN AddPeriodStrategicEventUsingSecondsWithOffset( UINT8 ubCallbackID, UINT3
+ 
+ void DeleteAllStrategicEventsOfType( UINT8 ubCallbackID )
+ {
++#ifdef P710_RUST_EVENTS
++	RemoveMatchingEvents(0, ubCallbackID, 0);
++#else
+ 	STRATEGICEVENT	*curr, *prev, *temp;
+ 	prev = NULL;
+ 	curr = gpEventList;
+@@ -770,6 +837,7 @@ void DeleteAllStrategicEventsOfType( UINT8 ubCallbackID )
+ 			curr = curr->next;
+ 		}
+ 	}
++#endif
+ }
+ 
+ void DeleteAllStrategicEvents()
+@@ -791,6 +859,9 @@ void DeleteAllStrategicEvents()
+ //no events were found or if the event wasn't deleted due to delete lock,
+ BOOLEAN DeleteStrategicEvent( UINT8 ubCallbackID, UINT32 uiParam )
+ {
++#ifdef P710_RUST_EVENTS
++	return RemoveMatchingEvents(1, ubCallbackID, uiParam);
++#else
+ 	STRATEGICEVENT *curr, *prev;
+ 	curr = gpEventList;
+ 	prev = NULL;
+@@ -823,6 +894,7 @@ BOOLEAN DeleteStrategicEvent( UINT8 ubCallbackID, UINT32 uiParam )
+ 		curr = curr->next;
+ 	}
+ 	return FALSE;
++#endif
+ }
+ 
+ std::vector< std::pair<UINT32, UINT32> > GetAllStrategicEventsOfType( UINT8 ubCallbackID )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 32208e3..38d761d 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -599,15 +599,17 @@ add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
+ target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ add_test(NAME events.wire COMMAND p710_native_event_time_tests --wire)
+ target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z21ExecuteStrategicEventP14STRATEGICEVENT"
+   "LINKER:--wrap=_Z21AllowedToTimeCompressv"
+   "LINKER:--wrap=_Z31TellPlayerWhyHeCantCompressTimev"
+   "LINKER:--wrap=_Z47HandleTimeCompressWithTeamJackedInAndGearedToGov"
+   "LINKER:--wrap=_Z9ScreenMsgthPKwz")
+ add_test(NAME events.control COMMAND p710_native_event_time_tests --control)
++add_test(NAME events.route COMMAND p710_native_event_time_tests --route)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+-  foreach(symbol IN ITEMS schedule follow due allowed
++  foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+       clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+@@ -616,6 +618,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.tick_dispatch COMMAND p710_native_event_time_tests --tick-dispatch)
+   add_test(NAME events.wire_dispatch COMMAND p710_native_event_time_tests --wire-dispatch)
+   add_test(NAME events.control_dispatch COMMAND p710_native_event_time_tests --control-dispatch)
++  add_test(NAME events.route_dispatch COMMAND p710_native_event_time_tests --route-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index b6126ac..624cf23 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -16,7 +16,7 @@
+ #endif
+ 
+ extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
+-extern BOOLEAN gfProcessingGameEvents;
++extern BOOLEAN gfProcessingGameEvents, gfPreventDeletionOfAnyEvent;
+ extern UINT32 guiGameSecondsPerRealSecond, guiEnvDay;
+ extern BOOLEAN gfTimeCompressionOn;
+ extern BOOLEAN fMapScreenBottomDirty;
+@@ -843,6 +843,195 @@ extern "C" void __wrap__Z31TellPlayerWhyHeCantCompressTimev() { ++explained; }
+ extern "C" BOOLEAN __wrap__Z47HandleTimeCompressWithTeamJackedInAndGearedToGov() { ++started; return FALSE; }
+ extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const CHAR16*, ...) { ++warnings; }
+ 
++static_assert(SEF_DELETION_PENDING == 2);
++struct RouteRow { UINT32 param, stamp, extra; };
++static RouteRow routeCalls[16];
++static UINT32 routeCount, routeStop, routeKeep;
++static bool routeActive;
++
++extern "C" BOOLEAN __real__Z21ExecuteStrategicEventP14STRATEGICEVENT(STRATEGICEVENT*);
++extern "C" BOOLEAN __wrap__Z21ExecuteStrategicEventP14STRATEGICEVENT(STRATEGICEVENT* e) {
++    if (!routeActive) return __real__Z21ExecuteStrategicEventP14STRATEGICEVENT(e);
++    if (routeCount < 16) routeCalls[routeCount] = {e->uiParam, e->uiTimeStamp, guiGameClock};
++    ++routeCount;
++    if (e->uiParam == routeStop) gfTimeInterrupt = 1;
++    return e->uiParam != routeKeep;
++}
++
++static void routeEq(UINT32 got, UINT32 want, const char* label) {
++    record32(got);
++    check(got == want, label);
++}
++static void routeRow(RouteRow got, RouteRow want, const char* label) {
++    routeEq(got.param, want.param, label);
++    routeEq(got.stamp, want.stamp, label);
++    routeEq(got.extra, want.extra, label);
++}
++template<unsigned N> static void routeTrace(const RouteRow (&want)[N]) {
++    routeEq(routeCount, N, "route.trace.count");
++    for (unsigned i = 0; i < N && i < routeCount && i < 16; ++i)
++        routeRow(routeCalls[i], want[i], "route.trace.param-stamp-clock");
++}
++static void routeTrace() { routeEq(routeCount, 0, "route.trace.empty"); }
++
++template<unsigned N> static void routeList(const RouteRow (&want)[N]) {
++    auto* e = gpEventList;
++    for (const auto& row : want) {
++        routeEq(e != nullptr, 1, "route.list.node");
++        if (!e) return;
++        routeRow({e->uiParam, e->uiTimeStamp, e->ubFlags}, row, "route.list.param-stamp-flags");
++        e = e->next;
++    }
++    routeEq(e != nullptr, 0, "route.list.end");
++}
++static void routeList() { routeEq(gpEventList != nullptr, 0, "route.list.empty"); }
++
++static constexpr UINT8 routeA = 41, routeB = 42;
++static void routeReset(UINT32 clock) {
++    routeActive = false;
++    gfPreventDeletionOfAnyEvent = gfProcessingGameEvents = 0;
++    DeleteAllStrategicEvents();
++    gfEventDeletionPending = gfTimeInterrupt = 0;
++    guiGameClock = clock;
++    routeCount = routeStop = routeKeep = 0;
++}
++static void routeAdd(UINT32 param, UINT32 stamp, UINT8 id = routeA, UINT8 flags = 0) {
++    auto* e = AddAdvancedStrategicEvent(ONETIME_EVENT, id, stamp, param);
++    routeEq(e != nullptr, 1, "route.add");
++    if (e) {
++        routeEq(e->ubFlags, 0, "route.add.flags");
++        e->ubFlags = flags;
++    }
++}
++static void routeRun(UINT32 remaining, UINT8 mode, UINT32 clock, BOOLEAN interrupted = 0) {
++    routeCount = 0;
++    routeActive = true;
++    ProcessPendingGameEvents(remaining, mode);
++    routeActive = false;
++    routeEq(guiGameClock, clock, "route.run.clock");
++    routeEq(gfTimeInterrupt, interrupted, "route.run.interrupt");
++}
++
++void routeMatrix() {
++    constexpr UINT8 normal = WARPTIME_PROCESS_EVENTS_NORMALLY;
++    constexpr UINT8 target = WARPTIME_PROCESS_TARGET_TIME_FIRST;
++    constexpr UINT32 top = ~UINT32(0);
++    routeReset(100);
++    routeAdd(6, 125); routeAdd(3, 110); routeAdd(1, 90); routeAdd(2, 100);
++    routeAdd(4, 110); routeAdd(5, 110); routeAdd(7, 131);
++    routeKeep = 4;
++    routeRun(30, normal, 130);
++    routeTrace({{1,90,100},{2,100,100},{3,110,110},{4,110,110},{5,110,110},{6,125,125}});
++    routeList({{4,110,0},{7,131,0}});
++
++    routeReset(200);
++    routeAdd(1, 190); routeAdd(2, 200); routeAdd(3, 210); routeAdd(4, 215);
++    routeAdd(5, 215); routeAdd(6, 215); routeAdd(7, 216);
++    routeRun(15, target, 215);
++    routeTrace({{6,215,215}});
++    routeList({{1,190,0},{2,200,0},{3,210,0},{4,215,0},{5,215,0},{7,216,0}});
++
++    routeReset(200);
++    routeAdd(1, 190); routeAdd(2, 200); routeAdd(3, 214); routeAdd(4, 216);
++    routeRun(15, target, 215);
++    routeTrace(); routeList({{1,190,0},{2,200,0},{3,214,0},{4,216,0}});
++
++    routeReset(300);
++    routeAdd(1, 305); routeAdd(2, 310); routeAdd(3, 310); routeAdd(4, 320);
++    routeStop = 2;
++    routeRun(30, normal, 310, 1);
++    routeTrace({{1,305,305},{2,310,310}}); routeList({{3,310,0},{4,320,0}});
++    routeRun(20, normal, 330);
++    routeTrace({{3,310,310},{4,320,320}}); routeList();
++
++    routeReset(top - 3);
++    routeAdd(3, top - 2); routeAdd(1, 1); routeAdd(2, 4);
++    routeRun(8, normal, 4);
++    routeTrace({{1,1,top-3},{2,4,top-3}}); routeList({{3,top-2,0}});
++    routeReset(top - 3);
++    routeAdd(1, 1); routeAdd(2, 4); routeAdd(3, top - 2);
++    routeRun(8, target, 4);
++    routeTrace({{2,4,4}}); routeList({{1,1,0},{3,top-2,0}});
++
++    routeReset(0);
++    routeAdd(1,10,routeA,1); routeAdd(7,20,routeA,1); routeAdd(7,30,routeA,4);
++    routeAdd(7,40,routeB,1); routeAdd(9,50,routeA,1);
++    routeEq(DeleteStrategicEvent(routeA,6), 0, "route.one.wrong-param");
++    routeList({{1,10,1},{7,20,1},{7,30,4},{7,40,1},{9,50,1}});
++    routeEq(DeleteStrategicEvent(routeA,1), 1, "route.one.head");
++    routeEq(DeleteStrategicEvent(routeA,9), 1, "route.one.tail");
++    gfPreventDeletionOfAnyEvent = 1;
++    routeEq(DeleteStrategicEvent(routeA,7), 0, "route.one.defer");
++    routeEq(gfEventDeletionPending, 1, "route.one.pending");
++    routeList({{7,20,3},{7,30,4},{7,40,1}});
++    gfPreventDeletionOfAnyEvent = 0;
++    routeEq(DeleteStrategicEvent(routeA,7), 1, "route.one.middle");
++    routeEq(DeleteStrategicEvent(routeA,7), 0, "route.one.pending-or-wrong-id");
++    routeList({{7,20,3},{7,40,1}});
++    gfPreventDeletionOfAnyEvent = 1;
++    routeEq(DeleteEventsWithDeletionPending(), 1, "route.sweep.removed");
++    routeEq(gfEventDeletionPending, 0, "route.sweep.cleared");
++    routeEq(DeleteEventsWithDeletionPending(), 0, "route.sweep.none");
++    routeList({{7,40,1}});
++
++    routeReset(0);
++    routeAdd(11,10,routeA,1); routeAdd(12,20,routeB,4);
++    routeAdd(13,30,routeA,4); routeAdd(14,40);
++    gfPreventDeletionOfAnyEvent = 1;
++    DeleteAllStrategicEventsOfType(routeA);
++    routeEq(gfEventDeletionPending, 1, "route.type.pending");
++    routeList({{11,10,3},{12,20,4},{13,30,6},{14,40,2}});
++    gfPreventDeletionOfAnyEvent = 0;
++    routeAdd(15,35,routeA,1); routeAdd(16,50,routeA,4);
++    DeleteAllStrategicEventsOfType(routeA);
++    routeList({{11,10,3},{12,20,4},{13,30,6},{14,40,2}});
++    routeRun(5, normal, 5);
++    routeEq(gfEventDeletionPending, 0, "route.run.swept");
++    routeTrace(); routeList({{12,20,4}});
++    routeReset(0);
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventStep) == 12 && offsetof(Ja2EventStep, remaining) == 8);
++static_assert(sizeof(Ja2EventRemoval) == 2 && offsetof(Ja2EventRemoval, flags) == 1);
++static bool routeInjectStep, routeInjectTail, routeInjectRemoval;
++extern "C" Ja2EventStep __real_ja2_event_step(UINT32, UINT32, UINT32, UINT8, UINT8, UINT32);
++extern "C" UINT32 __real_ja2_event_tail(UINT32, UINT32, UINT8);
++extern "C" Ja2EventRemoval __real_ja2_event_remove(UINT8, UINT8, UINT8, UINT8, UINT8, UINT32, UINT32);
++extern "C" Ja2EventStep __wrap_ja2_event_step(UINT32 t, UINT32 c, UINT32 r, UINT8 target, UINT8 has, UINT32 next) {
++    const auto result = __real_ja2_event_step(t,c,r,target,has,next);
++    return routeInjectStep ? Ja2EventStep{2,107,6} : result;
++}
++extern "C" UINT32 __wrap_ja2_event_tail(UINT32 c, UINT32 r, UINT8 interrupted) {
++    const auto result = __real_ja2_event_tail(c,r,interrupted);
++    return routeInjectTail ? 777 : result;
++}
++extern "C" Ja2EventRemoval __wrap_ja2_event_remove(UINT8 m, UINT8 f, UINT8 b, UINT8 id, UINT8 w, UINT32 p, UINT32 n) {
++    const auto result = __real_ja2_event_remove(m,f,b,id,w,p,n);
++    return routeInjectRemoval && m == 1 ? Ja2EventRemoval{2,0x46} : result;
++}
++void routeDispatch() {
++    constexpr UINT8 normal = WARPTIME_PROCESS_EVENTS_NORMALLY;
++    routeReset(100); routeAdd(1,90);
++    routeInjectStep = true;
++    routeRun(20, normal, 113);
++    routeInjectStep = false;
++    routeTrace({{1,90,107}}); routeList();
++    routeInjectTail = true;
++    routeRun(20, normal, 777);
++    routeInjectTail = false;
++    routeTrace(); routeList();
++    routeAdd(2,800,routeA,1);
++    routeInjectRemoval = true;
++    auto removed = DeleteStrategicEvent(routeA,2);
++    routeInjectRemoval = false;
++    routeEq(removed, 0, "route.dispatch.remove.result");
++    routeEq(gfEventDeletionPending, 1, "route.dispatch.remove.pending");
++    routeList({{2,800,0x46}});
++    routeReset(0);
++}
++#endif
++
+ void controlMatrix()
+ {
+     const auto verify = [](UINT32 actual, UINT32 expected, const char* name) {
+@@ -1019,6 +1208,20 @@ void controlDispatch() {
+ }
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--route") || !std::strcmp(argv[1], "--route-record"))) {
++            recording = !std::strcmp(argv[1], "--route-record");
++            routeMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " route checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--route-dispatch")) {
++            routeDispatch();
++            std::cout << "PASS: " << checks << " route dispatch checks\n";
++            return 0;
++        }
++#endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--control") || !std::strcmp(argv[1], "--control-record"))) {
+             recording = !std::strcmp(argv[1], "--control-record");
+             controlMatrix();

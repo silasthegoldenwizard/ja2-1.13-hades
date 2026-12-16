@@ -1,0 +1,556 @@
+diff --git a/Tactical/Vehicles.cpp b/Tactical/Vehicles.cpp
+index ab2d1ed..3b5418e 100644
+--- a/Tactical/Vehicles.cpp
++++ b/Tactical/Vehicles.cpp
+@@ -38,6 +38,9 @@
+ #include "Points.h"
+ #include "Init.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ //INT8 gubVehicleMovementGroups[ MAX_VEHICLES ];
+ std::vector<INT8>	gubVehicleMovementGroups (MAX_VEHICLES, 0);
+@@ -2262,6 +2265,10 @@ void AdjustVehicleAPs( SOLDIERTYPE *pSoldier, INT16 *pubPoints )
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++static_assert(MAXPASSENGERS == 10 && MAX_VEHICLES == 10 && NO_PROFILE == 200);
++#endif
++
+ BOOLEAN SaveVehicleInformationToSaveGameFile( HWFILE hFile )
+ {
+ 	UINT32	uiNumBytesWritten;
+@@ -2295,6 +2302,20 @@ BOOLEAN SaveVehicleInformationToSaveGameFile( HWFILE hFile )
+ 			memcpy( &TempVehicle, &pVehicleList[cnt], sizeof( VEHICLETYPE ) );
+ 
+ 			//loop through the passengers
++#ifdef P710_RUST_SAVE
++			Ja2VehicleSeats seats{};
++			for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
++			{
++				const auto* passenger = pVehicleList[cnt].pPassengers[ubPassengerCnt];
++				if (!passenger) continue;
++				seats.occupied |= 1u << ubPassengerCnt;
++				seats.profiles[ubPassengerCnt] = passenger->ubProfile;
++			}
++			const auto saved = ja2_save_vehicle_encode(seats);
++			for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
++				TempVehicle.pPassengers[ubPassengerCnt] = reinterpret_cast<SOLDIERTYPE*>(
++					static_cast<std::uintptr_t>(saved.codes[ubPassengerCnt]));
++#else
+ 			for( ubPassengerCnt=0; ubPassengerCnt<10; ubPassengerCnt++)
+ 			{
+ 				TempVehicle.pPassengers[ ubPassengerCnt ] = ( SOLDIERTYPE * )NO_PROFILE;
+@@ -2310,6 +2331,7 @@ BOOLEAN SaveVehicleInformationToSaveGameFile( HWFILE hFile )
+ 					TempVehicle.pPassengers[ ubPassengerCnt ] = ( SOLDIERTYPE * ) pVehicleList[cnt].pPassengers[ ubPassengerCnt ]->ubProfile;
+ 				}
+ 			}
++#endif
+ 
+ 			//save the vehicle info
+ 			FileWrite( hFile, &TempVehicle, sizeof( VEHICLETYPE ), &uiNumBytesWritten );
+@@ -2390,8 +2412,13 @@ BOOLEAN LoadVehicleInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGame
+ 	CHAR8* cursor = *ppBuffer;
+ 
+ 	//Load the number of elements
++#ifdef P710_RUST_SAVE
++	if (!LoadDataFromBuffer(&ubLoadedVehicleCount, cursor, sizeof(UINT8), "VehicleInformation") ||
++		!ja2_save_vehicle_count(ubLoadedVehicleCount))
++#else
+ 	if (!LoadDataFromBuffer(&ubLoadedVehicleCount, cursor, sizeof(UINT8), "VehicleInformation") ||
+ 		ubLoadedVehicleCount > MAX_VEHICLES)
++#endif
+ 	{
+ 		return failLoad();
+ 	}
+@@ -2415,11 +2442,18 @@ BOOLEAN LoadVehicleInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGame
+ 
+ 
+ 			BOOLEAN fValid = FALSE;
++#ifdef P710_RUST_SAVE
++			if (!LoadDataFromBuffer(&fValid, cursor, sizeof(BOOLEAN), "Valid vehicle spot")) return failLoad();
++			const auto slot = ja2_save_vehicle_slot(fValid);
++			if (slot > 1) return failLoad();
++			if (slot)
++#else
+ 			if (!LoadDataFromBuffer(&fValid, cursor, sizeof(BOOLEAN), "Valid vehicle spot") ||
+ 				(fValid != FALSE && fValid != TRUE))
+ 				return failLoad();
+ 
+ 			if ( fValid )
++#endif
+ 			{
+ 				//load the vehicle info
+ 				if (!LoadDataFromBuffer(&pLoadedVehicles[cnt], cursor, sizeof(VEHICLETYPE), "VEHICLETYPE"))
+@@ -2434,6 +2468,21 @@ BOOLEAN LoadVehicleInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGame
+ 				//
+ 
+ 				//loop through all the passengers
++#ifdef P710_RUST_SAVE
++				auto& passengers = pLoadedVehicles[cnt].pPassengers;
++				Ja2VehicleSaved saved{};
++				UINT16 high = 0;
++				for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
++				{
++					const auto code = reinterpret_cast<std::uintptr_t>(passengers[ubPassengerCnt]);
++					saved.codes[ubPassengerCnt] = static_cast<UINT8>(code);
++					if (code > 255) high |= 1u << ubPassengerCnt;
++				}
++				const auto seats = ja2_save_vehicle_decode(saved, high, uiSavedGameVersion);
++				for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
++					passengers[ubPassengerCnt] = (seats.occupied & (1u << ubPassengerCnt))
++						? FindSoldierByProfileID(seats.profiles[ubPassengerCnt], FALSE) : nullptr;
++#else
+ 				for ( ubPassengerCnt = 0; ubPassengerCnt < 10; ubPassengerCnt++ )
+ 				{
+ 					if ( uiSavedGameVersion < 86 )
+@@ -2467,6 +2516,7 @@ BOOLEAN LoadVehicleInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGame
+ 						}
+ 					}
+ 				}
++#endif
+ 
+ 
+ 				//Load the number of nodes
+@@ -2678,7 +2728,13 @@ BOOLEAN SaveVehicleMovementInfoToSavedGameFile( HWFILE hFile )
+ //	{
+ //		return(FALSE);
+ //	}
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_vehicle_groups(1);
++	if (plan.stored + plan.create != MAX_VEHICLES) return FALSE;
++	for (int cnt = 0; cnt < plan.stored; ++cnt) {
++#else
+ 	for (int cnt=0; cnt<5; ++cnt) {
++#endif
+ 		FileWrite( hFile, &gubVehicleMovementGroups[cnt], sizeof( INT8 ), &uiNumBytesWritten );
+ 		if( uiNumBytesWritten != sizeof( INT8 ) ) {
+ 			return(FALSE);
+@@ -2696,7 +2752,13 @@ BOOLEAN LoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
+ 
+ 	CHAR8* pCursor = *ppBuffer;
+ 	std::vector<INT8> loadedGroups(MAX_VEHICLES, 0);
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_vehicle_groups(1);
++	if (plan.stored + plan.create != MAX_VEHICLES) return FALSE;
++	for (int cnt = 0; cnt < plan.stored; ++cnt)
++#else
+ 	for ( int cnt = 0; cnt < 5; ++cnt )
++#endif
+ 	{
+ 		if (!LoadDataFromBuffer(&loadedGroups[cnt], pCursor, sizeof(INT8), "VehicleMovementInfo"))
+ 			return FALSE;
+@@ -2705,7 +2767,11 @@ BOOLEAN LoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++	const UINT16 groupsToCreate = plan.create;
++#else
+ 	const UINT16 groupsToCreate = MAX_VEHICLES - 5;
++#endif
+ 
+ 
+ 	if ( !CanAddStrategicMovementGroups(groupsToCreate) )
+@@ -2713,9 +2779,17 @@ BOOLEAN LoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++	GROUP* createdGroups[MAX_VEHICLES] = {};
++#else
+ 	GROUP* createdGroups[MAX_VEHICLES - 5] = {};
++#endif
+ 	UINT16 createdGroupCount = 0;
++#ifdef P710_RUST_SAVE
++	for (int cnt = plan.stored; cnt < MAX_VEHICLES; ++cnt)
++#else
+ 	for ( int cnt = 5; cnt < MAX_VEHICLES; ++cnt )
++#endif
+ 	{
+ 		const UINT8 groupID = CreateNewVehicleGroupDepartingFromSector(1, 1, cnt);
+ 		GROUP* const pGroup = GetGroup(groupID);
+@@ -2745,7 +2819,13 @@ BOOLEAN NewSaveVehicleMovementInfoToSavedGameFile( HWFILE hFile )
+ //	{
+ //		return(FALSE);
+ //	}
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_vehicle_groups(0);
++	if (plan.stored + plan.create != MAX_VEHICLES || plan.create) return FALSE;
++	for (int cnt = 0; cnt < plan.stored; ++cnt) {
++#else
+ 	for (int cnt=0; cnt<MAX_VEHICLES; ++cnt) {
++#endif
+ 		FileWrite( hFile, &gubVehicleMovementGroups[cnt], sizeof( INT8 ), &uiNumBytesWritten );
+ 		if( uiNumBytesWritten != sizeof( INT8 ) ) {
+ 			return(FALSE);
+@@ -2763,7 +2843,13 @@ BOOLEAN NewLoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
+ 
+ 	CHAR8* pCursor = *ppBuffer;
+ 	std::vector<INT8> loadedGroups(MAX_VEHICLES, 0);
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_vehicle_groups(0);
++	if (plan.stored + plan.create != MAX_VEHICLES || plan.create) return FALSE;
++	for (int cnt = 0; cnt < plan.stored; ++cnt)
++#else
+ 	for ( int cnt = 0; cnt < MAX_VEHICLES; ++cnt )
++#endif
+ 	{
+ 		if (!LoadDataFromBuffer(&loadedGroups[cnt], pCursor, sizeof(INT8), "NewVehicleMovementInfo"))
+ 			return FALSE;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ef14c48..57c59e8 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -326,9 +326,9 @@ if(P710_RUST_SAVE)
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_save_header)
+   add_dependencies(p710_engine_Strategic p710_rust_save_header)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+ if(P710_RUST_KIT)
+@@ -905,6 +905,16 @@ if(P710_RUST_SAVE)
+   add_test(NAME save.message_dispatch COMMAND p710_native_map_message_save_tests --msg-dispatch)
+ endif()
+ add_test(NAME saves.original_vehicle_path_lifecycle COMMAND p710_native_vehicle_save_tests)
++add_test(NAME save.vehicle_matrix COMMAND p710_native_vehicle_save_tests --vehicle)
++target_link_options(p710_native_vehicle_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_vehicle_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_vehicle_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS encode decode count slot groups)
++    target_link_options(p710_native_vehicle_save_tests PRIVATE "LINKER:--wrap=ja2_save_vehicle_${symbol}")
++  endforeach()
++  add_test(NAME save.vehicle_dispatch COMMAND p710_native_vehicle_save_tests --vehicle-dispatch)
++endif()
+ add_test(NAME saves.original_strategic_event_lifecycle COMMAND p710_native_strategic_event_save_tests)
+ add_test(NAME strategic.original_event_callback_insertion COMMAND p710_native_strategic_event_insert_tests)
+ add_test(NAME saves.original_underground_sector_lifecycle COMMAND p710_native_underground_sector_save_tests)
+diff --git a/tests/native-core/native_vehicle_save_tests.cpp b/tests/native-core/native_vehicle_save_tests.cpp
+index 980fe38..ab80223 100644
+--- a/tests/native-core/native_vehicle_save_tests.cpp
++++ b/tests/native-core/native_vehicle_save_tests.cpp
+@@ -10,6 +10,11 @@
+ #include <iostream>
+ #include <stdexcept>
+ #include <vector>
++#include <array>
++#include "Overhead.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ namespace {
+ using Bytes = std::vector<UINT8>;
+@@ -429,7 +434,302 @@ void obsoleteVehicleDefinitionPayload() {
+ }
+ }
+ 
+-int main() {
++namespace {
++bool vehicleRecording = false;
++std::uint64_t vehicleDigest = UINT64_C(14695981039346656037);
++
++void vehicleEq(UINT32 actual, UINT32 expected, const char* what)
++{
++    expect(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        vehicleDigest = (vehicleDigest ^ value) * UINT64_C(1099511628211);
++        if (vehicleRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++}
++
++BOOLEAN SaveVehicleMovementInfoToSavedGameFile(HWFILE);
++BOOLEAN NewSaveVehicleMovementInfoToSavedGameFile(HWFILE);
++extern std::vector<INT8> gubVehicleMovementGroups;
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++
++namespace {
++using VehicleCodes = std::array<std::uintptr_t, 10>;
++
++struct VehicleProfiles {
++    std::array<SOLDIERTYPE*, 256> ptrs{};
++    std::array<decltype(Menptr[0].bActive), 256> active{};
++    std::array<UINT8, 256> profiles{};
++    VehicleProfiles() {
++        for (UINT32 i = 0; i < 256; ++i) {
++            ptrs[i] = MercPtrs[i]; active[i] = Menptr[i].bActive; profiles[i] = Menptr[i].ubProfile;
++            MercPtrs[i] = &Menptr[i]; Menptr[i].bActive = TRUE; Menptr[i].ubProfile = UINT8(i);
++        }
++    }
++    ~VehicleProfiles() {
++        ClearOutVehicleList();
++        for (UINT32 i = 0; i < 256; ++i) {
++            MercPtrs[i] = ptrs[i]; Menptr[i].bActive = active[i]; Menptr[i].ubProfile = profiles[i];
++        }
++    }
++};
++
++void vehicleRecord(Bytes& b, const VehicleCodes& codes) {
++    VEHICLETYPE v{};
++    v.ubProfileID = 3; v.ubVehicleType = 2; v.fValid = TRUE;
++    for (UINT32 i = 0; i < 10; ++i)
++        v.pPassengers[i] = reinterpret_cast<SOLDIERTYPE*>(codes[i]);
++    append(b, UINT8{1}); append(b, v); append(b, UINT32{0});
++}
++
++bool vehicleLoad(Bytes& b, UINT32 version, bool success, bool truncated = false) {
++    publishSentinelVehicle();
++    BufferBounds bounds(b);
++    auto* start = reinterpret_cast<CHAR8*>(b.data());
++    auto* cursor = start;
++    const bool ok = LoadVehicleInformationFromSavedGame(&cursor, version);
++    vehicleEq(ok, success, "vehicle load result");
++    vehicleEq(bool(gfBufferLoadFailed), truncated, "vehicle bounds failure");
++    expect(cursor == (success ? start + b.size() : start), "vehicle load cursor");
++    if (!success) expect(sentinelVehicleIsPublished(), "vehicle load preserves sentinel");
++    else vehicleEq(ubNumberOfVehicles, b.front(), "vehicle published count");
++    return success && ok && ubNumberOfVehicles == b.front();
++}
++
++void vehicleSeats(UINT32 slot, const VehicleCodes& codes, UINT32 version) {
++    const bool exists = pVehicleList && slot < ubNumberOfVehicles;
++    expect(exists, "vehicle slot exists");
++    if (!exists) return;
++    const auto& v = pVehicleList[slot];
++    vehicleEq(v.fValid, TRUE, "vehicle valid");
++    vehicleEq(v.ubVehicleType, 3, "vehicle type from profile");
++    for (UINT32 i = 0; i < 10; ++i) {
++        const UINT8 profile = UINT8(codes[i]);
++        const auto* want = codes[i] == (version < 86 ? 0u : 200u) || !Menptr[profile].bActive
++            ? nullptr : &Menptr[profile];
++        auto token = [](const SOLDIERTYPE* ptr) -> UINT32 {
++            if (!ptr) return 256;
++            for (UINT32 j = 0; j < 256; ++j) if (ptr == &Menptr[j]) return j;
++            return 257;
++        };
++        vehicleEq(token(v.pPassengers[i]), token(want), "vehicle passenger identity");
++    }
++}
++
++struct VehicleWrites {
++    bool movement;
++    UINT32 records = 0, singles = 0, other = 0;
++    VehicleCodes codes{};
++    std::array<UINT8, 10> bytes{};
++};
++VehicleWrites* vehicleWrites = nullptr;
++
++VehicleWrites vehicleCapture(BOOLEAN (*save)(HWFILE), bool movement) {
++    VehicleWrites result{movement};
++    struct Reset { ~Reset() { vehicleWrites = nullptr; } } reset;
++    vehicleWrites = &result;
++    const bool ok = save(HWFILE{});
++    vehicleWrites = nullptr;
++    expect(ok, "vehicle save result");
++    return result;
++}
++
++constexpr std::array<UINT8, 10> vehicleProfiles{{0, 200, 255, 1, 42, 85, 86, 199, 201, 254}};
++
++void vehicleSaveMask(UINT32 mask, bool patched = false) {
++    publishSentinelVehicle();
++    expect(pVehicleList && ubNumberOfVehicles == 1, "vehicle save fixture");
++    if (!pVehicleList || ubNumberOfVehicles != 1) return;
++    for (UINT32 i = 0; i < 10; ++i)
++        pVehicleList[0].pPassengers[i] = (mask & (1u << i)) ? &Menptr[vehicleProfiles[i]] : nullptr;
++    const auto writes = vehicleCapture(SaveVehicleInformationToSaveGameFile, false);
++    vehicleEq(writes.records, 1, "vehicle save record count");
++    for (UINT32 i = 0; i < 10; ++i) {
++        const UINT32 want = patched && i == 0 ? 17 : (mask & (1u << i)) ? vehicleProfiles[i] : 200;
++        vehicleEq(UINT32(writes.codes[i]), want, "vehicle saved passenger code");
++        expect(writes.codes[i] == std::uintptr_t(want), "vehicle saved code full width");
++    }
++}
++
++void vehicleGroups(BOOLEAN (*save)(HWFILE), UINT32 n) {
++    auto old = gubVehicleMovementGroups;
++    publishSentinelMovementGroups();
++    const auto writes = vehicleCapture(save, true);
++    gubVehicleMovementGroups.swap(old);
++    vehicleEq(writes.singles, n, "vehicle movement byte count");
++    vehicleEq(writes.other, 0, "vehicle movement nonbyte writes");
++    for (UINT32 i = 0; i < n; ++i) vehicleEq(writes.bytes[i], 40 + i, "vehicle movement group");
++}
++
++#ifdef P710_RUST_SAVE
++enum class VehiclePatch { none, encode, profile, presence, count, slot, groups, invalid };
++VehiclePatch vehiclePatch = VehiclePatch::none;
++struct VehiclePatchScope {
++    VehiclePatch old = vehiclePatch;
++    explicit VehiclePatchScope(VehiclePatch patch) { vehiclePatch = patch; }
++    ~VehiclePatchScope() { vehiclePatch = old; }
++};
++#endif
++}
++
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 n, UINT32* written) {
++    if (!vehicleWrites) return __real__Z9FileWritejPKvjPj(file, src, n, written);
++    auto& w = *vehicleWrites;
++    if (w.movement) {
++        if (n == 1) {
++            if (w.singles < w.bytes.size()) std::memcpy(&w.bytes[w.singles], src, 1);
++            ++w.singles;
++        } else ++w.other;
++    } else if (n == sizeof(VEHICLETYPE)) {
++        VEHICLETYPE v{};
++        std::memcpy(&v, src, sizeof v);
++        for (UINT32 i = 0; i < 10; ++i) w.codes[i] = reinterpret_cast<std::uintptr_t>(v.pPassengers[i]);
++        ++w.records;
++    }
++    if (written) *written = n;
++    return TRUE;
++}
++
++void vehicleMatrix() {
++    VehicleProfiles profiles;
++    for (UINT32 version : {85u, 86u}) {
++        for (std::uintptr_t high : {0u, 0x100u, 0x10000u}) {
++            for (UINT32 base = 0; base < 256; base += 10) {
++                VehicleCodes codes{};
++                for (UINT32 i = 0; i < 10; ++i) codes[i] = high | UINT8(base + i);
++                Bytes b{1}; vehicleRecord(b, codes);
++                if (vehicleLoad(b, version, true)) vehicleSeats(0, codes, version);
++            }
++        }
++        Menptr[42].bActive = FALSE;
++        VehicleCodes codes{}; codes.fill(255); codes[0] = 42; codes[1] = 0x12a;
++        Bytes b{1}; vehicleRecord(b, codes);
++        if (vehicleLoad(b, version, true)) vehicleSeats(0, codes, version);
++        Menptr[42].bActive = TRUE;
++    }
++    VehicleCodes absent{}; absent.fill(200);
++    for (UINT32 count = 0; count < 256; ++count) {
++        Bytes b{UINT8(count)};
++        if (count <= 10) for (UINT32 i = 0; i < count; ++i) {
++            if (i % 2) append(b, UINT8{0}); else vehicleRecord(b, absent);
++        }
++        if (vehicleLoad(b, 86, count <= 10)) for (UINT32 i = 0; i < count; ++i) {
++            if (!(i % 2)) vehicleSeats(i, absent, 86);
++            else if (pVehicleList) vehicleEq(pVehicleList[i].fValid, FALSE, "vehicle absent slot");
++        }
++    }
++    Bytes later{2}; vehicleRecord(later, absent);
++    for (UINT32 flag = 2; flag < 256; ++flag) {
++        Bytes b = later; append(b, UINT8(flag)); vehicleLoad(b, 86, false);
++    }
++    const auto second = later.size();
++    vehicleRecord(later, absent);
++    while (later.size() > second) {
++        later.pop_back(); vehicleLoad(later, 86, false, true);
++    }
++    for (UINT32 mask = 0; mask < 1024; ++mask) vehicleSaveMask(mask);
++    vehicleGroups(SaveVehicleMovementInfoToSavedGameFile, 5);
++    vehicleGroups(NewSaveVehicleMovementInfoToSavedGameFile, 10);
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" Ja2VehicleSaved __real_ja2_save_vehicle_encode(Ja2VehicleSeats);
++extern "C" Ja2VehicleSeats __real_ja2_save_vehicle_decode(Ja2VehicleSaved, UINT16, UINT32);
++extern "C" UINT8 __real_ja2_save_vehicle_count(UINT8);
++extern "C" UINT8 __real_ja2_save_vehicle_slot(UINT8);
++extern "C" Ja2VehicleGroups __real_ja2_save_vehicle_groups(UINT8);
++
++extern "C" Ja2VehicleSaved __wrap_ja2_save_vehicle_encode(Ja2VehicleSeats seats) {
++    auto out = __real_ja2_save_vehicle_encode(seats);
++    if (vehiclePatch == VehiclePatch::encode) out.codes[0] = 17;
++    return out;
++}
++extern "C" Ja2VehicleSeats __wrap_ja2_save_vehicle_decode(Ja2VehicleSaved saved, UINT16 high, UINT32 version) {
++    auto out = __real_ja2_save_vehicle_decode(saved, high, version);
++    if (vehiclePatch == VehiclePatch::profile) out.profiles[0] = 77;
++    if (vehiclePatch == VehiclePatch::presence) out.occupied &= UINT16(0x3feu);
++    return out;
++}
++extern "C" UINT8 __wrap_ja2_save_vehicle_count(UINT8 count) {
++    const auto out = __real_ja2_save_vehicle_count(count);
++    return vehiclePatch == VehiclePatch::count && count == 1 ? 0 : out;
++}
++extern "C" UINT8 __wrap_ja2_save_vehicle_slot(UINT8 flag) {
++    const auto out = __real_ja2_save_vehicle_slot(flag);
++    return vehiclePatch == VehiclePatch::slot && flag == 1 ? 2 : out;
++}
++extern "C" Ja2VehicleGroups __wrap_ja2_save_vehicle_groups(UINT8 legacy) {
++    const auto out = __real_ja2_save_vehicle_groups(legacy);
++    if (vehiclePatch == VehiclePatch::invalid) return Ja2VehicleGroups{11, 0};
++    return vehiclePatch == VehiclePatch::groups && legacy ? Ja2VehicleGroups{4, 6} : out;
++}
++
++void vehicleDispatch() {
++    VehicleProfiles profiles;
++    { VehiclePatchScope patch(VehiclePatch::encode); vehicleSaveMask(0x3ff, true); }
++    VehicleCodes codes{}; codes.fill(200); codes[0] = 0; codes[1] = 255;
++    Bytes b{1}; vehicleRecord(b, codes);
++    for (auto mode : {VehiclePatch::profile, VehiclePatch::presence, VehiclePatch::count, VehiclePatch::slot}) {
++        VehiclePatchScope patch(mode);
++        if (vehicleLoad(b, 86, mode == VehiclePatch::profile || mode == VehiclePatch::presence)) {
++            auto want = codes; want[0] = mode == VehiclePatch::profile ? 77 : 200;
++            vehicleSeats(0, want, 86);
++        }
++    }
++    {
++        VehiclePatchScope patch(VehiclePatch::groups);
++        vehicleGroups(SaveVehicleMovementInfoToSavedGameFile, 4);
++        RemoveAllGroups();
++        auto bytes = movementRecord(4);
++        BufferBounds bounds(bytes);
++        auto* start = reinterpret_cast<CHAR8*>(bytes.data());
++        auto* cursor = start;
++        vehicleEq(LoadVehicleMovementInfoFromSavedGame(&cursor), 1, "altered legacy count");
++        expect(cursor == start + 4, "altered group input range");
++        for (int i = 0; i < MAX_VEHICLES; ++i) {
++            const auto group = gubVehicleMovementGroups[i];
++            if (i < 4) vehicleEq(group, 70 + i, "original group id");
++            else {
++                const auto* node = GetGroup(static_cast<UINT8>(group));
++                expect(node && node->fPersistant, "six reconstructed groups");
++            }
++        }
++        RemoveAllGroups();
++    }
++    {
++        VehiclePatchScope patch(VehiclePatch::invalid);
++        publishSentinelMovementGroups();
++        auto bytes = movementRecord(MAX_VEHICLES);
++        BufferBounds bounds(bytes);
++        auto* cursor = reinterpret_cast<CHAR8*>(bytes.data());
++        vehicleEq(NewLoadVehicleMovementInfoFromSavedGame(&cursor), 0, "reject malformed group plan");
++        expect(cursor == reinterpret_cast<CHAR8*>(bytes.data()) && sentinelMovementGroupsArePublished(),
++               "invalid plan preserves cursor and groups");
++    }
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--vehicle-dispatch")) {
++            vehicleDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " vehicle dispatch checks\n";
++            return 0;
++        }
++#endif
++        vehicleRecording = !std::strcmp(argv[1], "--vehicle-record");
++        if (vehicleRecording || !std::strcmp(argv[1], "--vehicle")) {
++            vehicleMatrix();
++            if (failures || !std::cout) return 1;
++            if (!vehicleRecording)
++                std::cout << "PASS: " << checks << " vehicle checks digest=0x" << std::hex << vehicleDigest << "\n";
++            return 0;
++        }
++    }
+     try {
+         ClearOutVehicleList();
+         emptyList();

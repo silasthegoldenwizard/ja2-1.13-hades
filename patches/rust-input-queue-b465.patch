@@ -1,0 +1,341 @@
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index 452386a..abb4cef 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -40,6 +40,26 @@ UINT32 position() { return static_cast<UINT16>(gusMouseXPos) | (static_cast<UINT
+ UINT32 translated(unsigned key) { return gsKeyTranslationTable[key+((modifiers & SHIFT_DOWN)==TRUE ? 256u : 0u)]; }
+ void discard() { head=tail=count=0; }
+ #ifdef P710_RUST_INPUT
++enum class QueueOp : UINT8 { Push, Pop, Filter, Peek, Mouse };
++bool queueStep(QueueOp op, InputAtom* atom=nullptr, UINT32 mask=0) {
++    static_assert(fifo.size()==256);
++    if (head>=fifo.size() || tail>=fifo.size() || count>fifo.size()) return false;
++    const UINT16 front=count && op!=QueueOp::Push ? fifo[head].usEvent : 0;
++    const auto next=ja2_input_queue(static_cast<UINT16>(head),static_cast<UINT16>(tail),
++                                    static_cast<UINT16>(count),front,mask,static_cast<UINT8>(op));
++    if (next.head>=fifo.size() || next.tail>=fifo.size() || next.count>fifo.size()) return false;
++    if (op==QueueOp::Push) {
++        if (!atom || !next.success) return false;
++        fifo[tail]={static_cast<UINT32>(SDL_GetTicks()),modifiers,atom->usEvent,atom->usParam,atom->uiParam};
++    } else if (next.copy) {
++        if (!atom || !count) return false;
++        *atom=fifo[head];
++    }
++    head=next.head; tail=next.tail; count=next.count;
++    return next.success!=0;
++}
++#endif
++#ifdef P710_RUST_INPUT
+ static_assert(SDL_BUTTON_LEFT == 1 && SDL_BUTTON_MIDDLE == 2 && SDL_BUTTON_RIGHT == 3 &&
+               SDL_BUTTON_X1 == 4 && SDL_BUTTON_X2 == 5);
+ static_assert(SHIFT == 16 && CTRL == 17 && ALT == 18);
+@@ -353,8 +373,12 @@ bool IsNativeGameMouseEvent(UINT16 type) {
+ bool DequeueNativeGameMouseEvent(InputAtom* out) {
+     if (!active || !out) return false;
+     pump();
++#ifdef P710_RUST_INPUT
++    return queueStep(QueueOp::Mouse,out);
++#else
+     if (!count || !IsNativeGameMouseEvent(fifo[head].usEvent)) return false;
+     *out=fifo[head]; head=(head+1)%fifo.size(); --count; return true;
++#endif
+ }
+ bool NativeInputQueueEmpty() { return count==0; }
+ }
+@@ -378,29 +402,57 @@ extern "C" void ShutdownInputManager(void)
+ }
+ extern "C" void QueueEvent(UINT16 event, UINT32 param, UINT32 packed)
+ {
++#ifdef P710_RUST_INPUT
++    if (!active || !bound) return;
++    InputAtom incoming{0,0,event,param,packed};
++    queueStep(QueueOp::Push,&incoming);
++#else
+     if (!active || !bound || count==fifo.size()) return;
+     fifo[tail]={static_cast<UINT32>(SDL_GetTicks()),modifiers,event,param,packed}; tail=(tail+1)%fifo.size(); ++count;
++#endif
+ }
+ extern "C" BOOLEAN DequeueEvent(InputAtom* out)
+ {
+     if (!active || !out) return FALSE;
+     pump();
++#ifdef P710_RUST_INPUT
++    return static_cast<BOOLEAN>(queueStep(QueueOp::Pop,out));
++#else
+     if (!count) return FALSE;
+     *out=fifo[head]; head=(head+1)%fifo.size(); --count; return TRUE;
++#endif
+ }
+ extern "C" BOOLEAN DequeueSpecificEvent(InputAtom* out, UINT32 mask)
+ {
+     if (!active || !out) return FALSE;
+     pump();
++#ifdef P710_RUST_INPUT
++    return static_cast<BOOLEAN>(queueStep(QueueOp::Filter,out,mask));
++#else
+     if (!count) return FALSE;
+     *out=fifo[head];
+     if (!(out->usEvent & mask)) return FALSE;
+     head=(head+1)%fifo.size(); --count; return TRUE;
++#endif
++}
++#ifdef P710_RUST_INPUT
++extern "C" BOOLEAN PeekSpecificEvent(UINT32 mask) {
++    if (!active) return FALSE;
++    pump();
++    return static_cast<BOOLEAN>(queueStep(QueueOp::Peek,nullptr,mask));
+ }
++#else
+ extern "C" BOOLEAN PeekSpecificEvent(UINT32 mask) { if (!active) return FALSE; pump(); return static_cast<BOOLEAN>(count && (fifo[head].usEvent & mask)); }
++#endif
+ extern "C" void DequeueAllKeyBoardEvents() { if (active) { pump(); discard(); } }
+ extern "C" void GetMousePos(SGPPoint* out) { if (active && out) { out->iX=gusMouseXPos; out->iY=gusMouseYPos; } }
++#ifdef P710_RUST_INPUT
++extern "C" BOOLEAN InputEventInside(InputAtom* e, UINT32 l, UINT32 t, UINT32 r, UINT32 b) {
++    return static_cast<BOOLEAN>(active && e && ja2_input_inside(e->uiParam,l,t,r,b));
++}
++#else
+ extern "C" BOOLEAN InputEventInside(InputAtom* e, UINT32 l, UINT32 t, UINT32 r, UINT32 b) { return static_cast<BOOLEAN>(active && e && GETXPOS(e)>=l && GETXPOS(e)<=r && GETYPOS(e)>=t && GETYPOS(e)<=b); }
++#endif
+ 
+ extern "C" void RestrictMouseCursor(SGPRect* rectangle)
+ {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index a758583..3a7b2ee 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -825,19 +825,22 @@ if(P710_IMAGES)
+     target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
+       "LINKER:--wrap=_ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE")
+     add_test(NAME input.mouse_matrix COMMAND p710_native_keyboard_tests --mouse)
++    add_test(NAME input.queue_matrix COMMAND p710_native_keyboard_tests --queue)
+     if(P710_RUST_INPUT)
+       foreach(target IN ITEMS p710_input p710_native_keyboard_tests)
+         add_dependencies(${target} p710_rust_input_header)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release)
++      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release queue inside)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+       add_test(NAME input.keyboard_dispatch COMMAND p710_native_keyboard_tests --dispatch)
+       add_test(NAME input.mouse_abi COMMAND p710_native_keyboard_tests --mouse-abi)
+       add_test(NAME input.mouse_dispatch COMMAND p710_native_keyboard_tests --mouse-dispatch)
++      add_test(NAME input.queue_abi COMMAND p710_native_keyboard_tests --queue-abi)
++      add_test(NAME input.queue_dispatch COMMAND p710_native_keyboard_tests --queue-dispatch)
+     endif()
+     foreach(kind tests viewer)
+       add_executable(p710_native_input_${kind} native_input_${kind}.cpp)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index 79aac02..f215efa 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -1,4 +1,5 @@
+ #include <iostream>
++#include <cstddef>
+ #include <cstring>
+ #include <stdexcept>
+ #include <cstdint>
+@@ -253,6 +254,170 @@ extern "C" bool __wrap__ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePres
+ }
+ 
+ namespace input_test {
++void queueMatrix() {
++    const auto same = [](const InputAtom& a, const InputAtom& b) {
++        return a.uiTimeStamp == b.uiTimeStamp && a.usKeyState == b.usKeyState &&
++               a.usEvent == b.usEvent && a.usParam == b.usParam && a.uiParam == b.uiParam;
++    };
++    const auto state = [](std::size_t h, std::size_t t, std::size_t n) {
++        check(head == h && tail == t && count == n);
++        mix(head * 131072u + tail * 512u + count);
++    };
++    const auto result = [](bool got, bool want) { check(got == want); mix(got); };
++    const InputAtom sentinel{0xdeadbeefu, 0xaaaau, 0x5555u, 0x12345678u, 0x87654321u};
++    for (bool on : std::array<bool, 2>{true, false})
++    for (auto h : std::array<std::size_t, 5>{0, 1, 127, 254, 255})
++    for (auto n : std::array<std::size_t, 5>{0, 1, 2, 255, 256})
++    for (auto e : std::array<UINT16, 7>{8, 0x8010, 0x8000, 0x8011, 2, 0, 0xffff}) {
++        reset();
++        active = on;
++        modifiers = 0x91a5u;
++        const auto t = (h + n) % 256;
++        head = h; tail = t; count = n;
++        for (UINT32 i = 0; i < 256; ++i)
++            fifo[i] = {0x10203000u + i, UINT16(0x100u + i), UINT16(0x4000u + i),
++                       0xaabb0000u + i, 0xc0000000u + i * 257u};
++        fifo[h].usEvent = e;
++        const auto saved = fifo;
++        const auto slots = [&](bool pushed) {
++            for (std::size_t i = 0; i < saved.size(); ++i)
++                if (!pushed || i != t) check(same(fifo[i], saved[i]));
++        };
++        const bool ready = on && n != 0;
++        const auto next = [&](std::size_t used) {
++            InputAtom out = sentinel;
++            const bool take = on && used < n;
++            const auto pos = (h + used) % 256;
++            result(DequeueEvent(&out) != 0, take);
++            check(same(out, take ? saved[pos] : sentinel));
++            state((pos + take) % 256, t, n - used - take);
++            head = h; count = n;
++        };
++        result(DequeueEvent(nullptr) != 0, false);
++        state(h, t, n);
++        result(DequeueSpecificEvent(nullptr, UINT32{0xffffffffu}) != 0, false);
++        state(h, t, n);
++        result(sgp::DequeueNativeGameMouseEvent(nullptr), false);
++        state(h, t, n);
++        next(0);
++        const bool mouse = ready && (e == 8 || e == 0x8010 || e == 0x8000);
++        InputAtom out = sentinel;
++        result(sgp::DequeueNativeGameMouseEvent(&out), mouse);
++        check(same(out, mouse ? saved[h] : sentinel));
++        state((h + mouse) % 256, t, n - mouse);
++        next(mouse);
++        for (auto mask : std::array<UINT32, 6>{0, 0x10000u, 0xffffffffu, 0x8000u, 0x10u, 1}) {
++            const bool match = ready && (UINT32(e) & mask) != 0;
++            result(PeekSpecificEvent(mask) != 0, match);
++            state(h, t, n);
++            out = sentinel;
++            result(DequeueSpecificEvent(&out, mask) != 0, match);
++            check(same(out, ready ? saved[h] : sentinel));
++            state((h + match) % 256, t, n - match);
++            next(match);
++        }
++        slots(false);
++        bound = 0;
++        QueueEvent(0x8010u, 0xfedcba98u, 0x8000ffffu);
++        state(h, t, n);
++        slots(false);
++        bound = 2;
++        QueueEvent(0x8010u, 0xfedcba98u, 0x8000ffffu);
++        const bool pushed = on && n < 256;
++        state(h, (t + pushed) % 256, n + pushed);
++        slots(pushed);
++        if (pushed) {
++            const auto& a = fifo[t];
++            check(a.usKeyState == 0x91a5u && a.usEvent == 0x8010u &&
++                  a.usParam == 0xfedcba98u && a.uiParam == 0x8000ffffu);
++        }
++        DequeueAllKeyBoardEvents();
++        state(on ? 0 : h, on ? 0 : t, on ? 0 : n);
++    }
++    for (bool on : std::array<bool, 2>{true, false}) {
++        active = on;
++        for (UINT32 packed : std::array<UINT32, 5>{0, 0xffffu, 0xffff0000u, 0xffffffffu, 0x80018000u})
++        for (const auto& b : std::array<std::array<UINT32, 4>, 9>{{
++            {0,0,65535,65535}, {65535,0,65535,0}, {0,65535,0,65535},
++            {32768,32769,32768,32769}, {0,0,0xffffffffu,65536},
++            {0xffffffffu,0,0xffffffffu,0xffffffffu}, {0,0xffffffffu,65536,0xffffffffu},
++            {65536,0,0xffffffffu,65535}, {0,1,65535,0}
++        }}) {
++            InputAtom a = sentinel; a.uiParam = packed;
++            const auto before = a;
++            const UINT32 x = packed & 0xffffu, y = packed >> 16;
++            result(InputEventInside(&a,b[0],b[1],b[2],b[3]) != 0,
++                   on && b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]);
++            check(same(a, before));
++            result(InputEventInside(nullptr,b[0],b[1],b[2],b[3]) != 0, false);
++        }
++    }
++}
++
++#ifdef P710_RUST_INPUT
++static_assert(sizeof(Ja2InputQueue)==8 && alignof(Ja2InputQueue)==2);
++static_assert(offsetof(Ja2InputQueue,head)==0 && offsetof(Ja2InputQueue,tail)==2 &&
++              offsetof(Ja2InputQueue,count)==4 && offsetof(Ja2InputQueue,success)==6 &&
++              offsetof(Ja2InputQueue,copy)==7);
++
++extern "C" Ja2InputQueue __real_ja2_input_queue(UINT16,UINT16,UINT16,UINT16,UINT32,UINT8);
++extern "C" UINT32 __real_ja2_input_inside(UINT32,UINT32,UINT32,UINT32,UINT32);
++std::array<unsigned,6> queueCalls{};
++bool replaceQueue=false;
++extern "C" Ja2InputQueue __wrap_ja2_input_queue(UINT16 h,UINT16 t,UINT16 n,UINT16 event,UINT32 mask,UINT8 op) {
++    auto q=__real_ja2_input_queue(h,t,n,event,mask,op);
++    if (op<5) ++queueCalls[op];
++    if (replaceQueue) {
++        if (op==0) return {h,t,n,0,0};
++        if (op==1) return {h,t,n,1,0};
++        if (op==2) return {h,t,n,0,0};
++        if (op==3) q.success^=1;
++        if (op==4) return {static_cast<UINT16>((h+1)%256),t,static_cast<UINT16>(n-1),1,1};
++    }
++    return q;
++}
++extern "C" UINT32 __wrap_ja2_input_inside(UINT32 xy,UINT32 l,UINT32 t,UINT32 r,UINT32 b) {
++    ++queueCalls[5];
++    return __real_ja2_input_inside(xy,l,t,r,b)^static_cast<UINT32>(replaceQueue);
++}
++
++void queueAbi() {
++    for (unsigned h=0;h<256;++h) for (unsigned n=0;n<=256;++n) {
++        const unsigned t=(h+n)%256;
++        for (unsigned op=0;op<5;++op) {
++            const auto v=__real_ja2_input_queue(h,t,n,0x8010,0x10,op);
++            const bool push=op==0 && n<256;
++            const bool pop=op!=0 && op!=3 && n!=0;
++            check(v.head==(h+pop)%256 && v.tail==(t+push)%256 && v.count==n+push-pop &&
++                  v.copy==pop && v.success==(op==0 ? push : n!=0));
++        }
++    }
++    for (auto v:std::array<std::array<UINT16,4>,6>{{
++              {256,0,0,0},{0,256,1,2},{0,0,257,1},{65535,65535,65535,3},{8,10,1,4},{8,9,1,255}}}) {
++        const auto q=__real_ja2_input_queue(v[0],v[1],v[2],8,8,v[3]);
++        check(q.head==v[0] && q.tail==v[1] && q.count==v[2] && !q.copy && !q.success);
++    }
++    check(__real_ja2_input_inside(0xffff8000,32768,65535,32768,65535)==1);
++    check(__real_ja2_input_inside(0xffff8000,32768,65536,32768,65536)==0);
++}
++
++void queueDispatch() {
++    reset();
++    replaceQueue=true;
++    QueueEvent(8,1,2);
++    check(count==0 && !tail && !fifo[0].usEvent);
++    count=tail=1; fifo[0].usEvent=KEY_UP;
++    InputAtom out{};
++    check(DequeueEvent(&out) && !out.usEvent && count==1);
++    check(!DequeueSpecificEvent(&out,KEY_UP) && !out.usEvent && count==1);
++    check(!PeekSpecificEvent(KEY_UP) && count==1);
++    check(sgp::DequeueNativeGameMouseEvent(&out) && out.usEvent==KEY_UP && head==1 && !count);
++    check(!InputEventInside(&out,0,0,0,0));
++    check(queueCalls==std::array<unsigned,6>{1,1,1,1,1,1});
++    replaceQueue=false;
++}
++#endif
++
+ void mouseMatrix()
+ {
+     constexpr UINT16 down[]={LEFT_BUTTON_DOWN,RIGHT_BUTTON_DOWN,MIDDLE_BUTTON_DOWN,X1_BUTTON_DOWN,X2_BUTTON_DOWN};
+@@ -480,9 +645,13 @@ int main(int argc,char** argv) {
+         if (!SDL_Init(0)) throw std::runtime_error(SDL_GetError());
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
+         const bool mouse = !std::strcmp(argv[1],"--mouse");
+-        if (matrix) input_test::matrix();
++        const bool queue = !std::strcmp(argv[1],"--queue");
++        if (queue) input_test::queueMatrix();
++        else if (matrix) input_test::matrix();
+         else if (mouse) input_test::mouseMatrix();
+ #ifdef P710_RUST_INPUT
++        else if (!std::strcmp(argv[1],"--queue-abi")) input_test::queueAbi();
++        else if (!std::strcmp(argv[1],"--queue-dispatch")) input_test::queueDispatch();
+         else if (!std::strcmp(argv[1],"--abi")) input_test::abi();
+         else if (!std::strcmp(argv[1],"--dispatch")) input_test::dispatch();
+         else if (!std::strcmp(argv[1],"--mouse-abi")) input_test::mouseAbi();
+@@ -490,11 +659,11 @@ int main(int argc,char** argv) {
+ #endif
+         else { SDL_Quit(); return 2; }
+         SDL_Quit();
+-        if (!matrix && !mouse) {
+-            std::cout<<"PASS: "<<input_test::checks<<(!std::strncmp(argv[1],"--mouse-",8)?" mouse ":" keyboard ")<<argv[1]<<" checks\n";
++        if (!matrix && !mouse && !queue) {
++            std::cout<<"PASS: "<<input_test::checks<<(!std::strncmp(argv[1],"--queue-",8)?" queue ":!std::strncmp(argv[1],"--mouse-",8)?" mouse ":" keyboard ")<<argv[1]<<" checks\n";
+             return 0;
+         }
+-        std::cout<<"PASS: "<<input_test::checks<<(mouse ? " mouse" : " keyboard")<<" checks digest=0x"
++        std::cout<<"PASS: "<<input_test::checks<<(queue ? " queue" : mouse ? " mouse" : " keyboard")<<" checks digest=0x"
+                  <<std::hex<<input_test::digest<<'\n';
+         return 0;
+     } catch (const std::exception& e) {

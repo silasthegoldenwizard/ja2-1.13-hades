@@ -1,0 +1,789 @@
+diff --git a/TileEngine/renderworld.cpp b/TileEngine/renderworld.cpp
+index 11ac8b6..0ac7404 100644
+--- a/TileEngine/renderworld.cpp
++++ b/TileEngine/renderworld.cpp
+@@ -4218,6 +4218,130 @@ extern BOOLEAN gfNextRefreshFullScreen;
+ 
+ void ScrollWorld( )
+ {
++#ifdef P710_RUST_SCROLL
++    static_assert(NUMSPEEDS == 5);
++    static UINT8 oldSpeed = 0;
++    static BOOLEAN first = TRUE;
++    Ja2MotionInput input{};
++    auto phase = Ja2MotionStart;
++    INT16 stepX = -1;
++    INT16 stepY = -1;
++    INT16 centerX, centerY;
++    for (;;)
++    {
++        input.mouse_x = gusMouseXPos;
++        input.mouse_y = gusMouseYPos;
++        input.width = SCREEN_WIDTH;
++        input.height = SCREEN_HEIGHT;
++        input.first = first;
++        input.adjust = gfIgnoreScrollDueToCenterAdjust;
++        input.ignore = gfIgnoreScrolling;
++        input.locked = gCurrentUIMode == LOCKUI_MODE;
++        input.ctrl = _KeyDown(CTRL);
++        input.alt = _KeyDown(ALT);
++        input.up = _KeyDown(UPARROW);
++        input.down = _KeyDown(DNARROW);
++        input.left = _KeyDown(LEFTARROW);
++        input.right = _KeyDown(RIGHTARROW);
++        input.shift = _KeyDown(SHIFT);
++        input.mouse_disabled = iDisableMouseScrolling != 0;
++        input.inertia = gfScrollInertia;
++        input.pending = gfScrollPending;
++        input.subtile = gfDoSubtileScroll;
++        input.speed = gubCurScrollSpeedID;
++        input.speed_end = gubScrollSpeedEndID;
++        input.threshold = input.speed < NUMSPEEDS ? gubNewScrollIDSpeeds[input.speed] : 0;
++        input.full = gfNextRefreshFullScreen;
++
++        const auto plan = ja2_blt_scroll_flow(phase, input);
++        phase = plan.action;
++        input.flags = plan.flags;
++        input.manual = plan.manual;
++        input.active = plan.active;
++        input.success = FALSE;
++        switch (phase)
++        {
++        case Ja2MotionLocate:
++            input.success = !TileIsOutOfBounds(gTacticalStatus.sSlideTarget);
++            break;
++        case Ja2MotionFollow:
++        {
++            if (first)
++            {
++                oldSpeed = gubCurScrollSpeedID;
++                first = FALSE;
++            }
++            INT8 direction;
++            if (SoldierLocationRelativeToScreen(gTacticalStatus.sSlideTarget, &direction, &input.flags)
++                && GridNoOnVisibleWorldTile(gTacticalStatus.sSlideTarget))
++            {
++                input.flags = gScrollDirectionFlags[direction];
++                input.success = TRUE;
++            }
++            break;
++        }
++        case Ja2MotionDrop:
++            gTacticalStatus.sSlideTarget = NOWHERE;
++            break;
++        case Ja2MotionRestoreSpeed:
++            gubCurScrollSpeedID = oldSpeed;
++            first = TRUE;
++            break;
++        case Ja2MotionStartReady:
++            input.success = COUNTERDONE(STARTSCROLL);
++            break;
++        case Ja2MotionResetStart:
++            RESETCOUNTER(STARTSCROLL);
++            break;
++        case Ja2MotionProbe:
++            if (plan.index >= NUMSPEEDS || gfDoVideoScroll > 1) return;
++            gubCurScrollSpeedID = plan.speed;
++            stepX = gubNewScrollXSpeeds[gfDoVideoScroll][plan.index];
++            stepY = gubNewScrollYSpeeds[gfDoVideoScroll][plan.index];
++            input.flags = ja2_blt_scroll_flags(input.flags);
++            input.success = HandleScrollDirections(input.flags,stepX,stepY,&centerX,&centerY,TRUE);
++            break;
++        case Ja2MotionNextReady:
++            input.success = COUNTERDONE(NEXTSCROLL);
++            break;
++        case Ja2MotionResetNext:
++            RESETCOUNTER(NEXTSCROLL);
++            break;
++        case Ja2MotionBegin:
++            gfScrollPending = TRUE;
++            ClearInterface();
++            return;
++        case Ja2MotionMove:
++            gfScrollPending = FALSE;
++            gfScrollInertia = plan.inertia;
++            if (plan.restore) RestoreBackgroundRects();
++            HandleScrollDirections(input.flags,stepX,stepY,&centerX,&centerY,FALSE);
++            break;
++        case Ja2MotionRedraw:
++            SetRenderFlags(RENDER_FLAG_FULL);
++            return;
++        case Ja2MotionCancel:
++            gfScrollPending = FALSE;
++            RestoreInterface();
++            DeleteVideoOverlaysArea();
++            break;
++        case Ja2MotionStop:
++            SetRenderFlags(RENDER_FLAG_FULL | RENDER_FLAG_CHECKZ);
++            RestoreInterface();
++            DeleteVideoOverlaysArea();
++            break;
++        case Ja2MotionFinish:
++            gfScrollInertia = FALSE;
++            gfScrollPending = FALSE;
++            if (gfDoSubtileScroll) gubCurScrollSpeedID = gubScrollSpeedStartID;
++            return;
++        case Ja2MotionEnd:
++        case Ja2MotionStart:
++        case Ja2MotionInvalid:
++            return;
++        }
++    }
++#else
+ 	UINT32		ScrollFlags = 0;
+ 	BOOLEAN		fDoScroll = FALSE, fAGoodMove = FALSE;
+ 	INT16	sTempRenderCenterX, sTempRenderCenterY;
+@@ -4515,6 +4639,7 @@ void ScrollWorld( )
+ 		}
+ 
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index b221f7f..26396b3 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -755,6 +755,9 @@ static UINT32 fold(UINT32 ScrollFlags)
+ }
+ ]=] @ONLY)
+     target_include_directories(p710_native_scroll_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
++    p710_scroll_body(motion_flow "renderworld.cpp" "void ScrollWorld( )\n{" "/* Initialization")
++    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/motion_scroll.inc" CONTENT "@motion_flow@" @ONLY)
++    add_test(NAME video.scroll_world_flow COMMAND p710_native_scroll_tests --motion)
+     add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
+@@ -763,10 +766,12 @@ static UINT32 fold(UINT32 ScrollFlags)
+       target_compile_definitions(p710_scroll PRIVATE P710_RUST_SCROLL)
+       add_dependencies(p710_native_scroll_tests p710_rust_blit_header)
+       target_compile_definitions(p710_native_scroll_tests PRIVATE P710_TEST_RUST_SCROLL P710_RUST_SCROLL)
++      add_test(NAME video.scroll_world_flow_abi COMMAND p710_native_scroll_tests --motion-abi)
++      add_test(NAME video.scroll_world_flow_dispatch COMMAND p710_native_scroll_tests --motion-dispatch)
+       add_test(NAME video.world_scroll_ffi_contract COMMAND p710_native_scroll_tests --world-abi)
+       add_test(NAME video.world_scroll_rust_dispatch COMMAND p710_native_scroll_tests --world-dispatch)
+       foreach(symbol IN ITEMS background_size background_valid background_copy scroll
+-          scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions)
++          scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions scroll_flow)
+         target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
+       endforeach()
+       add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index cf8346b..1ade756 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -689,7 +689,613 @@ void worldDispatch() {
+ }
+ #endif
+ }
++namespace motion_test {
++constexpr int NUMSPEEDS = 5;
++UINT8 gubNewScrollXSpeeds[2][NUMSPEEDS] = {{40,80,100,180,200},{20,40,80,80,80}};
++UINT8 gubNewScrollYSpeeds[2][NUMSPEEDS] = {{40,80,100,180,200},{10,20,60,80,80}};
++UINT8 gubNewScrollIDSpeeds[NUMSPEEDS] = {10,10,20,20,20};
++UINT32 gScrollDirectionFlags[8] = {5,4,6,2,10,8,9,1};
++constexpr INT32 NOWHERE = -1;
++constexpr int LOCKUI_MODE = 7;
++constexpr UINT32 RENDER_FLAG_FULL = 1, RENDER_FLAG_CHECKZ = 0x40;
++enum Key { CTRL, ALT, UPARROW, DNARROW, LEFTARROW, RIGHTARROW, SHIFT, KeyCount };
++enum Clock { STARTSCROLL, NEXTSCROLL };
++enum Act : UINT8 {
++    Bounds, Target, Visible, StartCheck, StartReset, NextCheck, NextReset,
++    Probe, Move, Clear, Background, Render, Restore, Delete
++};
++
++#define MOTION_TEST_GLOBALS(F) \
++    F(BOOLEAN,gfIgnoreScrollDueToCenterAdjust,0) F(BOOLEAN,gfIgnoreScrolling,0) \
++    F(BOOLEAN,gfEditMode,0) F(int,gCurrentUIMode,0) F(int,iDisableMouseScrolling,1) \
++    F(INT16,gusMouseXPos,10) F(INT16,gusMouseYPos,10) \
++    F(UINT16,SCREEN_WIDTH,640) F(UINT16,SCREEN_HEIGHT,480) \
++    F(BOOLEAN,gfScrollInertia,0) F(BOOLEAN,gfScrollPending,0) F(BOOLEAN,gfDoSubtileScroll,0) \
++    F(BOOLEAN,gfDoVideoScroll,0) F(BOOLEAN,gfNextRefreshFullScreen,0) \
++    F(UINT8,gubCurScrollSpeedID,2) F(UINT8,gubScrollSpeedStartID,2) \
++    F(UINT8,gubScrollSpeedEndID,4) F(UINT32,rendered,0)
++#define MOTION_TEST_DECL(T,N,V) T N = V;
++MOTION_TEST_GLOBALS(MOTION_TEST_DECL)
++struct Tactical { INT32 sSlideTarget = NOWHERE; } gTacticalStatus;
++enum Field : UINT8 { NoPatch, Slide, Speed, EndSpeed, Pending, Inertia, MouseX, MouseY, Full, Subtile };
++struct Patch { UINT8 at = 0; Field field = NoPatch; INT32 value = 0; };
++struct Control {
++    BOOLEAN locate = 1, visible = 1, start = 1, next = 1, probe = 1, move = 1;
++    INT8 dir = 0;
++    UINT32 measured = 0;
++    UINT8 throwsAt = 0;
++    std::array<Patch,6> patches{};
++} control;
++std::array<BOOLEAN,KeyCount> keys{};
++
++struct Stamp {
++    INT32 target;
++    UINT8 speed, pending, inertia;
++    UINT32 render;
++};
++Stamp stamp() {
++    return {gTacticalStatus.sSlideTarget,gubCurScrollSpeedID,gfScrollPending,gfScrollInertia,rendered};
++}
++struct Event {
++    Act act;
++    UINT32 arg;
++    INT16 x, y;
++    Stamp before, after;
++    BOOLEAN threw = 0, result = 0;
++    INT8 direction = 0;
++    UINT32 flagsOut = 0;
++    INT16 xOut = 0, yOut = 0;
++};
++std::vector<Event> trace;
++struct HostFault { unsigned ordinal; };
++
++struct State {
++    MOTION_TEST_GLOBALS(MOTION_TEST_DECL)
++    INT32 target = NOWHERE;
++    std::array<BOOLEAN,KeyCount> key{};
++    Control ctl{};
++    void reset() const {
++#define MOTION_TEST_LOAD(T,N,V) ::motion_test::N = N;
++        MOTION_TEST_GLOBALS(MOTION_TEST_LOAD)
++#undef MOTION_TEST_LOAD
++        gTacticalStatus.sSlideTarget = target;
++        keys = key;
++        control = ctl;
++        trace.clear();
++    }
++    static State current() {
++        State s;
++#define MOTION_TEST_SAVE(T,N,V) s.N = ::motion_test::N;
++        MOTION_TEST_GLOBALS(MOTION_TEST_SAVE)
++#undef MOTION_TEST_SAVE
++        s.target = gTacticalStatus.sSlideTarget;
++        s.key = keys;
++        s.ctl = control;
++        return s;
++    }
++};
++#undef MOTION_TEST_DECL
++
++Event& enter(Act a, UINT32 arg = 0, INT16 x = 0, INT16 y = 0) {
++    check(trace.size() < 24, "host call budget");
++    trace.push_back({a,arg,x,y,stamp(),stamp()});
++    if (control.throwsAt == trace.size()) {
++        trace.back().threw = TRUE;
++        throw HostFault{static_cast<unsigned>(trace.size())};
++    }
++    return trace.back();
++}
++void leave(Event& e) {
++    for (const auto& p : control.patches) if (p.at == trace.size()) {
++        switch (p.field) {
++        case Slide: gTacticalStatus.sSlideTarget = p.value; break;
++        case Speed: gubCurScrollSpeedID = static_cast<UINT8>(p.value); break;
++        case EndSpeed: gubScrollSpeedEndID = static_cast<UINT8>(p.value); break;
++        case Pending: gfScrollPending = static_cast<UINT8>(p.value); break;
++        case Inertia: gfScrollInertia = static_cast<UINT8>(p.value); break;
++        case MouseX: gusMouseXPos = static_cast<INT16>(p.value); break;
++        case MouseY: gusMouseYPos = static_cast<INT16>(p.value); break;
++        case Full: gfNextRefreshFullScreen = static_cast<UINT8>(p.value); break;
++        case Subtile: gfDoSubtileScroll = static_cast<UINT8>(p.value); break;
++        case NoPatch: break;
++        }
++    }
++    e.after = stamp();
++}
++BOOLEAN answer(Act a, UINT32 arg, BOOLEAN b) {
++    auto& e = enter(a,arg);
++    e.result = b;
++    leave(e);
++    return b;
++}
++void effect(Act a) { leave(enter(a)); }
++BOOLEAN _KeyDown(Key k) { return keys[k]; }
++BOOLEAN TileIsOutOfBounds(INT32 tile) { return answer(Bounds,static_cast<UINT32>(tile),tile == NOWHERE); }
++BOOLEAN SoldierLocationRelativeToScreen(INT32 tile, INT8* dir, UINT32* flags) {
++    auto& e = enter(Target,static_cast<UINT32>(tile));
++    *dir = e.direction = control.dir;
++    *flags = e.flagsOut = control.measured;
++    e.result = control.locate;
++    leave(e);
++    return e.result;
++}
++BOOLEAN GridNoOnVisibleWorldTile(INT32 tile) { return answer(Visible,static_cast<UINT32>(tile),control.visible); }
++BOOLEAN COUNTERDONE(Clock c) {
++    return c == STARTSCROLL ? answer(StartCheck,c,control.start) : answer(NextCheck,c,control.next);
++}
++void RESETCOUNTER(Clock c) { leave(enter(c == STARTSCROLL ? StartReset : NextReset,c)); }
++BOOLEAN HandleScrollDirections(UINT32 f, INT16 x, INT16 y, INT16* cx, INT16* cy, BOOLEAN probe) {
++    auto& e = enter(probe ? Probe : Move,f,x,y);
++    *cx = e.xOut = 120;
++    *cy = e.yOut = 130;
++    e.result = probe ? control.probe : control.move;
++    leave(e);
++    return e.result;
++}
++void ClearInterface() { effect(Clear); }
++void RestoreBackgroundRects() { effect(Background); }
++void RestoreInterface() { effect(Restore); }
++void DeleteVideoOverlaysArea() { effect(Delete); }
++void SetRenderFlags(UINT32 f) {
++    auto& e = enter(Render,f);
++    rendered |= f;
++    leave(e);
++}
++}
++
++namespace motion_test {
++#include "motion_scroll.inc"
++}
++namespace motion_test {
++struct MotionRecord {
++    bool enabled;
++    std::vector<char> bytes;
++    template<class T> void put(T v) {
++        if (!enabled) return;
++        using U = std::make_unsigned_t<T>;
++        U u = static_cast<U>(v);
++        for (unsigned i = 0; i < sizeof(T); ++i) {
++            const unsigned char b = static_cast<unsigned char>(u >> (8*i));
++            char c;
++            std::memcpy(&c,&b,1);
++            bytes.push_back(c);
++        }
++    }
++    void state(const State& s) {
++#define MOTION_TEST_PUT(T,N,V) put(s.N);
++        MOTION_TEST_GLOBALS(MOTION_TEST_PUT)
++#undef MOTION_TEST_PUT
++        put(s.target);
++        for (auto k : s.key) put(k);
++        const auto& c = s.ctl;
++        put(c.locate); put(c.visible); put(c.start); put(c.next); put(c.probe); put(c.move);
++        put(c.dir); put(c.measured); put(c.throwsAt);
++        for (const auto& p : c.patches) { put(p.at); put(UINT8(p.field)); put(p.value); }
++    }
++    void snapshot(const Stamp& s) {
++        put(s.target); put(s.speed); put(s.pending); put(s.inertia); put(s.render);
++    }
++    void frame(const State& in, const State& out, UINT8 fault) {
++        if (!enabled) return;
++        state(in); state(out); put(fault); put(UINT8(trace.size()));
++        for (const auto& e : trace) {
++            put(UINT8(e.act)); put(e.arg); put(e.x); put(e.y);
++            snapshot(e.before); snapshot(e.after);
++            put(e.threw); put(e.result); put(e.direction); put(e.flagsOut); put(e.xOut); put(e.yOut);
++        }
++        check(bytes.size() <= 2u*1024u*1024u,"motion record budget");
++    }
++};
++#undef MOTION_TEST_GLOBALS
++
++void motionMatrix(bool record) {
++    MotionRecord r{record,{}};
++    r.put(UINT32(0x31544f4d));
++    auto tick = [&](State s) {
++        s.reset();
++        UINT8 fault = 0;
++        try { ScrollWorld(); }
++        catch (const HostFault& e) {
++            check(e.ordinal == s.ctl.throwsAt && e.ordinal == trace.size() &&
++                  trace.back().threw == TRUE,"unexpected host fault");
++            fault = static_cast<UINT8>(e.ordinal);
++        }
++        check(fault == s.ctl.throwsAt,"missing host fault");
++        auto out = State::current();
++        r.frame(s,out,fault);
++        return out;
++    };
++    auto order = [](const std::vector<Act>& expected) {
++        check(trace.size() == expected.size(),"host call count");
++        for (std::size_t i = 0; i < expected.size(); ++i)
++            check(trace[i].act == expected[i],"host call order");
++    };
++    auto prime = [&] {
++        State p;
++        p.gfIgnoreScrolling = 2;
++        tick(p);
++        order({Bounds});
++    };
++    auto probe = [](UINT32 f, INT16 x, INT16 y, UINT8 speed) {
++        auto it = std::find_if(trace.begin(),trace.end(),[](const Event& e) { return e.act == Probe; });
++        check(it != trace.end() && it->arg == f && it->x == x && it->y == y &&
++              it->before.speed == speed,"probe arguments");
++    };
++    State s, out;
++    prime();
++    s.target = 12; s.gCurrentUIMode = LOCKUI_MODE; s.gubCurScrollSpeedID = 1;
++    s.gfScrollInertia = 11; s.gfDoSubtileScroll = 1; s.ctl.next = 0;
++    s.key[LEFTARROW] = 0x80;
++    for (unsigned i = 0; i < 4; ++i) {
++        State t = s;
++        if (i == 0) { t.gfEditMode = 1; t.key[CTRL] = 0x80; }
++        if (i == 1) t.key[ALT] = 0x80;
++        if (i == 2) t.gfIgnoreScrolling = 1;
++        if (i == 3) t.gfIgnoreScrollDueToCenterAdjust = 0x80;
++        out = tick(t);
++        order({});
++        check(out.target == 12 && out.gfScrollInertia == 11 &&
++              out.gubCurScrollSpeedID == 1,"suppression preserves state");
++    }
++    s.ctl.locate = 0x80; s.ctl.visible = 0x80;
++    s.ctl.patches[0] = {2,Slide,13};
++    out = tick(s); order({Bounds,Target,Visible,Probe,NextCheck});
++    check(trace[1].arg == 12 && trace[2].arg == 13,"visibility re-reads target");
++    probe(SCROLL_UPRIGHT,100,100,2);
++    s = out; s.ctl.patches = {}; s.target = NOWHERE; s.gfIgnoreScrollDueToCenterAdjust = 1;
++    out = tick(s); order({});
++    check(out.gubCurScrollSpeedID == 2,"suppressed tick does not restore speed");
++    s = out; s.gfIgnoreScrollDueToCenterAdjust = 0; s.gfIgnoreScrolling = 3;
++    s.gCurrentUIMode = 0; s.gfDoSubtileScroll = 0;
++    out = tick(s); order({Probe,NextCheck});
++    probe(SCROLL_LEFT,100,100,2);
++    s = out; s.gfIgnoreScrolling = 2; s.gfScrollInertia = 0;
++    out = tick(s); order({Bounds});
++    check(out.gubCurScrollSpeedID == 1,"saved follow speed restored");
++
++    for (unsigned i = 0; i < 3; ++i) {
++        prime(); s = State{}; s.target = 4; s.ctl.measured = SCROLL_LEFT;
++        s.ctl.locate = i != 1; s.ctl.visible = 0; s.ctl.next = 0;
++        if (i != 2) s.key[UPARROW] = 0x80;
++        out = tick(s);
++        if (i == 0) order({Bounds,Target,Visible,Probe,NextCheck});
++        if (i == 1) order({Bounds,Target,Probe,NextCheck});
++        if (i == 2) order({Bounds,Target,Visible});
++        if (i != 2) probe(SCROLL_UPLEFT,100,100,2);
++        check(out.target == NOWHERE,"failed follow drops target");
++    }
++
++    prime(); s = State{}; s.gfScrollPending = 1; s.gfScrollInertia = 8;
++    s.gfDoSubtileScroll = 1; s.gubCurScrollSpeedID = 4; s.gubScrollSpeedStartID = 1;
++    out = tick(s); order({Bounds,Restore,Delete,Render,Restore,Delete});
++    check(trace[1].before.pending == 0 && trace[3].arg == (RENDER_FLAG_FULL|RENDER_FLAG_CHECKZ) &&
++          trace[4].before.render == (RENDER_FLAG_FULL | RENDER_FLAG_CHECKZ) && out.gfScrollInertia == 0 &&
++          out.gfScrollPending == 0 && out.gubCurScrollSpeedID == 1,"cancel then stop");
++    s.ctl.patches[0] = {3,Inertia,0};
++    tick(s); order({Bounds,Restore,Delete});
++    s.gfScrollInertia = 0; s.ctl.patches[0] = {3,Inertia,0x80};
++    tick(s); order({Bounds,Restore,Delete,Render,Restore,Delete});
++    s.gfScrollPending = 0x80; s.ctl.patches = {};
++    out = tick(s); order({Bounds});
++    check(out.gfScrollPending == 0,"noncanonical pending is not cancel");
++
++    prime(); s = State{}; s.iDisableMouseScrolling = 0; s.gusMouseXPos = 0;
++    s.ctl.start = 0; s.ctl.next = 0x80; s.key[RIGHTARROW] = 0x80;
++    out = tick(s); order({Bounds,StartCheck,Probe,NextCheck,NextReset,Clear});
++    probe(SCROLL_RIGHT,100,100,2);
++    check(out.gfScrollPending == 1 && out.gfScrollInertia == 0,"held key arms scroll");
++    out = tick(out); order({Bounds,Probe,NextCheck,NextReset,Background,Move});
++    check(out.gfScrollPending == 0 && out.gfScrollInertia == 1,"held key begins move");
++    s = out; s.key = {}; s.gusMouseXPos = 10;
++    out = tick(s); order({Bounds,Render,Restore,Delete});
++    check(out.gfScrollInertia == 0,"release stops");
++    tick(out); order({Bounds,StartCheck});
++    s = State{}; s.iDisableMouseScrolling = 0; s.ctl.next = 0;
++    s.ctl.patches[0] = {3,MouseY,0};
++    tick(s); order({Bounds,StartCheck,StartReset,Probe,NextCheck});
++    probe(SCROLL_UP,100,100,2);
++
++    struct Edge { INT16 x,y; UINT16 w,h; UINT32 flags; };
++    for (const auto& e : std::array<Edge,6>{{
++        {-1,-1,0,0,SCROLL_DOWNRIGHT}, {-1,-1,1,1,0}, {0,0,1,1,SCROLL_UPLEFT},
++        {0,0,65535,65535,SCROLL_UPLEFT}, {32767,32767,65535,65535,0},
++        {0,-1,2,0,SCROLL_DOWNLEFT}
++    }}) {
++        s = State{}; s.iDisableMouseScrolling = 0; s.ctl.next = 0;
++        s.gusMouseXPos = e.x; s.gusMouseYPos = e.y; s.SCREEN_WIDTH = e.w; s.SCREEN_HEIGHT = e.h;
++        tick(s);
++        if (e.flags) {
++            order({Bounds,StartCheck,StartReset,Probe,NextCheck});
++            probe(e.flags,100,100,2);
++        } else order({Bounds,StartCheck,StartReset});
++    }
++
++    struct Accel { UINT8 old,n,end,video,shift,want; INT16 x,y; };
++    for (const auto& a : std::array<Accel,6>{{
++        {0,10,4,0,0,0,40,40}, {1,11,4,1,0,2,80,60}, {2,20,4,1,0,2,80,60},
++        {2,21,4,0,0,3,180,180}, {4,255,1,1,0,1,40,20}, {4,255,4,1,0x80,4,80,80}
++    }}) {
++        s = State{}; s.key[DNARROW] = 0x80; s.key[SHIFT] = a.shift;
++        s.gfDoSubtileScroll = 0x80; s.gfDoVideoScroll = a.video; s.gfScrollInertia = a.n;
++        s.gubCurScrollSpeedID = a.old; s.gubScrollSpeedEndID = a.end; s.ctl.next = 0;
++        out = tick(s); order({Bounds,Probe,NextCheck});
++        probe(SCROLL_DOWN,a.x,a.y,a.want);
++        check(out.gfScrollInertia == a.n,"next clock wait preserves inertia");
++    }
++    s = State{}; s.key[UPARROW] = 1; s.gfScrollPending = 0x80;
++    out = tick(s); order({Bounds,Probe,NextCheck,NextReset,Background,Move});
++    check(out.gfScrollInertia == 1 && out.gfScrollPending == 0,"raw pending permits move");
++    s.gfScrollInertia = 255; s.ctl.move = 0;
++    out = tick(s); order({Bounds,Probe,NextCheck,NextReset,Move});
++    check(out.gfScrollInertia == 0 && out.gfScrollPending == 0,"inertia wraps");
++
++    State moving;
++    moving.target = 9; moving.gubCurScrollSpeedID = 4;
++    moving.ctl.patches = {{{4,Speed,0},{6,Pending,0x80},{8,Full,0x80}}};
++    prime();
++    out = tick(moving);
++    order({Bounds,Target,Visible,Probe,NextCheck,NextReset,Background,Move,Render});
++    check(trace[7].arg == SCROLL_UPRIGHT && trace[7].x == 200 && trace[7].y == 200 &&
++          trace[7].before.speed == 0 && trace[8].arg == RENDER_FLAG_FULL &&
++          out.gfScrollInertia == 1,"fresh effects with saved probe steps");
++
++    auto sweep = [&](State plan, const std::vector<Act>& calls) {
++        prime(); tick(plan); order(calls);
++        for (unsigned i = 1; i <= calls.size(); ++i) {
++            prime(); plan.ctl.throwsAt = static_cast<UINT8>(i);
++            tick(plan);
++            check(trace.size() == i,"no calls after exception");
++            for (unsigned j = 0; j < i; ++j)
++                check(trace[j].act == calls[j] && trace[j].threw == (j+1 == i),"fault prefix");
++        }
++    };
++    sweep(moving,{Bounds,Target,Visible,Probe,NextCheck,NextReset,Background,Move,Render});
++    s = State{}; s.iDisableMouseScrolling = 0; s.gusMouseYPos = 0;
++    sweep(s,{Bounds,StartCheck,StartReset,Probe,NextCheck,NextReset,Clear});
++    s = State{}; s.gfScrollPending = 1; s.gfScrollInertia = 2;
++    sweep(s,{Bounds,Restore,Delete,Render,Restore,Delete});
++
++    UINT32 seed = 0x4d4f544e;
++    auto next = [&] { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
++    constexpr UINT8 raw[] = {0,0,0,1,2,0x80,255};
++    constexpr UINT16 dims[] = {0,1,2,640,32768,65535};
++    constexpr INT16 coords[] = {-32768,-1,0,1,639,32767};
++    auto byte = [&] { return raw[next()%7]; };
++    for (unsigned run = 0; run < 96; ++run) {
++        prime(); s = State{};
++        for (unsigned frame = 0; frame < 12; ++frame) {
++            if (next()%3 == 0) s.target = next()%2 ? INT32(next()%64) : NOWHERE;
++            if (next()%4 == 0) s.gfScrollPending = byte();
++            if (next()%4 == 0) s.gfScrollInertia = byte();
++            if (next()%4 == 0) s.gubCurScrollSpeedID = next()%5;
++            s.gfIgnoreScrollDueToCenterAdjust = next()%16 == 0;
++            s.gfIgnoreScrolling = next()%6; s.gCurrentUIMode = next()%5 ? 0 : LOCKUI_MODE;
++            s.gfEditMode = byte(); s.gfDoSubtileScroll = byte(); s.gfNextRefreshFullScreen = byte();
++            s.gfDoVideoScroll = next()%2; s.gubScrollSpeedEndID = next()%5;
++            s.gubScrollSpeedStartID = next()%5; s.iDisableMouseScrolling = int(next()%3)-1;
++            s.SCREEN_WIDTH = dims[next()%6]; s.SCREEN_HEIGHT = dims[next()%6];
++            s.gusMouseXPos = coords[next()%6]; s.gusMouseYPos = coords[next()%6];
++            for (auto& k : s.key) k = byte();
++            if (next()%5) s.key[CTRL] = s.key[ALT] = 0;
++            s.ctl = Control{};
++            s.ctl.locate = byte(); s.ctl.visible = byte(); s.ctl.start = byte();
++            s.ctl.next = byte(); s.ctl.probe = byte(); s.ctl.move = byte();
++            s.ctl.dir = next()%8; s.ctl.measured = next() & 15u;
++            s.ctl.patches[0] = {UINT8(1+next()%8),Speed,INT32(next()%5)};
++            s.ctl.patches[1] = {UINT8(1+next()%8),Pending,byte()};
++            s = tick(s);
++        }
++    }
++    prime();
++    if (record) {
++        std::cout.write(r.bytes.data(),static_cast<std::streamsize>(r.bytes.size()));
++        check(bool(std::cout),"motion record write");
++    }
++}
++}
++
++#ifdef P710_TEST_RUST_SCROLL
++namespace motion_test {
++extern "C" decltype(ja2_blt_scroll_flow) __real_ja2_blt_scroll_flow;
++static_assert(std::is_same_v<decltype(&ja2_blt_scroll_flow),
++                            Ja2MotionPlan (*)(UINT32, Ja2MotionInput)>);
++static_assert(std::is_same_v<std::underlying_type_t<Ja2MotionAction>, UINT32>);
++static_assert(sizeof(Ja2MotionInput) == 36 && alignof(Ja2MotionInput) == 4);
++static_assert(sizeof(Ja2MotionPlan) == 16 && alignof(Ja2MotionPlan) == 4);
++static_assert(std::is_standard_layout_v<Ja2MotionInput> && std::is_trivially_copyable_v<Ja2MotionInput>);
++static_assert(std::is_standard_layout_v<Ja2MotionPlan> && std::is_trivially_copyable_v<Ja2MotionPlan>);
++#define MOTION_MEMBER(S,F,T,N) static_assert(__builtin_offsetof(S,F) == N && std::is_same_v<decltype(S::F),T>);
++#define MOTION_IN(F,T,N) MOTION_MEMBER(Ja2MotionInput,F,T,N)
++#define MOTION_BYTE(F,N) MOTION_IN(F,UINT8,N)
++MOTION_IN(flags,UINT32,0) MOTION_IN(mouse_x,INT16,4) MOTION_IN(mouse_y,INT16,6)
++MOTION_IN(width,UINT16,8) MOTION_IN(height,UINT16,10)
++MOTION_BYTE(manual,12) MOTION_BYTE(active,13) MOTION_BYTE(success,14) MOTION_BYTE(first,15)
++MOTION_BYTE(adjust,16) MOTION_BYTE(ignore,17) MOTION_BYTE(locked,18) MOTION_BYTE(ctrl,19)
++MOTION_BYTE(alt,20) MOTION_BYTE(up,21) MOTION_BYTE(down,22) MOTION_BYTE(left,23)
++MOTION_BYTE(right,24) MOTION_BYTE(shift,25) MOTION_BYTE(mouse_disabled,26) MOTION_BYTE(inertia,27)
++MOTION_BYTE(pending,28) MOTION_BYTE(subtile,29) MOTION_BYTE(speed,30) MOTION_BYTE(speed_end,31)
++MOTION_BYTE(threshold,32) MOTION_BYTE(full,33) MOTION_BYTE(reserved0,34) MOTION_BYTE(reserved1,35)
++MOTION_MEMBER(Ja2MotionPlan,action,Ja2MotionAction,0) MOTION_MEMBER(Ja2MotionPlan,flags,UINT32,4)
++MOTION_MEMBER(Ja2MotionPlan,manual,UINT8,8) MOTION_MEMBER(Ja2MotionPlan,active,UINT8,9)
++MOTION_MEMBER(Ja2MotionPlan,speed,UINT8,10) MOTION_MEMBER(Ja2MotionPlan,index,UINT8,11)
++MOTION_MEMBER(Ja2MotionPlan,inertia,UINT8,12) MOTION_MEMBER(Ja2MotionPlan,restore,UINT8,13)
++MOTION_MEMBER(Ja2MotionPlan,reserved,UINT16,14)
++#undef MOTION_BYTE
++#undef MOTION_IN
++#undef MOTION_MEMBER
++static_assert(Ja2MotionStart == 0 && Ja2MotionEnd == 1 && Ja2MotionLocate == 2 &&
++              Ja2MotionFollow == 3 && Ja2MotionDrop == 4 && Ja2MotionRestoreSpeed == 5 &&
++              Ja2MotionStartReady == 6 && Ja2MotionResetStart == 7 && Ja2MotionProbe == 8 &&
++              Ja2MotionNextReady == 9 && Ja2MotionResetNext == 10 && Ja2MotionBegin == 11 &&
++              Ja2MotionMove == 12 && Ja2MotionRedraw == 13 && Ja2MotionCancel == 14 &&
++              Ja2MotionStop == 15 && Ja2MotionFinish == 16 && Ja2MotionInvalid == 17);
++
++static void motionExpect(UINT32 phase, Ja2MotionInput i, Ja2MotionAction action, UINT32 flags = 0,
++                         UINT8 manual = 0, UINT8 active = 0, UINT8 speed = 0, UINT8 index = 0,
++                         UINT8 inertia = 0, UINT8 restore = 0) {
++    const auto p = ja2_blt_scroll_flow(phase,i);
++    check(p.action == action && p.flags == flags && p.manual == manual && p.active == active &&
++          p.speed == speed && p.index == index && p.inertia == inertia && p.restore == restore &&
++          p.reserved == 0, "motion ABI plan");
++}
++void motionAbi() {
++    Ja2MotionInput i{};
++    i.flags = 0x80000008u; i.manual = i.active = i.reserved0 = i.reserved1 = 0x80;
++    motionExpect(0,i,Ja2MotionLocate,0,1);
++    i.adjust = 0x80; i.pending = i.inertia = 0x80;
++    motionExpect(0,i,Ja2MotionEnd);
++    motionExpect(1,i,Ja2MotionInvalid); motionExpect(11,i,Ja2MotionInvalid);
++    motionExpect(13,i,Ja2MotionInvalid); motionExpect(16,i,Ja2MotionInvalid);
++    motionExpect(17,i,Ja2MotionInvalid); motionExpect(0x80000000u,i,Ja2MotionInvalid);
++    i.adjust = 0; i.ctrl = 0x80;
++    motionExpect(0,i,Ja2MotionEnd);
++    i.ctrl = 0; i.ignore = 2;
++    motionExpect(0,i,Ja2MotionLocate);
++    i.ignore = 0x80;
++    motionExpect(0,i,Ja2MotionLocate,0,1);
++    i.locked = 0x80;
++    motionExpect(0,i,Ja2MotionLocate);
++    i.ignore = 3;
++    motionExpect(0,i,Ja2MotionStop);
++    i = {}; i.manual = 0x80; i.success = 0x80;
++    motionExpect(2,i,Ja2MotionFollow,0,1);
++    i.success = 0; motionExpect(2,i,Ja2MotionRestoreSpeed,0,1);
++    i.flags = SCROLL_LEFT; motionExpect(3,i,Ja2MotionDrop,SCROLL_LEFT,1);
++    i.mouse_disabled = 0x80; motionExpect(4,i,Ja2MotionFinish,SCROLL_LEFT,1);
++    i.up = 0x80; i.speed = 2; i.speed_end = 4; i.subtile = 0x80; i.threshold = 20;
++    i.inertia = 20; motionExpect(4,i,Ja2MotionProbe,9,1,1,2,2);
++    i.inertia = 21; motionExpect(4,i,Ja2MotionProbe,9,1,1,3,3);
++    i.speed_end = 2; i.shift = 0x80; motionExpect(4,i,Ja2MotionProbe,9,1,1,2,3);
++    i.speed = 5; motionExpect(4,i,Ja2MotionInvalid);
++    i.subtile = 0; motionExpect(4,i,Ja2MotionProbe,9,1,1,5,3);
++    i.shift = 0; motionExpect(4,i,Ja2MotionInvalid);
++    i = {}; i.ignore = 3; i.up = 0x80;
++    motionExpect(0,i,Ja2MotionStartReady,1,1,1);
++    i.flags = 1; i.manual = i.active = 0x80;
++    motionExpect(6,i,Ja2MotionProbe,1,1,1);
++    i.success = 0x80; motionExpect(6,i,Ja2MotionResetStart,1,1,1);
++    i = {}; i.manual = 0x80; i.mouse_x = i.mouse_y = 32767; i.width = i.height = 65535;
++    motionExpect(7,i,Ja2MotionFinish,0,1);
++    i.width = 32768; motionExpect(7,i,Ja2MotionProbe,SCROLL_RIGHT,1,1);
++    i = {}; i.flags = SCROLL_UP; i.active = 0x80; i.success = 0x80;
++    motionExpect(8,i,Ja2MotionNextReady,1,0,1);
++    motionExpect(9,i,Ja2MotionResetNext,1,0,1);
++    i.success = 0; motionExpect(9,i,Ja2MotionEnd,1,0,1);
++    motionExpect(10,i,Ja2MotionBegin,1,0,1);
++    i.pending = 0x80; motionExpect(10,i,Ja2MotionMove,1,0,1,0,0,1,1);
++    i.inertia = 255; motionExpect(10,i,Ja2MotionMove,1,0,1);
++    i.full = 0x80; motionExpect(12,i,Ja2MotionRedraw,1,0,1);
++    motionExpect(8,i,Ja2MotionStop,1,0,1);
++    i.pending = 1; motionExpect(8,i,Ja2MotionCancel,1,0,1);
++    i.inertia = 0; motionExpect(14,i,Ja2MotionFinish,1,0,1);
++    motionExpect(15,i,Ja2MotionFinish,1,0,1);
++}
++
++enum class MotionEdit { Off, Observe, Bounds, Flags, Speed, Index, Begin, Inertia, Background, Finish };
++static MotionEdit motionEdit = MotionEdit::Off;
++static std::array<unsigned,18> motionActions{};
++static unsigned motionHits = 0;
++extern "C" Ja2MotionPlan __wrap_ja2_blt_scroll_flow(UINT32 phase, Ja2MotionInput input) {
++    auto p = __real_ja2_blt_scroll_flow(phase,input);
++    if (motionEdit == MotionEdit::Off) return p;
++    ++motionActions.at(p.action);
++    const auto edit = motionEdit;
++    if ((edit == MotionEdit::Bounds && p.action == Ja2MotionLocate) ||
++        (edit == MotionEdit::Begin && p.action == Ja2MotionBegin) ||
++        (edit == MotionEdit::Finish && p.action == Ja2MotionFinish)) p.action = Ja2MotionEnd;
++    else if (edit == MotionEdit::Flags && p.action == Ja2MotionProbe) {
++        check(p.flags == SCROLL_UP,"original route"); p.flags = SCROLL_RIGHT;
++    } else if (edit == MotionEdit::Speed && p.action == Ja2MotionProbe) {
++        check(p.speed == 2,"original speed"); p.speed = 4;
++    } else if (edit == MotionEdit::Index && p.action == Ja2MotionProbe) {
++        check(p.index == 2,"original index"); p.index = 1;
++    } else if (edit == MotionEdit::Inertia && p.action == Ja2MotionMove) {
++        check(p.inertia == 1,"original inertia"); p.inertia = 9;
++    } else if (edit == MotionEdit::Background && p.action == Ja2MotionMove) {
++        check(p.restore == 1,"original restore"); p.restore = 0;
++    } else return p;
++    ++motionHits;
++    return p;
++}
++static void motionRun(const State& s, MotionEdit edit, Ja2MotionAction action, unsigned n) {
++    s.reset(); motionActions = {}; motionHits = 0;
++    struct Reset { ~Reset() { motionEdit = MotionEdit::Off; } } reset;
++    motionEdit = edit;
++    ScrollWorld();
++    check(trace.size() == n && motionActions[action] == 1 &&
++          motionHits == (edit == MotionEdit::Observe ? 0u : 1u), "dispatch path");
++}
++static void motionEvent(unsigned n, Act a) { check(trace.at(n).act == a,"effect order"); }
++static void motionMoveCase(MotionEdit edit, Ja2MotionAction action, UINT32 flags, INT16 step,
++                           UINT8 speed, UINT8 inertia, bool background) {
++    State s; s.gfIgnoreScrolling = 3; s.key[UPARROW] = 0x80;
++    s.gfScrollPending = 1; s.gfNextRefreshFullScreen = 0x80;
++    motionRun(s,edit,action,background ? 6 : 5);
++    motionEvent(0,Probe); motionEvent(1,NextCheck); motionEvent(2,NextReset);
++    if (background) {
++        motionEvent(3,Background);
++        check(trace[3].before.inertia == inertia && !trace[3].before.pending,"background state");
++    }
++    const unsigned m = background ? 4 : 3;
++    motionEvent(m,Move); motionEvent(m+1,Render);
++    const auto& p = trace[0]; const auto& v = trace[m];
++    check(p.arg == flags && v.arg == flags && p.x == step && p.y == step &&
++          v.x == step && v.y == step && p.before.speed == speed && v.before.speed == speed &&
++          v.before.inertia == inertia && !v.before.pending && gfScrollInertia == inertia &&
++          !gfScrollPending && gubCurScrollSpeedID == speed && trace[m+1].arg == RENDER_FLAG_FULL &&
++          rendered == RENDER_FLAG_FULL,"propagated move");
++}
++void motionDispatch() {
++    using E = MotionEdit;
++    State s; s.gfDoSubtileScroll = 0x80; s.gubCurScrollSpeedID = 4;
++    motionRun(s,E::Observe,Ja2MotionLocate,1); motionEvent(0,Bounds);
++    check(gubCurScrollSpeedID == 2,"ordinary finish after bounds");
++    motionRun(s,E::Bounds,Ja2MotionLocate,0); check(gubCurScrollSpeedID == 4,"bounds skipped");
++    s = {}; s.gfIgnoreScrolling = 3; s.key[UPARROW] = 0x80;
++    motionRun(s,E::Observe,Ja2MotionBegin,4);
++    motionEvent(0,Probe); motionEvent(1,NextCheck); motionEvent(2,NextReset); motionEvent(3,Clear);
++    check(gfScrollPending == 1 && trace[3].before.pending == 1,"begin applied");
++    motionRun(s,E::Begin,Ja2MotionBegin,3);
++    motionEvent(0,Probe); motionEvent(1,NextCheck); motionEvent(2,NextReset);
++    check(!gfScrollPending && !gfScrollInertia && !rendered,"begin suppressed");
++    motionMoveCase(E::Observe,Ja2MotionMove,SCROLL_UP,100,2,1,true);
++    motionMoveCase(E::Flags,Ja2MotionProbe,SCROLL_RIGHT,100,2,1,true);
++    motionMoveCase(E::Speed,Ja2MotionProbe,SCROLL_UP,100,4,1,true);
++    motionMoveCase(E::Index,Ja2MotionProbe,SCROLL_UP,80,2,1,true);
++    motionMoveCase(E::Inertia,Ja2MotionMove,SCROLL_UP,100,2,9,true);
++    motionMoveCase(E::Background,Ja2MotionMove,SCROLL_UP,100,2,1,false);
++    s = {}; s.gfIgnoreScrolling = 3; s.gfDoSubtileScroll = 0x80;
++    s.gubCurScrollSpeedID = 4; s.gfScrollPending = 2; s.gfScrollInertia = 4;
++    motionRun(s,E::Observe,Ja2MotionFinish,3);
++    motionEvent(0,Render); motionEvent(1,Restore); motionEvent(2,Delete);
++    check(!gfScrollPending && !gfScrollInertia && gubCurScrollSpeedID == 2,"finish cleanup");
++    motionRun(s,E::Finish,Ja2MotionFinish,3);
++    motionEvent(0,Render); motionEvent(1,Restore); motionEvent(2,Delete);
++    check(trace[0].arg == (RENDER_FLAG_FULL | RENDER_FLAG_CHECKZ) &&
++          trace[2].after.pending == 2 && trace[2].after.inertia == 4 &&
++          gfScrollPending == 2 && gfScrollInertia == 4 && gubCurScrollSpeedID == 4 &&
++          rendered == (RENDER_FLAG_FULL | RENDER_FLAG_CHECKZ),"finish omitted after stop");
++}
++}
++#endif
++
+ int main(int argc, char** argv) {
++    if (argc==2 && std::string(argv[1]).rfind("--motion",0)==0) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode=="--motion" || mode=="--motion-record") {
++                motion_test::motionMatrix(mode=="--motion-record");
++                if (mode=="--motion-record") return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_SCROLL
++            else if (mode=="--motion-abi") motion_test::motionAbi();
++            else if (mode=="--motion-dispatch") motion_test::motionDispatch();
++#endif
++            else return 2;
++            std::cout<<"PASS: "<<checks<<" camera "<<mode<<" checks\n";
++            return 0;
++        } catch (const std::exception& e) {std::cerr<<"after "<<checks<<": "<<e.what()<<'\n';return 1;}
++    }
+     if (argc==2 && std::string(argv[1]).rfind("--world",0)==0) {
+         try {
+             const std::string mode(argv[1]);

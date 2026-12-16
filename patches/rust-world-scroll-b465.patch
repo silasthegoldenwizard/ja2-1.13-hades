@@ -1,0 +1,653 @@
+diff --git a/TileEngine/Isometric Utils.cpp b/TileEngine/Isometric Utils.cpp
+index 2d26d58..20e3719 100644
+--- a/TileEngine/Isometric Utils.cpp	
++++ b/TileEngine/Isometric Utils.cpp	
+@@ -1,3 +1,6 @@
++#ifdef P710_RUST_SCROLL
++#include "ja2_blit.h"
++#endif
+ #include <math.h>
+ 	#include "DEBUG.H"
+ 	#include "renderworld.h"
+@@ -525,15 +528,27 @@ static GridNode::MapXY_t *pMapXY = GridNode::initGridNodes(); // A hack to initi
+ 
+ void FromCellToScreenCoordinates( INT16 sCellX, INT16 sCellY, INT16 *psScreenX, INT16 *psScreenY )
+ {
++#ifdef P710_RUST_SCROLL
++    const auto point=ja2_blt_scroll_to_screen(sCellX,sCellY);
++    *psScreenX=point.x;
++    *psScreenY=point.y;
++#else
+ 	*psScreenX = ( 2 * sCellX ) - ( 2 * sCellY );
+ 	*psScreenY = sCellX + sCellY;
++#endif
+ 
+ }
+ 
+ void FromScreenToCellCoordinates( INT16 sScreenX, INT16 sScreenY, INT16 *psCellX, INT16 *psCellY )
+ {
++#ifdef P710_RUST_SCROLL
++    const auto point=ja2_blt_scroll_to_cell(sScreenX,sScreenY);
++    *psCellX=point.x;
++    *psCellY=point.y;
++#else
+ 	*psCellX = ( ( sScreenX + ( 2 * sScreenY ) + 2 ) / 4 );
+ 	*psCellY = ( ( 2 * sScreenY ) - sScreenX + 2 ) / 4;
++#endif
+ }
+ 
+ // These two functions take into account that our world is projected and attached
+diff --git a/TileEngine/renderworld.cpp b/TileEngine/renderworld.cpp
+index 8aa1201..11ac8b6 100644
+--- a/TileEngine/renderworld.cpp
++++ b/TileEngine/renderworld.cpp
+@@ -1,3 +1,7 @@
++#ifdef P710_RUST_SCROLL
++#include "ja2_blit.h"
++#include <exception>
++#endif
+ #include "native_point.h"
+ #include <cmath>
+ #include "types.h"
+@@ -3305,6 +3309,16 @@ void ScrollBackground(UINT32 uiDirection, INT16 sScrollXIncrement, INT16 sScroll
+ 	}
+ 	else
+ 	{
++#ifdef P710_RUST_SCROLL
++        const Ja2ScrollPending pending{static_cast<UINT32>(guiScrollDirection), gsScrollXIncrement,
++            gsScrollYIncrement, gfScrollStart, gfRenderScroll, 0};
++        const auto next=ja2_blt_scroll_queue(pending,uiDirection,sScrollXIncrement,sScrollYIncrement);
++        guiScrollDirection=static_cast<INT32>(next.direction);
++        gsScrollXIncrement=next.x;
++        gsScrollYIncrement=next.y;
++        gfScrollStart=next.start;
++        gfRenderScroll=next.render;
++#else
+ 		if ( gfRenderScroll == FALSE )
+ 		{
+ 			guiScrollDirection   = uiDirection;
+@@ -3322,6 +3336,7 @@ void ScrollBackground(UINT32 uiDirection, INT16 sScrollXIncrement, INT16 sScroll
+ 		gfRenderScroll =	TRUE;
+ 		gsScrollXIncrement	+= sScrollXIncrement;
+ 		gsScrollYIncrement	+= sScrollYIncrement;
++#endif
+ 	}
+ 
+ 
+@@ -3862,8 +3877,35 @@ void RenderDynamicWorld(  )
+ 
+ 
+ 
++#ifdef P710_RUST_SCROLL
++extern "C" {
++static Ja2ScrollReply visitWorldScroll(void* context, UINT32 direction, INT16 x, INT16 y, UINT8 checkOnly) noexcept
++{
++    try {
++        BOOLEAN accepted=FALSE;
++        if (!direction) accepted=ApplyScrolling(x,y,FALSE,checkOnly);
++        else ScrollBackground(direction,x,y);
++        return {gsRenderCenterX,gsRenderCenterY,accepted,1};
++    } catch (...) {
++        *static_cast<std::exception_ptr*>(context)=std::current_exception();
++        return {};
++    }
++}
++}
++#endif
++
+ static BOOLEAN HandleScrollDirections( UINT32 ScrollFlags, INT16 sScrollXStep, INT16 sScrollYStep, INT16 *psTempRenderCenterX, INT16 *psTempRenderCenterY, BOOLEAN fCheckOnly )
+ {
++#ifdef P710_RUST_SCROLL
++    std::exception_ptr failure;
++    const auto result=ja2_blt_scroll_directions(ScrollFlags,sScrollXStep,sScrollYStep,
++        {gsRenderCenterX,gsRenderCenterY},fCheckOnly,&failure,visitWorldScroll);
++    if (failure) std::rethrow_exception(failure);
++    if (!result.ok) return FALSE;
++    *psTempRenderCenterX=result.x;
++    *psTempRenderCenterY=result.y;
++    return result.accepted;
++#else
+ 	BOOLEAN fAGoodMove = FALSE, fMovedPos = FALSE;
+ 	INT16		sTempX_W, sTempY_W;
+ 	BOOLEAN fUpOK, fLeftOK;
+@@ -4169,6 +4211,7 @@ static BOOLEAN HandleScrollDirections( UINT32 ScrollFlags, INT16 sScrollXStep, I
+ 
+ 
+ 	return( fAGoodMove );
++#endif
+ }
+ 
+ extern BOOLEAN gfNextRefreshFullScreen;
+@@ -4376,6 +4419,9 @@ void ScrollWorld( )
+ 
+ 
+ 			// Set diagonal flags!
++#ifdef P710_RUST_SCROLL
++            ScrollFlags=ja2_blt_scroll_flags(ScrollFlags);
++#else
+ 			if ( ( ScrollFlags & SCROLL_LEFT ) && ( ScrollFlags & SCROLL_UP ) )
+ 			{
+ 				ScrollFlags = SCROLL_UPLEFT;
+@@ -4392,6 +4438,7 @@ void ScrollWorld( )
+ 			{
+ 				ScrollFlags = SCROLL_DOWNRIGHT;
+ 			}
++#endif
+ 
+ 			fAGoodMove = HandleScrollDirections( ScrollFlags, sScrollXStep, sScrollYStep, &sTempRenderCenterX, &sTempRenderCenterY, TRUE );
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 52b1933..c3b6851 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -266,6 +266,17 @@ if(P710_RUST_EVENTS)
+   endforeach()
+   add_dependencies(p710_engine_Strategic p710_rust_event_header)
+ endif()
++if(P710_RUST_SCROLL)
++  get_target_property(_p710_scroll_include ja2_blit_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  foreach(source IN ITEMS "${P710_ENGINE_ROOT}/TileEngine/Isometric Utils.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/renderworld.cpp")
++    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
++      "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TileEngine>:P710_RUST_SCROLL>")
++    set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES
++      "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TileEngine>:${_p710_scroll_include}>")
++  endforeach()
++  add_dependencies(p710_engine_TileEngine p710_rust_blit_header)
++endif()
+ if(P710_RUST_MAP)
+   include("${P710_RUST_WORKSPACE}/cmake/Map.cmake")
+   get_target_property(_p710_map_include ja2_map_ffi INTERFACE_INCLUDE_DIRECTORIES)
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 4001d9f..b221f7f 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -720,14 +720,53 @@ if(P710_IMAGES)
+       p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_scroll p710_native_scroll_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_scroll_tests)
++    function(p710_scroll_body out file start stop)
++      set(path "${P710_SOURCE_ROOT}/TileEngine/${file}")
++      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
++      file(READ "${path}" text)
++      string(FIND "${text}" "${start}" first)
++      if(first LESS 0)
++        message(FATAL_ERROR "Missing start of ${out} in ${file}")
++      endif()
++      string(SUBSTRING "${text}" ${first} -1 tail)
++      string(FIND "${tail}" "${stop}" size)
++      if(size LESS 1)
++        message(FATAL_ERROR "Missing end of ${out} in ${file}")
++      endif()
++      string(SUBSTRING "${tail}" 0 ${size} body)
++      set(${out} "${body}" PARENT_SCOPE)
++    endfunction()
++    p710_scroll_body(world_axes "renderworld.h" "SCROLL_UP\t" "#define\tZ_SUBLAYERS")
++    p710_scroll_body(world_points "Isometric Utils.cpp" "void FromCellToScreenCoordinates(" "// These two functions")
++    p710_scroll_body(world_background "renderworld.cpp" "void ScrollBackground(UINT32 uiDirection, INT16 sScrollXIncrement, INT16 sScrollYIncrement )\n{" "// Render routine takes")
++    p710_scroll_body(world_route "renderworld.cpp" "#ifdef P710_RUST_SCROLL\nextern \"C\" {" "extern BOOLEAN gfNextRefreshFullScreen;")
++    p710_scroll_body(world_fold "renderworld.cpp" "// Set diagonal flags!" "fAGoodMove = HandleScrollDirections(")
++    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/world_scroll.inc" CONTENT [=[
++#define @world_axes@
++@world_points@
++@world_background@
++#define ScrollBackground wmQueueThenForward
++@world_route@
++#undef ScrollBackground
++static UINT32 fold(UINT32 ScrollFlags)
++{
++    @world_fold@
++    return ScrollFlags;
++}
++]=] @ONLY)
++    target_include_directories(p710_native_scroll_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
++    add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
+     if(P710_RUST_SCROLL)
+       add_dependencies(p710_scroll p710_rust_blit_header)
+       target_compile_definitions(p710_scroll PRIVATE P710_RUST_SCROLL)
+       add_dependencies(p710_native_scroll_tests p710_rust_blit_header)
+-      target_compile_definitions(p710_native_scroll_tests PRIVATE P710_TEST_RUST_SCROLL)
+-      foreach(symbol IN ITEMS background_size background_valid background_copy scroll)
++      target_compile_definitions(p710_native_scroll_tests PRIVATE P710_TEST_RUST_SCROLL P710_RUST_SCROLL)
++      add_test(NAME video.world_scroll_ffi_contract COMMAND p710_native_scroll_tests --world-abi)
++      add_test(NAME video.world_scroll_rust_dispatch COMMAND p710_native_scroll_tests --world-dispatch)
++      foreach(symbol IN ITEMS background_size background_valid background_copy scroll
++          scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions)
+         target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
+       endforeach()
+       add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index 63f2575..cf8346b 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -285,7 +285,428 @@ void matrix()
+               << std::hex << digest << '\n';
+ }
+ }
++#include <exception>
++#include <limits>
++#include <type_traits>
++namespace world_test {
++INT16 gsRenderCenterX,gsRenderCenterY,gsScrollXIncrement,gsScrollYIncrement;
++BOOLEAN gfRenderScroll,gfScrollStart,gfDoVideoScroll;
++INT32 guiScrollDirection;
++constexpr int gsVIEWPORT_START_X=0,gsVIEWPORT_START_Y=0,gsVIEWPORT_END_X=4,gsVIEWPORT_END_Y=3;
++constexpr int SCREEN_WIDTH=4,LAND_Z_LEVEL=0,BGND_FLAG_ANIMATED=1;
++BYTE gpZBuffer[24];
++unsigned fallback=0;
++void RenderStaticWorldRect(INT16 l,INT16 t,INT16 r,INT16 b,BOOLEAN strip)
++{
++    check(!fallback && !l && !t && r==4 && b==3 && !strip,"fallback viewport");
++    check(std::all_of(std::begin(gpZBuffer),std::end(gpZBuffer),[](BYTE v){return !v;}),"cleared depth");
++    fallback=1;
++}
++void FreeBackgroundRectType(UINT32 type)
++{
++    check(fallback==1 && type==BGND_FLAG_ANIMATED,"fallback cleanup");
++    fallback=2;
++}
++void ScrollBackground(UINT32, INT16, INT16);
++
++struct WmAction {
++    UINT32 dir;
++    INT16 x, y, cx, cy;
++    BOOLEAN force, checkOnly, reply, threw;
++};
++static struct {
++    std::array<WmAction, 20> log{};
++    unsigned n = 0, probes = 0, drift = 0;
++    UINT32 mask = 0;
++    BOOLEAN yes = 1;
++    int fail = -1; // zero-based action index, counting both Apply and queue
++} wm;
++
++static INT16 wmWrap(INT32 v) {
++    const INT32 bits = static_cast<UINT16>(v);
++    return static_cast<INT16>(bits < 32768 ? bits : bits - 65536);
++}
++static void wmAction(UINT32 d, INT16 x, INT16 y, BOOLEAN force, BOOLEAN c, BOOLEAN a) {
++    check(wm.n < wm.log.size(), "action capacity");
++    const bool fail = static_cast<int>(wm.n) == wm.fail;
++    if (wm.drift & (d ? 2u : 1u)) {
++        gsRenderCenterX = wmWrap(gsRenderCenterX + (d ? -7 : 3));
++        gsRenderCenterY = wmWrap(gsRenderCenterY + (d ? 11 : -5));
++    }
++    wm.log[wm.n++] = {d, x, y, gsRenderCenterX, gsRenderCenterY, force, c, a,
++                     static_cast<BOOLEAN>(fail)};
++    if (fail) throw 173;
++}
++BOOLEAN ApplyScrolling(INT16 x, INT16 y, BOOLEAN force, BOOLEAN checkOnly) {
++    const BOOLEAN a = ((wm.mask >> (wm.probes++ % 32u)) & 1u) ? wm.yes : 0;
++    wmAction(0, x, y, force, checkOnly, a);
++    return a;
++}
++void queued(UINT32 dir, INT16 x, INT16 y) { wmAction(dir, x, y, 0, 0, 0); }
++static inline void wmQueueThenForward(UINT32 dir, INT16 x, INT16 y) {
++    queued(dir, x, y);
++    ScrollBackground(dir, x, y);
++}
++
++#include "world_scroll.inc"
++struct WmBytes {
++    bool on;
++    std::vector<std::uint8_t> data;
++    void put(UINT32 v, unsigned n = 1) {
++        if (on) for (; n; --n, v >>= 8) data.push_back(static_cast<std::uint8_t>(v));
++    }
++    void xy(INT16 x, INT16 y) { put(static_cast<UINT16>(x), 2); put(static_cast<UINT16>(y), 2); }
++    void state() {
++        xy(gsRenderCenterX, gsRenderCenterY); xy(gsScrollXIncrement, gsScrollYIncrement);
++        put(static_cast<UINT32>(guiScrollDirection), 4);
++        put(gfRenderScroll); put(gfScrollStart); put(gfDoVideoScroll);
++    }
++    void actions() {
++        put(wm.n);
++        for (unsigned i = 0; i < wm.n; ++i) {
++            const auto& a = wm.log[i];
++            put(a.dir, 4); xy(a.x, a.y); xy(a.cx, a.cy);
++            put(a.force); put(a.checkOnly); put(a.reply); put(a.threw);
++        }
++    }
++};
++static void wmReset(INT16 x, INT16 y, BOOLEAN active, UINT32 mask = 0,
++                    BOOLEAN yes = 1, unsigned drift = 0, int fail = -1) {
++    wm = {}; wm.mask = mask; wm.yes = yes; wm.drift = drift; wm.fail = fail;
++    gsRenderCenterX = x; gsRenderCenterY = y;
++    gsScrollXIncrement = 32767; gsScrollYIncrement = -32768;
++    guiScrollDirection = -2147483647; gfScrollStart = 0xff;
++    gfRenderScroll = active; gfDoVideoScroll = 1;
++}
++struct WmOut { INT16 x = 12345, y = -23456; BOOLEAN good = 0x5a; int error = 0; };
++static WmOut wmRun(WmBytes& b, UINT32 f, INT16 sx, INT16 sy, BOOLEAN c, bool alias = false) {
++    b.put(4); b.put(f, 4); b.xy(sx, sy); b.put(c); b.put(alias); b.state();
++    b.put(wm.mask, 4); b.put(wm.yes); b.put(wm.drift); b.put(static_cast<UINT32>(wm.fail), 4);
++    WmOut r;
++    try { r.good = HandleScrollDirections(f, sx, sy, &r.x, alias ? &r.x : &r.y, c); }
++    catch (int e) { r.error = e; }
++    if (wm.fail >= 0) {
++        check(r.error == 173 && wm.n == static_cast<unsigned>(wm.fail + 1), "exception stops calls");
++        check(r.x == 12345 && r.y == -23456 && r.good == 0x5a, "exception leaves outputs untouched");
++    } else check(r.error == 0 && r.good <= 1 && (!alias || r.y == -23456), "normal return");
++    for (unsigned i = 0; i < wm.n; ++i) {
++        const auto& a = wm.log[i];
++        check(a.dir ? (!c && a.x == sx && a.y == sy) : (!a.force && a.checkOnly == c),
++              "raw callback arguments");
++    }
++    b.actions(); b.state(); b.xy(r.x, r.y); b.put(r.good); b.put(static_cast<UINT32>(r.error), 4);
++    return r;
++}
++
++void worldMatrix(bool record) {
++    WmBytes b{record, {}};
++    constexpr INT16 lo = -32768, hi = 32767;
++    constexpr INT16 points[] = {lo, -32767, -32766, -24577, -16385, -8193, -257, -9, -5,
++                                -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 9, 257, 8191, 16384, 24576, 32765, 32766, hi};
++    const auto project = [&](bool screen, INT16 x, INT16 y) {
++        const auto fn = screen ? FromCellToScreenCoordinates : FromScreenToCellCoordinates;
++        INT16 a = 12345, z = -23456, alias = 117;
++        fn(x, y, &a, &z); fn(x, y, &alias, &alias);
++        check(alias == z, "projection same pointer: Y wins");
++        b.put(1); b.put(screen); b.xy(x, y); b.xy(a, z); b.put(static_cast<UINT16>(alias), 2);
++        return std::array<INT16, 2>{a, z};
++    };
++    for (const bool screen : {false, true})
++        for (INT16 x : points) for (INT16 y : points) project(screen, x, y);
++    check(project(true, hi, lo) == std::array<INT16, 2>{-2, -1}, "screen wrap");
++    check(project(true, hi, hi) == std::array<INT16, 2>{0, -2}, "screen sum wrap");
++    check(project(false, lo, hi) == std::array<INT16, 2>{8192, 24576}, "cell positive extreme");
++    check(project(false, hi, lo) == std::array<INT16, 2>{-8191, -24575}, "cell negative extreme");
++    check(project(false, -4, 0) == std::array<INT16, 2>{0, 1}, "cell truncation and bias");
++
++    constexpr UINT32 bits[] = {8, 4, 1, 2, 0x20, 0x40, 0x80, 0x200};
++    constexpr UINT32 norm[] = {0, 1, 2, 3, 4, 0x40, 0x200, 0x40, 8, 0x20, 0x80, 0x20, 12, 0x20, 0x80, 0x20};
++    for (unsigned mask = 0; mask < 256; ++mask) {
++        UINT32 f = 0;
++        for (unsigned i = 0; i < 8; ++i) if (mask & (1u << i)) f |= bits[i];
++        for (UINT32 junk : {0u, 0x10u, 0x80000100u, 0xfffffd10u}) {
++            const UINT32 r = fold(f | junk), e = norm[f & 15u];
++            check(r == (e > 15u ? e : f | junk), "normalization priority and preservation");
++            b.put(2); b.put(f | junk, 4); b.put(r, 4);
++        }
++    }
++
++    for (BOOLEAN active : std::array<BOOLEAN, 3>{0, 0x80, 0xff}) {
++        wmReset(hi, lo, active, 0, 1, 2);
++        constexpr INT16 xs[2][3] = {{lo, hi, 32766}, {-1, -2, -3}};
++        constexpr INT16 ys[2][3] = {{-1, hi, -1}, {hi, -1, hi}};
++        for (unsigned i = 0; i < 3; ++i) {
++            wm.n = 0; b.put(3); b.state();
++            wmQueueThenForward(i ? 4u : 0x80000100u, i ? -1 : lo, i ? lo : -1);
++            check(wm.n == 1 && gfRenderScroll == 1 && gfScrollStart == (!active && !i), "queue start");
++            check(static_cast<UINT32>(guiScrollDirection) ==
++                  (0x80000100u | (active ? 1u : 0u) | (i ? 4u : 0u)), "queue direction bits");
++            check(gsScrollXIncrement == xs[!!active][i] && gsScrollYIncrement == ys[!!active][i], "queue wrap");
++            b.actions(); b.state();
++        }
++    }
++
++    constexpr BOOLEAN checksOnly[] = {0, 1, 0x80, 0xff};
++    constexpr INT16 targets[4][4][2] = {
++        {{102,-53},{101,-65},{105,-58},{99,-63}}, {{105,-56},{101,-65},{108,-61},{103,-67}},
++        {{102,-53},{112,-54},{105,-58},{110,-52}}, {{109,-49},{108,-61},{112,-54},{114,-56}}
++    };
++    constexpr INT16 first[4][2] = {{95,-55},{95,-55},{106,-44},{102,-51}};
++    constexpr UINT32 fallback[4][2] = {{1,8},{1,4},{2,8},{4,2}};
++    for (unsigned d = 0; d < 4; ++d) for (UINT32 a = 0; a < 4; ++a)
++        for (BOOLEAN c : checksOnly) for (BOOLEAN yes : std::array<BOOLEAN, 2>{0x80, 0xff}) {
++            const UINT32 dir = bits[4 + d];
++            wmReset(100, -50, 0, a, yes, 3);
++            const auto r = wmRun(b, dir, 8, 12, c);
++            check(r.good == (a != 0) && r.x == targets[d][a][0] && r.y == targets[d][a][1],
++                  "diagonal fallback, blocked target or recomputation");
++            check(wm.log[0].dir == 0 && wm.log[0].x == first[d][0] && wm.log[0].y == first[d][1] &&
++                  wm.log[1].dir == 0 && wm.log[1].x == targets[d][0][0] &&
++                  wm.log[1].y == targets[d][0][1], "diagonal probe order and drift");
++            check(wm.n == (a && !c ? 3u : 2u), "diagonal queue count");
++            if (a && !c) check(wm.log[2].dir == (a == 3 ? dir : fallback[d][a - 1]), "diagonal queue choice");
++        }
++
++    wmReset(100, -50, 0, 2, 0xff, 3);
++    const auto multi = wmRun(b, 0x8000000cu, 8, 12, 0);
++    check(multi.good == 1 && multi.x == 98 && multi.y == -45 && wm.n == 4 &&
++          wm.log[1].dir == 8 && wm.log[3].dir == 4, "blocked cardinal still queues before next probe");
++    wmReset(hi, lo, 0, 1, 0x80, 1);
++    const auto alias = wmRun(b, 8, lo, hi, 0xff, true);
++    check(alias.good == 1 && alias.x == -24576 && wm.log[0].x == 24576 && wm.n == 1, "wrapped negation and alias");
++    wmReset(100, -50, 0);
++    const auto none = wmRun(b, 0xfffffd10u, -9, 7, 0);
++    check(!none.good && !none.x && !none.y && !wm.n, "unsupported flags only");
++
++    constexpr UINT32 masks[] = {0, 0xfff, 0x555, 0xaaa};
++    constexpr INT16 steps[][2] = {{8,12},{lo,hi},{hi,lo},{-5,-3},{0,0},{1,-1},{-32767,32766}};
++    for (unsigned m = 0; m < 256; ++m) for (unsigned v = 0; v < 4; ++v) for (BOOLEAN c : checksOnly) {
++        UINT32 f = (m & 1u) ? 0x80000110u : 0u;
++        for (unsigned i = 0; i < 8; ++i) if (m & (1u << i)) f |= bits[i];
++        const auto& s = steps[(m + v) % 7];
++        wmReset(m & 2u ? lo : hi, m & 4u ? hi : lo, v & 1u ? 0x80 : 0,
++                masks[v], v & 1u ? 0xff : 0x80, (m + v) % 4);
++        wmRun(b, f, s[0], s[1], c);
++    }
++    for (BOOLEAN c : checksOnly) for (int i = 0; i < (c ? 12 : 20); ++i) {
++        wmReset(hi, lo, 0, 0xfff, 0x80, 3, i);
++        wmRun(b, 0xffffffffu, lo, hi, c, (i & 1) != 0);
++        if (i == 0 || (!c && i == 1))
++            check(!gfRenderScroll && gfScrollStart == 0xff && gsScrollXIncrement == hi &&
++                  gsScrollYIncrement == lo && guiScrollDirection == -2147483647, "throw before first queue commit");
++    }
++    if (record) std::cout.write(reinterpret_cast<const char*>(b.data.data()),
++                                static_cast<std::streamsize>(b.data.size()));
++}
++
++void fallbackOnly()
++{
++    wmReset(0,0,0x80);
++    gfDoVideoScroll=FALSE;
++    std::memset(gpZBuffer,0x7f,sizeof(gpZBuffer));
++    ScrollBackground(SCROLL_RIGHT,40,20);
++    check(fallback==2 && gfRenderScroll==0x80 && gfScrollStart==0xff && gsScrollXIncrement==32767 &&
++          gsScrollYIncrement==-32768 && guiScrollDirection==-2147483647,"software path leaves request untouched");
++    gfDoVideoScroll=TRUE;
++}
++#ifdef P710_TEST_RUST_SCROLL
++enum WmAbiSlot { wmScreen, wmCell, wmFlags, wmQueue, wmDirections, wmUnselected };
++static WmAbiSlot wmSelected = wmUnselected;
++static std::array<unsigned, wmUnselected> wmCalls{};
++
++extern "C" {
++#define WM_ABI_DECL(name) decltype(name) __real_##name; decltype(name) __wrap_##name;
++WM_ABI_DECL(ja2_blt_scroll_to_screen)
++WM_ABI_DECL(ja2_blt_scroll_to_cell)
++WM_ABI_DECL(ja2_blt_scroll_flags)
++WM_ABI_DECL(ja2_blt_scroll_queue)
++WM_ABI_DECL(ja2_blt_scroll_directions)
++#undef WM_ABI_DECL
++
++Ja2ScrollPoint __wrap_ja2_blt_scroll_to_screen(INT16 x, INT16 y) {
++    ++wmCalls[wmScreen];
++    const auto r = __real_ja2_blt_scroll_to_screen(x, y);
++    return wmSelected == wmScreen ? Ja2ScrollPoint{-30123, 20789} : r;
++}
++Ja2ScrollPoint __wrap_ja2_blt_scroll_to_cell(INT16 x, INT16 y) {
++    ++wmCalls[wmCell];
++    const auto r = __real_ja2_blt_scroll_to_cell(x, y);
++    return wmSelected == wmCell ? Ja2ScrollPoint{12003, -24007} : r;
++}
++UINT32 __wrap_ja2_blt_scroll_flags(UINT32 f) {
++    ++wmCalls[wmFlags];
++    const auto r = __real_ja2_blt_scroll_flags(f);
++    return wmSelected == wmFlags ? 0x80400200u : r;
++}
++Ja2ScrollPending __wrap_ja2_blt_scroll_queue(Ja2ScrollPending p, UINT32 d, INT16 x, INT16 y) {
++    ++wmCalls[wmQueue];
++    auto r = __real_ja2_blt_scroll_queue(p, d, x, y);
++    if (wmSelected == wmQueue) r = {0xf1234567u, -12345, 23456, 0xa2, 0xb3, r.reserved};
++    return r;
++}
++Ja2ScrollReply __wrap_ja2_blt_scroll_directions(UINT32 f, INT16 x, INT16 y,
++        Ja2ScrollPoint c, BOOLEAN k, void* p, Ja2ScrollVisitor v) {
++    ++wmCalls[wmDirections];
++    const auto r = __real_ja2_blt_scroll_directions(f, x, y, c, k, p, v);
++    return wmSelected == wmDirections && r.ok == 1 ? Ja2ScrollReply{12396, -28730, 0xe1, 1} : r;
++}
++}
++
++struct WmAbiContext {
++    struct Action { UINT32 d; INT16 x, y; BOOLEAN k; };
++    std::array<Action, 20> log{};
++    unsigned n = 0, refuse = 20;
++    BOOLEAN ok = 1, accepted = 0x80;
++    WmAbiContext* nested = nullptr;
++    Ja2ScrollReply inner{};
++};
++
++extern "C" {
++static Ja2ScrollReply wmAbiVisit(void* p, UINT32 d, INT16 x, INT16 y, BOOLEAN k) noexcept {
++    auto* s = static_cast<WmAbiContext*>(p);
++    const unsigned i = s->n++;
++    if (i < s->log.size()) s->log[i] = {d, x, y, k};
++    if (i == 0 && s->nested)
++        s->inner = ja2_blt_scroll_directions(SCROLL_RIGHT, 7, -9, {-19, 23},
++                                            0xa7, s->nested, wmAbiVisit);
++    return {101, -103, static_cast<BOOLEAN>(d ? 0xff : s->accepted),
++            static_cast<BOOLEAN>(i == s->refuse ? s->ok : 1)};
++}
++}
++
++void worldAbi() {
++    using Transform = Ja2ScrollPoint (*)(INT16, INT16);
++    using Visitor = Ja2ScrollReply (*)(void*, UINT32, INT16, INT16, BOOLEAN);
++    using Queue = Ja2ScrollPending (*)(Ja2ScrollPending, UINT32, INT16, INT16);
++    using Directions = Ja2ScrollReply (*)(UINT32, INT16, INT16, Ja2ScrollPoint,
++                                          BOOLEAN, void*, Ja2ScrollVisitor);
++    check((std::is_same_v<decltype(&ja2_blt_scroll_to_screen), Transform> &&
++           std::is_same_v<decltype(&ja2_blt_scroll_to_cell), Transform> &&
++           std::is_same_v<decltype(&ja2_blt_scroll_flags), UINT32 (*)(UINT32)> &&
++           std::is_same_v<decltype(&ja2_blt_scroll_queue), Queue> &&
++           std::is_same_v<decltype(&ja2_blt_scroll_directions), Directions> &&
++           std::is_same_v<Ja2ScrollVisitor, Visitor>), "scroll prototypes");
++
++#define WM_OFF(T, m, n) (__builtin_offsetof(T, m) == (n))
++    check(sizeof(Ja2ScrollPoint) == 4 && alignof(Ja2ScrollPoint) == 2 &&
++          WM_OFF(Ja2ScrollPoint, x, 0) && WM_OFF(Ja2ScrollPoint, y, 2), "point layout");
++    check(sizeof(Ja2ScrollReply) == 6 && alignof(Ja2ScrollReply) == 2 &&
++          WM_OFF(Ja2ScrollReply, x, 0) && WM_OFF(Ja2ScrollReply, y, 2) &&
++          WM_OFF(Ja2ScrollReply, accepted, 4) && WM_OFF(Ja2ScrollReply, ok, 5), "reply layout");
++    check(sizeof(Ja2ScrollPending) == 12 && alignof(Ja2ScrollPending) == 4 &&
++          WM_OFF(Ja2ScrollPending, direction, 0) && WM_OFF(Ja2ScrollPending, x, 4) &&
++          WM_OFF(Ja2ScrollPending, y, 6) && WM_OFF(Ja2ScrollPending, start, 8) &&
++          WM_OFF(Ja2ScrollPending, render, 9) && WM_OFF(Ja2ScrollPending, reserved, 10),
++          "pending layout");
++#undef WM_OFF
++
++    const auto zero = [](Ja2ScrollReply r) { return !r.x && !r.y && !r.accepted && !r.ok; };
++    const auto target = [](Ja2ScrollReply r, WmAbiContext::Action a) {
++        return r.x == a.x && r.y == a.y;
++    };
++    const auto s = ja2_blt_scroll_to_screen(32767, -32768);
++    const auto c = ja2_blt_scroll_to_cell(-32768, 32766);
++    check(s.x == -2 && s.y == -1 && c.x == 8191 && c.y == 24575, "integer transforms");
++    constexpr UINT32 alias = 0x80010000u | 0x110u;
++    check(ja2_blt_scroll_flags(alias) == alias &&
++          ja2_blt_scroll_flags(SCROLL_LEFT | SCROLL_UP) == SCROLL_UPLEFT &&
++          ja2_blt_scroll_flags(SCROLL_RIGHT | SCROLL_DOWN) == SCROLL_DOWNRIGHT, "flags ABI");
++
++    const auto fresh = ja2_blt_scroll_queue({0x40000001u, 1, 2, 0xff, 0, 0xffff},
++                                           0x80000200u, -32768, 32767);
++    check(fresh.direction == 0x80000200u && fresh.x == -32768 && fresh.y == 32767 &&
++          fresh.start == 1 && fresh.render == 1 && fresh.reserved == 0, "fresh queue");
++    const auto next = ja2_blt_scroll_queue({0x80000001u, 32767, -32768, 0xff, 0x80, 0xffff},
++                                          0x40000200u, 2, -2);
++    check(next.direction == 0xc0000201u && next.x == -32767 && next.y == 32766 &&
++          next.start == 0 && next.render == 1 && next.reserved == 0, "active queue");
++
++    WmAbiContext a{}, b{};
++    const auto run = [](UINT32 f, BOOLEAN k, WmAbiContext* p, Ja2ScrollVisitor v) {
++        return ja2_blt_scroll_directions(f, -32768, 32767, {41, -57}, k, p, v);
++    };
++    check(zero(run(SCROLL_LEFT, 0, nullptr, wmAbiVisit)), "null context");
++    check(zero(run(SCROLL_LEFT, 0, &a, nullptr)) && a.n == 0, "null visitor");
++    const auto idle = run(alias, 0, &a, wmAbiVisit);
++    check(idle.x == 0 && idle.y == 0 && idle.accepted == 0 && idle.ok == 1 && !a.n,
++          "unsupported direction bits");
++
++    a.nested = &b; b.accepted = 0xff;
++    const auto outer = run(alias | SCROLL_LEFT, 0, &a, wmAbiVisit);
++    check(a.n == 2 && a.log[0].d == 0 && a.log[0].k == 0 && a.log[1].d == SCROLL_LEFT &&
++          a.log[1].x == -32768 && a.log[1].y == 32767 && a.log[1].k == 0 &&
++          target(outer, a.log[0]) && outer.ok == 1 && outer.accepted == 1, "outer probe and queue");
++    check(b.n == 1 && b.log[0].d == 0 && b.log[0].k == 0xa7 && target(a.inner, b.log[0]) &&
++          a.inner.ok == 1 && a.inner.accepted == 1, "independent nested checked probe");
++
++    a = {}; a.accepted = 0;
++    const auto blocked = run(SCROLL_LEFT, 0, &a, wmAbiVisit);
++    check(a.n == 2 && a.log[1].d == SCROLL_LEFT && target(blocked, a.log[0]) &&
++          blocked.accepted == 0 && blocked.ok == 1, "queue acceptance ignored");
++    constexpr UINT32 both = SCROLL_LEFT | SCROLL_UP;
++    a = {};
++    check(run(both, 0, &a, wmAbiVisit).ok == 1 && a.n == 4 && a.log[0].d == 0 &&
++          a.log[2].d == 0 && (a.log[1].d | a.log[3].d) == both, "no implicit folding");
++    for (BOOLEAN ok : std::array<BOOLEAN, 2>{0, 2}) {
++        for (unsigned i = 0; i < 2; ++i) {
++            a = {}; a.refuse = i; a.ok = ok;
++            check(zero(run(both, 0, &a, wmAbiVisit)) && a.n == i + 1, "stop on callback refusal");
++        }
++    }
++}
++
++void worldDispatch() {
++    struct RestoreSelection { ~RestoreSelection() { wmSelected = wmUnselected; } } restore;
++    wmCalls = {};
++    INT16 x = 0, y = 0;
++    wmSelected = wmScreen;
++    FromCellToScreenCoordinates(4, 2, &x, &y);
++    check(x == -30123 && y == 20789, "screen dispatch");
++    wmSelected = wmCell;
++    FromScreenToCellCoordinates(4, 2, &x, &y);
++    check(x == 12003 && y == -24007, "cell dispatch");
++    wmSelected = wmFlags;
++    check(fold(SCROLL_LEFT | SCROLL_UP) == 0x80400200u, "flags dispatch");
++    wmSelected = wmQueue;
++    wmReset(12, -34, 0);
++    ScrollBackground(SCROLL_LEFT, 5, -7);
++    check(static_cast<UINT32>(guiScrollDirection) == 0xf1234567u &&
++          gsScrollXIncrement == -12345 && gsScrollYIncrement == 23456 &&
++          gfScrollStart == 0xa2 && gfRenderScroll == 0xb3, "queue dispatch");
++
++    wmSelected = wmDirections;
++    wmReset(12, -34, 0, 1, 0x80);
++    const auto moved = HandleScrollDirections(SCROLL_LEFT, 5, -7, &x, &y, 0x80);
++    check(x == 12396 && y == -28730 && moved == 0xe1, "direction dispatch");
++    wmSelected = wmUnselected;
++    wmReset(12, -34, 0, 1, 0x80, 1, 0);
++    x = -123; y = 456;
++    int caught = 0;
++    try { (void)HandleScrollDirections(SCROLL_LEFT, 5, -7, &x, &y, FALSE); }
++    catch (int value) { caught = value; }
++    check(caught == 173 && x == -123 && y == 456 && wm.n == 1, "exception dispatch");
++    check(wmCalls == std::array<unsigned, wmUnselected>{1, 1, 1, 1, 2}, "dispatch counts");
++}
++#endif
++}
+ int main(int argc, char** argv) {
++    if (argc==2 && std::string(argv[1]).rfind("--world",0)==0) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode=="--world" || mode=="--world-record") {
++                world_test::fallbackOnly();
++                world_test::worldMatrix(mode=="--world-record");
++                if (mode=="--world-record") return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_SCROLL
++            else if (mode=="--world-abi") world_test::worldAbi();
++            else if (mode=="--world-dispatch") world_test::worldDispatch();
++#endif
++            else return 2;
++            std::cout<<"PASS: "<<checks<<" world scroll "<<mode<<" checks\n";
++            return 0;
++        } catch (const std::exception& e) {std::cerr<<"after "<<checks<<": "<<e.what()<<'\n';return 1;}
++    }
+     if (argc == 2 && std::string(argv[1]) == "--matrix") {
+         try { matrix(); return 0; }
+         catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

@@ -1,0 +1,603 @@
+diff --git a/Laptop/finances.cpp b/Laptop/finances.cpp
+index 6d784b8..0b42b78 100644
+--- a/Laptop/finances.cpp
++++ b/Laptop/finances.cpp
+@@ -325,8 +325,59 @@ FinanceUnitPtr GetFinance(UINT32 uiId)
+  return (pFinance);
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace
++{
++enum class FinanceFilter : UINT8 { Debits, Credits, CreditsOnDay, DebitsOnDay, ThroughDay };
++enum class FinanceQuery : UINT8 { PreviousBalance, TodayBalance, PreviousMine, TodayMine, TodayOther, PreviousOther };
++static_assert(DEPOSIT_FROM_GOLD_MINE == 16 && DEPOSIT_FROM_SILVER_MINE == 17);
++static_assert(sizeof(Ja2SaveScan) == 16 && RECORD_SIZE == 14);
++
++UINT32 SumFinanceList(FinanceFilter mode, UINT32 query = 0)
++{
++	UINT32 total = 0;
++	for (const FinanceUnit* item = pFinanceListHead; item; item = item->Next)
++		total = ja2_save_finance_sum(static_cast<UINT8>(mode), total, query, item->uiDate, item->iAmount);
++	return total;
++}
++
++INT32 ScanFinanceFile(FinanceQuery mode)
++{
++	const UINT32 minutes = GetWorldTotalMin();
++	if (!FileExists(FINANCES_DATA_FILE)) return 0;
++	HWFILE file = FileOpen(FINANCES_DATA_FILE, FILE_OPEN_EXISTING | FILE_ACCESS_READ, FALSE);
++	if (!file) {
++		FileClose(file);
++		return 0;
++	}
++
++	Ja2SaveFinanceBytes data{};
++	Ja2SaveScan state{};
++	UINT32 consumed = sizeof(INT32);
++	while (consumed < FileGetSize(file) && !state.stop) {
++		if (mode == FinanceQuery::PreviousMine) FileGetPos(file);
++		FileSeek(file, consumed - sizeof(INT32) + RECORD_SIZE, FILE_SEEK_FROM_END);
++		consumed += RECORD_SIZE;
++		if (mode == FinanceQuery::PreviousMine) FileGetPos(file);
++		INT32 bytesRead = 0;
++		const auto item = ReadFinanceItem(file, data, bytesRead, false);
++		if (mode != FinanceQuery::PreviousBalance) {
++			AssertMsg(bytesRead, "Failed To Read Data Entry");
++		}
++		state = ja2_save_finance_scan(static_cast<UINT8>(mode), minutes, item, state);
++		memcpy(data.bytes + 2, &state.date, sizeof(state.date));
++	}
++	FileClose(file);
++	return state.value;
++}
++}
++#endif
++
+ UINT32 GetTotalDebits()
+ {
++#ifdef P710_RUST_SAVE
++	return SumFinanceList(FinanceFilter::Debits);
++#else
+ 	// returns the total of the debits
+ 	UINT32 uiDebits=0;
+ 	FinanceUnitPtr pFinance=pFinanceListHead;
+@@ -343,10 +394,14 @@ UINT32 GetTotalDebits()
+ 	}
+ 
+ 	return uiDebits;
++#endif
+ }
+ 
+ UINT32 GetTotalCredits()
+ {
++#ifdef P710_RUST_SAVE
++	return SumFinanceList(FinanceFilter::Credits);
++#else
+  	// returns the total of the credits
+ 	UINT32 uiCredits = 0;
+ 	FinanceUnitPtr pFinance=pFinanceListHead;
+@@ -363,10 +418,14 @@ UINT32 GetTotalCredits()
+ 	}
+ 
+ 	return uiCredits;
++#endif
+ }
+ 
+ UINT32 GetDayCredits(UINT32 usDayNumber)
+ {
++#ifdef P710_RUST_SAVE
++	return SumFinanceList(FinanceFilter::CreditsOnDay, usDayNumber);
++#else
+ 	// returns the total of the credits for day( note resolution of usDayNumber is days)
+ 	UINT32 uiCredits = 0;
+ 	FinanceUnitPtr pFinance = pFinanceListHead;
+@@ -382,10 +441,14 @@ UINT32 GetDayCredits(UINT32 usDayNumber)
+ 	}
+ 
+ 	return uiCredits;
++#endif
+ }
+ 
+ UINT32 GetDayDebits(UINT32 usDayNumber)
+ {
++#ifdef P710_RUST_SAVE
++	return SumFinanceList(FinanceFilter::DebitsOnDay, usDayNumber);
++#else
+ 	// returns the total of the debits
+ 	UINT32 uiDebits=0;
+ 	FinanceUnitPtr pFinance=pFinanceListHead;
+@@ -400,10 +463,14 @@ UINT32 GetDayDebits(UINT32 usDayNumber)
+ 	}
+ 
+ 	return uiDebits;
++#endif
+ }
+ 
+ INT32 GetTotalToDay( INT32 sTimeInMins )
+ {
++#ifdef P710_RUST_SAVE
++	return static_cast<INT32>(SumFinanceList(FinanceFilter::ThroughDay, static_cast<UINT32>(sTimeInMins)));
++#else
+ 	// gets the total amount to this day
+ 	UINT32 uiTotal = 0;
+ 	FinanceUnitPtr pFinance = pFinanceListHead;
+@@ -418,6 +485,7 @@ INT32 GetTotalToDay( INT32 sTimeInMins )
+ 	}
+ 
+ 	return uiTotal;
++#endif
+ }
+ INT32 GetYesterdaysIncome( void )
+ {
+@@ -2042,6 +2110,9 @@ INT32 GetPreviousBalanceToDate( void )
+ 
+ INT32 GetPreviousDaysBalance( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::PreviousBalance);
++#else
+ 	// find out what today is, then go back 2 days, get balance for that day
+ 	HWFILE hFileHandle;
+ 	INT32 iBytesRead=0;
+@@ -2130,12 +2201,16 @@ INT32 GetPreviousDaysBalance( void )
+ 	// reached 3 days ago, or beginning of file
+ 	return iBalanceToDate;
+ 
++#endif
+ }
+ 
+ 
+ 
+ INT32 GetTodaysBalance( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::TodayBalance);
++#else
+ 	// find out what today is, then go back 2 days, get balance for that day
+ 	HWFILE hFileHandle;
+ 	INT32 iBytesRead=0;
+@@ -2214,12 +2289,16 @@ INT32 GetTodaysBalance( void )
+ 
+ 	// reached 3 days ago, or beginning of file
+ 	return iBalanceToDate;
++#endif
+ }
+ 
+ 
+ 
+ INT32 GetPreviousDaysIncome( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::PreviousMine);
++#else
+ 	// will return the income from the previous day
+ 	// which is todays starting balance - yesterdays starting balance
+ 	HWFILE hFileHandle;
+@@ -2319,11 +2398,15 @@ INT32 GetPreviousDaysIncome( void )
+ 
+ 	return( iTotalPreviousIncome );
+ 
++#endif
+ }
+ 
+ 
+ INT32 GetTodaysDaysIncome( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::TodayMine);
++#else
+ 	// will return the income from the previous day
+ 	// which is todays starting balance - yesterdays starting balance
+ 	HWFILE hFileHandle;
+@@ -2419,6 +2502,7 @@ INT32 GetTodaysDaysIncome( void )
+ 
+ 	return( iTotalIncome );
+ 
++#endif
+ }
+ 
+ void SetFinanceButtonStates( void )
+@@ -2459,6 +2543,9 @@ void SetFinanceButtonStates( void )
+ 
+ INT32 GetTodaysOtherDeposits( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::TodayOther);
++#else
+ 	// grab todays other deposits
+ 
+ 	HWFILE hFileHandle;
+@@ -2556,11 +2643,15 @@ INT32 GetTodaysOtherDeposits( void )
+ 	FileClose( hFileHandle );
+ 
+ 	return( iTotalIncome );
++#endif
+ }
+ 
+ 
+ INT32 GetYesterdaysOtherDeposits( void )
+ {
++#ifdef P710_RUST_SAVE
++	return ScanFinanceFile(FinanceQuery::PreviousOther);
++#else
+ 	HWFILE hFileHandle;
+ 	INT32 iBytesRead=0;
+ 	UINT32 iDateInMinutes = 0;
+@@ -2653,6 +2744,7 @@ INT32 GetYesterdaysOtherDeposits( void )
+ 	FileClose( hFileHandle );
+ 
+ 	return( iTotalPreviousIncome );
++#endif
+ }
+ 
+ 
+@@ -2662,14 +2754,28 @@ INT32 GetTodaysDebits( void )
+ 
+ 	// currentbalance - todays balance - Todays income - other deposits
+ 
++#ifdef P710_RUST_SAVE
++	const INT32 current = GetCurrentBalance();
++	const INT32 previous = GetTodaysBalance();
++	const INT32 mine = GetTodaysDaysIncome();
++	return ja2_save_finance_debits(current, previous, mine, GetTodaysOtherDeposits());
++#else
+ 	return( GetCurrentBalance( ) - GetTodaysBalance( ) - GetTodaysDaysIncome( ) - GetTodaysOtherDeposits( ) );
++#endif
+ }
+ 
+ INT32 GetYesterdaysDebits( void )
+ {
+ 	// return the expenses for yesterday
+ 
++#ifdef P710_RUST_SAVE
++	const INT32 current = GetTodaysBalance();
++	const INT32 previous = GetPreviousDaysBalance();
++	const INT32 mine = GetPreviousDaysIncome();
++	return ja2_save_finance_debits(current, previous, mine, GetYesterdaysOtherDeposits());
++#else
+ 	return( GetTodaysBalance( ) - GetPreviousDaysBalance( ) - GetPreviousDaysIncome( ) - GetYesterdaysOtherDeposits( ) );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 604c7b9..331f278 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -508,18 +508,21 @@ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+ add_test(NAME save.pages_matrix COMMAND p710_native_save_header_tests --pages)
++add_test(NAME save.finance_matrix COMMAND p710_native_save_header_tests --finance)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+   foreach(symbol IN ITEMS slot filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+-      history_page finance_page ledger_count ledger_last)
++      history_page finance_page ledger_count ledger_last
++      finance_scan finance_sum finance_debits)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+   add_test(NAME save.pages_dispatch COMMAND p710_native_save_header_tests --pages-dispatch)
++  add_test(NAME save.finance_dispatch COMMAND p710_native_save_header_tests --finance-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 98c3859..1f970cd 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -25,6 +25,21 @@ extern UINT32 guiLastPageInRecordsList;
+ extern INT32 GetNumberOfHistoryPages();
+ extern BOOLEAN IncrementCurrentPageHistoryDisplay();
+ extern INT32 iCurrentHistoryPage;
++extern UINT32 guiGameClock;
++extern UINT32 GetTotalDebits();
++extern UINT32 GetTotalCredits();
++extern UINT32 GetDayCredits(UINT32);
++extern UINT32 GetDayDebits(UINT32);
++extern INT32 GetTotalToDay(INT32);
++extern INT32 GetCurrentBalance();
++extern INT32 GetPreviousDaysBalance();
++extern INT32 GetTodaysBalance();
++extern INT32 GetPreviousDaysIncome();
++extern INT32 GetTodaysDaysIncome();
++extern INT32 GetTodaysOtherDeposits();
++extern INT32 GetYesterdaysOtherDeposits();
++extern INT32 GetTodaysDebits();
++extern INT32 GetYesterdaysDebits();
+ #include "BufferMan.h"
+ #include <limits>
+ #include "SaveLoadGame.h"
+@@ -822,6 +837,174 @@ void ledgerCheckFile(const char* name, const LedgerBytes& expected) {
+     ledgerBytesEqual(actual.data(), expected.data(), static_cast<UINT32>(expected.size()));
+ }
+ 
++struct FinanceRow {
++    UINT32 date;
++    UINT8 code;
++    INT32 amount, balance;
++};
++
++void financeLoad(const std::vector<FinanceRow>& rows, UINT32 minutes)
++{
++    ClearFinanceList();
++    LedgerBytes bytes(4 + 14 * rows.size(), 0);
++    auto* out = bytes.data() + 4;
++    for (const auto& r : rows) {
++        out[0] = r.code;
++        ledgerPack(out + 2, UINT32(r.date - 1500u));
++        ledgerPack(out + 6, r.amount);
++        ledgerPack(out + 10, r.balance);
++        out += 14;
++    }
++    guiGameClock = minutes * 60u;
++    writeLedger(FINANCES_DATA_FILE, bytes);
++    OpenAndReadFinancesFile();
++}
++
++void financeExpect(UINT32 got, UINT32 want, const char* message)
++{
++    record32(got);
++    check(got == want, message);
++}
++
++const std::array<INT32 (*)(), 6> financeScans{
++    GetPreviousDaysBalance, GetTodaysBalance, GetPreviousDaysIncome,
++    GetTodaysDaysIncome, GetTodaysOtherDeposits, GetYesterdaysOtherDeposits
++};
++
++void financeMatrix()
++{
++    constexpr INT32 lo = std::numeric_limits<INT32>::min();
++    constexpr INT32 hi = std::numeric_limits<INT32>::max();
++    constexpr UINT32 umax = std::numeric_limits<UINT32>::max();
++    constexpr INT32 lastStart = hi / 1440 * 1440;
++    const UINT32 initialClock = guiGameClock;
++
++    auto mine = [](UINT8 code) { return code == 16 || code == 17; };
++    auto row = [](UINT32 day, UINT8 code, INT32 amount, INT32 bal) {
++        return FinanceRow{day * 1440u, code, amount, bal};
++    };
++    auto sums = [&](const std::vector<FinanceRow>& rows, bool daily) {
++        auto side = [&](bool positive, bool filter, UINT32 day) {
++            long long total = 0;
++            for (const auto& r : rows) {
++                if ((!filter || r.date / 1440u == day) && (positive ? r.amount > 0 : r.amount < 0))
++                    total += r.amount;
++            }
++            return UINT32(total);
++        };
++        financeExpect(GetTotalDebits(), side(true, false, 0), "total debits");
++        financeExpect(GetTotalCredits(), side(false, false, 0), "total credits");
++        if (daily) {
++            const std::array<UINT32, 10> days{0, 1, 2, 3, 4, 5, 6, hi / 1440, umax / 1440u, umax};
++            for (UINT32 day : days) {
++                financeExpect(GetDayDebits(day), side(true, true, day), "day debits");
++                financeExpect(GetDayCredits(day), side(false, true, day), "day credits");
++            }
++        }
++        const std::array<INT32, 18> queries{
++            lo, -2880, -2879, -1441, -1440, -1439, -1, 0, 1,
++            1439, 1440, 2879, 2880, 7199, 8640, lastStart - 1, lastStart, hi
++        };
++        for (INT32 minutes : queries) {
++            long long total = 0;
++            for (const auto& r : rows) {
++                if (static_cast<long long>(r.date / 1440u) <= minutes / 1440)
++                    total += r.amount;
++            }
++            financeExpect(UINT32(GetTotalToDay(minutes)), UINT32(total), "through day");
++        }
++    };
++    auto debit = [&](INT32 (*fn)(), INT32 start, std::array<INT32, 3> parts, const char* message) {
++        long long want = start;
++        for (INT32 part : parts) {
++            want -= part;
++            if (want < lo || want > hi)
++                return;
++        }
++        financeExpect(UINT32(fn()), UINT32(want), message);
++    };
++    auto scenario = [&](const std::vector<FinanceRow>& rows, UINT32 minutes,
++                        const std::vector<INT32>& expected = {}) {
++        financeLoad(rows, minutes);
++        sums(rows, true);
++        const INT32 balance = GetCurrentBalance();
++        record32(UINT32(balance));
++        std::array<INT32, 6> got{};
++        check(expected.empty() || expected.size() == got.size(), "reverse fixture size");
++        for (UINT32 i = 0; i < got.size(); ++i) {
++            got[i] = financeScans[i]();
++            record32(UINT32(got[i]));
++            if (!expected.empty())
++                check(got[i] == expected[i], "fixed reverse scan");
++        }
++
++        const UINT32 day = minutes / 1440u;
++        const UINT32 base = (minutes - 1440u) / 1440u;
++        auto balanceOn = [&](INT32 value, UINT32 target) {
++            return value == 0 || std::any_of(rows.begin(), rows.end(), [&](const FinanceRow& r) {
++                return r.date / 1440u == target && r.balance == value;
++            });
++        };
++        check(base < 2u ? got[0] == 0 : balanceOn(got[0], base - 2u), "previous balance bound");
++        check(balanceOn(got[1], day - 1u), "today balance bound");
++
++        INT32 mineLo = 0, mineHi = 0, otherHi = 0;
++        for (const auto& r : rows) {
++            if (mine(r.code)) {
++                mineLo += std::min(INT32(0), r.amount);
++                mineHi += std::max(INT32(0), r.amount);
++            } else {
++                otherHi += std::max(INT32(0), r.amount);
++            }
++        }
++        check(got[2] >= mineLo && got[2] <= mineHi, "previous mine bound");
++        check(got[3] >= mineLo && got[3] <= mineHi, "today mine bound");
++        check(got[4] >= 0 && got[4] <= otherHi, "today other bound");
++        check(got[5] >= 0 && got[5] <= otherHi, "previous other bound");
++        debit(GetTodaysDebits, balance, {got[1], got[3], got[4]}, "today debits");
++        debit(GetYesterdaysDebits, got[1], {got[0], got[2], got[5]}, "yesterday debits");
++        ClearFinanceList();
++    };
++
++    scenario({row(1, 1, 2, 11), row(2, 17, -7, 21), row(3, 16, 5, 31),
++              row(4, 1, -4, 40), row(4, 17, 13, 41), row(4, 1, 19, 42)},
++             5760, {11, 31, -2, 18, 19, 0});
++    scenario({row(1, 1, 2, 10), row(2, 1, 7, 20), row(3, 1, 5, 30), row(4, 16, 9, 40)},
++             7199, {10, 30, 0, 9, 5, 12});
++    scenario({row(1, 17, 8, 10), row(3, 1, 5, 30), row(3, 16, 7, 31), row(0, 1, 4, 1)},
++             5760, {0, 31, 0, 0, 0, 0});
++
++    UINT32 seed = 0x3b91a157u;
++    auto next = [&] {
++        seed = seed * 1664525u + 1013904223u;
++        return seed >> 8;
++    };
++    const std::array<UINT8, 5> codes{0, 1, 16, 17, 18};
++    for (UINT32 s = 0; s < 50; ++s) {
++        std::vector<FinanceRow> rows;
++        for (UINT32 i = 0; i < s % 10; ++i) {
++            const UINT32 day = next() % 6;
++            const UINT32 edge = next() % 2 ? 0u : 1439u;
++            rows.push_back({day * 1440u + edge, codes[next() % codes.size()],
++                            INT32(next() % 41) - 20, INT32(next() % 201) - 100});
++        }
++        if (s == 48)
++            rows.front().date = UINT32(hi);
++        if (s == 49)
++            rows.front().date = umax;
++        scenario(rows, (s % 7) * 1440u + (s % 2 ? 1439u : 0u));
++    }
++
++    const std::vector<FinanceRow> large{
++        row(0, 1, hi, 0), row(0, 1, -hi, 0), row(1, 1, hi, 0), row(1, 1, -hi, 0),
++        row(hi / 1440, 1, hi, 0), row(hi / 1440, 1, -hi, 0), row(hi / 1440, 1, 17, 0)
++    };
++    financeLoad(large, 5760);
++    sums(large, false);
++    guiGameClock = initialClock;
++    ClearFinanceList();
++}
++
+ void pagesMatrix()
+ {
+     for (UINT32 size = 1; size <= 810; ++size) {
+@@ -962,6 +1145,78 @@ static_assert(sizeof(Ja2SaveHistoryBytes) == 12 && sizeof(Ja2SaveHistory) == 12)
+ static_assert(sizeof(Ja2SaveFinanceBytes) == 14 && sizeof(Ja2SaveFinance) == 16);
+ unsigned historyReads = 0, historyWrites = 0, financeReads = 0, financeWrites = 0;
+ static_assert(sizeof(Ja2SavePage) == 16 && alignof(Ja2SavePage) == 4);
++enum class FinanceHook { none, scan, sum, debits };
++FinanceHook financeHook = FinanceHook::none;
++UINT32 financeCalls = 0;
++
++extern "C" {
++Ja2SaveScan __real_ja2_save_finance_scan(UINT8, UINT32, Ja2SaveFinance, Ja2SaveScan);
++UINT32 __real_ja2_save_finance_sum(UINT8, UINT32, UINT32, UINT32, INT32);
++INT32 __real_ja2_save_finance_debits(INT32, INT32, INT32, INT32);
++
++Ja2SaveScan __wrap_ja2_save_finance_scan(UINT8 mode, UINT32 minutes,
++                                       Ja2SaveFinance row, Ja2SaveScan state)
++{
++    auto result = __real_ja2_save_finance_scan(mode, minutes, row, state);
++    if (financeHook == FinanceHook::scan) {
++        ++financeCalls;
++        result.value = 700 + mode;
++        result.stop = 1;
++    }
++    return result;
++}
++
++UINT32 __wrap_ja2_save_finance_sum(UINT8 mode, UINT32 total, UINT32 query, UINT32 date, INT32 amount)
++{
++    const auto result = __real_ja2_save_finance_sum(mode, total, query, date, amount);
++    if (financeHook != FinanceHook::sum)
++        return result;
++    ++financeCalls;
++    return 900u + mode;
++}
++
++INT32 __wrap_ja2_save_finance_debits(INT32 balance, INT32 previous, INT32 mine, INT32 other)
++{
++    const auto result = __real_ja2_save_finance_debits(balance, previous, mine, other);
++    if (financeHook != FinanceHook::debits)
++        return result;
++    ++financeCalls;
++    return -321;
++}
++}
++
++void financeDispatch()
++{
++    const UINT32 initialClock = guiGameClock;
++    auto probe = [](FinanceHook hook, auto fn, UINT32 expected, const char* message) {
++        financeCalls = 0;
++        financeHook = hook;
++        const UINT32 got = UINT32(fn());
++        financeHook = FinanceHook::none;
++        financeExpect(got, expected, message);
++        financeExpect(financeCalls, 1, "dispatch call count");
++    };
++
++    financeLoad({{1440, 1, 0, 0}, {4320, 16, 5, 0}, {5760, 1, 7, 0}}, 5760);
++    for (UINT32 mode = 0; mode < financeScans.size(); ++mode)
++        probe(FinanceHook::scan, financeScans[mode], 700u + mode, "scan dispatch");
++
++    financeLoad({{4320, 1, 7, 0}}, 5760);
++    probe(FinanceHook::sum, GetTotalDebits, 900, "total debit dispatch");
++    probe(FinanceHook::sum, [] { return GetDayDebits(3); }, 903, "day debit dispatch");
++    probe(FinanceHook::sum, [] { return GetTotalToDay(4320); }, 904, "through day dispatch");
++
++    financeLoad({{4320, 1, -7, 0}}, 5760);
++    probe(FinanceHook::sum, GetTotalCredits, 901, "total credit dispatch");
++    probe(FinanceHook::sum, [] { return GetDayCredits(3); }, 902, "day credit dispatch");
++
++    financeLoad({{1440, 1, 0, 0}, {4320, 1, 0, 0}}, 5760);
++    probe(FinanceHook::debits, GetTodaysDebits, UINT32(-321), "today debit dispatch");
++    probe(FinanceHook::debits, GetYesterdaysDebits, UINT32(-321), "yesterday debit dispatch");
++    ClearFinanceList();
++    guiGameClock = initialClock;
++}
++
+ int pageDispatchMode = 0;
+ 
+ extern "C" {
+@@ -1143,7 +1398,8 @@ void cleanup() {
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+-        if (argc == 2 && (!std::strncmp(argv[1], "--ledger", 8) || !std::strncmp(argv[1], "--pages", 7)))
++        if (argc == 2 && (!std::strncmp(argv[1], "--ledger", 8) || !std::strncmp(argv[1], "--pages", 7) ||
++                          !std::strncmp(argv[1], "--finance", 9)))
+             fs::create_directories(temporary.root / "TEMP");
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+@@ -1181,6 +1437,22 @@ int main(int argc, char** argv) {
+                 std::cout << "PASS: " << checks << " pages dispatch checks\n";
+                 return std::cout ? 0 : 1;
+             }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--finance-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--finance"))) {
++                financeMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " finance checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--finance-dispatch")) {
++                financeDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " finance dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
+ #endif
+             const bool buffers = argc == 2 && !std::strcmp(argv[1], "--buffers");
+             recording = argc == 2 && !std::strcmp(argv[1], "--buffers-record");

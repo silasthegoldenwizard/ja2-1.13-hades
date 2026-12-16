@@ -1,0 +1,727 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 31ecd77..e9cda73 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -379,6 +379,47 @@ bool geometry(INT16 x, INT16 y, UINT32 width, UINT32 height) {
+         height <= static_cast<UINT32>(std::numeric_limits<INT16>::max() - y);
+ }
+ #endif
++#ifdef P710_RUST_INPUT
++static_assert((BUTTON_TYPE_MASK | BUTTON_NEWTOGGLE) == (4 | 512 | 4096 | 8192 | 32768));
++static_assert(BUTTON_TEXT_LEFT == -1 && BUTTON_TEXT_CENTER == 0 && BUTTON_TEXT_RIGHT == 1);
++static_assert(DISABLED_STYLE_NONE==0 && DISABLED_STYLE_DEFAULT==1 && DISABLED_STYLE_SHADED==3);
++static_assert(sizeof(Ja2GuiStyle)==28 && sizeof(Ja2GuiEdit)==16 && sizeof(Ja2GuiCreate)==16);
++static_assert(offsetof(Ja2GuiStyle,font)==4 && offsetof(Ja2GuiStyle,width)==18 &&
++              offsetof(Ja2GuiStyle,align)==20 && offsetof(Ja2GuiStyle,disabled)==27);
++
++enum class StyleOp : UINT8 {
++    install, text, remove, disabled, width, font, multi, up, down, hover,
++    align, offset, subOffset, generic, iconText
++};
++void applyStyle(GUI_BUTTON& b,StyleOp op,Ja2GuiEdit change={}) {
++    change.op=static_cast<UINT8>(op);
++    const auto out=ja2_input_gui_style({
++        b.uiFlags,b.usFont,b.sForeColor,b.sShadowColor,b.sForeColorDown,b.sShadowColorDown,
++        b.sForeColorHilited,b.sShadowColorHilited,b.sWrappedWidth,b.bJustification,
++        b.bTextXOffset,b.bTextYOffset,b.bTextXSubOffSet,b.bTextYSubOffSet,b.fShiftText,
++        b.fMultiColor,b.bDisabledStyle},change);
++    b.uiFlags=out.flags;
++    b.usFont=out.font;
++    b.sForeColor=out.fore;
++    b.sShadowColor=out.shadow;
++    b.sForeColorDown=out.down;
++    b.sShadowColorDown=out.down_shadow;
++    b.sForeColorHilited=out.hover;
++    b.sShadowColorHilited=out.hover_shadow;
++    b.sWrappedWidth=out.width;
++    b.bJustification=out.align;
++    b.bTextXOffset=out.x;
++    b.bTextYOffset=out.y;
++    b.bTextXSubOffSet=out.sub_x;
++    b.bTextYSubOffSet=out.sub_y;
++    b.fShiftText=out.shift;
++    b.fMultiColor=out.multi;
++    b.bDisabledStyle=out.disabled;
++}
++void setStyle(INT32 id, StyleOp op, Ja2GuiEdit change) {
++    if (auto* b=live(id)) applyStyle(*b,op,change);
++}
++#endif
+ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+               UINT32 type, INT16 priority, GUI_CALLBACK move, GUI_CALLBACK click) {
+ #ifdef P710_RUST_INPUT
+@@ -405,6 +446,15 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+     b->ClickCallback = click;
+     b->MoveCallback = move;
+     b->Group = -1;
++#ifdef P710_RUST_INPUT
++    b->iIconID=-1;
++    b->usIconIndex=-1;
++    b->BackRect=-1;
++    b->bIconXOffset=b->bIconYOffset=-1;
++    b->fShiftImage=TRUE;
++    b->uiFlags=placement.flags;
++    applyStyle(*b,StyleOp::install);
++#else
+     b->bDisabledStyle=DISABLED_STYLE_DEFAULT;
+     b->iIconID = -1;
+     b->usIconIndex = -1;
+@@ -414,9 +464,6 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+     b->sForeColorHilited = b->sShadowColorHilited = -1;
+     b->bTextXOffset = b->bTextYOffset = b->bIconXOffset = b->bIconYOffset = -1;
+     b->fShiftText = b->fShiftImage = TRUE;
+-#ifdef P710_RUST_INPUT
+-    b->uiFlags=placement.flags;
+-#else
+     b->uiFlags = BUTTON_ENABLED | BUTTON_DIRTY | type |
+         (move ? BUTTON_MOVE_CALLBACK : 0u) | (click ? BUTTON_CLICK_CALLBACK : 0u);
+ #endif
+@@ -924,9 +971,15 @@ BOOLEAN UnloadGenericButtonIcon(INT16 icon) {
+ }
+ INT32 CreateTextButton(STR16 text,UINT32 font,INT16 fore,INT16 shadow,INT16 image,
+     INT16 x,INT16 y,INT16 width,INT16 height,INT32 type,INT16 priority,GUI_CALLBACK move,GUI_CALLBACK click) {
++#ifdef P710_RUST_INPUT
++    const auto plan=ja2_input_gui_create(0,static_cast<UINT32>(image),static_cast<UINT32>(type),font,width,height);
++    if (!plan.valid || plan.image>=genericSkins.size()) return -1;
++    const auto selected=plan.image;
++#else
+     constexpr UINT32 allowed=BUTTON_TYPE_MASK|BUTTON_NEWTOGGLE;
+     if (image < -1 || image>=MAX_GENERIC_PICS || font>65535 || (static_cast<UINT32>(type)&~allowed)) return -1;
+     const UINT32 selected=image<0?0u:static_cast<UINT32>(image);
++#endif
+     if (!genericValid(selected)) {
+ 
+ 
+@@ -940,10 +993,20 @@ INT32 CreateTextButton(STR16 text,UINT32 font,INT16 fore,INT16 shadow,INT16 imag
+     }
+     std::unique_ptr<CHAR16[]> ownedText;
+     try {ownedText=copyText(text);} catch(const std::bad_alloc&) {return -1;}
++#ifdef P710_RUST_INPUT
++    const INT32 id=install(selected,x,y,plan.width,plan.height,plan.flags,priority,move,click);
++#else
+     const INT32 id=install(selected,x,y,static_cast<UINT32>(std::max<INT16>(4,width)),static_cast<UINT32>(std::max<INT16>(3,height)),
+         static_cast<UINT32>(type)|BUTTON_GENERIC,priority,move,click);
++#endif
+     if(GUI_BUTTON* b=live(id)) {
++#ifdef P710_RUST_INPUT
++        b->string=ownedText.release();
++        Ja2GuiEdit edit{}; edit.font=font; edit.a=fore; edit.b=shadow;
++        applyStyle(*b,StyleOp::generic,edit);
++#else
+         b->string=ownedText.release();b->usFont=static_cast<UINT16>(font);b->sForeColor=fore;b->sShadowColor=shadow;
++#endif
+     }
+     return id;
+ }
+@@ -966,7 +1029,12 @@ BOOLEAN SpecifyButtonIcon(INT32 id,INT32 icon,UINT16 frame,INT8 x,INT8 y,BOOLEAN
+     b->fShiftImage=TRUE;b->uiFlags|=BUTTON_DIRTY;return TRUE;
+ }
+ void SpecifyButtonTextWrappedWidth(INT32 id,INT16 width) {
++#ifdef P710_RUST_INPUT
++    Ja2GuiEdit edit{}; edit.a=width;
++    setStyle(id,StyleOp::width,edit);
++#else
+     if(GUI_BUTTON* b=live(id);b && (width==-1 || width>0)) {b->sWrappedWidth=width;b->uiFlags|=BUTTON_DIRTY;}
++#endif
+ }
+ void SetBtnHelpEndCallback(INT32 id,MOUSE_HELPTEXT_DONE_CALLBACK callback) {
+     if(GUI_BUTTON* b=live(id)) SetRegionHelpEndCallback(&b->Area,callback);
+@@ -1018,24 +1086,41 @@ INT32 LoadButtonImage(const char* filename, INT32 gray, INT32 off, INT32 hover,
+ void UnloadButtonImage(INT32 image) { collect(); unload(image); }
+ INT32 QuickCreateButton(UINT32 image, INT16 x, INT16 y, INT32 type, INT16 priority, GUI_CALLBACK move, GUI_CALLBACK click) {
+     const UINT32 flags = static_cast<UINT32>(type);
++#ifdef P710_RUST_INPUT
++    const auto plan=ja2_input_gui_create(1,image,flags,0,0,0);
++    if (!plan.valid || !imageValid(plan.image)) {
++#else
+     constexpr UINT32 allowed = BUTTON_TYPE_MASK | BUTTON_NEWTOGGLE;
+     if ((flags & ~allowed) || !imageValid(image)) {
++#endif
+         std::fprintf(stderr, "Native quick button rejected: image=%u x=%d y=%d flags=%u priority=%d images=%zu\n",
+             image, x, y, flags, priority, static_cast<std::size_t>(std::count_if(ButtonPictures.begin(), ButtonPictures.end(),
+                 [](const BUTTON_PICS& p) { return p.vobj != nullptr; })));
+         return -1;
+     }
++#ifdef P710_RUST_INPUT
++    image=plan.image;
++    const INT32 id=install(image,x,y,ButtonPictures[image].MaxWidth,ButtonPictures[image].MaxHeight,
++                           plan.flags,priority,move,click);
++#else
+     const INT32 id = install(image, x, y, ButtonPictures[image].MaxWidth, ButtonPictures[image].MaxHeight,
+                    flags, priority, move, click);
++#endif
+     if (id < 0) std::fprintf(stderr, "Native quick button allocation failed: image=%u x=%d y=%d width=%u height=%u priority=%d buttons=%zu\n",
+         image, x, y, ButtonPictures[image].MaxWidth, ButtonPictures[image].MaxHeight, priority,
+         static_cast<std::size_t>(std::count_if(ButtonList.begin(), ButtonList.end(), [](GUI_BUTTON* b) { return b != nullptr; })));
+     return id;
+ }
+ INT32 CreateHotSpot(INT16 x, INT16 y, INT16 width, INT16 height, INT16 priority, GUI_CALLBACK move, GUI_CALLBACK click) {
++#ifdef P710_RUST_INPUT
++    const auto plan=ja2_input_gui_create(3,0,0,0,width,height);
++    if (!plan.valid) return -1;
++    return install(plan.image,x,y,plan.width,plan.height,plan.flags,priority,move,click);
++#else
+     if (width < 0 || height < 0) return -1;
+     return install(std::numeric_limits<UINT32>::max(), x, y, static_cast<UINT32>(width),
+                    static_cast<UINT32>(height), BUTTON_HOT_SPOT, priority, move, click);
++#endif
+ }
+ INT32 CreateCheckBoxButton(INT16 x, INT16 y, const char* filename, INT16 priority, GUI_CALLBACK click) {
+     const INT32 image = LoadButtonImage(filename, -1, 0, 1, 2, 3);
+@@ -1056,10 +1141,23 @@ void AllowDisabledButtonFastHelp(INT32 id, BOOLEAN  ) {
+ INT32 CreateIconAndTextButton(INT32 image, const STR16 text, UINT32 font,
+     INT16 fore, INT16 shadow, INT16 down, INT16 downShadow, INT8 justification,
+     INT16 x, INT16 y, INT32 type, INT16 priority, GUI_CALLBACK move, GUI_CALLBACK click) {
++#ifdef P710_RUST_INPUT
++    const auto plan=ja2_input_gui_create(2,static_cast<UINT32>(image),static_cast<UINT32>(type),font,0,0);
++    if (!plan.valid || !imageValid(plan.image)) return -1;
++#else
+     constexpr UINT32 allowed=BUTTON_TYPE_MASK|BUTTON_NEWTOGGLE|BUTTON_16BPPCOLOURTEXT;
+     if (image<0 || !imageValid(static_cast<UINT32>(image)) || (static_cast<UINT32>(type)&~allowed) || font>65535) return -1;
++#endif
+     std::unique_ptr<CHAR16[]> ownedText;
+     try { ownedText=copyText(text); } catch (const std::bad_alloc&) { return -1; }
++#ifdef P710_RUST_INPUT
++    const auto& pic=ButtonPictures[plan.image];
++    const INT32 id=install(plan.image,x,y,pic.MaxWidth,pic.MaxHeight,plan.flags,priority,move,click);
++    if (auto* b=live(id)) {
++        b->string=ownedText.release();
++        applyStyle(*b,StyleOp::iconText,{font,fore,shadow,down,downShadow,justification,0,0,0});
++    }
++#else
+     const auto& pic=ButtonPictures[static_cast<std::size_t>(image)];
+     const INT32 id=install(static_cast<UINT32>(image),x,y,pic.MaxWidth,pic.MaxHeight,static_cast<UINT32>(type),priority,move,click);
+     if (GUI_BUTTON* b=live(id)) {
+@@ -1067,12 +1165,66 @@ INT32 CreateIconAndTextButton(INT32 image, const STR16 text, UINT32 font,
+         b->sForeColor=fore; b->sShadowColor=shadow; b->sForeColorDown=down; b->sShadowColorDown=downShadow;
+         b->bJustification=justification;
+     }
++#endif
+     return id;
+ }
+ BOOLEAN SetButtonCursor(INT32 id, UINT16 cursor) {
+     if (GUI_BUTTON* b=live(id)) { MSYS_ChangeRegionCursor(&b->Area,cursor); return TRUE; }
+     return FALSE;
+ }
++#ifdef P710_RUST_INPUT
++void SpecifyDisabledButtonStyle(INT32 id, INT8 style) {
++    Ja2GuiEdit edit{}; edit.x=style;
++    setStyle(id,StyleOp::disabled,edit);
++}
++void SpecifyButtonText(INT32 id, STR16 text) {
++    if (auto* b=live(id)) {
++        std::unique_ptr<CHAR16[]> replacement;
++        try { replacement=copyText(text); } catch (const std::bad_alloc&) { return; }
++        delete[] b->string;
++        b->string=replacement.release();
++        applyStyle(*b,StyleOp::text);
++    }
++}
++void RemoveTextFromButton(INT32 id) {
++    if (auto* b=live(id)) {
++        SpecifyButtonText(id,nullptr);
++        applyStyle(*b,StyleOp::remove);
++    }
++}
++void SpecifyButtonFont(INT32 id, UINT32 font) {
++    Ja2GuiEdit edit{}; edit.font=font;
++    setStyle(id,StyleOp::font,edit);
++}
++void SpecifyButtonMultiColorFont(INT32 id, BOOLEAN multi) {
++    Ja2GuiEdit edit{}; edit.value=multi;
++    setStyle(id,StyleOp::multi,edit);
++}
++void SpecifyButtonUpTextColors(INT32 id, INT16 f, INT16 s) {
++    Ja2GuiEdit edit{}; edit.a=f; edit.b=s;
++    setStyle(id,StyleOp::up,edit);
++}
++void SpecifyButtonDownTextColors(INT32 id, INT16 f, INT16 s) {
++    Ja2GuiEdit edit{}; edit.a=f; edit.b=s;
++    setStyle(id,StyleOp::down,edit);
++}
++void SpecifyButtonHilitedTextColors(INT32 id, INT16 f, INT16 s) {
++    Ja2GuiEdit edit{}; edit.a=f; edit.b=s;
++    setStyle(id,StyleOp::hover,edit);
++}
++void SpecifyButtonTextJustification(INT32 id, INT8 j) {
++    Ja2GuiEdit edit{}; edit.x=j;
++    setStyle(id,StyleOp::align,edit);
++}
++void SpecifyButtonTextOffsets(INT32 id, INT8 x, INT8 y, BOOLEAN shift) {
++    Ja2GuiEdit edit{}; edit.x=x; edit.y=y; edit.value=shift;
++    setStyle(id,StyleOp::offset,edit);
++}
++void SpecifyButtonTextSubOffsets(INT32 id, INT8 x, INT8 y, BOOLEAN shift) {
++    Ja2GuiEdit edit{}; edit.x=x; edit.y=y; edit.value=shift;
++    setStyle(id,StyleOp::subOffset,edit);
++}
++#else
+ void SpecifyDisabledButtonStyle(INT32 id, INT8 style) {
+     if (GUI_BUTTON* b=live(id); b && style>=DISABLED_STYLE_NONE && style<=DISABLED_STYLE_SHADED) {
+         b->bDisabledStyle=style; b->uiFlags|=BUTTON_DIRTY;
+@@ -1103,6 +1255,7 @@ void SpecifyButtonHilitedTextColors(INT32 id, INT16 f, INT16 s) { if (GUI_BUTTON
+ void SpecifyButtonTextJustification(INT32 id, INT8 j) { if (GUI_BUTTON* b=live(id)) { b->bJustification=(j<BUTTON_TEXT_LEFT || j>BUTTON_TEXT_RIGHT)?BUTTON_TEXT_CENTER:j; b->uiFlags|=BUTTON_DIRTY; } }
+ void SpecifyButtonTextOffsets(INT32 id, INT8 x, INT8 y, BOOLEAN shift) { if (GUI_BUTTON* b=live(id)) { b->bTextXOffset=x; b->bTextYOffset=y; b->fShiftText=shift; b->uiFlags|=BUTTON_DIRTY; } }
+ void SpecifyButtonTextSubOffsets(INT32 id, INT8 x, INT8 y, BOOLEAN shift) { if (GUI_BUTTON* b=live(id)) { b->bTextXSubOffSet=x; b->bTextYSubOffSet=y; b->fShiftText=shift; b->uiFlags|=BUTTON_DIRTY; } }
++#endif
+ void SpecifyFullButtonTextAttributes(INT32 id, STR16 text, INT32 font, INT16 f, INT16 s, INT16 df, INT16 ds, INT8 j) {
+     SpecifyButtonText(id,text); SpecifyButtonFont(id,static_cast<UINT32>(font));
+     SpecifyButtonUpTextColors(id,f,s); SpecifyButtonDownTextColors(id,df,ds); SpecifyButtonTextJustification(id,j);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 5882623..fb27778 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1024,6 +1024,7 @@ if(P710_IMAGES)
+     add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
+     target_link_options(p710_native_generic_button_tests PRIVATE
+       "LINKER:--wrap=_Z15StringPixLengthPKwi" "LINKER:--wrap=_ZN3sgp18DrawNativeFontTextEiiPKwb")
++    add_test(NAME input.style_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --style)
+     add_test(NAME input.canvas_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --canvas)
+     target_link_options(p710_native_generic_button_tests PRIVATE
+       "LINKER:--wrap=_Z15GetClippingRectP7SGPRect"
+@@ -1033,23 +1034,25 @@ if(P710_IMAGES)
+       "LINKER:--wrap=_Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect")
+     add_test(NAME input.caption_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption)
+     add_test(NAME input.decor_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor)
+-    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix input.canvas_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix input.canvas_matrix input.style_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap draw forced)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap draw forced style create)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+       add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
++      add_test(NAME input.style_abi COMMAND p710_native_generic_button_tests --style-abi)
++      add_test(NAME input.style_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --style-dispatch)
+       add_test(NAME input.canvas_abi COMMAND p710_native_generic_button_tests --canvas-abi)
+       add_test(NAME input.canvas_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --canvas-dispatch)
+       add_test(NAME input.caption_abi COMMAND p710_native_generic_button_tests --caption-abi)
+       add_test(NAME input.caption_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption-dispatch)
+       add_test(NAME input.decor_abi COMMAND p710_native_generic_button_tests --decor-abi)
+       add_test(NAME input.decor_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor-dispatch)
+-      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch input.canvas_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch input.canvas_dispatch input.style_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index 7a6736c..3fb136f 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -1367,6 +1367,378 @@ void canvasMatrix(INT32 font) {
+     }
+ }
+ 
++#ifdef P710_RUST_INPUT
++void styleAbi() {
++    using S = Ja2GuiStyle;
++    using E = Ja2GuiEdit;
++    using C = Ja2GuiCreate;
++    static_assert(sizeof(S) == 28 && sizeof(E) == 16 && sizeof(C) == 16);
++    static_assert(alignof(S) == 4 && alignof(E) == 4 && alignof(C) == 4);
++    #define STYLE_ABI_AT(T, f, n) (__builtin_offsetof(T, f) == (n))
++    static_assert(STYLE_ABI_AT(S, flags, 0) && STYLE_ABI_AT(S, font, 4) &&
++                  STYLE_ABI_AT(S, fore, 6) && STYLE_ABI_AT(S, shadow, 8) &&
++                  STYLE_ABI_AT(S, down, 10) && STYLE_ABI_AT(S, down_shadow, 12) &&
++                  STYLE_ABI_AT(S, hover, 14) && STYLE_ABI_AT(S, hover_shadow, 16) &&
++                  STYLE_ABI_AT(S, width, 18) && STYLE_ABI_AT(S, align, 20) &&
++                  STYLE_ABI_AT(S, x, 21) && STYLE_ABI_AT(S, y, 22) &&
++                  STYLE_ABI_AT(S, sub_x, 23) && STYLE_ABI_AT(S, sub_y, 24) &&
++                  STYLE_ABI_AT(S, shift, 25) && STYLE_ABI_AT(S, multi, 26) &&
++                  STYLE_ABI_AT(S, disabled, 27));
++    static_assert(STYLE_ABI_AT(E, font, 0) && STYLE_ABI_AT(E, a, 4) &&
++                  STYLE_ABI_AT(E, b, 6) && STYLE_ABI_AT(E, c, 8) &&
++                  STYLE_ABI_AT(E, d, 10) && STYLE_ABI_AT(E, x, 12) &&
++                  STYLE_ABI_AT(E, y, 13) && STYLE_ABI_AT(E, value, 14) &&
++                  STYLE_ABI_AT(E, op, 15));
++    static_assert(STYLE_ABI_AT(C, image, 0) && STYLE_ABI_AT(C, flags, 4) &&
++                  STYLE_ABI_AT(C, width, 8) && STYLE_ABI_AT(C, height, 10) &&
++                  STYLE_ABI_AT(C, valid, 12));
++    #undef STYLE_ABI_AT
++
++    constexpr INT16 lo = std::numeric_limits<INT16>::min();
++    constexpr INT16 hi = std::numeric_limits<INT16>::max();
++    constexpr UINT32 top = std::numeric_limits<UINT32>::max();
++    constexpr UINT32 signedTop = std::numeric_limits<INT32>::max();
++    constexpr UINT32 allowed = 4u | 512u | 4096u | 8192u | 32768u;
++    const auto defaults = [](UINT32 flags) -> S {
++        return {flags, 0, 0, -1, -1, -1, -1, -1, -1, 0, -1, -1, 0, 0, 1, 0, 1};
++    };
++    const auto style = [&](S s, E e) -> S {
++        switch (e.op) {
++        case 0: return defaults(s.flags);
++        case 1: break;
++        case 2: {
++            S r = defaults(s.flags | 1024u);
++            r.multi = s.multi; r.disabled = s.disabled;
++            return r;
++        }
++        case 3: if (e.x < 0 || e.x > 3) return s; s.disabled = e.x; break;
++        case 4: if (e.a < -1 || e.a == 0) return s; s.width = e.a; break;
++        case 5: if (e.font > 65535u) return s; s.font = UINT16(e.font); break;
++        case 6: s.multi = e.value; break;
++        case 7: s.fore = e.a; s.shadow = e.b; break;
++        case 8: s.down = e.a; s.down_shadow = e.b; break;
++        case 9: s.hover = e.a; s.hover_shadow = e.b; break;
++        case 10: s.align = e.x >= -1 && e.x <= 1 ? e.x : 0; break;
++        case 11: s.x = e.x; s.y = e.y; s.shift = e.value; break;
++        case 12: s.sub_x = e.x; s.sub_y = e.y; s.shift = e.value; break;
++        case 13: case 14:
++            if (e.font > 65535u) return s;
++            s.font = UINT16(e.font); s.fore = e.a; s.shadow = e.b;
++            if (e.op == 14) { s.down = e.c; s.down_shadow = e.d; s.align = e.x; }
++            return s;
++        default: return s;
++        }
++        s.flags |= 1024u;
++        return s;
++    };
++    const auto edit = [&](S s, E e) -> S {
++        const S want = style(s, e), got = ja2_input_gui_style(s, e);
++        check(std::memcmp(&got, &want, sizeof(S)) == 0, "GUI style ABI");
++        return got;
++    };
++    const S seed{0xa5a500a5u, 47, -10, 11, -12, 13, -14, 15, 16,
++                 -1, -17, 18, -19, 20, 213, 231, -23};
++    const auto action = [&](UINT8 op, UINT32 font = 65535u, int8_t x = -128) -> E {
++        return {font, lo, hi, hi, lo, x, 127, 255, op};
++    };
++    S dirty = seed; dirty.flags |= 1024u;
++    for (unsigned op = 0; op < 256; ++op)
++        for (S s : std::array<S, 4>{S{}, seed, dirty, defaults(top)})
++            edit(s, action(UINT8(op)));
++    for (INT32 w = lo; w <= hi; ++w)
++        edit(seed, E{top, INT16(w), hi, lo, hi, -128, 127, 255, 4});
++    for (int v = 0; v < 256; ++v) {
++        for (UINT8 op : std::array<UINT8, 6>{3, 6, 10, 11, 12, 14})
++            edit(seed, E{0, hi, lo, lo, hi, int8_t(v - 128), int8_t(127 - v), UINT8(v), op});
++        edit(edit(edit(seed, action(3, 0, int8_t(v % 4))),
++                  E{0, 0, 0, 0, 0, 0, 0, UINT8(v), 6}), action(2));
++    }
++    for (UINT32 f : std::array<UINT32, 6>{0, 1, 65534u, 65535u, 65536u, top})
++        for (UINT8 op : std::array<UINT8, 3>{5, 13, 14}) edit(seed, action(op, f));
++    edit(edit(seed, action(2)), action(0));
++
++    const auto plan = [&](UINT8 k, UINT32 i, UINT32 f, UINT32 font, INT16 w, INT16 h) -> C {
++        if (k == 3) return w < 0 || h < 0 ? C{} : C{top, 64u, UINT16(w), UINT16(h), 1};
++        if (k > 2 || (f & ~(allowed | (k == 2 ? 65536u : 0u)))) return {};
++        if (k == 1) return {i, f, 0, 0, 1};
++        if (font > 65535u) return {};
++        if (k == 2) return i > signedTop ? C{} : C{i, f, 0, 0, 1};
++        if (i == top) i = 0;
++        if (i > 39) return {};
++        return {i, f | 32u, UINT16(w < 4 ? 4 : w), UINT16(h < 3 ? 3 : h), 1};
++    };
++    const auto create = [&](UINT8 k, UINT32 i, UINT32 f, UINT32 font, INT16 w, INT16 h) {
++        const C want = plan(k, i, f, font, w, h), got = ja2_input_gui_create(k, i, f, font, w, h);
++        check(std::memcmp(&got, &want, sizeof(C)) == 0, "GUI create ABI");
++    };
++    for (UINT8 k = 0; k < 4; ++k) {
++        for (unsigned b = 0; b < 32; ++b) {
++            const UINT32 bit = UINT32(1) << b;
++            create(k, 39, bit, 65535u, 4, 3);
++            create(k, 39, allowed | bit, 65535u, 4, 3);
++        }
++        for (UINT32 i : std::array<UINT32, 8>{0, 1, 39, 40, signedTop, signedTop + 1u, top - 1u, top})
++            for (UINT32 f : std::array<UINT32, 4>{0, 65535u, 65536u, top})
++                create(k, i, allowed, f, hi, hi);
++        for (INT16 w : std::array<INT16, 8>{lo, -1, 0, 2, 3, 4, 5, hi})
++            for (INT16 h : std::array<INT16, 8>{lo, -1, 0, 2, 3, 4, 5, hi})
++                create(k, top, 0, 0, w, h);
++    }
++    for (unsigned k = 4; k < 256; ++k) create(UINT8(k), 0, 0, 0, 4, 3);
++}
++enum class StyleFault { none, edit, deny, alter };
++StyleFault styleFault=StyleFault::none;
++unsigned styleCalls[15]{},styleCreated[4]{};
++extern "C" decltype(ja2_input_gui_style) __real_ja2_input_gui_style;
++extern "C" Ja2GuiStyle __wrap_ja2_input_gui_style(Ja2GuiStyle state,Ja2GuiEdit edit) {
++    auto r=__real_ja2_input_gui_style(state,edit);
++    if (edit.op<15) ++styleCalls[edit.op];
++    if (styleFault==StyleFault::edit) {
++        r.sub_y=static_cast<INT8>(70+edit.op);
++        r.flags&=~static_cast<UINT32>(BUTTON_DIRTY);
++    }
++    return r;
++}
++extern "C" decltype(ja2_input_gui_create) __real_ja2_input_gui_create;
++extern "C" Ja2GuiCreate __wrap_ja2_input_gui_create(UINT8 kind,UINT32 image,UINT32 flags,UINT32 font,
++                                                     INT16 width,INT16 height) {
++    auto r=__real_ja2_input_gui_create(kind,image,flags,font,width,height);
++    if (kind<4) ++styleCreated[kind];
++    if (styleFault==StyleFault::deny) r.valid=0;
++    if (styleFault==StyleFault::alter) {
++        if (kind==0 || kind==3) { r.width=18; r.height=10; }
++        if (kind!=3) r.flags|=BUTTON_NO_TOGGLE;
++    }
++    return r;
++}
++void styleDispatch(INT32 font) {
++    const auto skinId=skin();
++    const auto frames=LoadButtonImage("generic_off.sti",0,1,2,3,4);
++    check(frames>=0,"style dispatch frames");
++    wchar_t text[]=L"A";
++    const auto create=[&](unsigned kind) {
++        switch (kind) {
++        case 0: return CreateTextButton(text,font,2,0,skinId,2,2,12,8,0,31,nullptr,nullptr);
++        case 1: return QuickCreateButton(static_cast<UINT32>(frames),4,5,0,31,nullptr,nullptr);
++        case 2: return CreateIconAndTextButton(frames,text,font,2,0,3,-1,1,4,5,0,31,nullptr,nullptr);
++        default: return CreateHotSpot(2,2,12,8,31,nullptr,nullptr);
++        }
++    };
++    for (unsigned kind=0;kind<4;++kind) {
++        const auto count=styleCreated[kind];
++        styleFault=StyleFault::deny;
++        check(create(kind)==-1 && styleCreated[kind]==count+1,"creation veto");
++        styleFault=StyleFault::alter;
++        const auto id=create(kind);
++        auto* b=GetButtonPtr(id);
++        check(b && styleCreated[kind]==count+2,"constructor plan");
++        if (kind!=3) check(b->uiFlags&BUTTON_NO_TOGGLE,"consume planned flags");
++        if (kind==0 || kind==3) check(GetButtonWidth(id)==18 && GetButtonHeight(id)==10,"consume planned size");
++        RemoveButton(id);
++        styleFault=StyleFault::edit;
++        const auto second=create(kind);
++        b=GetButtonPtr(second);
++        check(b && b->bTextYSubOffSet==(kind==0?83:kind==2?84:70),"apply initial style");
++        RemoveButton(second);
++    }
++    styleFault=StyleFault::none;
++    const auto id=create(1);
++    auto* b=GetButtonPtr(id);
++    check(b!=nullptr,"style update target");
++    styleFault=StyleFault::edit;
++    const auto edit=[&](unsigned op,auto f) {
++        auto n=styleCalls[op];
++        b->bTextYSubOffSet=-77;
++        b->uiFlags|=BUTTON_DIRTY;
++        f();
++        check(styleCalls[op]==n+1 && b->bTextYSubOffSet==70+static_cast<int>(op) &&
++              !(b->uiFlags&BUTTON_DIRTY),"consume edited flags and offset");
++    };
++    edit(1,[&]{SpecifyButtonText(id,text);});
++    edit(2,[&]{RemoveTextFromButton(id);});
++    edit(3,[&]{SpecifyDisabledButtonStyle(id,1);});
++    edit(4,[&]{SpecifyButtonTextWrappedWidth(id,19);});
++    edit(5,[&]{SpecifyButtonFont(id,font);});
++    edit(6,[&]{SpecifyButtonMultiColorFont(id,1);});
++    edit(7,[&]{SpecifyButtonUpTextColors(id,8,9);});
++    edit(8,[&]{SpecifyButtonDownTextColors(id,12,13);});
++    edit(9,[&]{SpecifyButtonHilitedTextColors(id,1,2);});
++    edit(10,[&]{SpecifyButtonTextJustification(id,-1);});
++    edit(11,[&]{SpecifyButtonTextOffsets(id,4,5,0);});
++    edit(12,[&]{SpecifyButtonTextSubOffsets(id,6,7,0);});
++    for (auto count:styleCalls) check(count>0,"all style operations reached");
++    styleFault=StyleFault::none;
++    RemoveButton(id);
++    UnloadButtonImage(frames);
++    check(UnloadGenericButtonImage(skinId),"style cleanup");
++}
++#endif
++struct styleButton {
++    INT32 id;
++    ~styleButton() { if (id >= 0) RemoveButton(id); }
++    GUI_BUTTON& live() const {
++        check(id >= 0, "button creation");
++        auto* p = GetButtonPtr(id);
++        check(p != nullptr, "live button");
++        return *p;
++    }
++};
++struct styleFrames {
++    INT32 id;
++    ~styleFrames() { if (id >= 0) UnloadButtonImage(id); }
++};
++struct styleSkin {
++    INT32 id;
++    ~styleSkin() { if (id >= 0) UnloadGenericButtonImage(id); }
++};
++template<class... T> auto styleWords(T... values) {
++    return std::array<UINT32, sizeof...(T)>{static_cast<UINT32>(values)...};
++}
++auto styleFields(INT32 id, const GUI_BUTTON& b) {
++    return styleWords(b.uiFlags, b.Group, b.bDisabledStyle, b.iIconID, b.usIconIndex,
++        b.BackRect, b.usFont, b.fMultiColor, b.sWrappedWidth, b.sForeColor, b.sShadowColor,
++        b.sForeColorDown, b.sShadowColorDown, b.sForeColorHilited, b.sShadowColorHilited,
++        b.bJustification, b.bTextXOffset, b.bTextYOffset, b.bTextXSubOffSet, b.bTextYSubOffSet,
++        b.bIconXOffset, b.bIconYOffset, b.fShiftText, b.fShiftImage, b.Area.Cursor,
++        b.Area.RegionTopLeftX, b.Area.RegionTopLeftY, GetButtonWidth(id), GetButtonHeight(id));
++}
++void styleRecord(INT32 id, const GUI_BUTTON& b) {
++    for (auto word : styleFields(id, b)) captionWord(word);
++    captionWord(b.string != nullptr);
++    if (b.string) captionText(b.string);
++}
++void styleText(const GUI_BUTTON& b, const wchar_t* expected) {
++    check(expected ? b.string && std::wcscmp(b.string, expected) == 0 : !b.string, "text");
++}
++void styleReject(INT32 id) {
++    const styleButton unexpected{id};
++    captionWord(static_cast<UINT32>(id));
++    check(id == -1, "constructor must reject");
++}
++void styleReset(const GUI_BUTTON& b, BOOLEAN multi) {
++    styleText(b, nullptr);
++    check(b.usFont == 0 && b.sForeColor == 0 && b.sWrappedWidth == -1, "reset font/wrap");
++    check(b.sShadowColor == -1 && b.sForeColorDown == -1 && b.sShadowColorDown == -1 &&
++          b.sForeColorHilited == -1 && b.sShadowColorHilited == -1, "reset colors");
++    check(b.bJustification == BUTTON_TEXT_CENTER && b.bTextXOffset == -1 && b.bTextYOffset == -1 &&
++          b.bTextXSubOffSet == 0 && b.bTextYSubOffSet == 0 && b.fShiftText == TRUE, "reset placement");
++    check(b.fMultiColor == multi, "preserve raw multicolor byte");
++}
++void styleMatrix(INT32 font) {
++    constexpr auto lo = std::numeric_limits<INT16>::min(), hi = std::numeric_limits<INT16>::max();
++    constexpr auto low = std::numeric_limits<INT8>::min(), high = std::numeric_limits<INT8>::max();
++    constexpr BOOLEAN multi = 0xA5;
++    const auto uf = static_cast<UINT32>(font);
++    wchar_t ab[] = L"AB", cd[] = L"CD";
++    const styleFrames frames{LoadButtonImage("generic_off.sti", 0, 1, 2, 3, 4)};
++    check(frames.id >= 0, "frames");
++    styleSkin image{skin()};
++    check(image.id >= 0, "skin");
++    const auto pic = static_cast<INT16>(image.id);
++    {
++        const styleButton quick{QuickCreateButton(static_cast<UINT32>(frames.id), 4, 5, 0, 31, nullptr, nullptr)};
++        auto& b = quick.live();
++        const auto q = quick.id;
++        styleRecord(q, b);
++        styleText(b, nullptr);
++        check((b.uiFlags & (BUTTON_ENABLED | BUTTON_DIRTY)) == (BUTTON_ENABLED | BUTTON_DIRTY), "quick flags");
++        check(b.Group == -1 && b.BackRect == -1 && b.iIconID == -1 &&
++              b.usIconIndex == static_cast<decltype(b.usIconIndex)>(-1) &&
++              b.bDisabledStyle == DISABLED_STYLE_DEFAULT && b.fShiftImage == TRUE, "quick defaults");
++        const styleButton generic{CreateTextButton(cd, 65535u, lo, hi, pic, 2, 2, lo, 0, 0, 31, nullptr, nullptr)};
++        auto& g = generic.live();
++        styleRecord(generic.id, g);
++        styleText(g, L"CD");
++        check(g.string != cd && g.usFont == 65535u && g.sForeColor == lo && g.sShadowColor == hi, "generic style");
++        check(GetButtonWidth(generic.id) == 4 && GetButtonHeight(generic.id) == 3, "generic minimum size");
++        const styleButton hot{CreateHotSpot(0, 0, 0, hi, 31, nullptr, nullptr)};
++        auto& h = hot.live();
++        styleRecord(hot.id, h);
++        styleText(h, nullptr);
++        check((h.uiFlags & BUTTON_HOT_SPOT) && GetButtonWidth(hot.id) == 0 &&
++              GetButtonHeight(hot.id) == hi, "hot spot size/type");
++        const styleButton icon{CreateIconAndTextButton(frames.id, ab, uf, lo, hi, hi, lo, low,
++                                                       4, 5, 0, 31, nullptr, nullptr)};
++        auto& i = icon.live();
++        styleRecord(icon.id, i);
++        styleText(i, L"AB");
++        check(i.string != ab && i.usFont == uf && i.bJustification == low && i.sForeColor == lo &&
++              i.sShadowColor == hi && i.sForeColorDown == hi && i.sShadowColorDown == lo, "raw icon style");
++        check(GetButtonWidth(icon.id) == GetButtonWidth(q) && GetButtonHeight(icon.id) == GetButtonHeight(q), "frame sizes");
++        auto edit = [&](const styleButton& target, auto op, bool dirty = true, bool unchanged = false) {
++            auto& v = target.live();
++            UnMarkButtonDirty(target.id);
++            check(!(v.uiFlags & BUTTON_DIRTY), "clean baseline");
++            const auto before = styleFields(target.id, v);
++            const bool hadText = v.string != nullptr;
++            const std::wstring text = hadText ? v.string : L"";
++            op(target.id);
++            styleRecord(target.id, v);
++            check(((v.uiFlags & BUTTON_DIRTY) != 0) == dirty, "dirty transition");
++            if (unchanged) {
++                check(styleFields(target.id, v) == before, "rejected edit changed fields");
++                styleText(v, hadText ? text.c_str() : nullptr);
++            }
++        };
++        edit(icon, [&](INT32 id) { SpecifyButtonTextJustification(id, low); });
++        check(i.bJustification == BUTTON_TEXT_CENTER, "normalize raw justification");
++        edit(quick, [&](INT32 id) { SpecifyButtonText(id, i.string); });
++        styleText(b, L"AB");
++        check(b.string != i.string, "independent live copies");
++        edit(quick, [&](INT32 id) { SpecifyButtonText(id, b.string); });
++        styleText(b, L"AB"); styleText(i, L"AB");
++        edit(icon, [&](INT32 id) { SpecifyButtonText(id, nullptr); });
++        styleText(i, nullptr); styleRecord(q, b); styleText(b, L"AB");
++        edit(quick, [&](INT32 id) { SpecifyGeneralButtonTextAttributes(id, cd, font, lo, hi); });
++        styleText(b, L"CD");
++        check(b.string != cd && b.usFont == uf && b.sForeColor == lo && b.sShadowColor == hi, "general attributes");
++        edit(quick, [](INT32 id) { SpecifyButtonFont(id, 65535u); }); check(b.usFont == 65535u, "max font");
++        edit(quick, [](INT32 id) { SpecifyButtonFont(id, 65536u); }, false, true);
++        edit(quick, [&](INT32 id) { SpecifyFullButtonTextAttributes(id, ab, -1, hi, lo, lo, hi, high); });
++        styleText(b, L"AB");
++        check(b.string != ab && b.usFont == 65535u && b.sForeColor == hi && b.sShadowColor == lo &&
++              b.sForeColorDown == lo && b.sShadowColorDown == hi && b.bJustification == BUTTON_TEXT_CENTER, "full attributes");
++        edit(quick, [](INT32 id) { SpecifyButtonUpTextColors(id, lo, hi); });
++        check(b.sForeColor == lo && b.sShadowColor == hi, "up colors");
++        edit(quick, [](INT32 id) { SpecifyButtonDownTextColors(id, hi, lo); });
++        check(b.sForeColorDown == hi && b.sShadowColorDown == lo, "down colors");
++        edit(quick, [](INT32 id) { SpecifyButtonHilitedTextColors(id, lo, hi); });
++        check(b.sForeColorHilited == lo && b.sShadowColorHilited == hi, "hilited colors");
++        edit(quick, [](INT32 id) { SpecifyButtonTextJustification(id, BUTTON_TEXT_RIGHT); });
++        check(b.bJustification == BUTTON_TEXT_RIGHT, "right justification");
++        edit(quick, [](INT32 id) { SpecifyButtonTextOffsets(id, low, high, FALSE); });
++        check(b.bTextXOffset == low && b.bTextYOffset == high && b.fShiftText == FALSE, "offsets");
++        edit(quick, [](INT32 id) { SpecifyButtonTextSubOffsets(id, high, low, TRUE); });
++        check(b.bTextXSubOffSet == high && b.bTextYSubOffSet == low && b.fShiftText == TRUE, "suboffsets");
++        edit(quick, [](INT32 id) { SpecifyButtonTextWrappedWidth(id, -1); }); check(b.sWrappedWidth == -1, "no wrap");
++        edit(quick, [](INT32 id) { SpecifyButtonTextWrappedWidth(id, hi); }); check(b.sWrappedWidth == hi, "max wrap");
++        for (INT16 w : {INT16{0}, lo}) edit(quick, [=](INT32 id) { SpecifyButtonTextWrappedWidth(id, w); }, false, true);
++        edit(quick, [](INT32 id) { SpecifyDisabledButtonStyle(id, DISABLED_STYLE_SHADED); });
++        check(b.bDisabledStyle == DISABLED_STYLE_SHADED, "disabled style");
++        edit(quick, [](INT32 id) { SpecifyDisabledButtonStyle(id, high); }, false, true);
++        edit(quick, [](INT32 id) { check(SetButtonCursor(id, 0) == TRUE, "cursor setter"); }, false);
++        check(b.Area.Cursor == 0 && SetButtonCursor(-1, 0) == FALSE, "cursor value/invalid ID");
++        for (const auto* target : {&quick, &generic}) {
++            auto& v = target->live();
++            edit(*target, [](INT32 id) { SpecifyButtonMultiColorFont(id, multi); });
++            check(v.fMultiColor == multi, "raw multicolor setter");
++            edit(*target, [](INT32 id) { RemoveTextFromButton(id); }); styleReset(v, multi);
++        }
++        check(b.bDisabledStyle == DISABLED_STYLE_SHADED && b.Area.Cursor == 0, "retain nontext style");
++        styleReject(CreateHotSpot(0, 0, -1, 1, 31, nullptr, nullptr));
++        styleReject(CreateHotSpot(0, 0, 1, -1, 31, nullptr, nullptr));
++        styleReject(CreateTextButton(ab, uf, 0, 0, -2, 2, 2, 12, 8, 0, 31, nullptr, nullptr));
++        styleReject(CreateTextButton(ab, 65536u, 0, 0, pic, 2, 2, 12, 8, 0, 31, nullptr, nullptr));
++        styleReject(CreateTextButton(ab, uf, 0, 0, pic, 2, 2, 12, 8, BUTTON_DIRTY, 31, nullptr, nullptr));
++        styleReject(CreateIconAndTextButton(-1, ab, uf, 0, 0, 0, 0, 0, 4, 5, 0, 31, nullptr, nullptr));
++        styleReject(CreateIconAndTextButton(frames.id, ab, 65536u, 0, 0, 0, 0, 0, 4, 5, 0, 31, nullptr, nullptr));
++        styleReject(CreateIconAndTextButton(frames.id, ab, uf, 0, 0, 0, 0, 0, 4, 5, BUTTON_DIRTY, 31, nullptr, nullptr));
++    }
++    const auto unloaded = UnloadGenericButtonImage(image.id);
++    if (unloaded) image.id = -1;
++    check(unloaded, "cleanup");
++}
++
+ void layoutMatrix(INT32 font) {
+     const auto image=skin(true);
+     const auto icon=LoadGenericButtonIcon("generic_icon.sti");
+@@ -1591,6 +1963,11 @@ int main(int argc,char** argv){try{
+         std::cout<<"PASS: "<<checks<<" canvas ABI checks\n";
+         return 0;
+     }
++    if(argc==2 && !std::strcmp(argv[1],"--style-abi")) {
++        styleAbi();
++        std::cout<<"PASS: "<<checks<<" style ABI checks\n";
++        return 0;
++    }
+     if(argc==2 && !std::strcmp(argv[1],"--caption-abi")) {
+         captionAbi();
+         std::cout<<"PASS: "<<checks<<" caption ABI checks\n";
+@@ -1631,6 +2008,21 @@ int main(int argc,char** argv){try{
+             std::cout<<"PASS: "<<checks<<" canvas dispatch checks\n";
+             return 0;
+         }
++#endif
++        layoutRecord=!std::strcmp(argv[2],"--style-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--style")) {
++            styleMatrix(font);
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" style checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--style-dispatch")) {
++            styleDispatch(font);
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" style dispatch checks\n";
++            return 0;
++        }
+ #endif
+         layoutRecord=!std::strcmp(argv[2],"--caption-record");
+         if (layoutRecord || !std::strcmp(argv[2],"--caption")) {

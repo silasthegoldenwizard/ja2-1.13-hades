@@ -1,0 +1,406 @@
+diff --git a/Tactical/native_profile101.h b/Tactical/native_profile101.h
+index 7cee375..7b92feb 100644
+--- a/Tactical/native_profile101.h
++++ b/Tactical/native_profile101.h
+@@ -4,6 +4,7 @@
+ 
+ 
+ 
++#include "native_text.h"
+ #include "soldier profile type.h"
+ #include <array>
+ #include <cstddef>
+@@ -53,19 +54,8 @@ P710_PROFILE101_ANCHOR(ubBuffer,712);
+ 
+ inline unsigned unit(const UINT8* p) { return unsigned(p[0])|(unsigned(p[1])<<8); }
+ template<std::size_t N> inline bool name(const UINT8* bytes,std::array<CHAR16,N>& output) {
+-    std::size_t dest=0;
+-    for(std::size_t i=0;i<N;++i) {
+-        unsigned value=unit(bytes+2*i);
+-        if(!value)break;
+-        if(value>=0xd800&&value<=0xdbff) {
+-            if(i+1==N)return false;
+-            unsigned low=unit(bytes+2*(++i));
+-            if(low<0xdc00||low>0xdfff)return false;
+-            value=0x10000+((value-0xd800)<<10)+(low-0xdc00);
+-        } else if(value>=0xdc00&&value<=0xdfff)return false;
+-        output[dest++]=static_cast<CHAR16>(value);
+-    }
+-    return true;
++    static_assert(N==10||N==30);
++    return sgp::DecodeFixedUtf16LEName(bytes,N,output.data(),output.size());
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 806d7a6..0c3ee0e 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -312,6 +312,17 @@ endif()
+ add_executable(p710_native_profile101_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_profile101_tests.cpp")
+ target_link_libraries(p710_native_profile101_tests PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_executable(p710_native_fixed_name_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_fixed_name_tests.cpp")
++target_link_libraries(p710_native_fixed_name_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME text.original_fixed_names COMMAND p710_native_fixed_name_tests)
++if(P710_RUST_NATIVE_TEXT)
++  target_compile_definitions(p710_native_fixed_name_tests PRIVATE P710_TEST_RUST_NATIVE_TEXT)
++  target_link_options(p710_native_fixed_name_tests PRIVATE
++    "LINKER:--wrap=ja2_text_decode_fixed_utf16le_name")
++  add_test(NAME text.fixed_names_rust_dispatch COMMAND p710_native_fixed_name_tests --dispatch)
++endif()
+ add_executable(p710_native_explosion_queue_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_explosion_queue_save_tests.cpp")
+ target_link_libraries(p710_native_explosion_queue_save_tests PRIVATE
+diff --git a/sgp/NativeText.cpp b/sgp/NativeText.cpp
+index d31b6f6..1ff91c0 100644
+--- a/sgp/NativeText.cpp
++++ b/sgp/NativeText.cpp
+@@ -5,6 +5,7 @@
+ #endif
+ #include <vfs/Core/vfs_string.h>
+ #include <algorithm>
++#include <array>
+ #include <climits>
+ #include <cstdint>
+ #include <cstring>
+@@ -41,6 +42,31 @@ struct ToUtf8 {
+     using output = char;
+     std::string operator()(const std::wstring& text) const { return vfs::String::as_utf8(text); }
+ };
++
++#ifndef P710_RUST_NATIVE_TEXT
++unsigned fixedUtf16Unit(const unsigned char* source) noexcept
++{
++    return unsigned(source[0]) | (unsigned(source[1]) << 8);
++}
++
++bool decodeFixedUtf16LEName(const unsigned char* source, std::size_t wireUnits,
++                            wchar_t* output) noexcept
++{
++    std::size_t destination = 0;
++    for (std::size_t index = 0; index < wireUnits; ++index) {
++        unsigned value = fixedUtf16Unit(source + 2 * index);
++        if (!value) break;
++        if (value >= 0xd800 && value <= 0xdbff) {
++            if (index + 1 == wireUnits) return false;
++            const unsigned low = fixedUtf16Unit(source + 2 * ++index);
++            if (low < 0xdc00 || low > 0xdfff) return false;
++            value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
++        } else if (value >= 0xdc00 && value <= 0xdfff) return false;
++        output[destination++] = static_cast<wchar_t>(value);
++    }
++    return true;
++}
++#endif
+ #ifdef P710_RUST_NATIVE_TEXT
+ bool aliases(const void* source, std::size_t sourceBytes,
+              const void* destination, std::size_t destinationBytes) noexcept
+@@ -202,3 +228,25 @@ bool sgp::Utf16LEToNativeWide(const unsigned char* source, std::size_t bytes,
+     } catch (...) { return false; }
+ #endif
+ }
++
++bool sgp::DecodeFixedUtf16LEName(const unsigned char* source, std::size_t wireUnits,
++                                 wchar_t* destination, std::size_t capacity) noexcept
++{
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    if (!source || !destination || (wireUnits != 10 && wireUnits != 30) ||
++        capacity < wireUnits) return false;
++    std::array<wchar_t, 30> decoded{};
++    std::size_t length = 0;
++#ifdef P710_RUST_NATIVE_TEXT
++    const Ja2TextDecodeResult result = ja2_text_decode_fixed_utf16le_name(
++        source, wireUnits, reinterpret_cast<std::uint8_t*>(decoded.data()), wireUnits);
++    if (result.status != JA2_TEXT_OK || result.length > wireUnits) return false;
++    length = result.length;
++#else
++    if (!decodeFixedUtf16LEName(source, wireUnits, decoded.data())) return false;
++    length = static_cast<std::size_t>(
++        std::find(decoded.begin(), decoded.begin() + wireUnits, wchar_t{}) - decoded.begin());
++#endif
++    std::copy_n(decoded.data(), length, destination);
++    return true;
++}
+diff --git a/sgp/native_text.h b/sgp/native_text.h
+index b042e93..8b8d853 100644
+--- a/sgp/native_text.h
++++ b/sgp/native_text.h
+@@ -21,5 +21,7 @@ bool NativeWideToUtf16LE(const wchar_t*, std::size_t maxWireUnits,
+                           std::vector<unsigned char>& output) noexcept;
+ bool Utf16LEToNativeWide(const unsigned char*, std::size_t bytes,
+                           std::size_t maxWireUnits, std::wstring& output) noexcept;
++bool DecodeFixedUtf16LEName(const unsigned char*, std::size_t wireUnits,
++                            wchar_t*, std::size_t capacity) noexcept;
+ }
+ #endif
+diff --git a/tests/native-core/native_fixed_name_tests.cpp b/tests/native-core/native_fixed_name_tests.cpp
+new file mode 100644
+index 0000000..ee43c10
+--- /dev/null
++++ b/tests/native-core/native_fixed_name_tests.cpp
+@@ -0,0 +1,262 @@
++#include "native_map_soldiercreate.h"
++#include "native_profile101.h"
++#include "native_soldiercreate101.h"
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++#include "ja2_text.h"
++#endif
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++namespace {
++unsigned checks = 0;
++
++void check(bool value, const char* message)
++{
++    ++checks;
++    if (!value) throw std::runtime_error(message);
++}
++
++template<std::size_t N>
++void put16(std::array<UINT8, N>& bytes, std::size_t offset, std::uint16_t value)
++{
++    bytes.at(offset) = static_cast<UINT8>(value);
++    bytes.at(offset + 1) = static_cast<UINT8>(value >> 8);
++}
++
++template<std::size_t N>
++void mix(std::uint64_t& digest, const std::array<CHAR16, N>& text)
++{
++    for (CHAR16 value : text) {
++        const auto scalar = static_cast<std::uint32_t>(value);
++        for (unsigned shift = 0; shift < 32; shift += 8) {
++            digest ^= static_cast<unsigned char>(scalar >> shift);
++            digest *= 1099511628211ull;
++        }
++    }
++}
++
++void checkFixedFields(std::uint64_t& digest)
++{
++    std::array<UINT8, 20> field{};
++    put16(field, 0, 'A');
++    put16(field, 2, 0x03a9);
++    put16(field, 4, 0xd83d);
++    put16(field, 6, 0xde42);
++    put16(field, 10, 0xdc00);
++    std::array<CHAR16, 10> output;
++    output.fill(L'#');
++    check(p710::profile101::name(field.data(), output),
++          "terminated field accepts BMP and surrogate pair");
++    check(output[0] == L'A' && output[1] == 0x03a9 && output[2] == 0x1f642,
++          "terminated field decodes exact scalars");
++    check(output[3] == L'#' && output[9] == L'#',
++          "terminated field leaves the unconsumed target unchanged");
++    mix(digest, output);
++
++    for (std::size_t index = 0; index < 10; ++index)
++        put16(field, 2 * index, static_cast<std::uint16_t>('0' + index));
++    check(p710::profile101::name(field.data(), output) && output[9] == L'9',
++          "full ten-unit field needs no terminator");
++    mix(digest, output);
++
++    const auto before = output;
++    field.fill(0);
++    put16(field, 0, 0xd800);
++    put16(field, 2, 'X');
++    check(!p710::profile101::name(field.data(), output) && output == before,
++          "high surrogate followed by BMP rejects atomically");
++    field.fill(0);
++    put16(field, 0, 0xdc00);
++    check(!p710::profile101::name(field.data(), output) && output == before,
++          "orphan low surrogate rejects atomically");
++    field.fill(0);
++    for (std::size_t index = 0; index < 9; ++index)
++        put16(field, 2 * index, static_cast<std::uint16_t>('a' + index));
++    put16(field, 18, 0xd800);
++    check(!p710::profile101::name(field.data(), output) && output == before,
++          "final high surrogate rejects atomically");
++    check(!sgp::DecodeFixedUtf16LEName(field.data(), 9, output.data(), output.size()) &&
++              output == before,
++          "unsupported fixed width rejects atomically");
++}
++
++void checkConsumers(std::uint64_t& digest)
++{
++    std::array<UINT8, p710::profile101::wireSize> profileWire{};
++    put16(profileWire, 0, 'P');
++    put16(profileWire, 2, 0xd83d);
++    put16(profileWire, 4, 0xde42);
++    put16(profileWire, 8, 0xdc00);
++    put16(profileWire, 60, 'N');
++    OLD_MERCPROFILESTRUCT_101 profile{};
++    check(p710::profile101::decode(profileWire, profile),
++          "profile decoder accepts malformed units after the first NUL");
++    check(profile.zName[0] == L'P' && profile.zName[1] == 0x1f642 &&
++              profile.zName[2] == 0 && profile.zNickname[0] == L'N',
++          "profile decoder receives both fixed Rust values");
++    std::array<CHAR16, 30> profileName{};
++    std::copy_n(profile.zName, profileName.size(), profileName.data());
++    mix(digest, profileName);
++
++    profile.zName[0] = L'#';
++    profile.ubFaceIndex = 0xa5;
++    put16(profileWire, 60, 0xd800);
++    put16(profileWire, 62, 'X');
++    check(!p710::profile101::decode(profileWire, profile) &&
++              profile.zName[0] == L'#' && profile.ubFaceIndex == 0xa5,
++          "profile name failure preserves the target structure");
++
++    std::array<UINT8, p710::soldiercreate101::wireSize> placement101{};
++    put16(placement101, 888, '1');
++    put16(placement101, 890, 0x03a9);
++    put16(placement101, 894, 0xdc00);
++    OLD_SOLDIERCREATE_STRUCT_101 oldPlacement{};
++    check(p710::soldiercreate101::decode(
++              placement101, oldPlacement,
++              p710::soldiercreate101::Context::staticMapPlacement),
++          "101 placement accepts its fixed name");
++    check(oldPlacement.name[0] == L'1' && oldPlacement.name[1] == 0x03a9 &&
++              oldPlacement.name[2] == 0,
++          "101 placement receives the decoded name");
++    OLD_SOLDIERCREATE_STRUCT_101 savedPlacement{};
++    check(p710::soldiercreate101::decode(
++              placement101, savedPlacement,
++              p710::soldiercreate101::Context::savedState) &&
++              savedPlacement.name[0] == L'1' && savedPlacement.name[1] == 0x03a9 &&
++              savedPlacement.name[2] == 0,
++          "saved 101 placement accepts Unicode and ignores its malformed tail");
++
++    auto invalid101 = placement101;
++    put16(invalid101, 888, 0xdc00);
++    oldPlacement.name[0] = L'#';
++    check(!p710::soldiercreate101::decode(
++              invalid101, oldPlacement,
++              p710::soldiercreate101::Context::staticMapPlacement) &&
++              oldPlacement.name[0] == L'#',
++          "101 placement rejects malformed names before committing");
++
++    std::array<UINT8, p710::mapSoldierCreate::v6Size> placement6{};
++    put16(placement6, 204, '6');
++    put16(placement6, 208, 0xd800);
++    _OLD_SOLDIERCREATE_STRUCT old6{};
++    check(p710::mapSoldierCreate::decode(placement6, old6) &&
++              old6.name[0] == L'6' && old6.name[1] == 0,
++          "version-six placement ignores malformed name tail");
++
++    std::array<UINT8, p710::mapSoldierCreate::v7Size> placement7{};
++    put16(placement7, 226, '7');
++    put16(placement7, 228, 0xd83d);
++    put16(placement7, 230, 0xde42);
++    SOLDIERCREATE_STRUCT current{};
++    check(p710::mapSoldierCreate::decode(placement7, current) &&
++              current.name[0] == L'7' && current.name[1] == 0x1f642 &&
++              current.name[2] == 0,
++          "version-seven placement accepts a surrogate pair");
++
++    std::array<CHAR16, 10> names{};
++    std::copy_n(savedPlacement.name, names.size(), names.data());
++    mix(digest, names);
++    std::copy_n(old6.name, names.size(), names.data());
++    mix(digest, names);
++    std::copy_n(current.name, names.size(), names.data());
++    mix(digest, names);
++}
++
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++enum class DispatchAction { Forward, Synthetic, Reject, Oversize };
++DispatchAction dispatchAction = DispatchAction::Forward;
++unsigned dispatchCalls = 0;
++#endif
++}
++
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++extern "C" Ja2TextDecodeResult __real_ja2_text_decode_fixed_utf16le_name(
++    const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t);
++
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_decode_fixed_utf16le_name(
++    const std::uint8_t* source, std::size_t wireUnits, std::uint8_t* destination,
++    std::size_t capacity)
++{
++    ++dispatchCalls;
++    if (dispatchAction == DispatchAction::Synthetic) {
++        std::memset(destination, 0, wireUnits * sizeof(std::uint32_t));
++        const std::uint32_t scalar = 0x2603;
++        std::memcpy(destination, &scalar, sizeof(scalar));
++        return {JA2_TEXT_OK, 1};
++    }
++    if (dispatchAction == DispatchAction::Reject) {
++        const std::uint32_t scalar = 0xdead;
++        std::memcpy(destination, &scalar, sizeof(scalar));
++        return {JA2_TEXT_INVALID, 0};
++    }
++    if (dispatchAction == DispatchAction::Oversize)
++        return {JA2_TEXT_OK, static_cast<std::uint32_t>(wireUnits + 1)};
++    return __real_ja2_text_decode_fixed_utf16le_name(
++        source, wireUnits, destination, capacity);
++}
++
++int runDispatch()
++{
++    std::array<UINT8, 20> field{};
++    put16(field, 0, 'A');
++    std::array<CHAR16, 10> output;
++    output.fill(L'#');
++    check(p710::profile101::name(field.data(), output) && output[0] == L'A' &&
++              output[1] == L'#' && dispatchCalls == 1,
++          "fixed name forwards to Rust exactly once");
++
++    dispatchAction = DispatchAction::Synthetic;
++    output.fill(L'#');
++    check(p710::profile101::name(field.data(), output) && output[0] == 0x2603 &&
++              output[1] == L'#' && dispatchCalls == 2,
++          "fixed name consumes a synthetic Rust value");
++
++    std::array<UINT8, 60> fullField{};
++    std::array<CHAR16, 30> fullOutput;
++    fullOutput.fill(L'#');
++    check(p710::profile101::name(fullField.data(), fullOutput) &&
++              fullOutput[0] == 0x2603 && fullOutput[1] == L'#' && dispatchCalls == 3,
++          "thirty-unit fixed name consumes one synthetic Rust value");
++
++    dispatchAction = DispatchAction::Reject;
++    const auto before = output;
++    check(!p710::profile101::name(field.data(), output) && output == before &&
++              dispatchCalls == 4,
++          "fixed name rejection keeps the caller target unchanged");
++
++    dispatchAction = DispatchAction::Oversize;
++    check(!p710::profile101::name(field.data(), output) && output == before &&
++              dispatchCalls == 5,
++          "fixed name validates the Rust result length");
++    std::cout << "PASS: " << checks << " fixed-name dispatch assertions; calls="
++              << dispatchCalls << '\n';
++    return 0;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    try {
++#ifdef P710_TEST_RUST_NATIVE_TEXT
++        if (argc == 2 && std::string(argv[1]) == "--dispatch") return runDispatch();
++#else
++        (void)argc;
++        (void)argv;
++#endif
++        std::uint64_t digest = 1469598103934665603ull;
++        checkFixedFields(digest);
++        checkConsumers(digest);
++        std::cout << "PASS: " << checks
++                  << " fixed UTF16LE name and consumer assertions; digest=0x"
++                  << std::hex << digest << std::dec << '\n';
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << "FAIL after " << checks << ": " << error.what() << '\n';
++        return 1;
++    }
++}

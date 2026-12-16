@@ -1,0 +1,517 @@
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+index e09e18c..79329d2 100644
+--- a/Strategic/Map Screen Interface.cpp	
++++ b/Strategic/Map Screen Interface.cpp	
+@@ -827,6 +827,10 @@ BOOLEAN AnyMercInSameSquadOrVehicleIsSelected( SOLDIERTYPE *pSoldier )
+ // WANNE: Get the refreshing high depending on the resolution and on the game type (single or multiplayer)
+ INT16 GetRefreshHeightForMercList( void )
+ {
++#ifdef P710_RUST_MAP
++	static_assert(_640x480 == 0 && _800x600 == 2 && _1024x768 == 5);
++	return ja2_map_refresh(iResolution, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, Y_SIZE, is_networked);
++#else
+ 	INT16 yHeight = ( INT16 )( ( ( giMAXIMUM_NUMBER_OF_PLAYER_SLOTS + 1 ) * ( Y_SIZE + 2 ) ) + 1 );
+ 
+ 	// WANNE: Get maximum refresh height depending on the resolution!
+@@ -871,6 +875,7 @@ INT16 GetRefreshHeightForMercList( void )
+ 	}
+ 
+ 	return yHeight;
++#endif
+ }
+ 
+ void RestoreBackgroundForAssignmentGlowRegionList( void )
+@@ -1053,8 +1058,22 @@ void PlayGlowRegionSound( void )
+ 
+ 
+ 
++#ifdef P710_RUST_MAP
++static BOOLEAN MapRowHighlighted(INT16 row, INT32 hot, INT16 destination)
++{
++	const int index = FIRSTmercTOdisplay + row;
++	const BOOLEAN valid = row >= 0 && row < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS &&
++	                      index < CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS && gCharactersList[index].fValid;
++	return ja2_map_highlight(row, FIRSTmercTOdisplay, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, valid,
++	                         hot, destination, ReadMapSelection());
++}
++#endif
++
+ INT16 CharacterIsGettingPathPlotted( INT16 sCharNumber )
+ {
++#ifdef P710_RUST_MAP
++	return MapRowHighlighted(sCharNumber, giDestHighLine, GetSelectedDestChar());
++#else
+ 	// valid character number?
+ 	if( ( sCharNumber < 0 ) || ( sCharNumber >= giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) )
+ 	{
+@@ -1093,10 +1112,14 @@ INT16 CharacterIsGettingPathPlotted( INT16 sCharNumber )
+ 	}
+ 
+ 	return ( FALSE );
++#endif
+ }
+ 
+ BOOLEAN IsCharacterSelectedForAssignment( INT16 sCharNumber )
+ {
++#ifdef P710_RUST_MAP
++	return MapRowHighlighted(sCharNumber, giAssignHighLine, -1);
++#else
+ 	// valid character number?
+ 	if( ( sCharNumber < 0 ) || ( sCharNumber >= giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) )
+ 	{
+@@ -1130,12 +1153,16 @@ BOOLEAN IsCharacterSelectedForAssignment( INT16 sCharNumber )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN IsCharacterSelectedForSleep( INT16 sCharNumber )
+ {
++#ifdef P710_RUST_MAP
++	return MapRowHighlighted(sCharNumber, giSleepHighLine, -1);
++#else
+ 	// valid character number?
+ 	if( ( sCharNumber < 0 ) || ( sCharNumber >= giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ) )
+ 	{
+@@ -1168,6 +1195,7 @@ BOOLEAN IsCharacterSelectedForSleep( INT16 sCharNumber )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ void DisableTeamInfoPanels( void )
+@@ -1424,15 +1452,23 @@ void HandleDisplayOfSelectedMercArrows( void )
+ 		return;
+ 	}
+ 	// marke strogg more merc
++#ifdef P710_RUST_MAP
++	FIRSTmercTOdisplay = ja2_map_arrow_origin(bSelectedInfoChar, FIRSTmercTOdisplay, maxNumberOfMercVisibleInStrategyList);
++#else
+ 	if ( bSelectedInfoChar - FIRSTmercTOdisplay >= maxNumberOfMercVisibleInStrategyList )
+ 	{
+ 		FIRSTmercTOdisplay = bSelectedInfoChar - (maxNumberOfMercVisibleInStrategyList - 1) ;
+ 	}
++#endif
+ 
+ 	// now blit one by the selected merc
+ 	// marke strogg more mercs
+ 	const auto y = UI_CHARLIST.y;
++#ifdef P710_RUST_MAP
++	sYPosition = ja2_map_arrow_y(bSelectedInfoChar - FIRSTmercTOdisplay, y, Y_SIZE);
++#else
+ 	sYPosition = y + ( ( bSelectedInfoChar - FIRSTmercTOdisplay ) * ( Y_SIZE + 2 ) ) - 1;
++#endif
+ 
+ 	GetVideoObject( &hHandle, guiSelectedCharArrow );
+ 	BltVideoObject( guiSAVEBUFFER , hHandle, 0,selectedCharArrowX, sYPosition , VO_BLT_SRCTRANSPARENCY,NULL );
+@@ -1446,9 +1482,20 @@ void HandleDisplayOfSelectedMercArrows( void )
+ 		if( gCharactersList[ ubCount + FIRSTmercTOdisplay ].fValid == TRUE )
+ 		{
+ 			// are they in the selected list or int he same mvt group as this guy
++#ifdef P710_RUST_MAP
++			const UINT16 index = ubCount + FIRSTmercTOdisplay;
++			const BOOLEAN marked = IsEntryInSelectedListSet(index);
++			const INT16 destination = marked == TRUE ? -1 : GetSelectedDestChar();
++			const UINT8 group = destination == -1 ? 0 : gCharactersList[index].usSolID->ubGroupID;
++			const UINT8 target = !group ? 0 : gCharactersList[destination].usSolID->ubGroupID;
++			if (ja2_map_arrow_row(marked, group, target))
++			{
++				sYPosition = ja2_map_arrow_y(ubCount, y, Y_SIZE);
++#else
+ 			if( ( IsEntryInSelectedListSet( ubCount + FIRSTmercTOdisplay ) == TRUE ) || ( ( GetSelectedDestChar() != - 1 ) ? ( ( gCharactersList[ ubCount + FIRSTmercTOdisplay ].usSolID->ubGroupID != 0 ) ? ( gCharactersList[GetSelectedDestChar()].usSolID->ubGroupID == gCharactersList[ ubCount + FIRSTmercTOdisplay ].usSolID->ubGroupID ) : FALSE ) : FALSE ) )
+ 			{
+ 				sYPosition = y + ( ubCount * ( Y_SIZE + 2) ) - 1;
++#endif
+ 
+ 				GetVideoObject( &hHandle, guiSelectedCharArrow );
+ 				BltVideoObject( guiSAVEBUFFER , hHandle, 0,selectedCharArrowX, sYPosition , VO_BLT_SRCTRANSPARENCY,NULL );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 74ab625..9110f1f 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -627,13 +627,16 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z19GetLengthOfMercPathP11SOLDIERTYPE"
+   "LINKER:--wrap=_Z31GetLastSectorIdInCharactersPathP11SOLDIERTYPE"
+   "LINKER:--wrap=_Z16InItemStackPopupv"
+-  "LINKER:--wrap=_Z22ChangeSelectedInfoCharsh")
++  "LINKER:--wrap=_Z22ChangeSelectedInfoCharsh"
++  "LINKER:--wrap=_Z14GetVideoObjectPP12TAG_HVOBJECTj"
++  "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
+ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
+ add_test(NAME strategic.map_roster COMMAND p710_native_map_filter_tests --roster)
+ add_test(NAME strategic.map_selection COMMAND p710_native_map_filter_tests --selection)
+ add_test(NAME strategic.map_panel COMMAND p710_native_map_filter_tests --panel)
++add_test(NAME strategic.map_highlight COMMAND p710_native_map_filter_tests --highlight)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+@@ -651,11 +654,17 @@ if(P710_RUST_MAP)
+     "LINKER:--wrap=ja2_map_rows"
+     "LINKER:--wrap=ja2_map_scroll"
+     "LINKER:--wrap=ja2_map_modifier"
+-    "LINKER:--wrap=ja2_map_group")
++    "LINKER:--wrap=ja2_map_group"
++    "LINKER:--wrap=ja2_map_refresh"
++    "LINKER:--wrap=ja2_map_highlight"
++    "LINKER:--wrap=ja2_map_arrow_origin"
++    "LINKER:--wrap=ja2_map_arrow_y"
++    "LINKER:--wrap=ja2_map_arrow_row")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
+   add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
+   add_test(NAME strategic.map_selection_dispatch COMMAND p710_native_map_filter_tests --selection-dispatch)
+   add_test(NAME strategic.map_panel_dispatch COMMAND p710_native_map_filter_tests --panel-dispatch)
++  add_test(NAME strategic.map_highlight_dispatch COMMAND p710_native_map_filter_tests --highlight-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index 40585eb..2c9d0fa 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -14,6 +14,7 @@
+ #include "Soldier Control.h"
+ #include "Font Control.h"
+ #include "local.h"
++#include "vobject.h"
+ 
+ extern bool is_server;
+ void InitializeMapBorderButtonStates();
+@@ -458,7 +459,36 @@ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...)
+ }
+ 
+ static bool rosterRequest, selectionActive;
++extern UILayout_CharList UI_CHARLIST;
++extern UINT32 guiSAVEBUFFER;
++static bool highlightActive, highlightVariable, highlightFetched;
++static INT16 highlightDest = -1;
++static UINT16 highlightFont;
++static unsigned highlightQueries;
++static std::vector<INT32> highlightYs;
++
++extern "C" BOOLEAN __real__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT*, UINT32);
++extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* out, UINT32 id) {
++    if (!highlightActive) return __real__Z14GetVideoObjectPP12TAG_HVOBJECTj(out, id);
++    check(id == guiSelectedCharArrow && out && !highlightFetched, "arrow lookup");
++    *out = nullptr;
++    highlightFetched = true;
++    return TRUE;
++}
++
++extern "C" BOOLEAN __real__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(UINT32, HVOBJECT, UINT16, INT32, INT32, UINT32, blt_fx*);
++extern "C" BOOLEAN __wrap__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(
++    UINT32 surface, HVOBJECT object, UINT16 frame, INT32 x, INT32 y, UINT32 flags, blt_fx* fx) {
++    if (!highlightActive) return __real__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(surface, object, frame, x, y, flags, fx);
++    check(highlightFetched && !object && frame == 0 && !fx && surface == guiSAVEBUFFER &&
++          flags == VO_BLT_SRCTRANSPARENCY && x == static_cast<UINT16>(UI_CHARLIST.Region.x + 1), "arrow draw");
++    highlightFetched = false;
++    highlightYs.push_back(y);
++    return TRUE;
++}
++
+ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
++    if (highlightActive) return highlightDest;
+     if (rosterRequest || selectionActive) return -1;
+     if (displayProbe) { displayProbe->effect(1); return displayProbe->dest; }
+     check(fmEffects != nullptr, "destination query outside filter case");
+@@ -832,6 +862,11 @@ void geometryMatrix() {
+ }
+ 
+ extern "C" UINT16 __wrap__Z13GetFontHeighti(INT32 font) {
++    if (highlightActive) {
++        check(font == MAP_SCREEN_FONT, "team font");
++        ++highlightQueries;
++        return static_cast<UINT16>(highlightFont + (highlightVariable ? highlightQueries-1 : 0));
++    }
+     check(font == MAP_FONT && GeometryFontCalls < 2, "geometry font wrapper");
+     return ++GeometryFontCalls == 1 ? 13 : 17;
+ }
+@@ -1923,7 +1958,283 @@ void panelDispatch()
+ }
+ #endif
+ 
++extern bool is_networked;
++extern BOOLEAN fShowInventoryFlag;
++
++INT16 GetRefreshHeightForMercList();
++INT16 CharacterIsGettingPathPlotted(INT16);
++BOOLEAN IsCharacterSelectedForAssignment(INT16);
++BOOLEAN IsCharacterSelectedForSleep(INT16);
++void HandleDisplayOfSelectedMercArrows();
++
++static void highlightCheck(INT32 actual, INT32 expected, const char* name)
++{
++    record32(static_cast<UINT32>(actual));
++    check(actual == expected, name);
++}
++
++static INT16 highlightNarrow(UINT32 n)
++{
++    const INT32 lo = n & 65535u;
++    return static_cast<INT16>(lo < 32768 ? lo : lo - 65536);
++}
++
++static void highlightReset()
++{
++    highlightQueries = 0;
++    highlightYs.clear();
++}
++
++static int highlightIndex(int first, int row)
++{
++    const int lo = static_cast<UINT8>(row);
++    return first + (lo < 128 ? lo : lo - 256);
++}
++
++static bool highlightExpected(int row, int first, int hot, int dest)
++{
++    if (row < 0 || row >= 260 || !gCharactersList[first + row].fValid)
++        return false;
++    const auto& marks = fSelectedListOfMercsForMapScreen;
++    if ((hot != -1 && marks[highlightIndex(first, hot)] != 0) ||
++        (dest != -1 && marks[dest] != 0))
++        return marks[highlightIndex(first, row)] != 0;
++    return hot == row || dest == first + row;
++}
++
++static void highlightArrowFixture()
++{
++    panelClearRows();
++    const UINT8 groups[] = {0, 7, 7, 7, 9, 0};
++    const BOOLEAN marks[] = {1, 2, 0, 1, 1, 2};
++    for (auto& mark : fSelectedListOfMercsForMapScreen)
++        mark = 0;
++    for (unsigned i = 0; i < 6; ++i) {
++        panelPut(i, {});
++        Menptr[i + 1].ubGroupID = groups[i];
++        fSelectedListOfMercsForMapScreen[i] = marks[i];
++    }
++    gCharactersList[3].fValid = 0;
++    UI_CHARLIST.y = 32765;
++    UI_CHARLIST.Region.x = 17;
++}
++
++static void highlightArrows(int selected, int first, int visible, int dest,
++                            int inventory, int origin, const std::vector<int>& rows,
++                            bool replaceY = false)
++{
++    bSelectedInfoChar = selected;
++    FIRSTmercTOdisplay = first;
++    maxNumberOfMercVisibleInStrategyList = visible;
++    highlightDest = dest;
++    fShowInventoryFlag = inventory;
++    highlightReset();
++    HandleDisplayOfSelectedMercArrows();
++    highlightCheck(highlightFetched, false, "arrow lookup without draw");
++    highlightCheck(FIRSTmercTOdisplay, origin, "arrow origin");
++    highlightCheck(highlightQueries, rows.size(), "arrow font queries");
++    highlightCheck(highlightYs.size(), rows.size(), "arrow count");
++    for (unsigned i = 0; i < highlightYs.size(); ++i) {
++        INT32 expected = 65536;
++        if (i < rows.size()) {
++            const int font = static_cast<UINT16>(highlightFont + (highlightVariable ? i : 0));
++            expected = replaceY ? -12345 : highlightNarrow(
++                UI_CHARLIST.y + (rows[i] - origin) * (font + 2) - 1);
++        }
++        highlightCheck(highlightYs[i], expected, "arrow y");
++    }
++}
++
++void highlightMatrix()
++{
++    highlightActive = true;
++    highlightVariable = false;
++    for (int res = 0; res <= 26; ++res)
++        for (int net : {0, 1})
++            for (int slots : {0, 1, 14, 25, 40, 130, 260})
++                for (int font : {0, 9, 10, 117, 128, 255, 65535}) {
++                    iResolution = res;
++                    is_networked = net != 0;
++                    giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = slots;
++                    highlightFont = font;
++                    highlightReset();
++                    const int cap = res < 2 ? (net ? 131 : 224)
++                                  : res < 5 ? (net ? 249 : 340)
++                                            : (net ? 415 : 510);
++                    const int raw = highlightNarrow((slots + 1u) * (font + 2u) + 1u);
++                    highlightCheck(GetRefreshHeightForMercList(), raw < cap ? raw : cap,
++                                   "refresh height");
++                    highlightCheck(highlightQueries, 1, "refresh font queries");
++                }
++
++    for (int first : {0, 128}) {
++        panelClearRows();
++        FIRSTmercTOdisplay = first;
++        for (int row : {0, 1, 3, 127, 128, 129, 259})
++            if (first + row < 260 && highlightIndex(first, row) >= 0)
++                gCharactersList[first + row].fValid = TRUE;
++        const std::array<int, 8> hot = {
++            -1, 0, 1, 2, 127, first ? 128 : 3, first ? 129 : 259, 256
++        };
++        for (int pattern = 0; pattern < 21; ++pattern) {
++            for (int i = 0; i < 260; ++i) {
++                const int p = pattern - 3;
++                fSelectedListOfMercsForMapScreen[i] = p < 0 ? pattern
++                    : (((i >> (p / 2)) & 1) == (p % 2) ? 1 + p % 2 : 0);
++            }
++            for (unsigned h = 0; h < hot.size(); ++h) {
++                giAssignHighLine = hot[h];
++                giSleepHighLine = hot[(h + 1) % hot.size()];
++                giDestHighLine = hot[(h + 2) % hot.size()];
++                for (int row : {-1, 0, 1, 2, 3, 127, 128, 129, 130, 259, 260}) {
++                    if (row >= 0 && row < 260 &&
++                        (first + row >= 260 || highlightIndex(first, row) < 0 ||
++                         highlightIndex(first, row) >= 260))
++                        continue;
++                    highlightCheck(IsCharacterSelectedForAssignment(row),
++                                   highlightExpected(row, first, giAssignHighLine, -1),
++                                   "assignment highlight");
++                    highlightCheck(IsCharacterSelectedForSleep(row),
++                                   highlightExpected(row, first, giSleepHighLine, -1),
++                                   "sleep highlight");
++                    const int same = row >= 0 && first + row < 260 ? first + row : -1;
++                    for (int dest : {-1, 0, 2, 128, 256, 259, same}) {
++                        highlightDest = dest;
++                        highlightCheck(CharacterIsGettingPathPlotted(row),
++                                       highlightExpected(row, first, giDestHighLine, dest),
++                                       "path highlight");
++                    }
++                }
++            }
++        }
++    }
++
++    highlightArrowFixture();
++    highlightFont = 10;
++    highlightArrows(1, 0, 6, 2, 0, 0, {1, 0, 1, 2, 4});
++    highlightVariable = true;
++    highlightArrows(5, 0, 3, 2, 0, 3, {5, 4});
++    highlightArrows(0, 2, 4, 5, 0, 2, {0, 4});
++    highlightArrows(2, 0, 0, 2, 0, 3, {2});
++    highlightArrows(4, 1, 4, -1, 2, 1, {4, 4});
++    highlightArrows(-1, 2, 1, 2, 0, 2, {});
++    highlightArrows(3, 0, 1, 2, 0, 0, {});
++    highlightArrows(5, 0, 1, 2, 1, 0, {});
++    highlightVariable = false;
++}
++
++#ifdef P710_RUST_MAP
++static unsigned highlightMutation;
++static std::array<unsigned, 5> highlightCalls{};
++
++extern "C" {
++INT16 __real_ja2_map_refresh(INT32, UINT16, UINT16, UINT8);
++UINT8 __real_ja2_map_highlight(INT16, UINT16, UINT16, UINT8, INT32, INT16, Ja2MapEntries);
++UINT16 __real_ja2_map_arrow_origin(INT16, UINT16, UINT16);
++UINT8 __real_ja2_map_arrow_row(UINT8, UINT8, UINT8);
++INT16 __real_ja2_map_arrow_y(INT32, INT32, UINT16);
++
++INT16 __wrap_ja2_map_refresh(INT32 resolution, UINT16 slots, UINT16 font, UINT8 network)
++{
++    const INT16 result = __real_ja2_map_refresh(resolution, slots, font, network);
++    ++highlightCalls[0];
++    return highlightMutation == 1 ? 73 : result;
++}
++
++UINT8 __wrap_ja2_map_highlight(INT16 row, UINT16 first, UINT16 slots, UINT8 valid,
++                              INT32 hot, INT16 destination, Ja2MapEntries marks)
++{
++    const UINT8 result = __real_ja2_map_highlight(row, first, slots, valid, hot,
++                                                 destination, marks);
++    ++highlightCalls[1];
++    return highlightMutation == 2 ? 0 : result;
++}
++
++UINT16 __wrap_ja2_map_arrow_origin(INT16 selected, UINT16 first, UINT16 visible)
++{
++    const UINT16 result = __real_ja2_map_arrow_origin(selected, first, visible);
++    ++highlightCalls[2];
++    return highlightMutation == 3 ? 1 : result;
++}
++
++UINT8 __wrap_ja2_map_arrow_row(UINT8 marked, UINT8 group, UINT8 target_group)
++{
++    const UINT8 result = __real_ja2_map_arrow_row(marked, group, target_group);
++    ++highlightCalls[3];
++    return highlightMutation == 4 ? 0 : result;
++}
++
++INT16 __wrap_ja2_map_arrow_y(INT32 row, INT32 y, UINT16 font)
++{
++    const INT16 result = __real_ja2_map_arrow_y(row, y, font);
++    ++highlightCalls[4];
++    return highlightMutation == 5 ? -12345 : result;
++}
++}
++
++void highlightDispatch()
++{
++    highlightActive = true;
++    highlightVariable = false;
++    highlightFont = 10;
++    highlightArrowFixture();
++    iResolution = 0;
++    is_networked = false;
++    FIRSTmercTOdisplay = 0;
++    giAssignHighLine = giSleepHighLine = giDestHighLine = 1;
++    highlightDest = -1;
++
++    for (unsigned mutated : {0u, 1u}) {
++        highlightMutation = mutated;
++        highlightCalls = {};
++        highlightReset();
++        highlightCheck(GetRefreshHeightForMercList(), mutated ? 73 : 224, "Rust refresh result");
++        highlightCheck(highlightCalls[0], 1, "Rust refresh calls");
++        highlightCheck(highlightQueries, 1, "Rust refresh font queries");
++
++        highlightMutation = mutated ? 2 : 0;
++        const int expected = mutated ? 0 : 1;
++        highlightCheck(IsCharacterSelectedForAssignment(1), expected, "Rust assignment result");
++        highlightCheck(highlightCalls[1], 1, "Rust assignment calls");
++        highlightCheck(IsCharacterSelectedForSleep(1), expected, "Rust sleep result");
++        highlightCheck(highlightCalls[1], 2, "Rust sleep calls");
++        highlightCheck(CharacterIsGettingPathPlotted(1), expected, "Rust path result");
++        highlightCheck(highlightCalls[1], 3, "Rust path calls");
++    }
++
++    highlightVariable = true;
++    for (unsigned mode : {0u, 3u, 4u, 5u}) {
++        highlightMutation = mode;
++        highlightCalls = {};
++        if (mode == 3)
++            highlightArrows(4, 0, 3, 2, 0, 1, {4, 1, 2});
++        else if (mode == 4)
++            highlightArrows(4, 0, 3, 2, 0, 2, {4});
++        else
++            highlightArrows(4, 0, 3, 2, 0, 2, {4, 2, 4}, mode == 5);
++        highlightCheck(highlightCalls[2], 1, "Rust origin calls");
++        highlightCheck(highlightCalls[3], 2, "Rust visible row calls");
++        highlightCheck(highlightCalls[4], mode == 4 ? 1 : 3, "Rust arrow y calls");
++    }
++    highlightMutation = 0;
++    highlightVariable = false;
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--highlight-dispatch")) {
++        highlightDispatch();
++        std::cout << "PASS: " << checks << " highlight dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--highlight-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--highlight"))) {
++        highlightMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " highlight checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--panel-dispatch")) {
+         panelDispatch();

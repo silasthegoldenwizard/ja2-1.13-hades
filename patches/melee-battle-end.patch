@@ -1,0 +1,705 @@
+diff --git a/Tactical/Weapons.cpp b/Tactical/Weapons.cpp
+index 18c3b14ae3279fed8fdc3689cd83fb271912dcdb..cd5fbc8b2e996b66aec5c87471fb11e8187837f1 100644
+--- a/Tactical/Weapons.cpp
++++ b/Tactical/Weapons.cpp
+@@ -4842,6 +4842,7 @@ BOOLEAN UseHandToHand( SOLDIERTYPE *pSoldier, INT32 sTargetGridNo, BOOLEAN fStea
+ 				// Send event for getting hit
+ 				memset( &(SWeaponHit), 0, sizeof( SWeaponHit ) );
+ 				SWeaponHit.usSoldierID			= pTargetSoldier->ubID;
++				SWeaponHit.uiUniqueId			= pTargetSoldier->uiUniqueSoldierIdValue;
+ 				SWeaponHit.usWeaponIndex		= pSoldier->usAttackingWeapon;
+ 				SWeaponHit.sDamage					= (INT16) iImpact;
+ 				SWeaponHit.usDirection			= (UINT8)GetDirectionFromGridNo( pSoldier->sGridNo, pTargetSoldier );
+diff --git a/Utils/Event Pump.cpp b/Utils/Event Pump.cpp
+index c0fe69476fa1c1850995ed6a1befadcacf63824f..5b834c02b3c5e31c7b0c1bb2eb11f4feb1b52a2f 100644
+--- a/Utils/Event Pump.cpp	
++++ b/Utils/Event Pump.cpp	
+@@ -989,11 +989,13 @@ BOOLEAN	DequeAllGameEvents( BOOLEAN fExecute )
+ 	uiQueueSize = EventQueueSize(SECONDARY_EVENT_QUEUE);
+ 	for (INT32 i = uiQueueSize-1; i >= 0; i--)
+ 	{
+-		EVENT& pEventRef = hDelayEventQueue[i];
+-		if (pEventRef.uiFlags & EVENT_EXPIRED)
++		if (hDelayEventQueue[i].uiFlags & EVENT_EXPIRED)
+ 		{
+-			RemoveEventFromSecondaryEventQueue(&pEventRef, i);
+-			FreeEventData(&pEventRef);
++			EVENT expiredEvent;
++			if (RemoveEventFromSecondaryEventQueue(&expiredEvent, i))
++			{
++				FreeEventData(&expiredEvent);
++			}
+ 		}
+ 	}
+ 
+@@ -1293,6 +1295,11 @@ BOOLEAN ExecuteGameEvent( EVENT *pEvent )
+ 			case S_WEAPONHIT:
+ 
+ 				memcpy( &SWeaponHit, pEvent->pData, pEvent->uiDataSize );
++				if ( GetSoldier( &pSoldier, SWeaponHit.usSoldierID ) == FALSE ||
++					pSoldier->uiUniqueSoldierIdValue != SWeaponHit.uiUniqueId )
++				{
++					break;
++				}
+ 				DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String( "Event Pump: WeaponHit %d Damage", SWeaponHit.sDamage ) );
+ 				WeaponHit( SWeaponHit.usSoldierID, SWeaponHit.usWeaponIndex, SWeaponHit.sDamage, SWeaponHit.sBreathLoss, SWeaponHit.usDirection, SWeaponHit.sXPos, SWeaponHit.sYPos, SWeaponHit.sZPos, SWeaponHit.sRange, SWeaponHit.ubAttackerID, SWeaponHit.fHit, SWeaponHit.ubSpecial, SWeaponHit.ubLocation );
+ 				break;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e5a0b1f31851ced23364581abf89f702f3a47c65..911250c5bc15d8fc6bedde093b678fda90c1f481 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -667,6 +667,26 @@ add_test(NAME combat.original_melee_target_guards
+   COMMAND "${Python3_EXECUTABLE}" -B
+     "${P710_ENGINE_ROOT}/tests/native-core/check_melee_target_guards.py"
+     "${P710_ENGINE_ROOT}")
++add_executable(p710_native_melee_battle_end_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_melee_battle_end_tests.cpp")
++target_link_libraries(p710_native_melee_battle_end_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_melee_battle_end_tests PRIVATE
++  "-Wl,--wrap=_Z9WeaponHit9SoldierIDtsstssssS_hhh"
++  "-Wl,--wrap=_Z9ScreenMsgthPKwz"
++  "-Wl,--wrap=_Z12SetMusicModeh"
++  "-Wl,--wrap=_Z18LightningEndOfTurnh"
++  "-Wl,--wrap=_Z20NoticeUnseenAttackerP11SOLDIERTYPES0_a"
++  "-Wl,--wrap=_Z20CalcTotalAPsToAttackP11SOLDIERTYPEihs"
++  "-Wl,--wrap=_Z25LuaHandleSectorLiberationssah"
++  "-Wl,--wrap=_Z26SetSoldierAnimationSurfaceP11SOLDIERTYPEt"
++  "-Wl,--wrap=_Z27LuaHandleGlobalLoyaltyEventhssah"
++  "-Wl,--wrap=_Z27SayQuoteFromAnyBodyInSectort"
++  "-Wl,--wrap=_Z31SetThisSectorAsPlayerControlledssah")
++foreach(mode actor-first target-first valid-hit lethal-hit surviving-hit inactive-hit reused-hit missing-target staggered-events)
++  add_test(NAME combat.original_melee_battle_end_${mode}
++    COMMAND p710_native_melee_battle_end_tests ${mode})
++endforeach()
+ add_test(NAME strategic.original_enemy_heli_manpads_guards
+   COMMAND "${Python3_EXECUTABLE}" -B
+     "${P710_ENGINE_ROOT}/tests/native-core/check_enemy_heli_manpads_guards.py"
+diff --git a/tests/native-core/native_melee_battle_end_tests.cpp b/tests/native-core/native_melee_battle_end_tests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c37a38fda1dcdf0cb4f697d805c4265b631ed81b
+--- /dev/null
++++ b/tests/native-core/native_melee_battle_end_tests.cpp
+@@ -0,0 +1,622 @@
++#include "Animation Control.h"
++#include "CampaignStats.h"
++#include "Event Pump.h"
++#include "Game Clock.h"
++#include "GameInitOptionsScreen.h"
++#include "GameSettings.h"
++#include "Handle UI.h"
++#include "Interface.h"
++#include "Items.h"
++#include "Map Information.h"
++#include "Overhead.h"
++#include "Points.h"
++#include "PreBattle Interface.h"
++#include "Rotting Corpses.h"
++#include "Soldier Ani.h"
++#include "Soldier Create.h"
++#include "Soldier Find.h"
++#include "Soldier Profile.h"
++#include "Structure Internals.h"
++#include "Timer Control.h"
++#include "Weapons.h"
++#include "mousesystem.h"
++#include "connect.h"
++#include "renderworld.h"
++#include "strategicmap.h"
++#include "worlddef.h"
++
++#include <cstring>
++#include <iostream>
++#include <string_view>
++#include <vector>
++
++extern BOOLEAN gfDisableRegionActive;
++extern BOOLEAN gfUIInterfaceSetBusy;
++extern BOOLEAN gfUserTurnRegionActive;
++extern UINT8* gubGridNoMarkers;
++extern UINT16 NumCapableEnemyInSector();
++extern UINT32 EventQueueSize(UINT8 queue);
++
++namespace {
++constexpr UINT8 primaryQueue = 0;
++constexpr UINT8 secondaryQueue = 1;
++constexpr INT32 playerGrid = 5000;
++constexpr INT32 enemyGrid = 5001;
++
++unsigned checks = 0;
++unsigned failures = 0;
++unsigned hitCalls = 0;
++unsigned teamTurnStarts = 0;
++SoldierID hitTarget = NOBODY;
++SoldierID hitAttacker = NOBODY;
++UINT16 hitWeapon = 0;
++BOOLEAN hitResult = FALSE;
++INT32 hitDamageTotal = 0;
++bool executeRealHit = false;
++
++void check(bool condition, const char* message)
++{
++    ++checks;
++    if (!condition)
++    {
++        ++failures;
++        std::cerr << "FAIL: " << message << '\n';
++    }
++}
++
++SOLDIERTYPE& addSoldier(UINT8 team, UINT16 id, INT32 grid)
++{
++    SOLDIERTYPE& soldier = Menptr[id];
++    soldier.initialize();
++    soldier.ubID = SoldierID(id);
++    soldier.bTeam = team;
++    soldier.bSide = team == OUR_TEAM ? 0 : 1;
++    soldier.ubProfile = team == OUR_TEAM ? 0 : NO_PROFILE;
++    soldier.bActive = TRUE;
++    soldier.bInSector = TRUE;
++    soldier.stats.bLife = 90;
++    soldier.stats.bLifeMax = 90;
++    soldier.bBreath = 90;
++    soldier.bBreathMax = 90;
++    soldier.sSectorX = gWorldSectorX;
++    soldier.sSectorY = gWorldSectorY;
++    soldier.bSectorZ = gbWorldSectorZ;
++    soldier.sGridNo = grid;
++    soldier.ubBodyType = REGMALE;
++    soldier.usAnimState = STANDING;
++    soldier.ubAttackerID = NOBODY;
++    soldier.ubPreviousAttackerID = NOBODY;
++    soldier.ubNextToPreviousAttackerID = NOBODY;
++    soldier.ubTargetID = NOBODY;
++    soldier.usPendingAnimation = NO_PENDING_ANIMATION;
++    soldier.ubPendingDirection = NO_PENDING_DIRECTION;
++    soldier.aiData.ubPendingAction = NO_PENDING_ACTION;
++    soldier.flags.uiStatusFlags = team == OUR_TEAM ? SOLDIER_PC : SOLDIER_ENEMY;
++    MercPtrs[id] = &soldier;
++    AddMercSlot(&soldier);
++    gTacticalStatus.Team[team].bTeamActive = TRUE;
++    ++gTacticalStatus.Team[team].bMenInSector;
++    return soldier;
++}
++
++void setGrowthOptions()
++{
++    gGameExternalOptions.usHealthSubpointsToImprove = 100;
++    gGameExternalOptions.usStrengthSubpointsToImprove = 100;
++    gGameExternalOptions.usDexteritySubpointsToImprove = 100;
++    gGameExternalOptions.usAgilitySubpointsToImprove = 100;
++    gGameExternalOptions.usWisdomSubpointsToImprove = 100;
++    gGameExternalOptions.usMarksmanshipSubpointsToImprove = 100;
++    gGameExternalOptions.usMedicalSubpointsToImprove = 100;
++    gGameExternalOptions.usMechanicalSubpointsToImprove = 100;
++    gGameExternalOptions.usLeadershipSubpointsToImprove = 100;
++    gGameExternalOptions.usExplosivesSubpointsToImprove = 100;
++    gGameExternalOptions.usLevelSubpointsToImprove = 100;
++}
++
++void prepareAnimations(bool includeHit)
++{
++    gusAnimInst[CROUCHING][0] = 1;
++    gusAnimInst[PUNCH_LOW][0] = 1;
++    if (includeHit)
++    {
++        gusAnimInst[PUNCH_LOW][1] = 430;
++        gusAnimInst[PUNCH_LOW][2] = 1;
++        gusAnimInst[PUNCH_LOW][3] = 600 + CROUCHING;
++    }
++    else
++    {
++        gusAnimInst[PUNCH_LOW][1] = 600 + CROUCHING;
++    }
++    gusAnimInst[PRONE_HIT_DEATH][0] = 1;
++    gusAnimInst[PRONE_HIT_DEATH][1] = 440;
++}
++
++void startAnimations(SOLDIERTYPE& player, SOLDIERTYPE& enemy, bool includeHit)
++{
++    prepareAnimations(includeHit);
++    player.usAnimState = CROUCHING;
++    enemy.usAnimState = PRONE_LAYFROMHIT_STOP;
++    enemy.stats.bLife = 0;
++    enemy.ubAttackerID = player.ubID;
++    player.ubTargetID = enemy.ubID;
++    player.sTargetGridNo = enemy.sGridNo;
++    player.ubAttackingHand = HANDPOS;
++
++    check(enemy.EVENT_InitNewSoldierAnim(PRONE_HIT_DEATH, 0, TRUE),
++          "the last enemy enters its death animation");
++    check(gTacticalStatus.ubAttackBusyCount == 1 && enemy.flags.fInNonintAnim,
++          "the death animation holds one attack slot");
++    check(player.EVENT_InitNewSoldierAnim(PUNCH_LOW, 0, TRUE),
++          "the player enters the second melee animation");
++    check(gTacticalStatus.ubAttackBusyCount == 2,
++          "both animations are represented in the attack count");
++}
++
++void startRealHit(SOLDIERTYPE& player, SOLDIERTYPE& enemy, INT8 life)
++{
++    prepareAnimations(false);
++    gusAnimInst[PRONE_HIT_DEATHTWITCHNB][0] = 1;
++    gusAnimInst[PRONE_HIT_DEATHTWITCHNB][1] = 442;
++    gusAnimInst[PRONE_HIT_DEATHTWITCHNB][2] = 497;
++    gusAnimInst[PRONE_LAYFROMHIT_STOP][0] = 1;
++    player.usAnimState = CROUCHING;
++    enemy.usAnimState = PRONE_LAYFROMHIT_STOP;
++    enemy.stats.bLife = life;
++    enemy.ubAttackerID = NOBODY;
++    enemy.bCollapsed = TRUE;
++    enemy.bVisible = -1;
++    player.ubTargetID = enemy.ubID;
++    player.sTargetGridNo = enemy.sGridNo;
++    player.ubAttackingHand = HANDPOS;
++
++    check(NumCapableEnemyInSector() == 1 && !gTacticalStatus.fLastBattleWon,
++          "the living last enemy keeps combat open before the hit");
++    check(player.EVENT_InitNewSoldierAnim(PUNCH_LOW, 0, TRUE),
++          "the player starts the potentially lethal melee animation");
++    check(gTacticalStatus.ubAttackBusyCount == 1,
++          "only the melee animation initially holds an attack slot");
++}
++
++void finishEnemy(SOLDIERTYPE& enemy)
++{
++    check(AdjustToNextAnimationFrame(&enemy) == FALSE,
++          "the death animation removes the enemy");
++    check(!enemy.bActive && NumCapableEnemyInSector() == 0,
++          "the removed enemy no longer keeps combat open");
++}
++
++void finishPlayer(SOLDIERTYPE& player)
++{
++    check(AdjustToNextAnimationFrame(&player),
++          "the melee animation returns to the player stance");
++}
++
++void queueMeleeHit(SOLDIERTYPE& player, STRUCTURE& occupant, std::vector<MAP_ELEMENT>& world)
++{
++    occupant = {};
++    occupant.usStructureID = player.ubTargetID;
++    occupant.sGridNo = player.sTargetGridNo;
++    occupant.fFlags = STRUCTURE_PERSON;
++    world.at(player.sTargetGridNo).pStructureHead = &occupant;
++    check(SimpleFindSoldier(player.sTargetGridNo, 0) != nullptr,
++          "the melee target is present at the hit marker");
++    check(AdjustToNextAnimationFrame(&player), "the melee hit marker executes");
++    check(EventQueueSize(primaryQueue) == 1 && EventQueueSize(secondaryQueue) == 0,
++          "the hit marker queues the weapon action");
++    check(DequeAllGameEvents(TRUE), "the weapon action enters the delayed queue");
++    check(EventQueueSize(primaryQueue) == 0 && EventQueueSize(secondaryQueue) == 1,
++          "the melee hit waits for its twenty millisecond delay");
++    world.at(player.sTargetGridNo).pStructureHead = nullptr;
++}
++
++void queueRealHit(SOLDIERTYPE& player, SOLDIERTYPE& enemy)
++{
++    EV_S_WEAPONHIT hit{};
++    hit.usSoldierID = enemy.ubID;
++    hit.uiUniqueId = enemy.uiUniqueSoldierIdValue;
++    hit.usWeaponIndex = player.usAttackingWeapon;
++    hit.sDamage = 18;
++    hit.usDirection = GetDirectionFromGridNo(player.sGridNo, &enemy);
++    hit.sXPos = static_cast<INT16>(enemy.dXPos);
++    hit.sYPos = static_cast<INT16>(enemy.dYPos);
++    hit.sZPos = 20;
++    hit.sRange = 1;
++    hit.ubAttackerID = player.ubID;
++    hit.fHit = TRUE;
++    check(AddGameEvent(S_WEAPONHIT, 20, &hit) && EventQueueSize(primaryQueue) == 1,
++          "the real melee hit enters the primary event queue");
++    check(DequeAllGameEvents(TRUE) && EventQueueSize(primaryQueue) == 0 &&
++              EventQueueSize(secondaryQueue) == 1,
++          "the real melee hit waits for its twenty millisecond delay");
++}
++
++void dispatchMeleeHit()
++{
++    guiBaseJA2Clock += 21;
++    check(DequeAllGameEvents(TRUE), "the delayed melee event is dispatched");
++    check(EventQueueSize(primaryQueue) == 0 && EventQueueSize(secondaryQueue) == 0,
++          "the delayed event queue is empty");
++}
++
++void dispatchRealHit(SOLDIERTYPE& enemy, INT8 originalLife)
++{
++    guiBaseJA2Clock += 20;
++    check(DequeAllGameEvents(TRUE) && hitCalls == 0 && enemy.stats.bLife == originalLife &&
++              EventQueueSize(secondaryQueue) == 1,
++          "the real melee hit does not fire at the exact delay boundary");
++    ++guiBaseJA2Clock;
++    check(DequeAllGameEvents(TRUE) && EventQueueSize(primaryQueue) == 0 &&
++              EventQueueSize(secondaryQueue) == 0,
++          "the real melee hit fires one millisecond after its delay");
++}
++
++void checkVictory(UINT16 previousBattles)
++{
++    check(gTacticalStatus.ubAttackBusyCount == 0, "all attack slots are released");
++    check(gTacticalStatus.fLastBattleWon && !gTacticalStatus.fEnemyInSector,
++          "the battle records one player victory");
++    check(!(gTacticalStatus.uiFlags & INCOMBAT) && gTacticalStatus.ubCurrentTeam == OUR_TEAM,
++          "combat mode ends on the player team");
++    check(!gfUserTurnRegionActive && !gfUIInterfaceSetBusy && !gfDisableRegionActive,
++          "the tactical input regions are unlocked");
++    check(!PauseStateLocked() && !GamePaused() && gCurrentUIMode == MOVE_MODE,
++          "the player regains unpaused movement input");
++    check(!gfBlitBattleSectorLocator && teamTurnStarts == 0,
++          "victory clears the battle locator without beginning another team turn");
++    check(gMercProfiles[0].records.usBattlesTactical == previousBattles + 1,
++          "the victory is counted once for the player");
++    check(gCampaignStats.usNumIncidents == 1 && gCampaignStats.mIncidentVector.size() == 1 &&
++              (gCampaignStats.mIncidentVector.back().usIncidentFlags & INCIDENT_WIN),
++          "the campaign log contains one winning incident");
++
++    check(!CheckForEndOfBattle(FALSE), "a completed battle is not completed again");
++    check(gMercProfiles[0].records.usBattlesTactical == previousBattles + 1 &&
++              gCampaignStats.usNumIncidents == 1 && gCampaignStats.mIncidentVector.size() == 1,
++          "the repeated check does not duplicate victory effects");
++}
++}
++
++extern "C" BOOLEAN __wrap__Z26SetSoldierAnimationSurfaceP11SOLDIERTYPEt(
++    SOLDIERTYPE*, UINT16)
++{
++    return TRUE;
++}
++
++extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const wchar_t*, ...)
++{
++}
++
++extern "C" BOOLEAN __wrap__Z12SetMusicModeh(UINT8)
++{
++    return TRUE;
++}
++
++extern "C" void __wrap__Z27SayQuoteFromAnyBodyInSectort(UINT16)
++{
++}
++
++extern "C" BOOLEAN __wrap__Z31SetThisSectorAsPlayerControlledssah(
++    INT16, INT16, INT8, BOOLEAN)
++{
++    return TRUE;
++}
++
++extern "C" BOOLEAN __wrap__Z27LuaHandleGlobalLoyaltyEventhssah(
++    UINT8, INT16, INT16, INT8, UINT8)
++{
++    return TRUE;
++}
++
++extern "C" void __wrap__Z25LuaHandleSectorLiberationssah(INT16, INT16, INT8, BOOLEAN)
++{
++}
++
++extern "C" INT16 __wrap__Z20CalcTotalAPsToAttackP11SOLDIERTYPEihs(
++    SOLDIERTYPE*, INT32, UINT8, INT16)
++{
++    return 1;
++}
++
++extern "C" void __real__Z9WeaponHit9SoldierIDtsstssssS_hhh(
++    SoldierID, UINT16, INT16, INT16, UINT16, INT16, INT16, INT16, INT16,
++    SoldierID, BOOLEAN, UINT8, UINT8);
++
++extern "C" void __wrap__Z9WeaponHit9SoldierIDtsstssssS_hhh(
++    SoldierID target, UINT16 weapon, INT16 damage, INT16 breathLoss, UINT16 direction,
++    INT16 x, INT16 y, INT16 z, INT16 range, SoldierID attacker, BOOLEAN result,
++    UINT8 special, UINT8 location)
++{
++    ++hitCalls;
++    hitTarget = target;
++    hitAttacker = attacker;
++    hitWeapon = weapon;
++    hitResult = result;
++    hitDamageTotal += damage;
++    if (executeRealHit)
++    {
++        __real__Z9WeaponHit9SoldierIDtsstssssS_hhh(
++            target, weapon, damage, breathLoss, direction, x, y, z, range, attacker,
++            result, special, location);
++    }
++}
++
++extern "C" BOOLEAN __wrap__Z18LightningEndOfTurnh(UINT8)
++{
++    ++teamTurnStarts;
++    return TRUE;
++}
++
++extern "C" void __wrap__Z20NoticeUnseenAttackerP11SOLDIERTYPES0_a(
++    SOLDIERTYPE*, SOLDIERTYPE*, INT8)
++{
++}
++
++int main(int argc, char** argv)
++{
++    if (argc != 2)
++        return 2;
++    const std::string_view mode = argv[1];
++    const bool actorFirst = mode == "actor-first";
++    const bool targetFirst = mode == "target-first";
++    const bool validHit = mode == "valid-hit";
++    const bool lethalHit = mode == "lethal-hit";
++    const bool survivingHit = mode == "surviving-hit";
++    const bool inactiveHit = mode == "inactive-hit";
++    const bool reusedHit = mode == "reused-hit";
++    const bool missingTarget = mode == "missing-target";
++    const bool staggeredEvents = mode == "staggered-events";
++    if (!actorFirst && !targetFirst && !validHit && !lethalHit && !survivingHit &&
++        !inactiveHit && !reusedHit && !missingTarget && !staggeredEvents)
++        return 2;
++
++    std::memset(&gTacticalStatus, 0, sizeof(gTacticalStatus));
++    gbPlayerNum = OUR_TEAM;
++    is_networked = false;
++    gGameExternalOptions.ubCoverDisplayUpdateWait = UINT16_MAX;
++    gGameExternalOptions.fStandUpAfterBattle = FALSE;
++    gGameExternalOptions.fClockSpeedPercent = 100.0f;
++    APBPConstants[AP_MAXIMUM] = 100;
++    APBPConstants[AP_MIN_LIMIT] = -100;
++    APBPConstants[AP_GET_WOUNDED_DIVISOR] = 1;
++    APBPConstants[BP_RATIO_RED_PTS_TO_NORMAL] = 100;
++    APBPConstants[BP_GET_HIT] = 100;
++    APBPConstants[BP_MOVEMENT_GRASS] = 100;
++    setGrowthOptions();
++    gGameExternalOptions.fImprovedInterruptSystem = FALSE;
++    gGameExternalOptions.fEnhancedCloseCombatSystem = FALSE;
++    gGameOptions.ubDifficultyLevel = DIF_LEVEL_EASY;
++    gGameOptions.fNewTraitSystem = FALSE;
++    gGameSettings.fOptions[TOPTION_BLOOD_N_GORE] = FALSE;
++    zDiffSetting[DIF_LEVEL_EASY].iNumKillsPerProgressPoint = 2;
++    gWorldSectorX = 3;
++    gWorldSectorY = 3;
++    gbWorldSectorZ = 0;
++    gfWorldLoaded = FALSE;
++    SetEnemyEncounterCode(NO_ENCOUNTER_CODE);
++
++    guiWorldCols = 160;
++    guiWorldRows = 160;
++    std::vector<MAP_ELEMENT> world(WORLD_MAX);
++    std::vector<UINT8> markers(WORLD_MAX);
++    gpWorldLevelData = world.data();
++    gubGridNoMarkers = markers.data();
++    gMapInformation.sCenterGridNo = playerGrid;
++    gCenterWorldX = 40 * CELL_X_SIZE;
++    gCenterWorldY = 31 * CELL_Y_SIZE;
++    gsTLX = 0;
++    gsTLY = 0;
++    gsTRX = 2000;
++    gsBLY = 2000;
++    gsCX = 1000;
++    gsCY = 1000;
++
++    for (unsigned index = 0; index < TOTAL_SOLDIERS; ++index)
++    {
++        Menptr[index].bActive = FALSE;
++        MercPtrs[index] = &Menptr[index];
++        MercSlots[index] = nullptr;
++    }
++    guiNumMercSlots = 0;
++    for (UINT8 team = 0; team < MAXTEAMS; ++team)
++    {
++        gTacticalStatus.Team[team].bFirstID = SoldierID(team * 2);
++        gTacticalStatus.Team[team].bLastID = SoldierID(team * 2 + 1);
++        gTacticalStatus.Team[team].bSide = team == OUR_TEAM ? 0 : 1;
++    }
++
++    check(MSYS_Init() == 1, "the production mouse manager initializes");
++    UnPauseGame();
++    gTacticalStatus.uiFlags = TURNBASED | INCOMBAT;
++    gTacticalStatus.ubCurrentTeam = gbPlayerNum;
++    gTacticalStatus.fEnemyInSector = TRUE;
++    gTacticalStatus.bNumFoughtInBattle[ENEMY_TEAM] = 1;
++    gfBlitBattleSectorLocator = TRUE;
++    gusSelectedSoldier = SoldierID(0);
++
++    SOLDIERTYPE& player = addSoldier(OUR_TEAM, 0, playerGrid);
++    SOLDIERTYPE& enemy = addSoldier(ENEMY_TEAM, 2, enemyGrid);
++    player.uiUniqueSoldierIdValue = 1234;
++    enemy.uiUniqueSoldierIdValue = 4231;
++    player.stats.bStrength = 50;
++    player.stats.bAgility = 50;
++    player.stats.bDexterity = 50;
++    player.stats.bExpLevel = 1;
++    player.bActionPoints = 60;
++    player.usAttackingWeapon = 0;
++    Item[0].usItemClass = IC_PUNCH;
++    AmmoTypes[0].explosionSize = 0;
++    AmmoTypes[0].monsterSpit = FALSE;
++    gubAnimSurfaceCorpseID[REGMALE][PRONE_HIT_DEATHTWITCHNB] = NO_CORPSE;
++
++    MERCPROFILESTRUCT& profile = gMercProfiles[0];
++    profile.bLife = 90;
++    profile.bLifeMax = 90;
++    profile.bWisdom = 50;
++    profile.bStrength = 50;
++    profile.bAgility = 50;
++    profile.bDexterity = 50;
++    profile.bExpLevel = 1;
++    constexpr UINT16 previousBattles = 7;
++    profile.records.usBattlesTactical = previousBattles;
++    profile.records.usDamageDealt = 0;
++    gCampaignStats.usNumIncidents = 0;
++    gCampaignStats.mIncidentVector.clear();
++
++    if (staggeredEvents)
++    {
++        EV_S_WEAPONHIT first{};
++        first.usSoldierID = enemy.ubID;
++        first.uiUniqueId = enemy.uiUniqueSoldierIdValue;
++        first.usWeaponIndex = 0;
++        first.sDamage = 3;
++        first.ubAttackerID = player.ubID;
++        first.fHit = TRUE;
++        EV_S_WEAPONHIT second = first;
++        second.sDamage = 5;
++        check(AddGameEvent(S_WEAPONHIT, 20, &first) &&
++                  AddGameEvent(S_WEAPONHIT, 40, &second),
++              "two staggered hit events enter the primary queue");
++        check(DequeAllGameEvents(TRUE) && EventQueueSize(primaryQueue) == 0 &&
++                  EventQueueSize(secondaryQueue) == 2,
++              "both delayed hit events enter the secondary queue");
++        guiBaseJA2Clock += 21;
++        check(DequeAllGameEvents(TRUE) && hitCalls == 1 && hitDamageTotal == 3 &&
++                  EventQueueSize(secondaryQueue) == 1,
++              "the first expired event is removed without damaging the later event");
++        guiBaseJA2Clock += 20;
++        check(DequeAllGameEvents(TRUE) && hitCalls == 2 && hitDamageTotal == 8 &&
++                  hitTarget == enemy.ubID && hitAttacker == player.ubID &&
++                  EventQueueSize(secondaryQueue) == 0,
++              "the surviving delayed event remains readable and is released once");
++        MSYS_Shutdown();
++        gpWorldLevelData = nullptr;
++        gubGridNoMarkers = nullptr;
++        std::cout << mode << ": " << checks << " checks, failures=" << failures << '\n';
++        return failures != 0;
++    }
++
++    gViewportRegion.uiFlags &= ~MSYS_MOUSE_IN_AREA;
++    SetUIBusy(player.ubID);
++    check(gfUserTurnRegionActive && gfUIInterfaceSetBusy && PauseStateLocked() && GamePaused(),
++          "the melee sequence starts with locked player input");
++
++    const bool includeHit = validHit || inactiveHit || reusedHit || missingTarget;
++    if (lethalHit || survivingHit)
++        startRealHit(player, enemy, lethalHit ? OKLIFE : OKLIFE + 4);
++    else
++        startAnimations(player, enemy, includeHit);
++    STRUCTURE occupant{};
++
++    if (actorFirst)
++    {
++        finishPlayer(player);
++        check(gTacticalStatus.ubAttackBusyCount == 1 && !gTacticalStatus.fLastBattleWon,
++              "the enemy animation keeps combat open after the attacker returns");
++        finishEnemy(enemy);
++    }
++    else if (targetFirst)
++    {
++        finishEnemy(enemy);
++        check(gTacticalStatus.ubAttackBusyCount == 1 && !gTacticalStatus.fLastBattleWon,
++              "the attacker animation keeps combat open after the enemy is removed");
++        finishPlayer(player);
++    }
++    else if (lethalHit || survivingHit)
++    {
++        const INT8 originalLife = lethalHit ? OKLIFE : OKLIFE + 4;
++        queueRealHit(player, enemy);
++        check(enemy.stats.bLife == originalLife && NumCapableEnemyInSector() == 1 &&
++                  !gTacticalStatus.fLastBattleWon,
++              "the queued hit has not ended the battle early");
++        executeRealHit = true;
++        dispatchRealHit(enemy, originalLife);
++        executeRealHit = false;
++        check(hitCalls == 1 && hitTarget == enemy.ubID && hitAttacker == player.ubID &&
++                  hitWeapon == player.usAttackingWeapon && hitResult,
++              "the delayed event reaches the real weapon-hit path once");
++        check(enemy.ubAttackerID == player.ubID && player.aiData.bLastAttackHit &&
++                  profile.records.usDamageDealt == 4,
++              "the real damage path records the attacker and four points of damage");
++        check(enemy.stats.bLife == (lethalHit ? 0 : OKLIFE) && enemy.bActive &&
++                  enemy.usAnimState == PRONE_HIT_DEATHTWITCHNB &&
++                  gTacticalStatus.ubAttackBusyCount == 2 && !gTacticalStatus.fLastBattleWon,
++              "the real hit starts its target reaction before battle resolution");
++        const BOOLEAN targetFrame = AdjustToNextAnimationFrame(&enemy);
++        if (lethalHit)
++        {
++            check(targetFrame == FALSE && !enemy.bActive && NumCapableEnemyInSector() == 0,
++                  "the lethal target reaction removes the last enemy");
++        }
++        else
++        {
++            check(targetFrame && enemy.bActive && enemy.stats.bLife == OKLIFE &&
++                      enemy.usAnimState == PRONE_LAYFROMHIT_STOP &&
++                      NumCapableEnemyInSector() == 1,
++                  "the nonlethal control returns the surviving enemy to its hit-stop state");
++        }
++        check(gTacticalStatus.ubAttackBusyCount == 1 && !gTacticalStatus.fLastBattleWon,
++              "the player animation still holds battle resolution after the target reaction");
++        finishPlayer(player);
++        if (survivingHit)
++        {
++            check(enemy.bActive && enemy.stats.bLife == OKLIFE &&
++                      NumCapableEnemyInSector() == 1 &&
++                      gTacticalStatus.ubAttackBusyCount == 0 &&
++                      (gTacticalStatus.uiFlags & INCOMBAT) &&
++                      gTacticalStatus.fEnemyInSector && !gTacticalStatus.fLastBattleWon,
++                  "a surviving last enemy remains capable and keeps combat active after the player animation");
++            check(profile.records.usBattlesTactical == previousBattles &&
++                      gCampaignStats.usNumIncidents == 0 &&
++                      gCampaignStats.mIncidentVector.empty(),
++                  "the nonlethal control records no victory");
++        }
++    }
++    else if (missingTarget)
++    {
++        finishEnemy(enemy);
++        check(AdjustToNextAnimationFrame(&player), "the missing-target hit marker executes");
++        check(DequeAllGameEvents(TRUE), "the missing-target weapon action executes");
++        check(EventQueueSize(secondaryQueue) == 0 && hitCalls == 0,
++              "a missing target does not create a delayed hit");
++        finishPlayer(player);
++    }
++    else
++    {
++        queueMeleeHit(player, occupant, world);
++        if (inactiveHit)
++            finishEnemy(enemy);
++        if (inactiveHit)
++            check(!enemy.bActive && enemy.uiUniqueSoldierIdValue == 4231,
++                  "an inactive slot can retain its original instance number");
++        if (reusedHit)
++        {
++            enemy.uiUniqueSoldierIdValue = 9002;
++            check(enemy.bActive && enemy.bInSector && enemy.sGridNo == enemyGrid,
++                  "the reused slot remains an otherwise current target");
++        }
++        dispatchMeleeHit();
++        if (validHit)
++        {
++            check(hitCalls == 1 && hitTarget == enemy.ubID && hitAttacker == player.ubID &&
++                      hitWeapon == player.usAttackingWeapon && hitResult,
++                  "a current target receives the delayed melee hit");
++            finishEnemy(enemy);
++        }
++        else
++        {
++            check(hitCalls == 0, "a stale melee hit is discarded");
++        }
++        if (reusedHit)
++            finishEnemy(enemy);
++        finishPlayer(player);
++    }
++
++    if (!survivingHit)
++        checkVictory(previousBattles);
++    MSYS_Shutdown();
++    gpWorldLevelData = nullptr;
++    gubGridNoMarkers = nullptr;
++    std::cout << mode << ": " << checks << " checks, failures=" << failures << '\n';
++    return failures != 0;
++}

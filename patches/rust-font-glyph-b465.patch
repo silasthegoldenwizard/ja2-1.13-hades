@@ -1,0 +1,325 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index a517b6e..0b56c24 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -151,15 +151,16 @@ if(TARGET p710_native_font_layout_tests)
+   target_link_libraries(p710_native_font_layout_tests PRIVATE p710_native_runtime)
+   set(_font_root "${CMAKE_CURRENT_BINARY_DIR}/foundation/artifacts/rendering")
+   add_test(NAME text.bitmap_font_matrix COMMAND p710_native_font_layout_tests "${_font_root}" --matrix)
+-  set_tests_properties(text.bitmap_font_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
++  add_test(NAME text.bitmap_glyph_matrix COMMAND p710_native_font_layout_tests "${_font_root}" --glyph)
++  set_tests_properties(text.bitmap_font_matrix text.bitmap_glyph_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
+   if(P710_RUST_FONT)
+     add_dependencies(p710_native_font_layout_tests p710_rust_text_header)
+     target_compile_definitions(p710_native_font_layout_tests PRIVATE P710_TEST_RUST_FONT)
+     target_link_libraries(p710_native_font_layout_tests PRIVATE ja2_text_ffi)
+-    foreach(symbol english build_index index width height position measure)
++    foreach(symbol english build_index index width height position measure validate check draw)
+       target_link_options(p710_native_font_layout_tests PRIVATE "-Wl,--wrap=ja2_text_font_${symbol}")
+     endforeach()
+-    foreach(mode abi dispatch)
++    foreach(mode abi dispatch glyph_abi glyph_dispatch)
+       add_test(NAME text.bitmap_font_rust_${mode} COMMAND p710_native_font_layout_tests "${_font_root}" --${mode})
+       set_tests_properties(text.bitmap_font_rust_${mode} PROPERTIES FIXTURES_REQUIRED render_inputs)
+     endforeach()
+diff --git a/sgp/NativeFont.cpp b/sgp/NativeFont.cpp
+index 59976d1..9712c64 100644
+--- a/sgp/NativeFont.cpp
++++ b/sgp/NativeFont.cpp
+@@ -14,6 +14,8 @@
+ #include <cstddef>
+ #include <type_traits>
+ static_assert(std::is_standard_layout_v<ETRLEObject> && sizeof(ETRLEObject)==16);
++static_assert(offsetof(ETRLEObject,uiDataOffset)==0 && offsetof(ETRLEObject,uiDataLength)==4);
++static_assert(offsetof(ETRLEObject,sOffsetY)==10 && offsetof(ETRLEObject,usHeight)==12);
+ static_assert(offsetof(ETRLEObject,sOffsetX)==8 && offsetof(ETRLEObject,usWidth)==14);
+ static_assert(std::is_same_v<decltype(ETRLEObject::sOffsetX),std::int16_t>);
+ static_assert(std::is_same_v<decltype(ETRLEObject::usWidth),std::uint16_t>);
+@@ -105,6 +107,9 @@ bool encoding(HVOBJECT f, UINT16 index)
+     const auto& g=f->pETRLEObject[index];
+     if (!g.usWidth || !g.usHeight || g.uiDataOffset>f->uiSizePixData || g.uiDataLength>f->uiSizePixData-g.uiDataOffset) return false;
+     auto* data=static_cast<const BYTE*>(f->pPixData)+g.uiDataOffset;
++#ifdef P710_RUST_FONT
++    return ja2_text_font_validate(data,g.uiDataLength,g.usWidth,g.usHeight)==JA2_FONT_GLYPH_OK;
++#else
+     std::size_t pos=0;
+     for (UINT32 y=0; y<g.usHeight; ++y)
+     {
+@@ -121,6 +126,7 @@ bool encoding(HVOBJECT f, UINT16 index)
+         }
+     }
+     return true;
++#endif
+ }
+ void glyph(BYTE* buffer, UINT32 pitch, HVOBJECT f, UINT16 index, I x, I y, const SGPRect& clip, bool mono)
+ {
+@@ -170,7 +176,14 @@ UINT32 literal(BYTE* buffer, UINT32 pitch, INT32 font, INT32 x, INT32 y, const w
+     if (handle>0) return scalableLiteral(buffer,pitch,handle,x,y,text,surface);
+     const std::size_t count=std::wcslen(text);
+     auto* f=GetFontObject(font);
++#ifdef P710_RUST_FONT
++    const Ja2FontBitmap bitmap{fontIndices.data(),fontIndices.size(),
++        reinterpret_cast<const std::int32_t*>(text),count,f->pETRLEObject,f->usNumberOfObjects,
++        static_cast<const BYTE*>(f->pPixData),f->uiSizePixData,f->p16BPPPalette,colors};
++    if (count && (f->ubBitDepth!=8 || ja2_text_font_check(bitmap)!=JA2_FONT_GLYPH_OK)) return failure;
++#else
+     for (std::size_t i=0; i<count; ++i) if (!encoding(f,static_cast<UINT16>(GetIndex(text[i])))) return failure;
++#endif
+     SGPRect clip=FontDestRegion;
+     if (surface)
+     {
+@@ -184,6 +197,22 @@ UINT32 literal(BYTE* buffer, UINT32 pitch, INT32 font, INT32 x, INT32 y, const w
+     }
+     if (!buffer || !destination(pitch,clip))
+     { if (surface && buffer) UnLockVideoSurface(FontDestBuffer); return failure; }
++#ifdef P710_RUST_FONT
++    sgp::NativeSurfaceView view;
++    if (count && sgp::LockedNativeSurfaceView(buffer,&view) && pitch==view.pitch &&
++        static_cast<UINT32>(clip.iRight)<=view.width && static_cast<UINT32>(clip.iBottom)<=view.height)
++    {
++        const Ja2FontCanvas canvas{view.data,view.bytes,pitch,view.width,view.height,
++            clip.iLeft,clip.iTop,clip.iRight,clip.iBottom,x,y,foreground,background,shadow,
++            mono?1u:0u,FontDestWrap?1u:0u};
++        const auto result=ja2_text_font_draw(bitmap,canvas);
++        if (result!=JA2_FONT_GLYPH_ALIAS)
++        {
++            if (surface) UnLockVideoSurface(FontDestBuffer);
++            return result==JA2_FONT_GLYPH_OK ? 0 : failure;
++        }
++    }
++#endif
+     I dx=x, dy=y;
+     for (std::size_t i=0; i<count; ++i)
+     {
+diff --git a/tests/native-core/native_font_layout_tests.cpp b/tests/native-core/native_font_layout_tests.cpp
+index e2b0e98..1a83f33 100644
+--- a/tests/native-core/native_font_layout_tests.cpp
++++ b/tests/native-core/native_font_layout_tests.cpp
+@@ -205,6 +205,93 @@ void record(std::uint32_t n) {
+         digest^=n&255; digest*=1099511628211ull; n>>=8;
+     }
+ }
++struct GlyphFixture {
++    std::array<BYTE,17> data{0x80,0x81,4,0,1,2,255,0x81,0,0x82,3,1,0,2,0x81,0,0xee};
++    ETRLEObject frames[2]{{0,17,-1,1,2,6},{0,16,-7,-3,2,6}};
++    std::array<UINT16,256> palette{};
++    HVOBJECT font=nullptr;
++    UINT32 dest=0;
++    INT32 handle=-1;
++    PTR savedData=nullptr;
++    ETRLEObject* savedFrames=nullptr;
++    UINT16* savedPalette=nullptr;
++    UINT32 savedSize=0;
++    UINT16 savedCount=0;
++    void start() {
++        UINT16 chars[]={65,66}; FontTranslationTable table{2,chars};
++        check(InitializeVideoObjectManager() && InitializeVideoSurfaceManager() &&
++              InitializeFontManager(16,&table),"glyph managers");
++        char file[]="font.sti"; handle=LoadFontFile(file);
++        font=GetFontObject(handle);
++        check(font && SetFont(handle),"glyph fixture font");
++        VSURFACE_DESC d{}; d.fCreateFlags=VSURFACE_CREATE_DEFAULT;
++        d.usWidth=13; d.usHeight=9; d.ubBitDepth=16;
++        check(AddVideoSurface(&d,&dest) && SetFontDestBuffer(dest,0,0,13,9,FALSE),"glyph destination");
++        for (unsigned i=0;i<palette.size();++i) palette[i]=static_cast<UINT16>(0x3100+i);
++        savedData=font->pPixData; savedFrames=font->pETRLEObject; savedPalette=font->p16BPPPalette;
++        savedSize=font->uiSizePixData; savedCount=font->usNumberOfObjects;
++        font->pPixData=data.data(); font->pETRLEObject=frames; font->p16BPPPalette=palette.data();
++        font->uiSizePixData=data.size(); font->usNumberOfObjects=2;
++    }
++    ~GlyphFixture() {
++        if (!savedData) return;
++        font->pPixData=savedData; font->pETRLEObject=savedFrames; font->p16BPPPalette=savedPalette;
++        font->uiSizePixData=savedSize; font->usNumberOfObjects=savedCount;
++        DeleteVideoSurfaceFromIndex(dest);
++    }
++    void fill() {
++        UINT32 pitch=0; auto* p=LockVideoSurface(dest,&pitch);
++        check(p && pitch==FontDestPitch,"lock and pitch");
++        for (unsigned i=0;i<pitch*9;i++) p[i]=static_cast<BYTE>(0x87u+13*i);
++        UnLockVideoSurface(dest);
++    }
++};
++void glyphMatrix() {
++    GlyphFixture g; g.start();
++    const auto pitch=FontDestPitch;
++    wchar_t text[]=L"AAB?A";
++    for (int clip : {0,1,3}) for (bool wrap : {false,true}) {
++        check(SetFontDestBuffer(g.dest,clip,clip,13-clip,9-clip,wrap),"clip and wrap");
++        for (UINT16 fg : {0,0x7d13}) for (int bg : {0,255}) for (UINT16 sh : {0,0x4321}) {
++            SetRGBFontForeground(fg); SetRGBFontBackground(bg,bg,0); SetRGBFontShadow(sh);
++            for (int x : {-9,0,1,5,12,INT32_MAX}) for (int y : {-4,0,3,7,INT32_MIN}) {
++                for (bool multi : {false,true}) {
++                    g.fill(); const auto before=pixels(g.dest);
++                    std::vector<BYTE> raw(before.size()+14,0x6a);
++                    std::copy(before.begin(),before.end(),raw.begin()+7);
++                    auto status=multi?gprintf_buffer(raw.data()+7,pitch,g.handle,x,y,text):
++                                      mprintf_buffer(raw.data()+7,pitch,g.handle,x,y,text);
++                    check(status==0 && sgp::DrawNativeFontText(x,y,text,multi)==0,"drawing via both destinations");
++                    const auto after=pixels(g.dest);
++                    check(std::equal(after.begin(),after.end(),raw.begin()+7),"all pixels and padding");
++                    for (int i=0;i<7;++i) check(raw[i]==0x6a && raw[raw.size()-1-i]==0x6a,"raw guards");
++                    for (std::size_t i=0;i<after.size();i++) {
++                        if (i%pitch>=26) check(after[i]==before[i],"untouched pitch tail");
++                        record(after[i]);
++                    }
++                }
++            }
++        }
++    }
++    check(SetFontDestBuffer(g.dest,0,0,13,9,FALSE),"full clip");
++    for (unsigned n=0;n<16;n++) {
++        g.frames[1].uiDataLength=n;
++        g.fill(); const auto before=pixels(g.dest);
++        check(sgp::DrawNativeFontText(1,1,L"AB",false)==UINT32_MAX && pixels(g.dest)==before,
++              "no partial text for truncated final glyph");
++    }
++    g.frames[1].uiDataLength=16;
++    g.fill(); const auto before=pixels(g.dest);
++    g.data[14]=0x82;
++    check(sgp::DrawNativeFontText(1,1,L"A",false)==UINT32_MAX && pixels(g.dest)==before,"run overflow");
++    g.data[14]=0x80;
++    check(sgp::DrawNativeFontText(1,1,L"A",true)==UINT32_MAX && pixels(g.dest)==before,"row underflow");
++    g.data[14]=0x81;
++    wchar_t coded[]={180,2,L'A',181,L'A',0};
++    check(mprintf_coded(1,0,coded)==0,"coded glyphs");
++    for (auto v:pixels(g.dest)) record(v);
++    record(sgp::CaptureNativeFontState().foreground);
++}
+ void matrix() {
+     check(InitializeVideoObjectManager() && InitializeVideoSurfaceManager(),"render managers");
+     auto* english=CreateEnglishTransTable();
+@@ -332,6 +419,114 @@ extern "C" int16_t __wrap_ja2_text_font_measure(const uint16_t* index,size_t cap
+     return __real_ja2_text_font_measure(index,capacity,text,count,glyphs,frames);
+ }
+ namespace {
++unsigned preflights=0,paints=0;
++int force=0;
++unsigned loaded=0;
++extern "C" uint32_t __real_ja2_text_font_validate(const uint8_t*,size_t,uint16_t,uint16_t);
++extern "C" uint32_t __wrap_ja2_text_font_validate(const uint8_t* p,size_t n,uint16_t w,uint16_t h) {
++    ++loaded;
++    return force==5 ? JA2_FONT_GLYPH_INVALID : __real_ja2_text_font_validate(p,n,w,h);
++}
++extern "C" uint32_t __real_ja2_text_font_check(Ja2FontBitmap);
++extern "C" uint32_t __wrap_ja2_text_font_check(Ja2FontBitmap f) {
++    ++preflights;
++    return force==1 ? JA2_FONT_GLYPH_INVALID : __real_ja2_text_font_check(f);
++}
++extern "C" uint32_t __real_ja2_text_font_draw(Ja2FontBitmap,Ja2FontCanvas);
++extern "C" uint32_t __wrap_ja2_text_font_draw(Ja2FontBitmap f,Ja2FontCanvas c) {
++    ++paints;
++    if (force==2) return JA2_FONT_GLYPH_INVALID;
++    if (force==3) return JA2_FONT_GLYPH_ALIAS;
++    if (force==4) c.foreground=0x5391;
++    return __real_ja2_text_font_draw(f,c);
++}
++void glyphDispatch() {
++    GlyphFixture g; g.start(); g.fill();
++    SetRGBFontForeground(static_cast<UINT16>(0x3210));
++    const auto before=pixels(g.dest);
++    check(loaded==g.savedCount,"all loaded frames validated");
++    char name[]="font.sti"; force=5;
++    check(LoadFontFile(name)<0 && loaded==unsigned(g.savedCount)+1 && GetFontObject(g.handle)==g.font,
++          "failed frame rejects font before publication");
++    force=1;
++    check(sgp::DrawNativeFontText(1,0,L"AA",false)==UINT32_MAX && preflights==1 &&
++          !paints && pixels(g.dest)==before,"rejection before drawing");
++    force=2;
++    check(sgp::DrawNativeFontText(1,0,L"AA",false)==UINT32_MAX && preflights==2 &&
++          paints==1 && pixels(g.dest)==before,"draw rejection releases surface without fallback");
++    force=3;
++    check(sgp::DrawNativeFontText(1,0,L"AA",false)==0 && preflights==3 && paints==2,
++          "alias fallback");
++    const auto fallback=pixels(g.dest);
++    check(fallback!=before,"fallback paints");
++    force=0; g.fill();
++    check(sgp::DrawNativeFontText(1,0,L"AA",false)==0 && preflights==4 &&
++          paints==3 && pixels(g.dest)==fallback,"one draw for full string");
++    force=4; g.fill();
++    check(sgp::DrawNativeFontText(1,0,L"AA",false)==0 && paints==4,"substituted paint");
++    const auto changed=pixels(g.dest);
++    UINT16 color=0;
++    std::memcpy(&color,changed.data()+FontDestPitch+6,2);
++    check(color==0x5391 && changed!=fallback,"no overwrite after Rust success");
++    force=0;
++    wchar_t text[]=L"AA"; auto raw=before;
++    check(mprintf_buffer(raw.data(),FontDestPitch,g.handle,1,0,text)==0 && paints==4 &&
++          preflights==6 && raw==fallback,"unknown buffer only validates");
++    g.fill();
++    UINT32 pitch=0; auto* locked=LockVideoSurface(g.dest,&pitch);
++    check(locked && mprintf_buffer(locked,pitch,g.handle,1,0,text)==0 && paints==5 &&
++          preflights==7 && std::equal(fallback.begin(),fallback.end(),locked),"registered buffer paints");
++    UnLockVideoSurface(g.dest);
++}
++void glyphAbi() {
++    std::array<BYTE,9> data{0x81,4,0,1,2,255,0,0x85,0};
++    ETRLEObject frames[2]{{0,9,0,0,2,5},{0,8,0,0,2,5}};
++    std::array<UINT16,256> palette{};
++    palette[0]=0x201; palette[1]=0x203; palette[2]=0x204; palette[255]=0x2ff;
++    int32_t text[]={65,66};
++    std::vector<uint16_t> map(65536);
++    map[66]=1;
++    Ja2FontBitmap f{map.data(),map.size(),text,1,frames,2,data.data(),data.size(),palette.data(),nullptr};
++    alignas(UINT16) std::array<BYTE,32> bytes{}; bytes.fill(0x71);
++    const auto before=bytes;
++    Ja2FontCanvas c{bytes.data()+1,21,11,5,2,0,0,5,2,0,0,0x3333,0x4444,0x5555,1,0};
++    check(ja2_text_font_check(f)==1,"valid glyph");
++    auto bad=f; bad.count=2;
++    check(ja2_text_font_check(bad)==0 && ja2_text_font_draw(bad,c)==0 && bytes==before,"bad suffix atomic");
++    auto wrong=c; wrong.bytes=20;
++    check(!ja2_text_font_draw(f,wrong) && bytes==before,"short final row");
++    wrong=c; wrong.pitch=9;
++    check(!ja2_text_font_draw(f,wrong) && bytes==before,"short pitch");
++    wrong=c; wrong.right=6;
++    check(!ja2_text_font_draw(f,wrong) && bytes==before,"clip");
++    wrong=c; wrong.left=-1;
++    check(!ja2_text_font_draw(f,wrong) && bytes==before,"negative clip");
++    wrong=c; wrong.wrap=2;
++    check(!ja2_text_font_draw(f,wrong) && bytes==before,"flags");
++    bad=f; bad.capacity=65535;
++    check(!ja2_text_font_draw(bad,c) && bytes==before,"map length");
++    bad=f; bad.text=nullptr;
++    check(!ja2_text_font_draw(bad,c) && bytes==before,"null input");
++    bad=f; bad.count=SIZE_MAX;
++    check(!ja2_text_font_draw(bad,c) && bytes==before,"input overflow");
++    bad=f; bad.stream=bytes.data()+4;
++    check(ja2_text_font_draw(bad,c)==JA2_FONT_GLYPH_ALIAS && bytes==before,"stream overlap");
++    bad=f; bad.colors=reinterpret_cast<UINT16*>(bytes.data()+2);
++    check(ja2_text_font_draw(bad,c)==JA2_FONT_GLYPH_ALIAS && bytes==before,"color overlap");
++    auto read=[&](int i){UINT16 value; std::memcpy(&value,bytes.data()+1+2*i,2); return value;};
++    check(ja2_text_font_draw(f,c)==1 && read(0)==0x4444 && read(1)==0x4444 &&
++          read(2)==0x5555 && read(3)==0x3333 && read(4)==0x3333,"mono colors");
++    check(bytes[0]==0x71 && bytes[11]==0x71 && bytes[22]==0x71,"unaligned rows and guards");
++    bytes=before; c.mono=0;
++    bad=f; bad.palette=reinterpret_cast<UINT16*>(bytes.data()+2);
++    check(ja2_text_font_draw(bad,c)==JA2_FONT_GLYPH_ALIAS && bytes==before,"palette overlap");
++    check(ja2_text_font_draw(f,c)==1 && read(0)==0x7171 && read(1)==0x201 &&
++          read(2)==0x203 && read(3)==0x204 && read(4)==0x2ff,"transparent and literal palette colors");
++    bytes=before;
++    std::vector<uint16_t> tiny{902};
++    f.palette=tiny.data(); c.right=2;
++    check(ja2_text_font_draw(f,c)==1 && read(1)==tiny[0] && read(4)==0x7171,"only visible palette reads");
++}
+ void dispatch() {
+     check(InitializeVideoObjectManager() && InitializeVideoSurfaceManager(),"render managers");
+     refuse=true;
+@@ -416,14 +611,17 @@ int main(int argc, char** argv)
+ #ifdef P710_TEST_FONT_MATRIX
+         if (!mode.empty()) {
+             if (mode=="--matrix") matrix();
++            else if (mode=="--glyph") glyphMatrix();
+ #ifdef P710_TEST_RUST_FONT
+             else if (mode=="--abi") abi();
+             else if (mode=="--dispatch") dispatch();
++            else if (mode=="--glyph_abi") glyphAbi();
++            else if (mode=="--glyph_dispatch") glyphDispatch();
+ #endif
+             else throw std::runtime_error("unknown font test");
+             cleanup();
+             std::cout << "PASS: " << checks << " font " << mode << " checks";
+-            if (mode=="--matrix") std::cout << "; digest=0x" << std::hex << digest;
++            if (mode=="--matrix" || mode=="--glyph") std::cout << "; digest=0x" << std::hex << digest;
+             std::cout << '\n'; return 0;
+         }
+ #endif

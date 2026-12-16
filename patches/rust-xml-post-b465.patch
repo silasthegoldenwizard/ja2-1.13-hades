@@ -1,0 +1,616 @@
+diff --git a/Ja2/Init.cpp b/Ja2/Init.cpp
+index 8763003..0bd7ee3 100644
+--- a/Ja2/Init.cpp
++++ b/Ja2/Init.cpp
+@@ -115,8 +115,29 @@ static void AddLanguagePrefix(STR fileName)
+ 	AddLanguagePrefix( fileName, GetLanguagePrefix());
+ }
+ 
+-static void ResetEmptyRPCFaceSlots()
++#ifdef P710_RUST_XML_TEXT
++#include "ja2_text.h"
++#include <stdexcept>
++#endif
++
++namespace p710::xml_post {
++void resetFaces()
+ {
++#ifdef P710_RUST_XML_TEXT
++    static_assert(sizeof(gRPCSmallFaceValues) / sizeof(gRPCSmallFaceValues[0]) == 200);
++    Ja2XmlFaceInput input{};
++    const auto& first = gRPCSmallFaceValues[0];
++    input.face0 = first.FaceIndex;
++    input.eyes_x = first.bEyesX;
++    input.eyes_y = first.bEyesY;
++    input.mouth_x = first.bMouthX;
++    input.mouth_y = first.bMouthY;
++    for (unsigned i = 0; i < 200; ++i) input.index[i] = gRPCSmallFaceValues[i].uiIndex;
++    const auto result = ja2_text_xml_faces(input);
++    for (unsigned i = 0; i < 200; ++i) {
++        if (result.index[i] != input.index[i]) gRPCSmallFaceValues[i].uiIndex = result.index[i];
++    }
++#else
+ 	//legion by jazz (load small faces from rpcs)
+ 	// reset empty slots with "-1"
+ 	for (UINT8 i = 0; i < 200; i++)
+@@ -133,7 +154,46 @@ static void ResetEmptyRPCFaceSlots()
+ 			gRPCSmallFaceValues[i].uiIndex = -1;	// -1 -> 65535
+ 		}				
+ 	}
++#endif
++}
++
++void compactArchive()
++{
++#ifdef P710_RUST_XML_TEXT
++    static_assert(NUM_PROFILES == 255);
++    Ja2XmlArchiveInput input{};
++    for (unsigned i = 0; i < NUM_PROFILES; ++i) input.face_id[i] = gAimOldArchives[i].FaceID;
++    const auto plan = ja2_text_xml_archive(input);
++    for (unsigned i = 0; i < NUM_PROFILES; ++i) {
++        const auto src = plan.source[i];
++        if (i < plan.kept ? src >= NUM_PROFILES || (i && src <= plan.source[i - 1]) : src != 255)
++            throw std::runtime_error("Invalid XML archive order");
++    }
++    for (unsigned i = 0; i < plan.kept; ++i)
++        gAimOldArchives[i] = gAimOldArchives[plan.source[i]];
++    for (unsigned i = NUM_PROFILES; i > plan.kept; --i) gAimOldArchives[i - 1].FaceID = -1;
++#else
++    UINT8 p;
++		UINT8 emptyslotsinarchives = 0;
++		for (p=0;p<NUM_PROFILES;p++)
++		{
++			if (gAimOldArchives[p].FaceID == -1)
++			{
++				emptyslotsinarchives++;
++			}
++			else
++			{
++				gAimOldArchives[p-emptyslotsinarchives]=gAimOldArchives[p];
++			}
++		}
++		for (p=NUM_PROFILES;p>NUM_PROFILES-emptyslotsinarchives;p--)
++		{
++			gAimOldArchives[p-1].FaceID=-1;
++		}
++#endif
++}
+ }
++#line 137
+ 
+ BOOLEAN LoadExternalGameplayData(STR directoryName, BOOLEAN isMultiplayer)
+ {
+@@ -815,7 +875,7 @@ if( g_lang != i18n::Lang::en ) {
+ 	strcat(fileName, RPCFACESSMALLFILENAME);
+ 	DebugMsg (TOPIC_JA2,DBG_LEVEL_3,String("LoadExternalGameplayData, fileName = %s", fileName));
+ 	SGP_THROW_IFFALSE(ReadInSmallFacesStats(gRPCSmallFaceValues,fileName), RPCFACESSMALLFILENAME);
+-	ResetEmptyRPCFaceSlots();
++	p710::xml_post::resetFaces();
+ 		
+ 	//Hidden Names by Jazz 
+ 	strcpy(fileName, directoryName);
+@@ -1300,22 +1360,8 @@ if( g_lang != i18n::Lang::en ) {
+ 			SGP_THROW_IFFALSE(ReadInAimOldArchive(fileName,TRUE), fileName);
+ 		}
+ }
+-		UINT8 emptyslotsinarchives = 0;
+-		for (p=0;p<NUM_PROFILES;p++)
+-		{
+-			if (gAimOldArchives[p].FaceID == -1)
+-			{
+-				emptyslotsinarchives++;
+-			}
+-			else
+-			{
+-				gAimOldArchives[p-emptyslotsinarchives]=gAimOldArchives[p];
+-			}
+-		}
+-		for (p=NUM_PROFILES;p>NUM_PROFILES-emptyslotsinarchives;p--)
+-		{
+-			gAimOldArchives[p-1].FaceID=-1;
+-		}
++		p710::xml_post::compactArchive();
++#line 1319
+ 		
+ 		#ifdef NEWMUSIC
+ 		UINT32 iloop;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3880895..de07b3d 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -375,6 +375,7 @@ endif()
+ if(P710_RUST_XML_TEXT)
+   get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source
++      "${P710_ENGINE_ROOT}/Ja2/Init.cpp"
+       "${P710_ENGINE_ROOT}/Utils/XML_SenderNameList.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/XML_History.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/XML_EmailMercAvailable.cpp"
+@@ -391,6 +392,7 @@ if(P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_xml_text_include}")
+   endforeach()
++  add_dependencies(p710_engine_Ja2 p710_rust_text_header)
+   add_dependencies(p710_engine_Utils p710_rust_text_header)
+   add_dependencies(p710_engine_Laptop p710_rust_text_header)
+   add_dependencies(p710_engine_Tactical p710_rust_text_header)
+@@ -472,6 +474,8 @@ target_link_options(p710_native_xml_text_tests PRIVATE
+ if(P710_RUST_XML_TEXT)
+   target_compile_definitions(p710_native_xml_text_tests PRIVATE P710_TEST_RUST_XML_TEXT)
+   target_link_options(p710_native_xml_text_tests PRIVATE
++    "LINKER:--wrap=ja2_text_xml_faces"
++    "LINKER:--wrap=ja2_text_xml_archive"
+     "LINKER:--wrap=ja2_text_xml_load"
+     "LINKER:--wrap=ja2_text_xml_start"
+     "LINKER:--wrap=ja2_text_xml_data"
+@@ -482,6 +486,8 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_map_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
++add_test(NAME text.original_xml_post COMMAND p710_native_xml_text_tests
++  --post "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/post")
+ add_test(NAME text.original_xml_resources COMMAND p710_native_xml_text_tests
+   --resources "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/resources")
+ add_test(NAME text.original_xml_file_matrix COMMAND p710_native_xml_text_tests
+@@ -503,6 +509,10 @@ add_test(NAME text.original_xml_lists COMMAND p710_native_xml_text_tests
+ add_test(NAME text.original_xml_record_tables COMMAND p710_native_xml_text_tests
+   --record "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-parity")
+ if(P710_RUST_XML_TEXT)
++  add_test(NAME text.xml_post_ffi_contract COMMAND p710_native_xml_text_tests
++    --post-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/post-abi")
++  add_test(NAME text.xml_post_rust_dispatch COMMAND p710_native_xml_text_tests
++    --post-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/post-dispatch")
+   add_test(NAME text.xml_load_ffi_contract COMMAND p710_native_xml_text_tests
+     --load-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/load-abi")
+   add_test(NAME text.xml_load_rust_dispatch COMMAND p710_native_xml_text_tests
+@@ -2512,4 +2522,7 @@ foreach(pair "menu|MainMenuScreen.cpp" "loop|gameloop.cpp" "init|Init.cpp" "scre
+   add_library(p710_engine_${short}_compile OBJECT EXCLUDE_FROM_ALL
+     "${P710_ENGINE_ROOT}/Ja2/${source}")
+   target_link_libraries(p710_engine_${short}_compile PRIVATE p710_engine_contract)
++  if(P710_RUST_XML_TEXT AND short STREQUAL "init")
++    add_dependencies(p710_engine_init_compile p710_rust_text_header)
++  endif()
+ endforeach()
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index fd35dcc..5717925 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -1,6 +1,7 @@
+ #include "FileManBackend.h"
+ #include "FileManIO.h"
+ #include "AimArchives.h"
++#include "faces.h"
+ #include "CampaignStats.h"
+ #include "IMP Confirm.h"
+ #include "Animated ProgressBar.h"
+@@ -4723,6 +4724,404 @@ extern "C" Ja2XmlRecordResult __wrap_ja2_text_xml_record_event(
+ }
+ #endif
+ 
++namespace p710::xml_post {
++void resetFaces();
++void compactArchive();
++}
++
++namespace {
++
++using PostFaces = std::array<RPC_SMALL_FACE_VALUES, 200>;
++using PostArchives = std::vector<OLD_MERC_ARCHIVES_VALUES>;
++
++bool postLive(int c, int i)
++{
++    switch (c) {
++    case 0: return false;
++    case 1: return true;
++    case 2: return i % 2 != 0;
++    case 3: return i % 2 == 0;
++    case 4: return i == 254;
++    case 5: return i == 0;
++    case 6: return i < 31 || i == 120 || i == 254;
++    case 7: return i >= 240;
++    case 8: return i != 1 && i != 127 && i != 253;
++    case 9: return (i >= 10 && i < 40) || (i >= 170 && i < 200);
++    case 10: return i < 254;
++    default: return i % 17 == 3 || i == 254;
++    }
++}
++
++template <std::size_t N>
++void postSeedText(wchar_t (&text)[N], uint32_t seed)
++{
++    for (std::size_t j = 0; j < N; ++j) {
++        uint32_t x = seed * 0x9e3779b9u + static_cast<uint32_t>(j) * 0x85ebca6bu;
++        x ^= x >> 16;
++        text[j] = j == 5 || j % 113 == 37
++            ? L'\0' : static_cast<wchar_t>(1u + (x & 0x7fffu));
++    }
++}
++
++void postSeed(int c)
++{
++    for (int i = 0; i < 200; ++i) {
++        auto& f = gRPCSmallFaceValues[i];
++        f.bEyesX = static_cast<int8_t>((19 * i + 7 * c) % 256 - 128);
++        f.bEyesY = static_cast<int8_t>((31 * i + 11 * c) % 256 - 128);
++        f.bMouthX = static_cast<int8_t>((43 * i + 13 * c) % 256 - 128);
++        f.bMouthY = static_cast<int8_t>((59 * i + 17 * c) % 256 - 128);
++        f.uiIndex = i % 3 == 2 ? 0 : static_cast<uint16_t>(1 + 313 * i + c);
++        f.FaceIndex = static_cast<uint16_t>(65000 - 197 * i - c);
++    }
++    gRPCSmallFaceValues[0] = RPC_SMALL_FACE_VALUES{};
++    gRPCSmallFaceValues[1] = RPC_SMALL_FACE_VALUES{};
++    auto& mixed = gRPCSmallFaceValues[2];
++    mixed.bEyesX = -7;
++    mixed.bEyesY = 11;
++    mixed.bMouthX = -19;
++    mixed.bMouthY = 23;
++    mixed.FaceIndex = 65535;
++    gRPCSmallFaceValues[3].uiIndex = 65535;
++    gRPCSmallFaceValues[199].uiIndex = 60000;
++
++    auto& first = gRPCSmallFaceValues[0];
++    switch (c) {
++    case 1: first.uiIndex = 32768; break;
++    case 2: first.FaceIndex = 65535; break;
++    case 3: first.bEyesX = -128; break;
++    case 4: first.bEyesY = 127; break;
++    case 5: first.bMouthX = -1; break;
++    case 6: first.bMouthY = 1; break;
++    case 8: first.uiIndex = 65535; first.bEyesY = -73; break;
++    case 9: first.FaceIndex = 17; first.bMouthX = 91; break;
++    case 10: first.bEyesX = 12; first.bMouthY = -34; break;
++    case 11:
++        first.FaceIndex = 0xabcd;
++        first.bEyesX = -128;
++        first.bEyesY = 127;
++        first.bMouthX = -53;
++        first.bMouthY = 29;
++        break;
++    }
++
++    for (int i = 0; i < 255; ++i) {
++        auto& a = gAimOldArchives[i];
++        const auto seed = static_cast<uint32_t>(3 * (255 * c + i));
++        a.uiIndex = static_cast<uint8_t>(97 * i + 31 * c + 9);
++        postSeedText(a.szNickName, seed + 1);
++        postSeedText(a.szName, seed + 2);
++        postSeedText(a.szBio, seed + 3);
++        const int ids[] = {42, -32768, 42, -2, 0, 32767, -731};
++        a.FaceID = static_cast<int16_t>(postLive(c, i) ? ids[(i + c) % 7] : -1);
++        a.visibleOldMerc = static_cast<uint8_t>(181 * i + 47 * c + 1);
++    }
++}
++
++PostFaces postReadFaces()
++{
++    PostFaces faces{};
++    std::copy(gRPCSmallFaceValues, gRPCSmallFaceValues + 200, faces.begin());
++    return faces;
++}
++
++PostArchives postReadArchives()
++{
++    return PostArchives(gAimOldArchives, gAimOldArchives + 255);
++}
++
++PostFaces postFaceModel(PostFaces faces)
++{
++    auto& f = faces[0];
++    if (!(f.uiIndex || f.FaceIndex || f.bEyesX || f.bEyesY || f.bMouthX || f.bMouthY))
++        f.uiIndex = 65535;
++    for (std::size_t i = 1; i < faces.size(); ++i)
++        if (faces[i].uiIndex == 0)
++            faces[i].uiIndex = 65535;
++    return faces;
++}
++
++PostArchives postArchiveModel(const PostArchives& before)
++{
++    PostArchives after = before;
++    const auto end = std::copy_if(before.begin(), before.end(), after.begin(),
++                                  [](const auto& a) { return a.FaceID != -1; });
++    for (auto it = end; it != after.end(); ++it)
++        it->FaceID = -1;
++    return after;
++}
++
++void postCheckFaces(const PostFaces& expected)
++{
++    for (std::size_t i = 0; i < expected.size(); ++i) {
++        const auto& a = gRPCSmallFaceValues[i];
++        const auto& e = expected[i];
++        check(a.bEyesX == e.bEyesX, "face bEyesX");
++        check(a.bEyesY == e.bEyesY, "face bEyesY");
++        check(a.bMouthX == e.bMouthX, "face bMouthX");
++        check(a.bMouthY == e.bMouthY, "face bMouthY");
++        check(a.uiIndex == e.uiIndex, "face uiIndex");
++        check(a.FaceIndex == e.FaceIndex, "face FaceIndex");
++    }
++}
++
++void postCheckArchives(const PostArchives& expected)
++{
++    for (std::size_t i = 0; i < expected.size(); ++i) {
++        const auto& a = gAimOldArchives[i];
++        const auto& e = expected[i];
++        check(a.uiIndex == e.uiIndex, "archive uiIndex");
++        check(std::memcmp(a.szNickName, e.szNickName, sizeof a.szNickName) == 0,
++              "archive szNickName");
++        check(std::memcmp(a.szName, e.szName, sizeof a.szName) == 0,
++              "archive szName");
++        check(std::memcmp(a.szBio, e.szBio, sizeof a.szBio) == 0, "archive szBio");
++        check(a.FaceID == e.FaceID, "archive FaceID");
++        check(a.visibleOldMerc == e.visibleOldMerc, "archive visibleOldMerc");
++    }
++}
++
++template <class T>
++void postField(const T& value, bool record)
++{
++    hashValue(static_cast<uint64_t>(value));
++    if (record)
++        std::cout.write(reinterpret_cast<const char*>(&value), sizeof value);
++}
++
++template <class T, std::size_t N>
++void postField(const T (&value)[N], bool record)
++{
++    for (const T element : value)
++        hashValue(static_cast<uint64_t>(element));
++    if (record)
++        std::cout.write(reinterpret_cast<const char*>(value), sizeof value);
++}
++
++void postResults(bool record)
++{
++    for (const auto& f : gRPCSmallFaceValues) {
++        postField(f.bEyesX, record);
++        postField(f.bEyesY, record);
++        postField(f.bMouthX, record);
++        postField(f.bMouthY, record);
++        postField(f.uiIndex, record);
++        postField(f.FaceIndex, record);
++    }
++    for (const auto& a : gAimOldArchives) {
++        postField(a.uiIndex, record);
++        postField(a.szNickName, record);
++        postField(a.szName, record);
++        postField(a.szBio, record);
++        postField(a.FaceID, record);
++        postField(a.visibleOldMerc, record);
++    }
++}
++
++}
++
++void postMatrix(bool record)
++{
++    for (int c = 0; c < 12; ++c) {
++        postSeed(c);
++        const auto faces = postFaceModel(postReadFaces());
++        const auto archives = postArchiveModel(postReadArchives());
++        for (int pass = 0; pass < 2; ++pass) {
++            p710::xml_post::resetFaces();
++            p710::xml_post::compactArchive();
++            postCheckFaces(faces);
++            postCheckArchives(archives);
++        }
++        postResults(record && c == 3);
++    }
++}
++
++#ifdef P710_TEST_RUST_XML_TEXT
++
++extern "C" Ja2XmlFaceRows __real_ja2_text_xml_faces(Ja2XmlFaceInput input);
++extern "C" Ja2XmlArchivePlan __real_ja2_text_xml_archive(Ja2XmlArchiveInput input);
++
++namespace {
++
++enum class PostPlanMode { real, alternate, over, sentinel, backwards, repeated, tail };
++
++struct PostTap {
++    bool alternateFaces = false;
++    PostPlanMode plan = PostPlanMode::real;
++    unsigned faceCalls = 0;
++    unsigned archiveCalls = 0;
++    Ja2XmlFaceInput faces{};
++    Ja2XmlArchiveInput archive{};
++};
++
++PostTap* postTap = nullptr;
++
++struct PostTapScope {
++    explicit PostTapScope(PostTap& tap) { postTap = &tap; }
++    ~PostTapScope() { postTap = nullptr; }
++    PostTapScope(const PostTapScope&) = delete;
++    PostTapScope& operator=(const PostTapScope&) = delete;
++};
++
++}
++
++extern "C" Ja2XmlFaceRows __wrap_ja2_text_xml_faces(Ja2XmlFaceInput input)
++{
++    auto rows = __real_ja2_text_xml_faces(input);
++    if (auto* tap = postTap) {
++        ++tap->faceCalls;
++        tap->faces = input;
++        if (tap->alternateFaces) {
++            rows.index[0] = 32100;
++            rows.index[199] = 43210;
++        }
++    }
++    return rows;
++}
++
++extern "C" Ja2XmlArchivePlan __wrap_ja2_text_xml_archive(Ja2XmlArchiveInput input)
++{
++    auto plan = __real_ja2_text_xml_archive(input);
++    if (auto* tap = postTap) {
++        ++tap->archiveCalls;
++        tap->archive = input;
++        if (tap->plan != PostPlanMode::real) {
++            std::fill(plan.source, plan.source + 255, uint8_t{255});
++            plan.kept = 3;
++            plan.source[0] = 20;
++            plan.source[1] = 37;
++            plan.source[2] = 254;
++            switch (tap->plan) {
++            case PostPlanMode::over: plan.kept = 4; break;
++            case PostPlanMode::sentinel: plan.source[1] = 255; break;
++            case PostPlanMode::backwards: plan.source[2] = 3; break;
++            case PostPlanMode::repeated: plan.source[2] = 37; break;
++            case PostPlanMode::tail: plan.source[254] = 254; break;
++            default: break;
++            }
++        }
++    }
++    return plan;
++}
++
++void postAbi()
++{
++    static_assert(sizeof(Ja2XmlFaceInput) == 406);
++    static_assert(sizeof(Ja2XmlFaceRows) == 400);
++    static_assert(sizeof(Ja2XmlArchiveInput) == 510);
++    static_assert(sizeof(Ja2XmlArchivePlan) == 256);
++
++    Ja2XmlFaceInput faces{};
++    faces.index[1] = 32768;
++    faces.index[98] = 73;
++    faces.index[199] = 65534;
++    auto rows = ja2_text_xml_faces(faces);
++    for (int i = 0; i < 200; ++i)
++        check(rows.index[i] == (i == 1 ? 32768 : i == 98 ? 73 :
++                                i == 199 ? 65534 : 65535), "ABI face rows");
++    faces.mouth_y = -128;
++    rows = ja2_text_xml_faces(faces);
++    check(rows.index[0] == 0 && rows.index[2] == 65535 && rows.index[199] == 65534,
++          "ABI face offset");
++
++    Ja2XmlArchiveInput archive{};
++    auto plan = ja2_text_xml_archive(archive);
++    check(plan.kept == 255, "ABI full count");
++    for (int i = 0; i < 255; ++i)
++        check(plan.source[i] == i, "ABI full source");
++
++    std::fill(archive.face_id, archive.face_id + 255, int16_t{-1});
++    plan = ja2_text_xml_archive(archive);
++    check(plan.kept == 0, "ABI empty count");
++    for (const auto source : plan.source)
++        check(source == 255, "ABI empty tail");
++
++    archive.face_id[1] = -32768;
++    archive.face_id[3] = 4;
++    archive.face_id[128] = 4;
++    archive.face_id[254] = -2;
++    plan = ja2_text_xml_archive(archive);
++    check(plan.kept == 4, "ABI sparse count");
++    check(plan.source[0] == 1 && plan.source[1] == 3 &&
++          plan.source[2] == 128 && plan.source[3] == 254, "ABI sparse source");
++    for (int i = 4; i < 255; ++i)
++        check(plan.source[i] == 255, "ABI sparse tail");
++}
++
++void postDispatch()
++{
++    postSeed(11);
++    const auto beforeFaces = postReadFaces();
++    const auto beforeArchives = postReadArchives();
++    const auto realFaces = postFaceModel(beforeFaces);
++    const auto realArchives = postArchiveModel(beforeArchives);
++
++    auto alternateFaces = realFaces;
++    alternateFaces[0].uiIndex = 32100;
++    alternateFaces[199].uiIndex = 43210;
++
++    for (bool alternate : {true, false}) {
++        std::copy(beforeFaces.begin(), beforeFaces.end(), gRPCSmallFaceValues);
++        PostTap tap;
++        tap.alternateFaces = alternate;
++        {
++            PostTapScope scope(tap);
++            p710::xml_post::resetFaces();
++        }
++        check(tap.faceCalls == 1 && tap.archiveCalls == 0, "face dispatch count");
++        for (std::size_t i = 0; i < beforeFaces.size(); ++i)
++            check(tap.faces.index[i] == beforeFaces[i].uiIndex, "face dispatch index");
++        const auto& f = beforeFaces[0];
++        check(tap.faces.face0 == f.FaceIndex, "face dispatch face0");
++        check(tap.faces.eyes_x == f.bEyesX, "face dispatch eyes_x");
++        check(tap.faces.eyes_y == f.bEyesY, "face dispatch eyes_y");
++        check(tap.faces.mouth_x == f.bMouthX, "face dispatch mouth_x");
++        check(tap.faces.mouth_y == f.bMouthY, "face dispatch mouth_y");
++        postCheckFaces(alternate ? alternateFaces : realFaces);
++        postCheckArchives(beforeArchives);
++    }
++
++    auto alternateArchives = beforeArchives;
++    alternateArchives[0] = beforeArchives[20];
++    alternateArchives[1] = beforeArchives[37];
++    alternateArchives[2] = beforeArchives[254];
++    for (std::size_t i = 3; i < alternateArchives.size(); ++i)
++        alternateArchives[i].FaceID = -1;
++
++    const auto runArchive = [&](PostPlanMode mode, bool reject, const PostArchives& expected) {
++        std::copy(beforeArchives.begin(), beforeArchives.end(), gAimOldArchives);
++        PostTap tap;
++        tap.plan = mode;
++        bool threw = false;
++        {
++            PostTapScope scope(tap);
++            try {
++                p710::xml_post::compactArchive();
++            } catch (const std::runtime_error&) {
++                threw = true;
++            }
++        }
++        check(threw == reject, "archive dispatch runtime_error");
++        check(tap.archiveCalls == 1 && tap.faceCalls == 0, "archive dispatch count");
++        for (std::size_t i = 0; i < beforeArchives.size(); ++i)
++            check(tap.archive.face_id[i] == beforeArchives[i].FaceID,
++                  "archive dispatch FaceID");
++        postCheckArchives(expected);
++        postCheckFaces(realFaces);
++    };
++
++    runArchive(PostPlanMode::alternate, false, alternateArchives);
++    runArchive(PostPlanMode::real, false, realArchives);
++    runArchive(PostPlanMode::over, true, beforeArchives);
++    runArchive(PostPlanMode::sentinel, true, beforeArchives);
++    runArchive(PostPlanMode::backwards, true, beforeArchives);
++    runArchive(PostPlanMode::repeated, true, beforeArchives);
++    runArchive(PostPlanMode::tail, true, beforeArchives);
++    runArchive(PostPlanMode::real, false, realArchives);
++}
++
++#endif
++
+ int main(int argc, char** argv)
+ {
+     try
+@@ -4751,6 +5150,7 @@ int main(int argc, char** argv)
+         fs::current_path(root);
+ 
+         if (mode == "--file-matrix" || mode == "--file-record") fileMatrix(root,mode == "--file-record");
++        else if (mode == "--post" || mode == "--post-record") postMatrix(mode == "--post-record");
+         else if (mode == "--resources" || mode == "--resources-record") resourceMatrix(root,mode == "--resources-record");
+         else if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
+@@ -4761,6 +5161,8 @@ int main(int argc, char** argv)
+         else if (mode == "--pair") pairParity(root);
+         else if (mode == "--record") recordParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
++        else if (mode == "--post-abi") postAbi();
++        else if (mode == "--post-dispatch") postDispatch();
+         else if (mode == "--load-abi") loadAbi();
+         else if (mode == "--load-dispatch") loadDispatch(root);
+         else if (mode == "--dispatch") dispatch(root);
+@@ -4780,7 +5182,7 @@ int main(int argc, char** argv)
+ 
+         releaseTrackedParsers();
+         cleanup();
+-        if (mode == "--file-record" || mode == "--resources-record") return std::cout ? 0 : 1;
++        if (mode == "--file-record" || mode == "--resources-record" || mode == "--post-record") return std::cout ? 0 : 1;
+         std::cout << "PASS: " << checks << " XML text loader assertions; digest=0x"
+                   << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
+         return 0;
