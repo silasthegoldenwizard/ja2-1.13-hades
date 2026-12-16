@@ -1,85 +1,47 @@
 # Hades Core for developers
 
-The December 16, 2026 snapshot contains the Rust workspace and its integration
-patches. The native C++ [alpha.2 source package](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.2)
-remains available separately. No game assets, player profiles, save files,
-build outputs or prebuilt game are included in this update.
+You can test the Rust code from a fresh clone without JA2 game data.
+The full game still depends on a separate C++ source tree.
 
 ## Run the Rust tests
 
-Use Linux x86-64, Cargo and Rust 1.85 or later. The complete test suite also
-uses a C toolchain and the zlib development library. Cargo may need network
-access to obtain the dependencies pinned in [Cargo.lock](../rust/Cargo.lock).
-Run these commands from the repository root.
+Use Linux x86-64, Rust 1.85 or newer, Cargo, Python 3, a C toolchain and
+the zlib development library. Run these commands from the repository root.
+Cargo may download the dependencies in [Cargo.lock](../rust/Cargo.lock).
 
 ```sh
 cargo test --manifest-path rust/Cargo.toml --locked --workspace
 python3 -B -m unittest discover -s rust -p 'test_*.py'
 python3 -B .github/scripts/check_docs.py --rust
+sha256sum --check --quiet rust/PATCHES.sha256
 ```
 
-Two Rust tests use additional SLF and STCI fixtures and an independent C++
-reference. Cargo skips these by default. See the [SLF comparison](../rust/compare.sh)
-and [STCI notes](../rust/ja2-stci-ffi/README.md) for those checks.
+Two tests need extra fixtures and a C++ reference. Cargo skips them by
+default. See [SLF](../rust/compare.sh) and [STCI](../rust/ja2-stci-ffi/README.md).
 
 ## Find the code
 
-- [ja2-core](../rust/ja2-core/src/lib.rs) contains Rust game and engine logic,
-  including events, timers, lighting, audio decisions and map calculations.
-- [ja2-formats](../rust/ja2-formats/src/lib.rs) handles data such as archives,
-  images, configuration files and text. Both core crates forbid unsafe Rust.
-- The [workspace](../rust/Cargo.toml) also contains 19 adapter crates that
-  connect Rust to the native engine. The [CMake modules](../rust/cmake/)
-  and [ordered patches](../rust/prepare-current-engine.py) show the call sites.
-- The [design goals](../rust/ZIEL.md), [comparison procedure](../rust/PARITAET.md)
-  and [game test notes](../rust/playtest/README.md) are in German.
-  Historical commit IDs and local report paths in those notes refer to the
-  development environment. Local results and private test inputs stay there.
+- [ja2-core](../rust/ja2-core/src/lib.rs) handles game rules, timers, lighting and audio decisions.
+- [ja2-formats](../rust/ja2-formats/src/lib.rs) handles archives, images, configuration and text.
+- Both forbid unsafe Rust. The [workspace](../rust/Cargo.toml) also contains 19 adapter crates that connect Rust to C++.
 
 ## Build boundary
 
-The full development game needs a separate C++ Git checkout containing
-`b4652956ed9fc9df795d8e3efa22450c0a08d228`. This repository does not include
-that checkout. The [native source preview](../RECONSTRUCTION-MANIFEST.json)
-reconstructs 1,635 files. The Rust integration expects 1,891 input files.
-Applying the Rust patches directly to the preview will not reproduce the
-tested engine.
+The development build requires a separate checkout of
+`ja2-native-core` at `b4652956ed9fc9df795d8e3efa22450c0a08d228`.
+That checkout is missing from this repo. The [native preview](../RECONSTRUCTION-MANIFEST.json)
+reconstructs 1,635 files. [Rust integration](../rust/prepare-current-engine.py)
+expects 1,891 input files, applies [228 patches](../rust/PATCHES.sha256)
+and verifies 1,998 output files.
 
-Developers who already have that exact reference can reconstruct the tree
-in a new directory. Replace the example path with the path to the checkout.
-
-```sh
-python3 -B rust/prepare-current-engine.py \
-  --base-repo /path/to/ja2-native-core \
-  --output .local-build/hc-engine
-```
-
-The script verifies the base, all 228 patches and the final 1,998 files.
-The expected SHA-256 digest of the integrated tree is
-`f9dd7393fa30f66ec391aca0e97e4cd53cf6090b6080173cdf6c2618e70e5bd8`.
-The [engine build notes](../rust/README.md) describe the additional native
-dependencies and local setup. Running the game requires your own JA2 data.
+If you have the reference, follow the German [build guide](../rust/README.md)
+and [comparison guide](../rust/PARITAET.md).
 
 ## What the tests established
 
-The Linux x86-64 development build passed the following checks on this
-snapshot. Full campaign coverage remains open.
+On December 16, 2026, the Linux x86-64 snapshot passed 1,438 Rust tests
+and 267 Python tests. The two extra fixture tests passed separately.
+The release build reached the main menu. Debug builds exchanged saves
+on the A9 and laptop mail routes. Full campaign and mod coverage remain open.
 
-| Check | Result |
-| --- | --- |
-| Rust workspace | 1,438 passed and two fixture tests checked separately |
-| Build and game test helpers | 267 Python tests passed |
-| Palette comparison | 513 native tests with the Rust palette switch off and 531 with it on, including 27 save tests in each run |
-| Additional component checks | Eight format tests and 34 sanitizer tests passed |
-| Release build | Reached the main menu |
-| Debug game under Xvfb | Tested the first sector and laptop mail, including loading a save from the other build in both directions |
-
-The game comparison toggled all 29 Rust switches together. The A9 route
-exercised 455 of 603 linked Rust functions. The mail route exercised 344.
-The runs overlap. Their counts measure what each scenario reached.
-They do not measure how much of the original engine has been replaced.
-
-The next steps include making the integration baseline reproducible from
-public inputs and extending the comparisons to more campaign states and mods.
-See [component scope](PUBLICATION-LIMITS.md) for the native preview's terms
-and limitations. This update leaves the original component notices intact.
+[Detailed results and limits](RUST-PORT-20261216.md) · [Component terms](PUBLICATION-LIMITS.md) · [Notices](../notices/)
