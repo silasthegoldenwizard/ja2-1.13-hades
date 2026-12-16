@@ -1,0 +1,892 @@
+diff --git a/TileEngine/Shade Table Util.cpp b/TileEngine/Shade Table Util.cpp
+index 822171a..45359c7 100644
+--- a/TileEngine/Shade Table Util.cpp	
++++ b/TileEngine/Shade Table Util.cpp	
+@@ -121,6 +121,8 @@ BOOLEAN LoadShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
+ 	UINT32 uiNumBytesRead;
+ 	CHAR8 ShadeFileName[ 100 ];
+ 	CHAR8 *ptr;
++	UINT16 *loadedShades[ 16 ] = { NULL };
++	BOOLEAN loaded = TRUE;
+ 	//ASSUMPTIONS:
+ 	//We are assuming that the uiTileTypeIndex is referring to the correct file
+ 	//stored in the TileSurfaceFilenames[].	If it isn't, then that is a huge problem
+@@ -147,18 +149,53 @@ BOOLEAN LoadShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
+ 		return FALSE;
+ 	}
+ 	hfile = FileOpen( ShadeFileName, FILE_ACCESS_READ, FALSE );
++	if( !hfile )
++	{
++		return FALSE;
++	}
+ 
+ 	//MISSING:	Compare time stamps.
+ 
++	try
++	{
++		for( i = 0; i < 16; i++ )
++		{
++			loadedShades[ i ] = (UINT16 *) MemAlloc( 512 );
++			if( !loadedShades[ i ] ||
++				!FileRead( hfile, loadedShades[ i ], 512, &uiNumBytesRead ) ||
++				uiNumBytesRead != 512 )
++			{
++				loaded = FALSE;
++				break;
++			}
++		}
++	}
++	catch( ... )
++	{
++		loaded = FALSE;
++	}
++	try
++	{
++		FileClose( hfile );
++	}
++	catch( ... )
++	{
++		loaded = FALSE;
++	}
++	if( !loaded )
++	{
++		for( i = 0; i < 16; i++ )
++		{
++			MemFree( loadedShades[ i ] );
++		}
++		return FALSE;
++	}
+ 	for( i = 0; i < 16; i++ )
+ 	{
+-		pObj->pShades[ i ] = (UINT16 *) MemAlloc( 512 );
+-		Assert( pObj->pShades[ i ] );
+-		FileRead( hfile, pObj->pShades[ i ], 512, &uiNumBytesRead );
++		pObj->pShades[ i ] = loadedShades[ i ];
+ 	}
+ 
+ 	//The file exists, now make sure the
+-	FileClose( hfile );
+ 	#ifdef JA2TESTVERSION
+ 		uiNumTablesLoaded++;
+ 	#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b304361..f0d6701 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -119,6 +119,10 @@ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
+ add_library(p710_vobject_bridge STATIC "${P710_ENGINE_ROOT}/sgp/NativeVideoObjectBridge.cpp")
+ target_link_libraries(p710_vobject_bridge PRIVATE p710_engine_contract)
++if(P710_RUST_ETRLE_BLIT)
++  target_compile_definitions(p710_vobject_bridge PRIVATE P710_RUST_ETRLE_BLIT)
++  target_link_libraries(p710_vobject_bridge PRIVATE ja2_blit_ffi)
++endif()
+ 
+ 
+ 
+@@ -1466,6 +1470,24 @@ add_executable(p710_native_vobject_bridge_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_vobject_bridge_tests.cpp")
+ target_link_libraries(p710_native_vobject_bridge_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
+ add_test(NAME rendering.original_vobject_bridges COMMAND p710_native_vobject_bridge_tests)
++if(P710_RUST_ETRLE_BLIT)
++  add_executable(p710_native_rust_etrle_dispatch_tests
++    "${P710_ENGINE_ROOT}/tests/native-core/native_vobject_bridge_tests.cpp")
++  target_compile_definitions(p710_native_rust_etrle_dispatch_tests PRIVATE
++    P710_TEST_RUST_ETRLE_DISPATCH)
++  target_link_libraries(p710_native_rust_etrle_dispatch_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
++  target_link_options(p710_native_rust_etrle_dispatch_tests PRIVATE
++    "LINKER:--wrap=ja2_blt_etrle_to_16")
++  add_test(NAME rendering.etrle_rust_dispatch COMMAND p710_native_rust_etrle_dispatch_tests)
++  add_executable(p710_native_etrle_shade_table_tests
++    "${P710_RUST_WORKSPACE}/ja2-blit-ffi/tests/shade_table.cpp")
++  target_link_libraries(p710_native_etrle_shade_table_tests PRIVATE
++    ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++  target_link_options(p710_native_etrle_shade_table_tests PRIVATE
++    "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z8FileOpenPcjhS_"
++    "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=_Z9FileClosej")
++  add_test(NAME rendering.etrle_shade_table_input COMMAND p710_native_etrle_shade_table_tests)
++endif()
+ add_executable(p710_native_movie_tests "${P710_ENGINE_ROOT}/tests/native-core/native_movie_tests.cpp")
+ target_link_libraries(p710_native_movie_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS} FFmpeg::avutil)
+ add_test(NAME movies.generate_fixtures COMMAND "${Python3_EXECUTABLE}"
+diff --git a/sgp/NativeSurface.cpp b/sgp/NativeSurface.cpp
+index 441b949..9e3394f 100644
+--- a/sgp/NativeSurface.cpp
++++ b/sgp/NativeSurface.cpp
+@@ -4,6 +4,9 @@
+ #include "shading.h"
+ #include "vobject.h"
+ #include "etrle_blitters.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <array>
+ #include <zlib.h>
+ #include <algorithm>
+@@ -505,6 +508,145 @@ BOOLEAN BltVSurfaceUsingDD(HVSURFACE destination, HVSURFACE source, UINT32 flags
+ }
+ 
+ namespace {
++#ifdef P710_RUST_ETRLE_BLIT
++bool memoryOverlaps(const void* first,std::size_t firstSize,
++                    const void* second,std::size_t secondSize)
++{
++    const auto a=reinterpret_cast<std::uintptr_t>(first);
++    const auto b=reinterpret_cast<std::uintptr_t>(second);
++    return firstSize && secondSize && (a<=b ? b-a<firstSize : a-b<secondSize);
++}
++struct LiteralAliasProbe
++{
++    NativeSurface* surface;
++    const sgp::etrle::Sprite* sprite;
++    SGPRect clip;
++    const void* encoded;
++    std::size_t encodedSize;
++    const UINT16* palette;
++    HVOBJECT source;
++    bool encodedWriteOverlap=false;
++    bool paletteWriteOverlap=false;
++    bool metadataWriteOverlap=false;
++    bool paletteInDestination=false;
++    std::array<bool,256> referencedPalette{};
++    std::array<std::uintptr_t,256> aliasedPaletteEntries{};
++    std::size_t aliasedPaletteCount=0;
++};
++void probeLiteralAliases(void* context,UINT32 row,UINT32 column,
++                         const UINT8* pixels,UINT32 count)
++{
++    auto& probe=*static_cast<LiteralAliasProbe*>(context);
++    const I y=probe.sprite->y+row;
++    if (y<probe.clip.iTop || y>=probe.clip.iBottom) return;
++    const I runLeft=probe.sprite->x+column;
++    const I first=std::max<I>(runLeft,probe.clip.iLeft);
++    const I last=std::min<I>(runLeft+count,probe.clip.iRight);
++    if (first>=last) return;
++    auto* destination=probe.surface->bytes.data()+
++        static_cast<std::size_t>(y)*probe.surface->pitch+
++        static_cast<std::size_t>(first)*sizeof(UINT16);
++    probe.encodedWriteOverlap|=memoryOverlaps(destination,
++        static_cast<std::size_t>(last-first)*sizeof(UINT16),
++        probe.encoded,probe.encodedSize);
++    probe.metadataWriteOverlap|=memoryOverlaps(destination,
++        static_cast<std::size_t>(last-first)*sizeof(UINT16),
++        probe.source,sizeof(*probe.source));
++    probe.metadataWriteOverlap|=memoryOverlaps(destination,
++        static_cast<std::size_t>(last-first)*sizeof(UINT16),
++        probe.sprite->object,sizeof(*probe.sprite->object));
++    for (I x=first;x<last;++x)
++    {
++        const auto index=pixels[static_cast<std::size_t>(x-runLeft)];
++        probe.referencedPalette[index]=true;
++    }
++}
++void probePaletteWrites(void* context,UINT32 row,UINT32 column,
++                        const UINT8*,UINT32 count)
++{
++    auto& probe=*static_cast<LiteralAliasProbe*>(context);
++    const I y=probe.sprite->y+row;
++    if (y<probe.clip.iTop || y>=probe.clip.iBottom) return;
++    const I runLeft=probe.sprite->x+column;
++    const I first=std::max<I>(runLeft,probe.clip.iLeft);
++    const I last=std::min<I>(runLeft+count,probe.clip.iRight);
++    if (first>=last) return;
++    const auto* destination=probe.surface->bytes.data()+
++        static_cast<std::size_t>(y)*probe.surface->pitch+
++        static_cast<std::size_t>(first)*sizeof(UINT16);
++    const auto bytes=static_cast<std::size_t>(last-first)*sizeof(UINT16);
++    for (std::size_t i=0;i<probe.aliasedPaletteCount;++i)
++    {
++        const auto* entry=reinterpret_cast<const void*>(probe.aliasedPaletteEntries[i]);
++        probe.paletteWriteOverlap|=memoryOverlaps(destination,bytes,entry,sizeof(UINT16));
++    }
++}
++BOOLEAN rustTransparent(NativeSurface* surface, HVOBJECT source, UINT16 index,
++                        INT32 x, INT32 y, const SGPRect& clip)
++{
++    sgp::etrle::Sprite sprite{};
++    if (!sgp::etrle::DescribeSprite(source,index,x,y,sprite,true)) return FALSE;
++    const I left=std::max<I>(sprite.x,clip.iLeft),top=std::max<I>(sprite.y,clip.iTop);
++    const I right=std::min<I>(sprite.x+sprite.object->usWidth,clip.iRight);
++    const I bottom=std::min<I>(sprite.y+sprite.object->usHeight,clip.iBottom);
++    // P710 admits a clipped no-op before it inspects palette or encoded storage.
++    if (left>=right || top>=bottom) return TRUE;
++    if (!sgp::etrle::ValidDestination(surface->pitch,left,top,right,bottom) ||
++        !sgp::etrle::BindSource(source,sprite)) return FALSE;
++    // The legacy entry accepts input aliases when no literal overwrites them;
++    // retain those validated cases in C++ before Rust borrows the destination.
++    const bool declaredEncodedAlias=memoryOverlaps(
++        surface->bytes.data(),surface->bytes.size(),sprite.data,sprite.length);
++    const bool possiblePaletteAlias=memoryOverlaps(
++        surface->bytes.data(),surface->bytes.size(),source->pShadeCurrent,512);
++    const bool possibleMetadataAlias=memoryOverlaps(
++        surface->bytes.data(),surface->bytes.size(),source,sizeof(*source)) ||
++        memoryOverlaps(surface->bytes.data(),surface->bytes.size(),
++                       sprite.object,sizeof(*sprite.object));
++    if (declaredEncodedAlias || possiblePaletteAlias || possibleMetadataAlias)
++    {
++        std::size_t consumed=0;
++        if (!sgp::etrle::ValidateEncoding(sprite,&consumed)) return FALSE;
++        const bool encodedAlias=memoryOverlaps(
++            surface->bytes.data(),surface->bytes.size(),sprite.data,consumed);
++        LiteralAliasProbe probe{surface,&sprite,clip,sprite.data,consumed,
++                                source->pShadeCurrent,source};
++        sgp::etrle::ForEachLiteralRun(sprite,probeLiteralAliases,&probe);
++        const auto paletteAddress=reinterpret_cast<std::uintptr_t>(probe.palette);
++        for (std::size_t i=0;i<probe.referencedPalette.size();++i)
++        {
++            if (!probe.referencedPalette[i]) continue;
++            if (paletteAddress>(std::numeric_limits<std::uintptr_t>::max)()-
++                i*sizeof(UINT16))
++            {
++                probe.paletteWriteOverlap=true;
++                break;
++            }
++            const auto entry=paletteAddress+i*sizeof(UINT16);
++            if (memoryOverlaps(surface->bytes.data(),surface->bytes.size(),
++                               reinterpret_cast<const void*>(entry),sizeof(UINT16)))
++            {
++                probe.paletteInDestination=true;
++                probe.aliasedPaletteEntries[probe.aliasedPaletteCount++]=entry;
++            }
++        }
++        if (probe.aliasedPaletteCount)
++            sgp::etrle::ForEachLiteralRun(sprite,probePaletteWrites,&probe);
++        if (probe.encodedWriteOverlap || probe.paletteWriteOverlap ||
++            probe.metadataWriteOverlap) return FALSE;
++        if (encodedAlias || probe.paletteInDestination)
++            return Blt8BPPDataTo16BPPBufferTransparentClip(
++                reinterpret_cast<UINT16*>(surface->bytes.data()),surface->pitch,
++                source,x,y,index,const_cast<SGPRect*>(&clip));
++    }
++    return ja2_blt_etrle_to_16(surface->bytes.data(),
++        {surface->bytes.size(),surface->pitch,surface->width,surface->height},
++        sprite.data,sprite.length,source->pShadeCurrent,
++        {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++        {static_cast<INT32>(left),static_cast<INT32>(top),
++         static_cast<INT32>(right),static_cast<INT32>(bottom)});
++}
++#endif
+ BOOLEAN objectBlit(UINT32 destination, HVOBJECT source, UINT16 index, INT32 x, INT32 y,
+                    bool outline, INT16 color, BOOLEAN drawOutline)
+ {
+@@ -519,6 +661,9 @@ BOOLEAN objectBlit(UINT32 destination, HVOBJECT source, UINT16 index, INT32 x, I
+ 
+ 
+     auto* pixels=reinterpret_cast<UINT16*>(surface->bytes.data());
++#ifdef P710_RUST_ETRLE_BLIT
++    if (!outline) return rustTransparent(surface,source,index,x,y,clip);
++#endif
+     return outline ? Blt8BPPDataTo16BPPBufferOutlineClip(pixels,surface->pitch,source,
+         x,y,index,color,drawOutline,&clip) :
+         Blt8BPPDataTo16BPPBufferTransparentClip(pixels,surface->pitch,source,x,y,index,&clip);
+diff --git a/sgp/NativeVideoObjectBridge.cpp b/sgp/NativeVideoObjectBridge.cpp
+index 4592a15..11fc613 100644
+--- a/sgp/NativeVideoObjectBridge.cpp
++++ b/sgp/NativeVideoObjectBridge.cpp
+@@ -2,6 +2,9 @@
+ #include "NativeEffectBlitters.h"
+ #include "vobject_blitters.h"
+ #include "shading.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+@@ -42,7 +45,7 @@ SGPRect bounded(SGPRect c,const Destination& d)
+ bool clipped(const sgp::etrle::Sprite& s,UINT16 width,UINT16 height,const SGPRect& c)
+ { return s.x<c.iLeft || s.y<c.iTop || s.x+width>c.iRight || s.y+height>c.iBottom; }
+ bool sprite(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y,
+-            bool palette,sgp::etrle::Sprite& s)
++            bool palette,bool validateEncoding,sgp::etrle::Sprite& s)
+ {
+     if(!source || d.aliases(source,sizeof(*source)) ||
+        !sgp::etrle::DescribeSprite(source,index,x,y,s) ||
+@@ -54,7 +57,7 @@ bool sprite(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y,
+     s.length=frame.uiDataLength;
+     if(d.aliases(s.data,s.length) || (palette && (!source->pShadeCurrent ||
+        d.aliases(source->pShadeCurrent,256*sizeof(UINT16))))) return false;
+-    return sgp::etrle::ValidateEncoding(s);
++    return !validateEncoding || sgp::etrle::ValidateEncoding(s);
+ }
+ BOOLEAN raw(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y,
+             UINT32 flags,UINT16 width,UINT16 height,bool shadow)
+@@ -110,7 +113,7 @@ BOOLEAN outline(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y)
+ {
+     if(!clipValid(ClippingRect)) return FALSE;
+     sgp::etrle::Sprite s;
+-    if(!sprite(d,source,index,x,y,false,s)) return FALSE;
++    if(!sprite(d,source,index,x,y,false,true,s)) return FALSE;
+     auto clip=bounded(ClippingRect,d);
+     if(clipped(s,s.object->usWidth,s.object->usHeight,ClippingRect))
+         return Blt8BPPDataTo16BPPBufferOutlineShadowClip(d.pixels(),d.pitch,source,x,y,index,&clip);
+@@ -146,7 +149,12 @@ BOOLEAN BltVideoObjectFromIndexWithOverride(UINT32 destination,UINT32 object,UIN
+     const bool transparent=(flags&VO_BLT_SRCTRANSPARENCY)!=0;
+     if(!transparent && !(flags&VO_BLT_SHADOW)) return FALSE;
+     sgp::etrle::Sprite s;
+-    if(!sprite(d,source,index,x,y,transparent,s)) return FALSE;
++#ifdef P710_RUST_ETRLE_BLIT
++    const bool validateEncoding=!transparent;
++#else
++    const bool validateEncoding=true;
++#endif
++    if(!sprite(d,source,index,x,y,transparent,validateEncoding,s)) return FALSE;
+     const UINT16 w=width?std::min(width,s.object->usWidth):s.object->usWidth;
+     const UINT16 h=height?std::min(height,s.object->usHeight):s.object->usHeight;
+     SGPRect clip;
+@@ -158,8 +166,16 @@ BOOLEAN BltVideoObjectFromIndexWithOverride(UINT32 destination,UINT32 object,UIN
+                   static_cast<INT32>(std::min<I>(INT32_MAX,I(y)+h))};
+     }
+     clip=bounded(clip,d);
+-    return transparent ? Blt8BPPDataTo16BPPBufferTransparentClip(d.pixels(),d.pitch,source,x,y,index,&clip) :
+-                         Blt8BPPDataTo16BPPBufferShadowClip(d.pixels(),d.pitch,source,x,y,index,&clip);
++    if (!transparent)
++        return Blt8BPPDataTo16BPPBufferShadowClip(d.pixels(),d.pitch,source,x,y,index,&clip);
++#ifdef P710_RUST_ETRLE_BLIT
++    return ja2_blt_etrle_to_16(d.data,{d.view.bytes,d.pitch,d.view.width,d.view.height},
++        s.data,s.length,source->pShadeCurrent,
++        {s.x,s.y,s.object->usWidth,s.object->usHeight},
++        {clip.iLeft,clip.iTop,clip.iRight,clip.iBottom});
++#else
++    return Blt8BPPDataTo16BPPBufferTransparentClip(d.pixels(),d.pitch,source,x,y,index,&clip);
++#endif
+ }
+ BOOLEAN BltVideoObjectOutlineShadow(UINT32 destination,HVOBJECT source,UINT16 index,INT32 x,INT32 y)
+ {
+diff --git a/sgp/etrle_blitters.cpp b/sgp/etrle_blitters.cpp
+index a6663fb..e81d723 100644
+--- a/sgp/etrle_blitters.cpp
++++ b/sgp/etrle_blitters.cpp
+@@ -43,7 +43,7 @@ bool BindSource(HVOBJECT source, Sprite& sprite)
+ 
+ 
+ 
+-bool ValidateEncoding(const Sprite& sprite)
++bool ValidateEncoding(const Sprite& sprite, std::size_t* consumed)
+ {
+     std::size_t cursor = 0;
+     for (UINT32 row = 0; row < sprite.object->usHeight; ++row)
+@@ -72,6 +72,7 @@ bool ValidateEncoding(const Sprite& sprite)
+             }
+         }
+     }
++    if (consumed) *consumed = cursor;
+     return true;
+ }
+ 
+diff --git a/sgp/etrle_blitters.h b/sgp/etrle_blitters.h
+index 76ea630..397ada4 100644
+--- a/sgp/etrle_blitters.h
++++ b/sgp/etrle_blitters.h
+@@ -19,7 +19,7 @@ struct Sprite
+ 
+ bool DescribeSprite(HVOBJECT, UINT16, INT32, INT32, Sprite&, bool allowEmpty = false);
+ bool BindSource(HVOBJECT, Sprite&);
+-bool ValidateEncoding(const Sprite&);
++bool ValidateEncoding(const Sprite&, std::size_t* consumed = nullptr);
+ bool ValidDestination(UINT32, std::int64_t, std::int64_t, std::int64_t, std::int64_t);
+ 
+ using LiteralRun = void (*)(void*, UINT32 row, UINT32 column, const UINT8*, UINT32 count);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index b614fe5..e0c1894 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -9,6 +9,7 @@ option(P710_SANITIZERS "Instrument the isolated native tests with ASan and UBSan
+ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" ON)
+ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
++option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+@@ -19,17 +20,21 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if(P710_RUST_BLIT AND NOT P710_RESOURCE_MANAGERS)
+-  message(FATAL_ERROR "P710_RUST_BLIT requires P710_RESOURCE_MANAGERS")
++if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT) AND NOT P710_RESOURCE_MANAGERS)
++  message(FATAL_ERROR "Rust blitters require P710_RESOURCE_MANAGERS")
+ endif()
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE)
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR
++    P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
++if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT)
++  include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -187,6 +192,10 @@ if(P710_IMAGES)
+   endif()
+   add_executable(p710_native_image_tests image_tests.cpp)
+   target_link_libraries(p710_native_image_tests PRIVATE p710_images p710_fileman p710_fileman_vfs bfVFS)
++  if(P710_RUST_ETRLE_BLIT)
++    target_compile_definitions(p710_native_image_tests PRIVATE P710_TEST_RUST_ETRLE)
++    target_link_libraries(p710_native_image_tests PRIVATE ja2_blit_ffi)
++  endif()
+   list(APPEND P710_NATIVE_TARGETS p710_images p710_native_image_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_image_tests)
+   if(P710_STCI_DEFLATE_COMPARE)
+@@ -246,6 +255,10 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/NativeFont.cpp")
+     target_include_directories(p710_render PUBLIC "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_render PUBLIC p710_resources p710_format p710_scalable)
++    if(P710_RUST_ETRLE_BLIT)
++      target_compile_definitions(p710_render PRIVATE P710_RUST_ETRLE_BLIT)
++      target_link_libraries(p710_render PUBLIC ja2_blit_ffi)
++    endif()
+     add_executable(p710_native_render_tests native_render_tests.cpp)
+     target_link_libraries(p710_native_render_tests PRIVATE p710_render p710_resources
+       p710_images p710_fileman p710_fileman_vfs bfVFS)
+@@ -313,7 +326,6 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_TARGETS p710_${provider}_blitters)
+     endforeach()
+     if(P710_RUST_BLIT)
+-      include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+       target_compile_definitions(p710_raw_blitters PRIVATE P710_RUST_BLIT)
+       target_link_libraries(p710_raw_blitters PRIVATE ja2_blit_ffi)
+       p710_add_blit_comparison(p710_native_rust_blit_tests)
+diff --git a/tests/native-core/image_tests.cpp b/tests/native-core/image_tests.cpp
+index 867b987..902ed28 100644
+--- a/tests/native-core/image_tests.cpp
++++ b/tests/native-core/image_tests.cpp
+@@ -3,6 +3,9 @@
+ #include "STCI.h"
+ #include "himage.h"
+ #include "etrle_blitters.h"
++#ifdef P710_TEST_RUST_ETRLE
++#include "ja2_blit.h"
++#endif
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -29,6 +32,9 @@ namespace fs = std::filesystem;
+ namespace
+ {
+ unsigned checks = 0, drawScenarios = 0, loadScenarios = 0;
++#ifdef P710_TEST_RUST_ETRLE
++unsigned rustDrawScenarios = 0;
++#endif
+ fs::path root;
+ constexpr UINT16 background = 0x4210;
+ constexpr int surfaceWidth = 11, surfaceHeight = 10;
+@@ -334,6 +340,34 @@ struct Surface
+     UINT16* data() { return reinterpret_cast<UINT16*>(bytes.data() + origin); }
+ };
+ 
++#ifdef P710_TEST_RUST_ETRLE
++BOOLEAN rustTransparent(Surface& surface, UINT32 pitch, SGPVObject* source,
++                        INT32 x, INT32 y, UINT16 index, SGPRect* region, bool clipped)
++{
++    const SGPRect* clip=clipped ? (region ? region : &ClippingRect) : nullptr;
++    sgp::etrle::Sprite sprite{};
++    if (!sgp::etrle::DescribeSprite(source,index,x,y,sprite,clip!=nullptr)) return FALSE;
++    std::int64_t left=sprite.x,top=sprite.y;
++    std::int64_t right=sprite.x+sprite.object->usWidth,bottom=sprite.y+sprite.object->usHeight;
++    if (clip) {
++        left=std::max(left,static_cast<std::int64_t>(clip->iLeft));
++        top=std::max(top,static_cast<std::int64_t>(clip->iTop));
++        right=std::min(right,static_cast<std::int64_t>(clip->iRight));
++        bottom=std::min(bottom,static_cast<std::int64_t>(clip->iBottom));
++        if (left>=right || top>=bottom) return TRUE;
++    }
++    if (!sgp::etrle::ValidDestination(pitch,left,top,right,bottom) ||
++        !sgp::etrle::BindSource(source,sprite)) return FALSE;
++    ++rustDrawScenarios;
++    return ja2_blt_etrle_to_16(reinterpret_cast<UINT8*>(surface.data()),
++        {surface.bytes.size()-surface.origin,pitch,surfaceWidth,surfaceHeight},
++        sprite.data,sprite.length,source->pShadeCurrent,
++        {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++        {static_cast<INT32>(left),static_cast<INT32>(top),
++         static_cast<INT32>(right),static_cast<INT32>(bottom)});
++}
++#endif
++
+ void blankFrames()
+ {
+     Image owner("blank_frames.sti"); owner.load();
+@@ -415,6 +449,14 @@ void drawCase(Object& source, UINT16 index, const Grid& grid, INT32 x, INT32 y,
+     ++drawScenarios;
+     check(result, "production ETRLE draw succeeds at " + std::to_string(x) + "," + std::to_string(y));
+     check(surface.bytes == expected, "entire drawn buffer, row padding, prefix/suffix guards match literal oracle");
++#ifdef P710_TEST_RUST_ETRLE
++    Surface rustSurface(pitch,misalignment);
++    auto rustRegion=clip;
++    const auto rustResult=rustTransparent(rustSurface,pitch,&source.object,x,y,index,
++        shared ? nullptr : &rustRegion,clipped);
++    check(rustResult==result,"Rust and C++ ETRLE decisions match");
++    check(rustSurface.bytes==expected,"Rust destination, padding and guards match independent oracle");
++#endif
+ }
+ 
+ void drawing()
+@@ -494,6 +536,14 @@ void invalidDraws()
+         ++drawScenarios;
+         check(!result, "invalid public ETRLE request returns FALSE");
+         check(before == surface.bytes, "invalid ETRLE request preserves every destination byte");
++#ifdef P710_TEST_RUST_ETRLE
++        Surface rustSurface(27,1);
++        const auto rustBefore=rustSurface.bytes;
++        auto rustClip=clip;
++        check(!rustTransparent(rustSurface,pitch,&object,x,y,index,&rustClip,clipped),
++              "Rust rejects the same invalid ETRLE request");
++        check(rustBefore==rustSurface.bytes,"Rust rejection preserves every destination byte");
++#endif
+     };
+     for (const bool clipped : {false, true})
+     {
+@@ -598,7 +648,11 @@ int main(int argc, char** argv)
+         std::ofstream result(root / "image-result.json");
+         check(bool(result), "open native integration result");
+         result << "{\"passed\":true,\"checks\":" << checks << ",\"load_scenarios\":" << loadScenarios
+-               << ",\"draw_scenarios\":" << drawScenarios << ",\"valid_fixture_count\":13,\"malformed_fixture_count\":28,"
++               << ",\"draw_scenarios\":" << drawScenarios
++#ifdef P710_TEST_RUST_ETRLE
++               << ",\"rust_draw_scenarios\":" << rustDrawScenarios
++#endif
++               << ",\"valid_fixture_count\":13,\"malformed_fixture_count\":28,"
+                << "\"provider\":\"production FileManVFS + STCI + image ownership/palette + scalar ETRLE\","
+                << "\"synthetic_only\":true,\"full_game_startup\":false}\n";
+         if (!result) throw std::runtime_error("write native integration result");
+diff --git a/tests/native-core/native_vobject_bridge_tests.cpp b/tests/native-core/native_vobject_bridge_tests.cpp
+index 3cd6dac..b7e1761 100644
+--- a/tests/native-core/native_vobject_bridge_tests.cpp
++++ b/tests/native-core/native_vobject_bridge_tests.cpp
+@@ -1,17 +1,34 @@
+ #include "NativeVideoObjectBridge.h"
+ #include "clip_state.h"
+ #include "shading.h"
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++#include "ja2_blit.h"
++#endif
+ #include <array>
++#include <cstdint>
+ #include <cstring>
+ #include <initializer_list>
+ #include <iostream>
++#include <new>
+ #include <stdexcept>
+ #include <vector>
+ 
+ namespace {
+ unsigned checks=0;
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++unsigned rustCalls=0;
++extern "C" UINT8 __real_ja2_blt_etrle_to_16(UINT8*,Ja2Rgb565Surface,const UINT8*,
++    std::size_t,const UINT16*,Ja2EtrleFrame,Ja2ClipRect);
++extern "C" UINT8 __wrap_ja2_blt_etrle_to_16(UINT8* destination,Ja2Rgb565Surface surface,
++    const UINT8* encoded,std::size_t length,const UINT16* palette,Ja2EtrleFrame frame,
++    Ja2ClipRect clip)
++{
++    ++rustCalls;
++    return __real_ja2_blt_etrle_to_16(destination,surface,encoded,length,palette,frame,clip);
++}
++#endif
+ void check(bool condition,const char* message)
+-{ ++checks;if(!condition)throw std::runtime_error(message); }
++{ ++checks;if(!condition)throw std::runtime_error(std::to_string(checks)+": "+message); }
+ struct Pixel { unsigned x,y;UINT16 color; };
+ struct Canvas {
+     UINT32 id=0,pitch=0;
+@@ -30,10 +47,11 @@ struct Canvas {
+             std::memcpy(data+y*pitch+x*2,&color,2);
+         std::vector<BYTE> result(data,data+pitch*height);UnLockVideoSurface(id);return result;
+     }
+-    void expect(std::vector<BYTE> expected,std::initializer_list<Pixel> changes={}) {
++    void expect(std::vector<BYTE> expected,std::initializer_list<Pixel> changes={},
++                const char* message="independent literal pixels and all row padding match") {
+         for(const auto& pixel:changes)std::memcpy(expected.data()+pixel.y*pitch+pixel.x*2,&pixel.color,2);
+         UINT32 actual=0;BYTE* data=LockVideoSurface(id,&actual);check(data&&actual==pitch,"readback proves bridge releases its lock");
+-        check(!std::memcmp(data,expected.data(),expected.size()),"independent literal pixels and all row padding match");
++        check(!std::memcmp(data,expected.data(),expected.size()),message);
+         UnLockVideoSurface(id);
+     }
+ };
+@@ -67,6 +85,74 @@ void test() {
+         check(BltVideoObject(c.id,sprite.object,0,region,VO_BLT_SRCTRANSPARENCY,nullptr),"real rectangle overload");
+         c.expect(before,{{1,1,0x001f},{2,1,0xf800},{3,1,0x07e0},{4,1,0xf81f},{6,1,0xffe0},
+                          {1,2,0xffff},{2,2,0xf800},{3,2,0x07e0},{4,2,0xf81f}});
++
++        std::array<UINT8,3> zeroPixel{{1,0,0}};
++        std::array<UINT16,1> shortPalette{{0x5aa5}};
++        ETRLEObject zeroFrame{0,UINT32(zeroPixel.size()),0,0,1,1};
++        SGPVObject shortPaletteObject=*sprite.object;
++        shortPaletteObject.pPixData=zeroPixel.data();
++        shortPaletteObject.uiSizePixData=zeroPixel.size();
++        shortPaletteObject.pETRLEObject=&zeroFrame;
++        shortPaletteObject.usNumberOfObjects=1;
++        shortPaletteObject.pShadeCurrent=shortPalette.data();
++        before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeShortPalette=rustCalls;
++#endif
++        check(BltVideoObject(c.id,&shortPaletteObject,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"direct object with one required palette entry retains C++ semantics");
++        c.expect(before,{{0,0,0x5aa5}},"short direct palette draws only its referenced entry");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeShortPalette+1,"Rust reads only the referenced direct palette entry");
++#endif
++
++        std::array<UINT8,2> transparentOnly{{0x81,0}};
++        ETRLEObject transparentOnlyFrame{0,UINT32(transparentOnly.size()),0,0,1,1};
++        SGPVObject unusedPaletteObject=shortPaletteObject;
++        unusedPaletteObject.pPixData=transparentOnly.data();
++        unusedPaletteObject.uiSizePixData=transparentOnly.size();
++        unusedPaletteObject.pETRLEObject=&transparentOnlyFrame;
++        before=c.reset();
++        UINT32 unusedPalettePitch=0;
++        BYTE* unusedPaletteStorage=LockVideoSurface(c.id,&unusedPalettePitch);
++        check(unusedPaletteStorage&&unusedPalettePitch==c.pitch,"obtain unused misaligned palette pointer");
++        UnLockVideoSurface(c.id);
++        unusedPaletteObject.pShadeCurrent=reinterpret_cast<UINT16*>(unusedPaletteStorage+1);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeUnusedPalette=rustCalls;
++#endif
++        check(BltVideoObject(c.id,&unusedPaletteObject,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"transparent object does not require an aligned unused palette");
++        c.expect(before,{},"transparent object leaves the destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeUnusedPalette+1,"transparent object reaches Rust without reading its palette");
++#endif
++
++        image_type zeroImage=image;
++        zeroImage.pPixData8=zeroPixel.data();
++        zeroImage.uiSizePixData=zeroPixel.size();
++        zeroImage.pETRLEObject=&zeroFrame;
++        zeroImage.usNumberOfObjects=1;
++        ManagedObject shortManaged(zeroImage);
++        auto* savedManagedShade=shortManaged.object->pShadeCurrent;
++        shortManaged.object->pShadeCurrent=shortPalette.data();
++        before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeManaged=rustCalls;
++#endif
++        check(BltVideoObjectFromIndex(c.id,shortManaged.id,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"managed object accepts its one referenced palette entry");
++        c.expect(before,{{0,0,0x5aa5}},"manager dispatch does not assume unreferenced palette entries");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeManaged+1,"manager dispatch reaches the bounded Rust palette read");
++#endif
++        before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeManagedOverride=rustCalls;
++#endif
++        check(BltVideoObjectFromIndexWithOverride(c.id,shortManaged.id,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"managed override accepts its one referenced palette entry");
++        c.expect(before,{{0,0,0x5aa5}},"override does not assume unreferenced palette entries");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeManagedOverride+1,"override reaches the bounded Rust palette read");
++#endif
++        shortManaged.object->pShadeCurrent=savedManagedShade;
+         before=c.reset();
+         check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,2,1),"override crops, does not scale");
+         c.expect(before,{{0,0,0x001f},{1,0,0xf800}});
+@@ -105,9 +191,58 @@ void test() {
+         check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SHADOW|VO_BLT_SRCTRANSPARENCY,nullptr,2,1),"transparency takes precedence over shadow");
+         c.expect(before,{{0,0,0x001f},{1,0,0xf800}});
+ 
++        before=c.reset();
++        const ETRLEObject savedEmptyFrame=sprite.object->pETRLEObject[0];
++        auto* savedShade=sprite.object->pShadeCurrent;
++        sprite.object->pETRLEObject[0].usWidth=0;
++        sprite.object->pShadeCurrent=nullptr;
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeEmpty=rustCalls;
++#endif
++        check(BltVideoObject(c.id,sprite.object,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"clipped empty frame succeeds before palette access");
++        c.expect(before,{},"empty frame leaves destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeEmpty,"clipped empty frame remains an early no-op");
++#endif
++        sprite.object->pETRLEObject[0]=savedEmptyFrame;
++        sprite.object->pShadeCurrent=savedShade;
++
++        before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeClipped=rustCalls;
++#endif
++        check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,100,100,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"fully clipped valid override succeeds");
++        c.expect(before,{},"fully clipped valid override leaves destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeClipped+1,"fully clipped valid override is validated by Rust");
++#endif
++
++        auto* shortManagedPixels=static_cast<UINT8*>(shortManaged.object->pPixData);
++        const UINT8 savedManagedIndex=shortManagedPixels[1];
++        shortManagedPixels[1]=UINT8_MAX;
++        shortManaged.object->pShadeCurrent=shortPalette.data();
++        before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeClippedHighIndex=rustCalls;
++#endif
++        check(BltVideoObjectFromIndexWithOverride(c.id,shortManaged.id,0,100,100,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"fully clipped high palette index succeeds without reading it");
++        c.expect(before,{},"fully clipped high palette index leaves destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeClippedHighIndex+1,"Rust validates the clipped high-index stream without reading its palette entry");
++#endif
++        shortManagedPixels[1]=savedManagedIndex;
++        shortManaged.object->pShadeCurrent=savedManagedShade;
++
+         before=c.reset();auto* owned=static_cast<UINT8*>(sprite.object->pPixData);owned[15]=7;
+         check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),"malformed later row rejected before writes");c.expect(before);
+         check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"crop preflight validates complete encoding");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeMalformedClip=rustCalls;
++#endif
++        check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,100,100,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"fully clipped malformed override still validates encoding");c.expect(before,{},"fully clipped malformed override leaves destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeMalformedClip+1,"fully clipped malformed override is rejected by Rust");
++#endif
+         check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,100,100),"fully clipped malformed encoding still rejected");c.expect(before);owned[15]=0;
+         check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,1,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"bad subimage index");c.expect(before);
+         check(!BltVideoObjectFromIndexWithOverride(c.id,0xfffffff0,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"bad manager index releases acquired lock");c.expect(before);
+@@ -127,11 +262,129 @@ void test() {
+         sprite.object->pETRLEObject[0].uiDataLength=1;
+         check(!BltVideoObjectOutlineShadowFromIndex(c.id,sprite.id,0,0,0),"truncated encoded metadata fails atomically");c.expect(before);
+         sprite.object->pETRLEObject[0].uiDataLength=originalLength;
+-        void* savedPixels=sprite.object->pPixData;
+         locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain real alias storage");UnLockVideoSurface(c.id);
+-        sprite.object->pPixData=locked;
+-        check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),"encoded source/destination alias rejected before decoding");c.expect(before);
+-        sprite.object->pPixData=savedPixels;
++        SGPVObject outlineAlias=*sprite.object;
++        outlineAlias.pPixData=locked;
++        check(!BltVideoObjectOutlineShadow(c.id,&outlineAlias,0,0,0),"encoded source/destination alias rejected before decoding");c.expect(before);
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain destination padding for disjoint alias");
++        auto* aliasedEncoding=locked+Canvas::width*2;
++        const std::array<UINT8,3> onePixel{{1,1,0}};
++        std::memcpy(aliasedEncoding,onePixel.data(),onePixel.size());
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        SGPVObject aliasObject=*sprite.object;
++        ETRLEObject aliasFrame=sprite.object->pETRLEObject[0];
++        aliasObject.pPixData=aliasedEncoding;
++        aliasObject.uiSizePixData=onePixel.size();
++        aliasObject.pETRLEObject=&aliasFrame;
++        aliasObject.usNumberOfObjects=1;
++        aliasFrame.uiDataOffset=0;aliasFrame.uiDataLength=onePixel.size();
++        aliasFrame.sOffsetX=0;aliasFrame.sOffsetY=0;aliasFrame.usWidth=1;aliasFrame.usHeight=1;
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeAlias=rustCalls;
++#endif
++        check(BltVideoObject(c.id,&aliasObject,0,0,1,VO_BLT_SRCTRANSPARENCY,nullptr),"disjoint destination-allocation alias retains legacy draw");
++        c.expect(before,{{0,1,0xf800}},"disjoint destination-allocation alias preserves padding and draws its pixel");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforeAlias,"disjoint destination-allocation alias stays on the C++ path");
++#endif
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain destination for unused ETRLE tail alias");
++        const std::array<UINT8,6> paddedPixel{{1,1,0,0x5a,0x5a,0x5a}};
++        std::memcpy(locked,paddedPixel.data(),paddedPixel.size());
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        SGPVObject paddedAlias=aliasObject;
++        ETRLEObject paddedFrame=aliasFrame;
++        paddedAlias.pPixData=locked;
++        paddedAlias.uiSizePixData=paddedPixel.size();
++        paddedAlias.pETRLEObject=&paddedFrame;
++        paddedFrame.uiDataLength=paddedPixel.size();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforePaddedAlias=rustCalls;
++#endif
++        check(BltVideoObject(c.id,&paddedAlias,0,2,0,VO_BLT_SRCTRANSPARENCY,nullptr),"unused ETRLE tail may overlap its destination pixel");
++        c.expect(before,{{2,0,0xf800}},"only the destination pixel replaces unused ETRLE tail bytes");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==callsBeforePaddedAlias,"consumed ETRLE prefix alias retains the compatible C++ path");
++#endif
++
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain transparent destination alias");
++        const std::array<UINT8,2> transparentPixel{{0x81,0}};
++        std::memcpy(locked,transparentPixel.data(),transparentPixel.size());
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        SGPVObject transparentAlias=aliasObject;
++        ETRLEObject transparentFrame=aliasFrame;
++        transparentAlias.pPixData=locked;
++        transparentAlias.uiSizePixData=transparentPixel.size();
++        transparentAlias.pETRLEObject=&transparentFrame;
++        transparentFrame.uiDataLength=transparentPixel.size();
++        const auto callsBeforeTransparentAlias=rustCalls;
++        check(BltVideoObject(c.id,&transparentAlias,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"transparent source/destination alias remains a successful no-op");
++        c.expect(before,{},"transparent source/destination alias leaves all bytes unchanged");
++        check(rustCalls==callsBeforeTransparentAlias,"transparent alias retains the compatible C++ path");
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain visible destination alias");
++        std::memcpy(locked,onePixel.data(),onePixel.size());
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        SGPVObject overlapObject=aliasObject;
++        ETRLEObject overlapFrame=aliasFrame;
++        overlapObject.pPixData=locked;
++        overlapObject.pETRLEObject=&overlapFrame;
++        const auto callsBeforeOverlap=rustCalls;
++        check(!BltVideoObject(c.id,&overlapObject,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"literal source/destination overlap is rejected");
++        c.expect(before,{},"literal source/destination overlap leaves all bytes unchanged");
++        check(rustCalls==callsBeforeOverlap,"literal source overlap is rejected before Rust");
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain destination palette alias");
++        const UINT16 aliasColors[2]{0x1111,0x2222};
++        std::memcpy(locked,aliasColors,sizeof(aliasColors));
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        std::array<UINT8,4> crossedPaletteEncoding{{2,1,0,0}};
++        SGPVObject paletteAlias=aliasObject;
++        ETRLEObject paletteAliasFrame=aliasFrame;
++        paletteAlias.pPixData=crossedPaletteEncoding.data();
++        paletteAlias.uiSizePixData=crossedPaletteEncoding.size();
++        paletteAlias.pETRLEObject=&paletteAliasFrame;
++        paletteAlias.pShadeCurrent=reinterpret_cast<UINT16*>(locked);
++        paletteAliasFrame.uiDataLength=crossedPaletteEncoding.size();
++        paletteAliasFrame.usWidth=2;
++        const auto callsBeforePaletteAlias=rustCalls;
++        check(!BltVideoObject(c.id,&paletteAlias,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"literal writes cannot replace a later palette input");
++        c.expect(before,{},"crossed palette alias leaves all bytes unchanged");
++        check(rustCalls==callsBeforePaletteAlias,"palette write overlap is rejected before Rust");
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain destination for frame metadata alias");
++        check(reinterpret_cast<std::uintptr_t>(locked)%alignof(ETRLEObject)==0,
++              "native destination aligns an ETRLE descriptor");
++        auto* destinationFrame=new (locked) ETRLEObject{0,6,0,0,2,1};
++        auto* destinationPalette=new (locked+2*pitch) UINT16(0x5aa5);
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        const std::array<UINT8,6> metadataEncoding{{1,0,0,1,0,0}};
++        SGPVObject metadataAlias=*sprite.object;
++        metadataAlias.pPixData=const_cast<UINT8*>(metadataEncoding.data());
++        metadataAlias.uiSizePixData=metadataEncoding.size();
++        metadataAlias.pETRLEObject=destinationFrame;
++        metadataAlias.usNumberOfObjects=1;
++        metadataAlias.pShadeCurrent=destinationPalette;
++        const auto callsBeforeMetadataAlias=rustCalls;
++        check(!BltVideoObject(c.id,&metadataAlias,0,6,0,VO_BLT_SRCTRANSPARENCY,nullptr),"literal writes cannot replace active frame metadata");
++        c.expect(before,{},"frame metadata alias is rejected without a partial draw");
++        check(rustCalls==callsBeforeMetadataAlias,"frame metadata overlap is rejected before Rust or the legacy fallback");
++#endif
++        before=c.reset();
+         check(BltVideoObjectOutlineShadow(c.id,sprite.object,0,INT32_MAX,INT32_MIN),"extreme fully clipped positions are safe");c.expect(before);
+         check(!BltVideoObjectOutlineShadow(0xffffffe0u,sprite.object,0,0,0),"unknown destination rejected");
+         VSURFACE_DESC indexedDescription{};indexedDescription.fCreateFlags=VSURFACE_CREATE_DEFAULT;
+@@ -186,6 +439,10 @@ void test() {
+ }
+ int main()
+ {
+-    try {test();std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
++    try {test();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustCalls==14,"twelve valid and two malformed transparent bridge draws reached Rust");
++#endif
++        std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
+     catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
+ }

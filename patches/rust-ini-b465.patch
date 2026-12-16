@@ -1,0 +1,535 @@
+diff --git a/Utils/INIReader.cpp b/Utils/INIReader.cpp
+index b4108af..73c4770 100644
+--- a/Utils/INIReader.cpp
++++ b/Utils/INIReader.cpp
+@@ -8,6 +8,10 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sstream>
++#ifdef P710_RUST_INI
++#include "ja2_ini.h"
++#include <stdexcept>
++#endif
+ 
+ // Kaiden: INI reading function definitions:
+ 
+@@ -31,6 +35,49 @@ void PushErrorMessage(std::string const& filename,
+ 	iniErrorMessages.push(errMessage.str());
+ }
+ 
++#ifdef P710_RUST_INI
++namespace
++{
++void RequireIni(bool valid)
++{
++	if (!valid) throw std::runtime_error("Invalid Rust INI result");
++}
++
++size_t IniLength(Ja2IniResult result, size_t limit)
++{
++	RequireIni(result.status == JA2_INI_OK && result.report == 0 && result.value <= limit);
++	return result.value;
++}
++
++size_t IniTextLength(size_t bytes, size_t capacity)
++{
++	const size_t length = IniLength(ja2_ini_text_len(bytes, capacity), bytes);
++	RequireIni(length < capacity);
++	return length;
++}
++
++template<typename T>
++T IniRange(Ja2IniResult result, T value, T low, T high,
++	const CHAR8* file, const CHAR8* section, const CHAR8* key)
++{
++	RequireIni(result.status == JA2_INI_OK && result.value <= JA2_INI_MAXIMUM &&
++		result.report == (result.value != JA2_INI_ORIGINAL));
++	if (result.value == JA2_INI_ORIGINAL) return value;
++	const T selected = result.value == JA2_INI_MINIMUM ? low : high;
++	PushErrorMessage(file, section, key, value, selected, low, high);
++	return selected;
++}
++
++size_t IniTokens(CHAR8* text)
++{
++	const size_t bytes = strlen(text) + 1;
++	const size_t size = IniLength(ja2_ini_split_array(reinterpret_cast<uint8_t*>(text), bytes), bytes);
++	RequireIni(size != 0 && text[size - 1] == 0);
++	return size;
++}
++}
++#endif
++
+ void CIniReader::RegisterFileForMerging(vfs::Path const& filename)
+ {
+ 	m_merge_files.insert(filename);
+@@ -72,10 +119,16 @@ CIniReader::CIniReader(const CHAR8*	szFileName)
+ 
+ 
+ 		std::string OvrFileName(szFileName);
++#ifdef P710_RUST_INI
++		const auto prefix = ja2_ini_override_prefix(
++			reinterpret_cast<const uint8_t*>(OvrFileName.data()), OvrFileName.size());
++		OvrFileName.resize(IniLength(prefix, OvrFileName.size()));
++#else
+ 		const size_t separator = OvrFileName.find_last_of("/\\");
+ 		const size_t dot = OvrFileName.find_last_of('.');
+ 		if(dot != std::string::npos && (separator == std::string::npos || dot > separator))
+ 			OvrFileName.erase(dot);
++#endif
+ 		OvrFileName += ".Override";
+ #endif
+ 		if(getVFS()->fileExists(OvrFileName))
+@@ -130,6 +183,10 @@ int CIniReader::ReadInteger(const CHAR8* szSection, const CHAR8* szKey, int defa
+ 	int iniValueReadFromFile = (int)(m_oProps.getIntProperty(szSection, szKey, defaultValue));
+ 	//AssertGE(iniValueReadFromFile, minValue);
+ 	//AssertLE(iniValueReadFromFile, maxValue);
++#ifdef P710_RUST_INI
++	return IniRange(ja2_ini_i32(iniValueReadFromFile, minValue, maxValue),
++		iniValueReadFromFile, minValue, maxValue, m_szFileName, szSection, szKey);
++#else
+ 	if (iniValueReadFromFile < minValue)
+ 	{
+ 		PushErrorMessage(this->m_szFileName, szSection, szKey, iniValueReadFromFile, minValue, minValue, maxValue);
+@@ -141,6 +198,7 @@ int CIniReader::ReadInteger(const CHAR8* szSection, const CHAR8* szKey, int defa
+ 		return maxValue;
+ 	}
+ 	return iniValueReadFromFile;
++#endif
+ }
+ 
+ 
+@@ -162,6 +220,10 @@ double CIniReader::ReadDouble(const CHAR8* szSection, const CHAR8* szKey, double
+ 	iniValueReadFromFile = m_oProps.getFloatProperty(szSection, szKey, defaultValue);
+ 	//AssertGE(iniValueReadFromFile, minValue);
+ 	//AssertLE(iniValueReadFromFile, maxValue);
++#ifdef P710_RUST_INI
++	return IniRange(ja2_ini_f64(iniValueReadFromFile, minValue, maxValue),
++		iniValueReadFromFile, minValue, maxValue, m_szFileName, szSection, szKey);
++#else
+ 	if (iniValueReadFromFile < minValue)
+ 	{
+ 		PushErrorMessage(this->m_szFileName, szSection, szKey,iniValueReadFromFile, minValue, minValue, maxValue);
+@@ -173,6 +235,7 @@ double CIniReader::ReadDouble(const CHAR8* szSection, const CHAR8* szKey, double
+ 		return maxValue;
+ 	}
+ 	return iniValueReadFromFile;
++#endif
+ }
+ 
+ FLOAT CIniReader::ReadFloat(const CHAR8* szSection, const CHAR8* szKey, FLOAT defaultValue, FLOAT minValue, FLOAT maxValue)
+@@ -183,6 +246,10 @@ FLOAT CIniReader::ReadFloat(const CHAR8* szSection, const CHAR8* szKey, FLOAT de
+ 	//AssertGE(iniValueReadFromFile, minValue);
+ 	//AssertLE(iniValueReadFromFile, maxValue);
+ 
++#ifdef P710_RUST_INI
++	return IniRange(ja2_ini_f32(iniValueReadFromFile, minValue, maxValue),
++		iniValueReadFromFile, minValue, maxValue, m_szFileName, szSection, szKey);
++#else
+ 	if (iniValueReadFromFile < minValue) 
+ 	{
+ 		PushErrorMessage(this->m_szFileName, szSection, szKey, iniValueReadFromFile, minValue, minValue, maxValue);
+@@ -194,6 +261,7 @@ FLOAT CIniReader::ReadFloat(const CHAR8* szSection, const CHAR8* szKey, FLOAT de
+ 		return maxValue;
+ 	}
+ 	return iniValueReadFromFile;
++#endif
+ }
+ 
+ void CIniReader::ReadFloatArray(const CHAR8* szSection, const CHAR8* szKey, std::vector<FLOAT>& vec)
+@@ -202,6 +270,19 @@ void CIniReader::ReadFloatArray(const CHAR8* szSection, const CHAR8* szKey, std:
+ 	STRING512 textBuffer;
+ 	ReadString(szSection, szKey, "", textBuffer, sizeof(textBuffer) / sizeof(textBuffer[0]));
+ 
++#ifdef P710_RUST_INI
++	const size_t size = IniTokens(textBuffer);
++	vec.clear();
++	try
++	{
++		for (size_t i = 0; i < size;)
++		{
++			const CHAR8* token = textBuffer + i;
++			vec.push_back(std::stof(token));
++			i += strlen(token) + 1;
++		}
++	}
++#else
+ 	std::string str, token;
+ 	std::string delim = ",";
+ 	size_t offset = 0, prevOffset = 0;
+@@ -223,6 +304,7 @@ void CIniReader::ReadFloatArray(const CHAR8* szSection, const CHAR8* szKey, std:
+ 			vec.push_back(std::stof(token.c_str()));
+ 		} while (offset != std::string::npos);
+ 	}
++#endif
+ 	catch (...)
+ 	{
+ 		std::stringstream errMessage;
+@@ -239,6 +321,19 @@ void CIniReader::ReadINT32Array(const CHAR8* szSection, const CHAR8* szKey, std:
+ 	STRING512 textBuffer;
+ 	ReadString(szSection, szKey, "", textBuffer, sizeof(textBuffer) / sizeof(textBuffer[0]));
+ 
++#ifdef P710_RUST_INI
++	const size_t size = IniTokens(textBuffer);
++	vec.clear();
++	try
++	{
++		for (size_t i = 0; i < size;)
++		{
++			const CHAR8* token = textBuffer + i;
++			vec.push_back(std::stoi(token));
++			i += strlen(token) + 1;
++		}
++	}
++#else
+ 	std::string str, token;
+ 	std::string delim = ",";
+ 	size_t offset = 0, prevOffset = 0;
+@@ -260,6 +355,7 @@ void CIniReader::ReadINT32Array(const CHAR8* szSection, const CHAR8* szKey, std:
+ 			vec.push_back(std::stoi(token.c_str()));
+ 		} while (offset != std::string::npos);
+ 	}
++#endif
+ 	catch (...)
+ 	{
+ 		std::stringstream errMessage;
+@@ -273,6 +369,15 @@ void CIniReader::ReadINT32Array(const CHAR8* szSection, const CHAR8* szKey, std:
+ BOOLEAN CIniReader::ReadBoolean(const CHAR8* szSection, const CHAR8* szKey, bool defaultValue, bool bolDisplayError)
+ {
+ 	vfs::String str = m_oProps.getStringProperty(szSection, szKey, L"");
++#ifdef P710_RUST_INI
++	const uint32_t parsed = vfs::StrCmp::Equal(str, L"true") ? 1u :
++		vfs::StrCmp::Equal(str, L"false") ? 0u : JA2_INI_UNKNOWN_BOOL;
++	const auto result = ja2_ini_boolean(parsed, defaultValue, bolDisplayError);
++	RequireIni(result.status == JA2_INI_OK && result.value <= 1 && result.report <= 1);
++	if (parsed != JA2_INI_UNKNOWN_BOOL) return result.value ? TRUE : FALSE;
++	defaultValue = result.value != 0;
++	bolDisplayError = result.report != 0;
++#else
+ 	if( vfs::StrCmp::Equal(str, L"true") )
+ 	{
+ 		return TRUE;
+@@ -281,6 +386,7 @@ BOOLEAN CIniReader::ReadBoolean(const CHAR8* szSection, const CHAR8* szKey, bool
+ 	{
+ 		return FALSE;
+ 	}
++#endif
+ 	std::string szResult = str.utf8();
+ 	char szDefault[255];
+ 	sprintf(szDefault, "%s", defaultValue? "TRUE" : "FALSE");
+@@ -304,7 +410,11 @@ void CIniReader::ReadString(const CHAR8* szSection, const CHAR8* szKey, const CH
+ 
+ 	if(!input_buffer || buffer_size == 0) return;
+ 	std::string s = m_oProps.getStringProperty(szSection, szKey, szDefaultValue).utf8();
++#ifdef P710_RUST_INI
++	const size_t len = IniTextLength(s.size(), buffer_size);
++#else
+ 	size_t len = std::min<size_t>(s.length(),buffer_size-1);
++#endif
+ 	strncpy(input_buffer, s.c_str(), len);
+ 	input_buffer[len] = 0;
+ }
+@@ -313,10 +423,17 @@ void CIniReader::ReadString(const CHAR8* szSection, const CHAR8* szKey, const CH
+ STR8	CIniReader::ReadString(const CHAR8*	szSection, const CHAR8*	szKey, const CHAR8*	szDefaultValue)
+ {
+ 	// >>>>> Memory Leak <<<<<
++#ifdef P710_RUST_INI
++	const auto s = m_oProps.getStringProperty(szSection, szKey, szDefaultValue).utf8();
++	const size_t length = IniTextLength(s.size(), 255);
++	STR8 szResult = new char[255]();
++	strncpy(szResult, s.c_str(), length);
++#else
+ 	STR8	szResult = new char[255];
+ 	memset(szResult, 0x00, 255);
+ 	std::string s = m_oProps.getStringProperty(szSection, szKey, szDefaultValue).utf8();
+ 	strncpy(szResult, s.c_str(), std::min<size_t>(s.length(),254));
++#endif
+ 	return szResult;
+ }
+ 
+@@ -358,6 +475,10 @@ UINT32 CIniReader::ReadUINT(const CHAR8* szSection, const CHAR8* szKey, UINT32 d
+ 	//AssertGE(iniValueReadFromFile, minValue);
+ 	//AssertLE(iniValueReadFromFile, maxValue);
+ 
++#ifdef P710_RUST_INI
++	return IniRange(ja2_ini_u32(iniValueReadFromFile, minValue, maxValue),
++		iniValueReadFromFile, minValue, maxValue, m_szFileName, szSection, szKey);
++#else
+ 	if (iniValueReadFromFile < minValue) 
+ 	{
+ 		PushErrorMessage(this->m_szFileName, szSection, szKey, iniValueReadFromFile, minValue, minValue, maxValue);
+@@ -370,4 +491,5 @@ UINT32 CIniReader::ReadUINT(const CHAR8* szSection, const CHAR8* szKey, UINT32 d
+ 	}
+ 
+ 	return iniValueReadFromFile;
++#endif
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c1a523b..5b3513b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -22,6 +22,7 @@ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
++option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+@@ -29,7 +30,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index ebc0299..188f27e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -13,6 +13,7 @@ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
++option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -22,6 +23,9 @@ option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
++if(P710_RUST_INI AND NOT P710_VFS)
++  message(FATAL_ERROR "P710_RUST_INI requires P710_VFS")
++endif()
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+ endif()
+@@ -38,7 +42,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
++if(P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
+     P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+@@ -58,6 +62,9 @@ endif()
+ if(P710_RUST_PALETTE)
+   include("${P710_RUST_WORKSPACE}/cmake/Palette.cmake")
+ endif()
++if(P710_RUST_INI)
++  include("${P710_RUST_WORKSPACE}/cmake/Ini.cmake")
++endif()
+ if(P710_RUST_PNG)
+   include("${P710_RUST_WORKSPACE}/cmake/Png.cmake")
+ endif()
+@@ -264,6 +271,18 @@ if(P710_VFS)
+   list(APPEND P710_NATIVE_TARGETS p710_ini p710_native_ini_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_ini_tests)
+   add_test(NAME configuration.original_ini COMMAND p710_native_ini_tests)
++  if(P710_RUST_INI)
++    add_dependencies(p710_ini p710_rust_ini_header)
++    target_compile_definitions(p710_ini PRIVATE P710_RUST_INI)
++    target_link_libraries(p710_ini PUBLIC ja2_ini_ffi)
++    add_dependencies(p710_native_ini_tests p710_rust_ini_header)
++    target_compile_definitions(p710_native_ini_tests PRIVATE P710_TEST_RUST_INI)
++    foreach(symbol IN ITEMS i32 u32 f32 f64 boolean override_prefix text_len split_array)
++      target_link_options(p710_native_ini_tests PRIVATE "LINKER:--wrap=ja2_ini_${symbol}")
++    endforeach()
++    add_test(NAME configuration.ini_rust_abi COMMAND p710_native_ini_tests --abi)
++    add_test(NAME configuration.ini_rust_dispatch COMMAND p710_native_ini_tests --dispatch)
++  endif()
+ endif()
+ if(P710_IMAGES)
+   if(NOT P710_VFS)
+diff --git a/tests/native-core/native_ini_tests.cpp b/tests/native-core/native_ini_tests.cpp
+index 67eb609..2853c34 100644
+--- a/tests/native-core/native_ini_tests.cpp
++++ b/tests/native-core/native_ini_tests.cpp
+@@ -17,6 +17,49 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef P710_TEST_RUST_INI
++#include "ja2_ini.h"
++#include <limits>
++#include <algorithm>
++
++namespace {
++unsigned calls[8]{};
++bool replaceInteger = false, rejectArray = false;
++}
++
++#define INI_WRAP3(index, name, type) \
++    extern "C" Ja2IniResult __real_ja2_ini_##name(type, type, type); \
++    extern "C" Ja2IniResult __wrap_ja2_ini_##name(type a, type b, type c) { \
++        ++calls[index]; \
++        auto result = __real_ja2_ini_##name(a, b, c); \
++        if (index == 0 && replaceInteger) return {JA2_INI_MAXIMUM, JA2_INI_OK, 1}; \
++        return result; \
++    }
++INI_WRAP3(0, i32, int32_t)
++INI_WRAP3(1, u32, uint32_t)
++INI_WRAP3(2, f32, float)
++INI_WRAP3(3, f64, double)
++INI_WRAP3(4, boolean, uint32_t)
++#undef INI_WRAP3
++
++extern "C" Ja2IniResult __real_ja2_ini_override_prefix(const uint8_t*, size_t);
++extern "C" Ja2IniResult __wrap_ja2_ini_override_prefix(const uint8_t* path, size_t length) {
++    ++calls[5];
++    return __real_ja2_ini_override_prefix(path, length);
++}
++extern "C" Ja2IniResult __real_ja2_ini_text_len(size_t, size_t);
++extern "C" Ja2IniResult __wrap_ja2_ini_text_len(size_t bytes, size_t capacity) {
++    ++calls[6];
++    return __real_ja2_ini_text_len(bytes, capacity);
++}
++extern "C" Ja2IniResult __real_ja2_ini_split_array(uint8_t*, size_t);
++extern "C" Ja2IniResult __wrap_ja2_ini_split_array(uint8_t* data, size_t length) {
++    ++calls[7];
++    if (rejectArray) return {0, JA2_INI_INVALID, 0};
++    return __real_ja2_ini_split_array(data, length);
++}
++#endif
++
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -198,8 +241,119 @@ void extensionPaths(const std::string& longName) {
+     clearErrors();
+ }
+ }
+-int main() {
++#ifdef P710_TEST_RUST_INI
++namespace {
++void expect(Ja2IniResult result, size_t value, uint32_t report = 0) {
++    check(result.status == JA2_INI_OK && result.value == value && result.report == report, "INI decision");
++}
++void reject(Ja2IniResult result) {
++    check(result.status == JA2_INI_INVALID && !result.value && !result.report, "INI rejection");
++}
++template<typename T, size_t N>
++void bounds(Ja2IniResult (*choose)(T, T, T), const T (&values)[N]) {
++    for (auto v : values)
++        for (auto low : values)
++            for (auto high : values) {
++                const size_t selection = v < low ? 1 : v > high ? 2 : 0;
++                expect(choose(v, low, high), selection, selection != 0);
++            }
++}
++template<typename T>
++void realBounds(Ja2IniResult (*choose)(T, T, T)) {
++    using L = std::numeric_limits<T>;
++    const T values[] = {-L::infinity(), L::lowest(), -T(1), -T(0), T(0), L::denorm_min(),
++                        T(1), L::max(), L::infinity(), L::quiet_NaN()};
++    bounds(choose, values);
++}
++void abi() {
++    const int32_t signedValues[] = {INT32_MIN, -1, 0, 1, INT32_MAX};
++    const uint32_t unsignedValues[] = {0, 1, INT32_MAX, 0x80000000u, UINT32_MAX};
++    bounds(ja2_ini_i32, signedValues);
++    bounds(ja2_ini_u32, unsignedValues);
++    realBounds(ja2_ini_f32);
++    realBounds(ja2_ini_f64);
++    for (unsigned parsed = 0; parsed < 3; ++parsed)
++        for (unsigned fallback = 0; fallback < 2; ++fallback)
++            for (unsigned show = 0; show < 2; ++show)
++                expect(ja2_ini_boolean(parsed, fallback, show), parsed == 2 ? fallback : parsed, parsed == 2 && show);
++    reject(ja2_ini_boolean(3, 0, 0));
++    reject(ja2_ini_boolean(0, 2, 0));
++    reject(ja2_ini_boolean(1, 1, 2));
++    expect(ja2_ini_text_len(SIZE_MAX, 0), 0);
++    expect(ja2_ini_text_len(SIZE_MAX, SIZE_MAX), SIZE_MAX - 1);
++    expect(ja2_ini_text_len(9, 1), 0);
++    expect(ja2_ini_text_len(6, 9), 6);
++    reject(ja2_ini_override_prefix(nullptr, 1));
++    for (const std::string path : {"", ".ini", ".a\\file", "x.y/a", "a.b\\c.d.e", "x.", "a/.x", "a/b.c/"}) {
++        auto sep = path.find_last_of("/\\");
++        auto dot = path.rfind('.');
++        const size_t length = dot < path.size() && (sep == path.npos || dot > sep) ? dot : path.size();
++        expect(ja2_ini_override_prefix(reinterpret_cast<const uint8_t*>(path.data()), path.size()), length);
++    }
++    reject(ja2_ini_split_array(nullptr, 1));
++    std::vector<uint8_t> bytes(515, 0xcd);
++    for (size_t size = 1; size <= 512; ++size) {
++        const uint8_t pattern[] = {' ', '1', ',', ',', '\t', 0x80, '2'};
++        std::vector<uint8_t> expected;
++        for (size_t j = 1; j < size; ++j) {
++            uint8_t c = bytes[j] = pattern[(j - 1) % sizeof pattern];
++            if (c != ' ') expected.push_back(c == ',' ? 0 : c);
++        }
++        bytes[size] = 0;
++        expected.push_back(0);
++        const auto before = bytes;
++        expect(ja2_ini_split_array(bytes.data() + 1, size), expected.size());
++        check(std::equal(expected.begin(), expected.end(), bytes.begin() + 1) && bytes.front() == 0xcd &&
++              std::equal(bytes.begin() + size + 1, bytes.end(), before.begin() + size + 1), "tokens and guards");
++    }
++    bytes.assign(515, ',');
++    bytes[513] = 0;
++    auto before = bytes;
++    for (size_t n : {0, 512, 513}) reject(ja2_ini_split_array(bytes.data() + 1, n));
++    check(before == bytes, "length rejection before writes");
++    before[512] = bytes[512] = before[511] = bytes[511] = 0;
++    reject(ja2_ini_split_array(bytes.data() + 1, 512));
++    check(before == bytes, "interior NUL before writes");
++}
++void dispatch() {
++    for (unsigned count : calls) check(count > 0, "missing Rust INI call");
++    std::cout << "INI Rust dispatch:";
++    for (unsigned count : calls) std::cout << ' ' << count;
++    CIniReader reader("Values.ini", TRUE);
++    clearErrors();
++    replaceInteger = true;
++    const auto selected = reader.ReadInteger("Numbers", "high", 0, 0, 100);
++    replaceInteger = false;
++    check(selected == 100 && iniErrorMessages.size() == 1, "forced decision and diagnostic");
++    clearErrors();
++    rejectArray = true;
++    bool caught = false;
++    std::vector<INT32> integers{72};
++    try {
++        reader.ReadINT32Array("Arrays", "int", integers);
++    } catch (const std::runtime_error&) {
++        caught = true;
++    }
++    rejectArray = false;
++    check(caught && integers == std::vector<INT32>{72} && iniErrorMessages.empty(), "no fallback on ABI error");
++    std::cout << " controls passed\n";
++}
++}
++#endif
++int main(int argc, char** argv) {
+     try {
++#ifdef P710_TEST_RUST_INI
++        if (argc == 2 && std::string(argv[1]) == "--abi") {
++            abi();
++            std::cout << "INI Rust ABI: " << checks << " checks passed\n";
++            return 0;
++        }
++        const bool verifyDispatch = argc == 2 && std::string(argv[1]) == "--dispatch";
++        if (!verifyDispatch && argc != 1) return 2;
++#else
++        (void)argv;
++        if (argc != 1) return 2;
++#endif
+         Temporary temporary;
+         const auto base = temporary.root / "base", mod = temporary.root / "mod";
+         const std::string longName = std::string(100, 'a') + "/" + std::string(100, 'b') + "/" + std::string(80, 'c') + ".ini";
+@@ -229,6 +383,12 @@ int main() {
+         mount(base, "base"); mount(mod, "mod");
+         scalarAndErrors(); stringsAndArrays(); precedence(); extensionPaths(longName);
+         verifyPreserved(fixtures);
++#ifdef P710_TEST_RUST_INI
++        if (verifyDispatch) {
++            dispatch();
++            return 0;
++        }
++#endif
+         std::cout << "original INIReader: " << checks << " checks passed\n";
+         return 0;
+     } catch (const std::exception& error) {

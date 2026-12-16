@@ -1,0 +1,441 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 9fe0ecc..a201e0e 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -693,12 +693,41 @@ static BOOLEAN LightSolidTileAt(INT16 iX, INT16 iY)
+ 	return(FALSE);
+ }
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(sizeof(Ja2LightRayPoint) == 4 && alignof(Ja2LightRayPoint) == 2);
++static_assert(offsetof(Ja2LightRayPoint, x) == 0 && offsetof(Ja2LightRayPoint, y) == 2);
++
++extern "C" {
++static UINT8 QueryLightBoundary(UINT8 kind, INT16 x, INT16 y, UINT8 windows) noexcept
++{
++    if (windows > 1) return 2;
++    switch (kind)
++    {
++        case 0: return windows ? 2 : LightSolidTileAt(x, y);
++        case 1: return LightEdgeHasWallSouth(x, y, windows);
++        case 2: return LightEdgeHasWallEast(x, y, windows);
++        default: return 2;
++    }
++}
++}
++
++static BOOLEAN CheckLightPath(INT16 x, INT16 y, INT16 endX, INT16 endY, UINT8 mode)
++{
++    const UINT8 result = ja2_palette_light_path({x, y}, {endX, endY}, mode, QueryLightBoundary);
++    if (result > 1) std::abort();
++    return result;
++}
++#endif
++
+ // TRUE if a wall closes the boundary the ray crosses stepping from iPrevX/iPrevY into
+ // iX/iY. Cardinal steps cross one edge; diagonal steps pass through the vertex shared by the
+ // four tiles and are closed by any wall edge meeting it, mirroring how movement costs treat
+ // diagonal wall corners.
+ static BOOLEAN LightStepWallBlocked(INT16 iPrevX, INT16 iPrevY, INT16 iX, INT16 iY, BOOLEAN bCountWindows)
+ {
++#ifdef P710_RUST_PALETTE
++    return CheckLightPath(iPrevX, iPrevY, iX, iY, bCountWindows ? 1 : 0);
++#else
+     const INT16 iDx = (INT16)(iX - iPrevX);
+     const INT16 iDy = (INT16)(iY - iPrevY);
+ 
+@@ -733,6 +762,7 @@ static BOOLEAN LightStepWallBlocked(INT16 iPrevX, INT16 iPrevY, INT16 iX, INT16
+         return(TRUE);
+ 
+ 	return(LightEdgeHasWallEast(iCornerX - 1, iCornerY - 1, bCountWindows) || LightEdgeHasWallEast(iCornerX - 1, iCornerY, bCountWindows));
++#endif
+ }
+ 
+ // TRUE if both orientation values describe the same wall edge: the inside/outside bit only says
+@@ -756,6 +786,9 @@ static BOOLEAN LightSameWallEdge(UINT16 usA, UINT16 usB)
+ // (LightSubtractTile) make identical decisions and shades cannot leak.
+ static BOOLEAN LightMarchClear(INT16 iStartX, INT16 iStartY, INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    return CheckLightPath(iStartX, iStartY, iX, iY, 2);
++#else
+     INT16 iCurX = iStartX;
+     INT16 iCurY = iStartY;
+     const INT16 iDx = (INT16)(iX - iCurX);
+@@ -801,6 +834,7 @@ static BOOLEAN LightMarchClear(INT16 iStartX, INT16 iStartY, INT16 iX, INT16 iY)
+         iCurY = iNextY;
+     }
+     return(TRUE);
++#endif
+ }
+ 
+ /****************************************************************************************
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 4b3f2ca..c5ccbd7 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2728,6 +2728,26 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_ray_dispatch COMMAND p710_native_light_ray_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_path_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_path_tests.cpp")
++target_link_libraries(p710_native_light_path_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_light_path_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_light_path_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_light_path_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_light_path_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.light_path COMMAND p710_native_light_path_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_light_path_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_light_path_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_light_path_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_light_path_tests PRIVATE "LINKER:--wrap=ja2_palette_light_path")
++  add_test(NAME images.light_path_abi COMMAND p710_native_light_path_tests --abi)
++  add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_light_path_tests.cpp b/tests/native-core/native_light_path_tests.cpp
+new file mode 100644
+index 0000000..df1e3f4
+--- /dev/null
++++ b/tests/native-core/native_light_path_tests.cpp
+@@ -0,0 +1,332 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "native_crt.h"
++#include "Isometric Utils.h"
++
++namespace path_test {
++static std::vector<std::uint32_t> words;
++static bool trace;
++static unsigned cases;
++
++void require(bool ok, const char* text, int line)
++{
++    if (!ok) {
++        std::fprintf(stderr, "Lichtweg %u, Zeile %d: %s\n", cases, line, text);
++        std::exit(1);
++    }
++}
++#define REQUIRE(expr) ::path_test::require(bool(expr), #expr, __LINE__)
++
++void emit(std::uint32_t value)
++{
++    REQUIRE(words.size() < 3u * 1024u * 1024u / sizeof(value));
++    words.push_back(value);
++}
++
++UINT32 mapIndex(INT32 y, INT32 x)
++{
++    if (trace) emit(UINT16(x) | (UINT32(UINT16(y)) << 16));
++    return MAPROWCOLTOPOS(y, x);
++}
++}
++#undef MAPROWCOLTOPOS
++#define MAPROWCOLTOPOS(row, col) ::path_test::mapIndex((row), (col))
++#include "lighting.cpp"
++#undef MAPROWCOLTOPOS
++
++INT32 guiWorldCols, guiWorldRows;
++MAP_ELEMENT* gpWorldLevelData;
++[[noreturn]] void _FailMessage(const char*, unsigned, const char*, const char*) { std::abort(); }
++
++namespace path_test {
++void matrix()
++{
++    constexpr int n = 17, c = 8;
++    MAP_ELEMENT world[n * n]{};
++    STRUCTURE pieces[n * n]{}, transparent{};
++    struct Restore {
++        MAP_ELEMENT* world;
++        INT32 cols, rows;
++        bool tracing;
++        ~Restore() {
++            gpWorldLevelData = world;
++            guiWorldCols = cols;
++            guiWorldRows = rows;
++            trace = tracing;
++        }
++    } restore{gpWorldLevelData, guiWorldCols, guiWorldRows, trace};
++    gpWorldLevelData = world;
++    guiWorldCols = guiWorldRows = n;
++    trace = false;
++
++    constexpr auto full = STRUCTURE_WALL | STRUCTURE_CAVEWALL;
++    auto put = [&](int x, int y, uint32_t flags = 0, int o = NO_ORIENTATION,
++                   bool chain = false) {
++        REQUIRE(x >= 0 && x < n && y >= 0 && y < n);
++        const int i = y * n + x;
++        auto& s = pieces[i];
++        s = STRUCTURE{};
++        s.fFlags = flags;
++        s.ubWallOrientation = static_cast<decltype(s.ubWallOrientation)>(o);
++        transparent.pNext = &s;
++        world[i].pStructureHead = !flags ? nullptr : chain ? &transparent : &s;
++    };
++    transparent.fFlags = STRUCTURE_WALL | STRUCTURE_TRANSPARENT;
++    transparent.ubWallOrientation = INSIDE_TOP_RIGHT;
++
++
++    auto run = [&](unsigned op, INT16 x, INT16 y, INT16 u, INT16 v, int want) {
++        emit(++cases);
++        emit(op);
++        emit(static_cast<uint32_t>(x));
++        emit(static_cast<uint32_t>(y));
++        emit(static_cast<uint32_t>(u));
++        emit(static_cast<uint32_t>(v));
++        trace = true;
++        const bool got = op == 2 ? LightMarchClear(x, y, u, v)
++                                 : LightStepWallBlocked(x, y, u, v, op == 1);
++        trace = false;
++        emit(0x454E4421u);
++        emit(got);
++        if (want >= 0) REQUIRE(got == (want != 0));
++    };
++
++    // Beide Laufrichtungen je Kante, mit und ohne Fensterzählung.
++    for (int south = 0; south < 2; ++south) {
++        const int x = c + !south, y = c + south;
++        const int o = south ? INSIDE_TOP_LEFT : INSIDE_TOP_RIGHT;
++        const uint32_t flags[] = {0, STRUCTURE_WALL, STRUCTURE_WALLNWINDOW,
++            STRUCTURE_WALLNWINDOW | STRUCTURE_SPECIAL,
++            STRUCTURE_WALL | STRUCTURE_TRANSPARENT};
++        for (unsigned i = 0; i < sizeof flags / sizeof *flags; ++i) {
++            put(c, c, flags[i], o, south == 0);
++            for (unsigned w = 0; w < 2; ++w) {
++                const bool blocked = i == 1 || i == 3 || (i == 2 && w);
++                run(w, c, c, x, y, blocked);
++                run(w, x, y, c, c, blocked);
++            }
++        }
++        put(c, c);
++    }
++
++    // Offener Flügel: innen nur Basis, außen nur Nebenkachel.
++    for (int north = 0; north < 2; ++north) {
++        const int x = c - !north, y = c - north;
++        for (int outside = 0; outside < 2; ++outside) {
++            const int o = north ? (outside ? OUTSIDE_TOP_RIGHT : INSIDE_TOP_RIGHT)
++                                : (outside ? OUTSIDE_TOP_LEFT : INSIDE_TOP_LEFT);
++            for (int base = 0; base < 2; ++base) {
++                const uint32_t door = STRUCTURE_DOOR |
++                    (base ? STRUCTURE_BASE_TILE : 0u);
++                put(c, c, door | STRUCTURE_OPEN, o);
++                run(0, x, y, c, c, base != outside);
++                run(1, c, c, x, y, base != outside);
++                run(0, c, c, c + north, c + !north, 0);
++                put(c, c, door, o);
++                run(0, x, y, c, c, 0);
++                run(0, c, c, c + north, c + !north, 1);
++            }
++        }
++        put(c, c);
++    }
++
++    // Jede der vier am Scheitel anliegenden Kanten einzeln belegen.
++    const int edges[][3] = {{c,c,INSIDE_TOP_LEFT}, {c+1,c,INSIDE_TOP_LEFT},
++                            {c,c,INSIDE_TOP_RIGHT}, {c,c+1,INSIDE_TOP_RIGHT}};
++    for (const auto& e : edges) {
++        put(e[0], e[1], STRUCTURE_WALL, e[2]);
++        run(0, c, c, c+1, c+1, 1);
++        run(0, c+1, c+1, c, c, 1);
++        run(0, c+1, c, c, c+1, 1);
++        run(0, c, c+1, c+1, c, 1);
++        run(2, c, c, c+4, c+4, 0); // Keine Probe nach dem ersten Schritt.
++        put(e[0], e[1]);
++    }
++    put(c, c, STRUCTURE_WALL, OUTSIDE_BOTTOM_CORNER);
++    run(0, c, c, c+1, c, 1);
++    run(0, c, c, c, c+1, 1);
++    run(0, c, c, c+1, c+1, 1);
++    put(c, c);
++
++    for (int steep = 0; steep < 2; ++steep)
++        for (int sx : {-1, 1})
++            for (int sy : {-1, 1}) {
++                const int u = c + sx * (steep ? 2 : 4);
++                const int v = c + sy * (steep ? 4 : 2);
++                // Bei Gleichstand bleibt der erste Schritt axial.
++                const int x = c - (steep && sx < 0);
++                const int y = c - (!steep && sy < 0);
++                put(x, y, STRUCTURE_WALL, steep ? INSIDE_TOP_RIGHT : INSIDE_TOP_LEFT);
++                run(2, c, c, u, v, 1);
++                put(x, y);
++                const int a = steep ? 0 : sx, b = steep ? sy : 0;
++                put(c+a, c+b, full);
++                run(2, c, c, u, v, 0); // Genau eine MAP-Probe: Ziel des ersten Schritts.
++                put(c+a, c+b);
++                for (int k = -1; k <= 5; ++k) {
++                    put(c+k*a, c+k*b, full);
++                    run(2, c, c, c+4*a, c+4*b,
++                        (k >= 1 && k <= 4) || (k == 0 && a+b > 0) ? 0 : 1);
++                    put(c+k*a, c+k*b);
++                }
++            }
++
++    // Nullweg, Randproben und kurze INT16-Überläufe (Linux x86-64).
++    put(c, c, full);
++    run(0, c, c, c, c, 0);
++    run(2, c, c, c, c, 1);
++    put(c, c);
++    run(2, 0, 0, -2, -2, 1);
++    run(2, 16, 16, 18, 17, 1);
++    run(2, 32767, 32767, -32768, -32768, 1);
++    run(2, -32768, -32768, 32767, 32767, 1);
++    put(c-1, c, full);
++    put(c, c-1, full);
++    run(2, c, c, -32760, c, 1);
++    run(2, c, c, c, -32760, 1);
++    put(c-1, c);
++    put(c, c-1);
++    put(c, c, STRUCTURE_WALL, INSIDE_BOTTOM_CORNER);
++    run(0, c, c, -32768, c, 1);
++    run(0, -32768, c, c, c, 1);
++    run(0, c, c, c, -32768, 1);
++    run(0, c, -32768, c, c, 1);
++    put(c, c);
++
++    run(2, 0, 0, INT16_MIN, 1, 1);
++    run(2, 0, 0, 1, INT16_MIN, 1);
++    run(2, 0, 0, INT16_MIN, INT16_MIN, 1);
++    run(2, 0, 0, INT16_MAX, INT16_MIN, 1);
++    run(2, 0, 0, INT16_MIN, INT16_MAX, 1);
++
++    put(9, 7, full);
++    put(7, 9, STRUCTURE_WALLNWINDOW, INSIDE_TOP_LEFT);
++    put(6, 7, STRUCTURE_WALL, INSIDE_BOTTOM_CORNER);
++    put(10, 9, STRUCTURE_DOOR | STRUCTURE_OPEN, OUTSIDE_TOP_LEFT);
++    for (int steep = 0; steep < 2; ++steep)
++        for (int sx : {-1, 1})
++            for (int sy : {-1, 1})
++                for (int major = 2; major <= 4; ++major)
++                    for (int minor = 1; minor < major; ++minor) {
++                        const int x = c + sx * (steep ? minor : major);
++                        const int y = c + sy * (steep ? major : minor);
++                        run(2, c, c, x, y, -1);
++                        run(2, x, y, c, c, -1);
++                        run((major + minor) & 1, x-sx, y-sy, x, y, -1);
++                    }
++}
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++namespace path_test {
++using Point = Ja2LightRayPoint;
++using Probe = UINT8 (*)(UINT8, INT16, INT16, UINT8);
++extern "C" UINT8 __real_ja2_palette_light_path(Point, Point, UINT8, Probe);
++static int armed = -1;
++static unsigned calls;
++static UINT8 stopAt, value, windows;
++
++extern "C" UINT8 __wrap_ja2_palette_light_path(Point from, Point to, UINT8 mode, Probe probe)
++{
++    if (armed == -1) return __real_ja2_palette_light_path(from, to, mode, probe);
++    REQUIRE(mode == armed && probe == QueryLightBoundary);
++    REQUIRE(from.x == 1 && from.y == 2 && to.x == 2 && to.y == 3);
++    armed = -1;
++    const auto rc = __real_ja2_palette_light_path(from, to, mode, probe);
++    REQUIRE(rc == (mode == 2));
++    return UINT8(!rc);
++}
++
++extern "C" UINT8 boundary(UINT8 kind, INT16 x, INT16 y, UINT8 count)
++{
++    static constexpr int expected[][3] = {{0,2,3}, {1,1,2}, {1,2,2}, {2,1,2}, {2,1,3}};
++    REQUIRE(calls < 5);
++    const auto& q = expected[calls++];
++    REQUIRE(kind == q[0] && x == q[1] && y == q[2] && count == (kind ? windows : 0));
++    return calls == stopAt ? value : 0;
++}
++
++void abi()
++{
++    const Point a{1,2}, b{2,3};
++    for (UINT8 mode : {0, 1, 2}) {
++        calls = 0;
++        REQUIRE(__real_ja2_palette_light_path(a, b, mode, nullptr) == 2);
++        REQUIRE(__real_ja2_palette_light_path(a, a, mode, nullptr) == 2);
++        REQUIRE(__real_ja2_palette_light_path(a, a, mode, boundary) == (mode == 2));
++        REQUIRE(!calls);
++        cases += 3;
++        windows = mode == 1;
++        for (UINT8 stop : {1,2,3,4,5}) {
++            stopAt = stop;
++            for (UINT8 answer : {0,1,2,255}) {
++                calls = 0;
++                value = answer;
++                const auto rc = __real_ja2_palette_light_path(a, b, mode, boundary);
++                REQUIRE(rc == (answer > 1 ? 2 : mode == 2 ? !answer : answer));
++                REQUIRE(calls == (answer ? stop : 5));
++                ++cases;
++            }
++        }
++    }
++    calls = 0;
++    for (UINT8 mode : {3,255}) {
++        REQUIRE(__real_ja2_palette_light_path(a, b, mode, boundary) == 2 && !calls);
++        ++cases;
++    }
++    REQUIRE(QueryLightBoundary(3, 0, 0, 0) == 2);
++    REQUIRE(QueryLightBoundary(0, 0, 0, 1) == 2);
++    REQUIRE(QueryLightBoundary(1, 0, 0, 2) == 2);
++    cases += 3;
++    std::printf("PASS: %u light path ABI checks\n", cases);
++}
++
++void dispatch()
++{
++    MAP_ELEMENT world[16]{};
++    guiWorldCols = guiWorldRows = 4;
++    gpWorldLevelData = world;
++    for (int mode : {0, 1, 2}) {
++        armed = mode;
++        const auto result = mode == 2 ? LightMarchClear(1, 2, 2, 3) : LightStepWallBlocked(1, 2, 2, 3, mode);
++        REQUIRE(armed == -1 && result == (mode != 2));
++        ++cases;
++    }
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: %u light path dispatch checks\n", cases);
++}
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    using namespace path_test;
++    REQUIRE(argc == 2);
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--abi")) { abi(); return 0; }
++    if (!std::strcmp(argv[1], "--dispatch")) { dispatch(); return 0; }
++#endif
++    const bool record = !std::strcmp(argv[1], "--record");
++    REQUIRE(record || !std::strcmp(argv[1], "--matrix"));
++    matrix();
++    const auto bytes = words.size() * sizeof(words[0]);
++    if (record) {
++        REQUIRE(std::fwrite(words.data(), 1, bytes, stdout) == bytes);
++    } else {
++        std::uint64_t digest = 14695981039346656037ull;
++        for (auto v : words)
++            for (int k = 0; k < 32; k += 8)
++                digest = (digest ^ UINT8(v >> k)) * 1099511628211ull;
++        std::printf("PASS: %u light paths digest=0x%016llx bytes=%zu\n",
++                    cases, static_cast<unsigned long long>(digest), bytes);
++    }
++    return 0;
++}

@@ -1,0 +1,470 @@
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index a98b6a4..bcf2d75 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -63,6 +63,27 @@ UINT32 backingId(UINT32 destination) {
+     const UINT32 reserved=sgp::ReservedVideoSurfaceBackingId(destination);
+     return reserved?reserved:destination;
+ }
++#ifdef P710_RUST_INPUT
++static_assert((MSYS_FASTHELP|MSYS_FASTHELP_RESET|MSYS_GOT_BACKGROUND|MSYS_HAS_BACKRECT)==0x780);
++static_assert(MSYS_MOUSE_IN_AREA==1 && (MSYS_REGION_ENABLED|MSYS_ALLOW_DISABLED_FASTHELP)==0x840);
++enum class HelpOp : UINT8 { clear, reset, delay, enable, disable, init };
++void changeHelp(HelpOp op,MOUSE_REGION* r,INT16 requested=0) {
++    const auto result=ja2_input_help(static_cast<UINT8>(op),fastHelpDelay,showFastHelp,requested);
++    fastHelpDelay=result.delay;
++    showFastHelp=result.show!=0;
++    if (r && result.effect) {
++        r->uiFlags &= result.mask;
++        r->FastHelpRect=result.rect;
++        if (result.effect==2) r->FastHelpTimer=result.delay;
++    }
++    if (result.effect==2) {
++        (void)sgp::RestoreNativeFastHelpBackground();
++        helpTick=helpNow();
++    }
++}
++void clearHelpFlags(MOUSE_REGION* r) { changeHelp(HelpOp::clear,r); }
++void resetHelp(MOUSE_REGION* r) { changeHelp(HelpOp::reset,r); }
++#else
+ void clearHelpFlags(MOUSE_REGION* r) {
+     if (!r) return;
+     r->uiFlags &= ~static_cast<UINT32>(MSYS_FASTHELP|MSYS_FASTHELP_RESET|MSYS_GOT_BACKGROUND|MSYS_HAS_BACKRECT);
+@@ -73,6 +94,7 @@ void resetHelp(MOUSE_REGION* r) {
+     (void)sgp::RestoreNativeFastHelpBackground();
+     helpTick=helpNow();
+ }
++#endif
+ std::uint64_t fontGeneration(INT32 font) {
+     const auto state=sgp::CaptureNativeFontState();
+     if (!SetFont(font)) return 0;
+@@ -531,7 +553,11 @@ INT32 MSYS_Init() {
+     r->RegionTopLeftX=r->RegionTopLeftY=-32767; r->RegionBottomRightX=r->RegionBottomRightY=32767;
+     r->FastHelpRect=-1; regions.push_back({r,++serial,{}}); relink();
+     initialized=true; nextId=1; MSYS_CurrentMX=MSYS_CurrentMY=0; grabbed=nullptr;
++#ifdef P710_RUST_INPUT
++    changeHelp(HelpOp::init,nullptr);
++#else
+     showFastHelp=true;
++#endif
+     sgp::CancelNativeMouseInput();
+     SetMouseInputHook(&MSYS_SGP_Mouse_Handler_Hook); return 1;
+ }
+@@ -617,9 +643,15 @@ void SetRegionHelpEndCallback(MOUSE_REGION* r,MOUSE_HELPTEXT_DONE_CALLBACK callb
+ void ExecuteMouseHelpEndCallBack(MOUSE_REGION*) {
+ 
+ }
++#ifdef P710_RUST_INPUT
++void SetFastHelpDelay(INT16 delay) { changeHelp(HelpOp::delay,nullptr,delay); }
++void EnableMouseFastHelp() { changeHelp(HelpOp::enable,MSYS_CurrRegion); }
++void DisableMouseFastHelp() { changeHelp(HelpOp::disable,MSYS_CurrRegion); }
++#else
+ void SetFastHelpDelay(INT16 delay) { fastHelpDelay=std::max<INT16>(0,delay); }
+ void EnableMouseFastHelp() { if (!showFastHelp) { showFastHelp=true; resetHelp(MSYS_CurrRegion); } }
+ void DisableMouseFastHelp() { showFastHelp=false; resetHelp(MSYS_CurrRegion); }
++#endif
+ void RenderFastHelp() {
+     if (!sgp::RestoreNativeFastHelpBackground()) return;
+     if (!initialized || dispatching) return;
+@@ -629,6 +661,17 @@ void RenderFastHelp() {
+     auto* r=MSYS_CurrRegion;
+     const auto generation=sgp::NativeMouseRegionGeneration(r);
+     const auto now=helpNow();
++#ifdef P710_RUST_INPUT
++    const auto previous=helpTick;
++    helpTick=now;
++    if (!valid(r,generation)) return;
++    const auto frame=ja2_input_help_frame(now,previous,r->uiFlags,r->FastHelpTimer,r->ButtonState,
++        showFastHelp,gfRenderHilights,r->FastHelpText!=nullptr);
++    r->uiFlags &= frame.mask;
++    r->FastHelpRect=frame.rect;
++    if (frame.write_timer) r->FastHelpTimer=frame.timer;
++    if (!frame.draw) return;
++#else
+     const auto elapsed=now>=helpTick?now-helpTick:0;
+     helpTick=now;
+     if (!valid(r,generation)) return;
+@@ -644,6 +687,7 @@ void RenderFastHelp() {
+         return;
+     }
+     if (r->ButtonState) return;
++#endif
+     try { (void)drawHelp(r); }
+     catch (const std::bad_alloc&) {   }
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 644df78..7a6c99c 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1087,6 +1087,20 @@ if(P710_IMAGES)
+     add_test(NAME ui.checkbox_contracts COMMAND p710_native_checkbox_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons")
+     set_tests_properties(ui.checkbox_contracts PROPERTIES FIXTURES_REQUIRED button_inputs)
++    add_test(NAME input.help_matrix COMMAND p710_native_fast_help_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --help-matrix)
++    set_tests_properties(input.help_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
++    if(P710_RUST_INPUT)
++      add_dependencies(p710_native_fast_help_tests p710_rust_input_header)
++      target_compile_definitions(p710_native_fast_help_tests PRIVATE P710_RUST_INPUT)
++      target_link_options(p710_native_fast_help_tests PRIVATE
++        "LINKER:--wrap=ja2_input_help" "LINKER:--wrap=ja2_input_help_frame")
++      foreach(mode abi dispatch)
++        add_test(NAME input.help_${mode} COMMAND p710_native_fast_help_tests
++          "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --help-${mode})
++        set_tests_properties(input.help_${mode} PROPERTIES FIXTURES_REQUIRED render_inputs)
++      endforeach()
++    endif()
+     add_test(NAME ui.fast_help_contracts COMMAND p710_native_fast_help_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" "${P710_PACKAGED_REGULAR_FONT}" "${P710_PACKAGED_BOLD_FONT}")
+     add_test(NAME ui.font_markup_matrix COMMAND p710_native_fast_help_tests
+diff --git a/tests/native-core/native_fast_help_tests.cpp b/tests/native-core/native_fast_help_tests.cpp
+index f255386..21f60de 100644
+--- a/tests/native-core/native_fast_help_tests.cpp
++++ b/tests/native-core/native_fast_help_tests.cpp
+@@ -1,5 +1,11 @@
+ 
+ #include "native_mousesystem.h"
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++#include <cstddef>
++#include <limits>
++#endif
++#include <cstdint>
+ #include "native_font.h"
+ #include "NativeScalableFont.h"
+ #include "NativeTooltipText.h"
+@@ -176,6 +182,306 @@ void panelInit(UINT32 target, INT32 normal, INT32 bold) {
+     SetFastHelpDelay(0);
+     sgp::SetNativeFastHelpClockForTesting(clockHook);
+ }
++#ifdef P710_RUST_INPUT
++enum class HelpProbe { none, delay, keep, timer, veto, draw, reset };
++HelpProbe helpProbe=HelpProbe::none;
++std::uint64_t helpControlCalls[256]{}, frameCalls=0;
++constexpr std::uint32_t helpMarker=0x80000000u;
++struct HelpFrameArgs {
++    std::uint64_t now, previous;
++    std::int16_t timer;
++    std::uint8_t show;
++} lastHelpFrame{};
++
++}
++
++extern "C" {
++Ja2InputHelp __real_ja2_input_help(std::uint8_t, std::int16_t, std::uint8_t, std::int16_t);
++Ja2InputHelpFrame __real_ja2_input_help_frame(std::uint64_t, std::uint64_t, std::uint32_t,
++    std::int16_t, std::uint16_t, std::uint8_t, std::uint8_t, std::uint8_t);
++
++Ja2InputHelp __wrap_ja2_input_help(std::uint8_t op, std::int16_t delay,
++    std::uint8_t show, std::int16_t requested) {
++    ++helpControlCalls[op];
++    auto out=__real_ja2_input_help(op,delay,show,requested);
++    if (op==2 && helpProbe==HelpProbe::delay) out.delay=73;
++    if (op==4 && helpProbe==HelpProbe::keep) {
++        out.show=1;
++        out.effect=0;
++    }
++    if (op==4 && helpProbe==HelpProbe::reset) {
++        out.mask &= ~helpMarker;
++        out.rect=-29;
++    }
++    return out;
++}
++
++Ja2InputHelpFrame __wrap_ja2_input_help_frame(std::uint64_t now, std::uint64_t previous,
++    std::uint32_t flags, std::int16_t timer, std::uint16_t buttons,
++    std::uint8_t show, std::uint8_t highlights, std::uint8_t text) {
++    ++frameCalls;
++    lastHelpFrame={now,previous,timer,show};
++    auto out=__real_ja2_input_help_frame(now,previous,flags,timer,buttons,show,highlights,text);
++    switch (helpProbe) {
++    case HelpProbe::timer:
++        out.mask &= ~helpMarker;
++        out.rect=-23;
++        out.timer=0;
++        out.write_timer=1;
++        break;
++    case HelpProbe::veto: out.draw=0; break;
++    case HelpProbe::draw: out.timer=-9; out.write_timer=0; out.draw=1; break;
++    default: break;
++    }
++    return out;
++}
++}
++
++namespace {
++Ja2InputHelp helpReference(std::uint8_t op, std::int16_t delay, bool show, std::int16_t requested) {
++    Ja2InputHelp out{0xfffff87fu,-1,delay,static_cast<std::uint8_t>(show),0};
++    switch (op) {
++    case 0: out.effect=1; break;
++    case 1: out.effect=2; break;
++    case 2: out.delay=requested<0 ? 0 : requested; break;
++    case 3: out.effect=show ? 0 : 2; out.show=1; break;
++    case 4: out.effect=2; out.show=0; break;
++    case 5: out.show=1; break;
++    }
++    return out;
++}
++
++Ja2InputHelpFrame helpFrameReference(std::uint64_t now, std::uint64_t previous,
++    std::uint32_t flags, std::int16_t timer, std::uint16_t buttons,
++    bool show, bool highlights, bool text) {
++    Ja2InputHelpFrame out{0xfffff87fu,-1,timer,0,0};
++    if (!show || !highlights || !text || buttons || !(flags&1u) ||
++        (!(flags&64u) && !(flags&2048u))) return out;
++    if (timer<=0) {
++        out.draw=1;
++    } else {
++        out.write_timer=1;
++        if (now>previous) {
++            const auto elapsed=now-previous;
++            out.timer=elapsed>=static_cast<std::uint64_t>(timer)
++                ? 0 : static_cast<std::int16_t>(timer-static_cast<std::int16_t>(elapsed));
++        }
++    }
++    return out;
++}
++
++void helpAbi() {
++    check(sizeof(Ja2InputHelp)==12 && alignof(Ja2InputHelp)==4 &&
++          offsetof(Ja2InputHelp,mask)==0 && offsetof(Ja2InputHelp,rect)==4 &&
++          offsetof(Ja2InputHelp,delay)==8 && offsetof(Ja2InputHelp,show)==10 &&
++          offsetof(Ja2InputHelp,effect)==11,"help ABI layout");
++    check(sizeof(Ja2InputHelpFrame)==12 && alignof(Ja2InputHelpFrame)==4 &&
++          offsetof(Ja2InputHelpFrame,mask)==0 && offsetof(Ja2InputHelpFrame,rect)==4 &&
++          offsetof(Ja2InputHelpFrame,timer)==8 && offsetof(Ja2InputHelpFrame,write_timer)==10 &&
++          offsetof(Ja2InputHelpFrame,draw)==11,"help frame ABI layout");
++    constexpr auto lo=std::numeric_limits<std::int16_t>::min();
++    constexpr auto hi=std::numeric_limits<std::int16_t>::max();
++    constexpr auto end=std::numeric_limits<std::uint64_t>::max();
++    constexpr std::int16_t values[]={lo,-1,0,1,2,100,hi};
++    constexpr std::uint8_t bools[]={0,1,2,255};
++    for (unsigned n=0;n<256;++n) for (auto delay:values) for (auto requested:values)
++        for (auto show:bools) {
++            const auto op=static_cast<std::uint8_t>(n);
++            const auto out=ja2_input_help(op,delay,show,requested);
++            const auto ref=helpReference(op,delay,show!=0,requested);
++            check(out.mask==ref.mask && out.rect==ref.rect && out.delay==ref.delay &&
++                  out.show==ref.show && out.effect==ref.effect,"help ABI result");
++        }
++    constexpr std::uint64_t times[][2]={{0,0},{0,end},{end,end},{end,end-1},{end,0},
++        {std::uint64_t{1}<<63,0},{32766,0},{32767,0},{32768,0},{99,0},{100,0}};
++    constexpr std::uint16_t buttons[]={0,1,0x8000,0xffff};
++    for (std::uint32_t f=0;f<8;++f) for (auto noise:{0u,0xa5a50780u}) {
++        const auto flags=noise | (f&1u) | ((f&2u)<<5) | ((f&4u)<<9);
++        for (const auto& time:times) for (auto timer:values) for (auto button:buttons)
++            for (auto show:bools) for (auto highlights:bools) for (auto text:bools) {
++                const auto out=ja2_input_help_frame(time[0],time[1],flags,timer,button,show,highlights,text);
++                const auto ref=helpFrameReference(time[0],time[1],flags,timer,button,
++                                                  show!=0,highlights!=0,text!=0);
++                check(out.mask==ref.mask && out.rect==ref.rect && out.timer==ref.timer &&
++                      out.write_timer==ref.write_timer && out.draw==ref.draw,"help frame ABI result");
++            }
++    }
++    const auto expires=ja2_input_help_frame(end,end-1,0x801u,1,0,2,4,8);
++    check(expires.write_timer==1 && expires.timer==0 && expires.draw==0,"expiry does not draw");
++    const auto next=ja2_input_help_frame(end,end,0x801u,expires.timer,0,2,4,8);
++    check(next.write_timer==0 && next.timer==0 && next.draw==1,"next frame draws in allowed disabled region");
++}
++
++void helpDispatch(UINT32 target, INT32 normal, INT32 bold) {
++    BuildShadeTable();
++    SGPRect clip{0,0,64,48};
++    SetClippingRect(&clip);
++    check(ColorFillVideoSurfaceArea(target,0,0,64,48,0xffff),"dispatch background");
++    const auto base=read(target);
++    check(MSYS_Init()==1,"dispatch region manager init");
++    struct Cleanup {
++        std::uint64_t savedTick;
++        ~Cleanup() {
++            MSYS_Shutdown();
++            tick=savedTick;
++            sgp::SetNativeFastHelpClockForTesting(nullptr);
++        }
++    } cleanup{tick};
++    const auto patched=[](HelpProbe probe, auto call) {
++        struct Restore { ~Restore() { helpProbe=HelpProbe::none; } } restore;
++        helpProbe=probe;
++        call();
++    };
++    tick=1000;
++    sgp::SetNativeFastHelpClockForTesting(clockHook);
++    check(sgp::ConfigureNativeFastHelp(normal,bold,target),"dispatch font binding");
++    const auto delays=helpControlCalls[2];
++    patched(HelpProbe::delay,[]{ SetFastHelpDelay(100); });
++    check(helpControlCalls[2]==delays+1,"engine dispatches delay");
++    Region r;
++    define(r);
++    setText(r,L"A|B\nA");
++    hook(MOUSE_POS);
++    check(r.FastHelpTimer==73,"engine uses returned delay");
++
++    r.uiFlags|=helpMarker;
++    r.FastHelpRect=-17;
++    const auto disables=helpControlCalls[4];
++    patched(HelpProbe::keep,[]{ DisableMouseFastHelp(); });
++    check(helpControlCalls[4]==disables+1 && r.FastHelpRect==-17 && (r.uiFlags&helpMarker),
++          "effect zero suppresses reset");
++    auto frames=frameCalls;
++    tick+=10;
++    RenderFastHelp();
++    check(frameCalls==frames+1 && lastHelpFrame.show==1 && r.FastHelpTimer==63 &&
++          !visible(r),"engine uses returned visibility");
++
++    r.uiFlags|=helpMarker;
++    frames=frameCalls;
++    tick+=10;
++    patched(HelpProbe::timer,[]{ RenderFastHelp(); });
++    check(frameCalls==frames+1 && lastHelpFrame.timer==63 && r.FastHelpTimer==0 &&
++          r.FastHelpRect==-23 && !(r.uiFlags&helpMarker) && !visible(r),"engine applies frame fields");
++    frames=frameCalls;
++    patched(HelpProbe::veto,[]{ RenderFastHelp(); });
++    check(frameCalls==frames+1 && lastHelpFrame.timer==0 && !visible(r) &&
++          read(target).bytes==base.bytes,"engine honors draw veto after expiry");
++
++    r.FastHelpTimer=31;
++    frames=frameCalls;
++    patched(HelpProbe::draw,[]{ RenderFastHelp(); });
++    check(frameCalls==frames+1 && lastHelpFrame.timer==31 && r.FastHelpTimer==31 &&
++          visible(r) && read(target).bytes!=base.bytes,"engine honors draw and timer write gate");
++
++    tick+=30;
++    const auto resetTick=tick;
++    r.uiFlags|=helpMarker;
++    patched(HelpProbe::reset,[]{ DisableMouseFastHelp(); });
++    check(helpControlCalls[4]==disables+2 && r.FastHelpTimer==73 &&
++          !(r.uiFlags&(helpMarker|0x780u)) && r.FastHelpRect==-29 &&
++          read(target).bytes==base.bytes,"engine applies reset fields and restores pixels");
++    frames=frameCalls;
++    tick+=7;
++    RenderFastHelp();
++    check(frameCalls==frames+1 && lastHelpFrame.now==tick && lastHelpFrame.previous==resetTick &&
++          lastHelpFrame.show==0 && r.FastHelpTimer==73 && !visible(r),"reset updates clock and disables help");
++}
++#endif
++void helpMatrix(UINT32 target,INT32 normal,INT32 bold,bool binary) {
++    panelInit(target,normal,bold);
++    check(ColorFillVideoSurfaceArea(target,0,0,64,48,0xffff),"white help background");
++    const auto base=read(target);
++    Region r;
++    define(r); setText(r,L"A|B\nA"); hook(MOUSE_POS);
++    const auto word=[&](auto n) {
++        const auto value=static_cast<std::uint32_t>(n);
++        record(value);
++        if (binary) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++    };
++    const auto snapshot=[&]() {
++        word(tick); word(tick>>32); word(r.uiFlags); word(r.FastHelpRect);
++        word(r.FastHelpTimer); word(r.ButtonState); word(gfRenderHilights);
++        const auto image=read(target);
++        word(image.pitch);
++        for (auto v : image.bytes) { digest^=v; digest*=1099511628211ull; }
++        if (binary) std::cout.write(reinterpret_cast<const char*>(image.bytes.data()),image.bytes.size());
++        check(visible(r)==(image.bytes!=base.bytes),"display flag matches actual pixels");
++    };
++    const auto frame=[&](std::uint64_t t) { tick=t; RenderFastHelp(); snapshot(); };
++    for (const auto delay : {-32768,-1,0,1,100,32767}) {
++        tick=1000;
++        SetFastHelpDelay(static_cast<INT16>(delay));
++        DisableMouseFastHelp(); EnableMouseFastHelp();
++        const int expected=std::max(0,delay);
++        check(r.FastHelpTimer==expected && !visible(r),"reset delay");
++        snapshot();
++        frame(999);
++        check(r.FastHelpTimer==expected && visible(r)==!expected,"backwards clock");
++        if (expected) {
++            r.ButtonState=0x8000;
++            frame(50000);
++            check(r.FastHelpTimer==expected && !visible(r),"hold consumes elapsed time");
++            r.ButtonState=0;
++            frame(50000+expected-1);
++            check(r.FastHelpTimer==1 && !visible(r),"one tick left");
++            EnableMouseFastHelp();
++            frame(50000+expected);
++            check(!r.FastHelpTimer && !visible(r),"zero only draws in next frame");
++        }
++        frame(UINT64_MAX);
++        check(visible(r),"expired timer draws");
++        hook(LEFT_BUTTON_DOWN,4,22,true); snapshot();
++        hook(LEFT_BUTTON_UP);
++        frame(0);
++        frame(UINT64_MAX);
++        check(!r.FastHelpTimer && visible(r)==!expected,"full clock span");
++        frame(UINT64_MAX);
++        check(visible(r),"draw after large step");
++    }
++
++    SetFastHelpDelay(0);
++    for (unsigned gates=0;gates<128;++gates) {
++        tick=gates;
++        DisableMouseFastHelp();
++        if (gates&1) EnableMouseFastHelp();
++        gfRenderHilights=(gates&2)?TRUE:FALSE;
++        setText(r,(gates&4)?L"A":L"");
++        r.uiFlags=MSYS_REGION_EXISTS|0x80000000u|0x780u|
++            ((gates&8)?MSYS_MOUSE_IN_AREA:0)|((gates&16)?MSYS_REGION_ENABLED:0)|
++            ((gates&32)?MSYS_ALLOW_DISABLED_FASTHELP:0);
++        r.ButtonState=(gates&64)?2:0;
++        r.FastHelpTimer=(gates&2)?-1:0;
++        r.FastHelpRect=17;
++        frame(gates+1);
++        const bool draw=(gates&15)==15 && (gates&48) && !(gates&64);
++        check((r.uiFlags&0x80000000u) && visible(r)==draw && r.FastHelpRect==(draw?0:-1),
++              "visibility gates and unrelated flags");
++    }
++    gfRenderHilights=TRUE;
++    r.ButtonState=0;
++    setText(r,L"A");
++    SetFastHelpDelay(11);
++    DisableMouseFastHelp(); tick+=3; EnableMouseFastHelp();
++    frame(tick+4);
++    check(r.FastHelpTimer==7,"starts at enabled delay");
++    SetFastHelpDelay(8);
++    frame(tick+1);
++    check(r.FastHelpTimer==6,"delay only changes future resets");
++    DisableMouseFastHelp(); tick+=9; DisableMouseFastHelp();
++    check(r.FastHelpTimer==8,"repeated disable");
++    EnableMouseFastHelp();
++    frame(tick+8); frame(tick);
++    check(visible(r),"redisplay after reenable");
++    hook(MOUSE_POS,40,40);
++    snapshot();
++    check(!visible(r) && r.FastHelpRect==-1,"leave clears help");
++    sgp::SetNativeFastHelpClockForTesting(nullptr);
++#ifdef P710_RUST_INPUT
++    if (helpControlCalls[0]!=1 || helpControlCalls[1]!=141 || helpControlCalls[2]!=10 ||
++        helpControlCalls[3]!=75 || helpControlCalls[4]!=137 || helpControlCalls[5]!=1 || frameCalls!=171)
++        throw std::runtime_error("help transitions and frame dispatch counts");
++#endif
++}
+ void panelMatrix(UINT32 target, INT32 normal, INT32 bold) {
+     panelInit(target,normal,bold);
+     for (int x : {0,1,29,39,58}) for (int y : {0,5,14,30,44}) {
+@@ -534,7 +840,13 @@ int main(int argc,char** argv) {
+         if (argc==3) {
+             const std::string mode=argv[2];
+             prepareMarkup(target,normal,bold);
+-            if (mode=="--markup") markupMatrix(target);
++            if (mode=="--help-matrix" || mode=="--help-record")
++                helpMatrix(target,normal,bold,mode=="--help-record");
++#ifdef P710_RUST_INPUT
++            else if (mode=="--help-abi") helpAbi();
++            else if (mode=="--help-dispatch") helpDispatch(target,normal,bold);
++#endif
++            else if (mode=="--markup") markupMatrix(target);
+             else if (mode=="--panel") panelMatrix(target,normal,bold);
+ #ifdef P710_TEST_RUST_FONT
+             else if (mode=="--abi") markupAbi();
+@@ -544,8 +856,10 @@ int main(int argc,char** argv) {
+ #endif
+             else throw std::runtime_error("unknown markup mode");
+             sgp::ClearNativeTooltipText(); DeleteVideoSurfaceFromIndex(target); cleanup();
+-            std::cout<<"PASS: "<<checks<<" font markup "<<mode<<" checks";
+-            if (mode=="--markup" || mode=="--panel") std::cout<<"; digest=0x"<<std::hex<<digest;
++            if (mode=="--help-record") return 0;
++            const char* group=mode.rfind("--help-",0)==0?" fast help ":" font markup ";
++            std::cout<<"PASS: "<<checks<<group<<mode<<" checks";
++            if (mode=="--markup" || mode=="--panel" || mode=="--help-matrix") std::cout<<"; digest=0x"<<std::hex<<digest;
+             std::cout<<'\n'; return 0;
+         }
+         run(target,normal,bold);

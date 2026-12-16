@@ -1,0 +1,317 @@
+diff --git a/sgp/NativeVideo.cpp b/sgp/NativeVideo.cpp
+index f0aea9d..0c8df0d 100644
+--- a/sgp/NativeVideo.cpp
++++ b/sgp/NativeVideo.cpp
+@@ -430,21 +430,42 @@ bool sgp::RefreshNativeCursor()
+     if (guiMouseBufferState==BUFFER_DISABLED) return SDL_HideCursor();
+     if (guiMouseBufferState==BUFFER_READY && geometry==cursorGeometry) return true;
+     if (guiMouseBufferState!=BUFFER_DIRTY && guiMouseBufferState!=BUFFER_READY) return false;
+-    UINT32 pitch=0; const auto* source=static_cast<const BYTE*>(LockMouseBuffer(&pitch));
++    UINT32 pitch=0; auto* source=static_cast<BYTE*>(LockMouseBuffer(&pitch));
+     if (!source) return false;
+ 
+ 
++#ifndef P710_RUST_VIEWPORT
+     const int left=std::min(0,int(cursorX)), top=std::min(0,int(cursorY));
+     const int right=std::max(int(cursorW),int(cursorX)+1), bottom=std::max(int(cursorH),int(cursorY)+1);
+     const double sxScale=double(geometry.contentWidth)*geometry.windowWidth/(double(geometry.pixelWidth)*geometry.logicalWidth);
+     const double syScale=double(geometry.contentHeight)*geometry.windowHeight/(double(geometry.pixelHeight)*geometry.logicalHeight);
+     const auto dw=std::ceil((right-left)*sxScale), dh=std::ceil((bottom-top)*syScale);
++#endif
+     if (!cursorW || !cursorH) { UnlockMouseBuffer(); if (!SDL_HideCursor()) return false; guiMouseBufferState=BUFFER_READY; cursorGeometry=geometry; return true; }
+ 
+ 
++#ifdef P710_RUST_VIEWPORT
++    const Ja2CursorSpec spec{{geometry.logicalWidth,geometry.logicalHeight,geometry.windowWidth,geometry.windowHeight,
++                              geometry.pixelWidth,geometry.pixelHeight,geometry.contentX,geometry.contentY,
++                              geometry.contentWidth,geometry.contentHeight},cursorX,cursorY,cursorW,cursorH};
++    const auto plan = ja2_blt_cursor_plan(spec);
++    const int dw = plan.width, dh = plan.height;
++#endif
+     if (dw<=0 || dh<=0 || dw>4096 || dh>4096) { UnlockMouseBuffer(); return false; }
+     SDL_Surface* rgba=SDL_CreateSurface(static_cast<int>(dw),static_cast<int>(dh),SDL_PIXELFORMAT_ARGB8888);
+     if (!rgba) { UnlockMouseBuffer(); return false; }
++#ifdef P710_RUST_VIEWPORT
++    NativeSurfaceView view{};
++    const bool ready = LockedNativeSurfaceView(source,&view) && view.pitch == pitch &&
++        view.width >= cursorW && view.height >= cursorH && rgba->w == dw && rgba->h == dh &&
++        rgba->pitch >= dw * 4 && rgba->pixels && !SDL_MUSTLOCK(rgba);
++    const bool drawn = ready && ja2_blt_cursor_draw(spec,plan,source,view.bytes,pitch,
++        static_cast<BYTE*>(rgba->pixels),static_cast<std::size_t>(dh - 1) * static_cast<std::size_t>(rgba->pitch) +
++        static_cast<std::size_t>(dw) * 4,static_cast<std::size_t>(rgba->pitch));
++    UnlockMouseBuffer();
++    if (!drawn) { SDL_DestroySurface(rgba); return false; }
++    const int hx = plan.hot_x, hy = plan.hot_y;
++#else
+     for (int py=0; py<dh; ++py) for (int px=0; px<dw; ++px) {
+         const int sx=static_cast<int>(std::floor(px/sxScale))+left;
+         const int sy=static_cast<int>(std::floor(py/syScale))+top;
+@@ -456,6 +477,7 @@ bool sgp::RefreshNativeCursor()
+     }
+     UnlockMouseBuffer();
+     const int hx=static_cast<int>(std::floor((cursorX-left)*sxScale)), hy=static_cast<int>(std::floor((cursorY-top)*syScale));
++#endif
+     SDL_Cursor* replacement=SDL_CreateColorCursor(rgba,hx,hy); SDL_DestroySurface(rgba);
+     if (!replacement) return false;
+     if (!SDL_SetCursor(replacement)) { SDL_DestroyCursor(replacement); return false; }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index a09c873..51fa5e8 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -777,6 +777,24 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_TARGETS p710_native_video_${kind})
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_video_${kind})
+     endforeach()
++    add_executable(p710_native_cursor_raster_tests native_cursor_raster_tests.cpp)
++    target_link_libraries(p710_native_cursor_raster_tests PRIVATE p710_video p710_presentation
++      p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
++    target_link_options(p710_native_cursor_raster_tests PRIVATE "LINKER:--wrap=SDL_CreateColorCursor"
++      "LINKER:--wrap=_ZNK3sgp15SDLPresentation8GeometryERNS_26NativePresentationGeometryE")
++    list(APPEND P710_NATIVE_TARGETS p710_native_cursor_raster_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_cursor_raster_tests)
++    add_test(NAME video.cursor_raster COMMAND p710_native_cursor_raster_tests --matrix)
++    set_tests_properties(video.cursor_raster PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
++    if(P710_RUST_VIEWPORT)
++      add_dependencies(p710_native_cursor_raster_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_cursor_raster_tests PRIVATE P710_TEST_RUST_VIEWPORT)
++      target_link_options(p710_native_cursor_raster_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_cursor_plan" "LINKER:--wrap=ja2_blt_cursor_draw")
++      add_test(NAME video.cursor_ffi_contract COMMAND p710_native_cursor_raster_tests --abi)
++      add_test(NAME video.cursor_rust_dispatch COMMAND p710_native_cursor_raster_tests --dispatch)
++      set_tests_properties(video.cursor_rust_dispatch PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
++    endif()
+     list(APPEND P710_NATIVE_TARGETS p710_video)
+     add_executable(p710_native_scroll_refresh_tests native_scroll_refresh_tests.cpp)
+     target_link_libraries(p710_native_scroll_refresh_tests PRIVATE p710_video p710_presentation
+@@ -810,7 +828,8 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_cursor p710_native_cursor_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_cursor_tests)
+     add_test(NAME input.original_cursor_contracts COMMAND p710_native_cursor_tests)
+-    set_tests_properties(input.original_cursor_contracts PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
++    set_tests_properties(input.original_cursor_contracts PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11"
++      RESOURCE_LOCK p710_x11)
+     add_test(NAME input.cursor_offscreen_backend COMMAND p710_native_cursor_tests)
+     set_tests_properties(input.cursor_offscreen_backend PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+     add_library(p710_ui OBJECT "${P710_SOURCE_ROOT}/sgp/NativeMouseSystem.cpp"
+diff --git a/tests/native-core/native_cursor_raster_tests.cpp b/tests/native-core/native_cursor_raster_tests.cpp
+new file mode 100644
+index 0000000..a4f6a4c
+--- /dev/null
++++ b/tests/native-core/native_cursor_raster_tests.cpp
+@@ -0,0 +1,216 @@
++#include "native_video.h"
++#include "SDLPresentation.h"
++#include "native_surface.h"
++#include <SDL3/SDL.h>
++#include <array>
++#include <cinttypes>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <limits>
++
++namespace cursor_test {
++using Geometry = sgp::NativePresentationGeometry;
++Geometry injected{};
++bool armed = false, captured = false;
++int calls = 0, width = 0, height = 0, hotX = 0, hotY = 0;
++std::array<std::uint32_t, 65536> pixels{};
++std::uint64_t digest = 14695981039346656037ULL;
++
++void mix(std::uint32_t value) noexcept {
++    digest = (digest ^ value) * 1099511628211ULL;
++}
++
++extern "C" bool __real__ZNK3sgp15SDLPresentation8GeometryERNS_26NativePresentationGeometryE(
++    const sgp::SDLPresentation*, Geometry&);
++
++extern "C" bool __wrap__ZNK3sgp15SDLPresentation8GeometryERNS_26NativePresentationGeometryE(
++    const sgp::SDLPresentation* self, Geometry& out) {
++    if (!armed) return __real__ZNK3sgp15SDLPresentation8GeometryERNS_26NativePresentationGeometryE(self, out);
++    out = injected;
++    return true;
++}
++
++extern "C" SDL_Cursor* __wrap_SDL_CreateColorCursor(SDL_Surface* rgba, int hx, int hy) noexcept {
++    ++calls;
++    captured = false;
++    if (!rgba) return nullptr;
++    width = rgba->w; height = rgba->h; hotX = hx; hotY = hy;
++    if (width <= 0 || width > 4096 || height <= 0 || height > 4096 ||
++        rgba->format != SDL_PIXELFORMAT_ARGB8888 || !rgba->pixels || rgba->pitch < width * 4 ||
++        std::size_t(width) * std::size_t(height) > pixels.size()) return nullptr;
++    for (int scalar : {width, height, hotX, hotY}) mix(static_cast<std::uint32_t>(scalar));
++    const auto* bytes = static_cast<const unsigned char*>(rgba->pixels);
++    std::size_t i = 0;
++    for (int y = 0; y < height; ++y)
++        for (int x = 0; x < width; ++x, ++i) {
++            std::memcpy(&pixels[i], bytes + std::size_t(y) * std::size_t(rgba->pitch) + std::size_t(x) * 4, 4);
++            mix(pixels[i]);
++        }
++    captured = true;
++    return nullptr;
++}
++
++struct Case {
++    Geometry g;
++    INT16 x, y;
++    UINT16 w, h;
++    int dw, dh, hx, hy;
++};
++
++UINT16 sample(unsigned page, unsigned i) {
++    return static_cast<UINT16>(page < 16 ? page * 4096 + i : i * 40503u + 17u);
++}
++
++bool source(unsigned page, bool write) {
++    UINT32 pitch = 0;
++    auto *bytes = static_cast<unsigned char*>(LockMouseBuffer(&pitch));
++    if (!bytes) return false;
++    bool ok = pitch >= 128;
++    if (ok) for (unsigned i = 0; i < 4096; ++i) {
++        auto* p = bytes + std::size_t(i / 64) * pitch + (i % 64) * 2;
++        UINT16 expected = sample(page, i), actual = 0;
++        if (write) std::memcpy(p, &expected, 2);
++        else { std::memcpy(&actual, p, 2); ok &= actual == expected; }
++    }
++    UnlockMouseBuffer();
++    return ok;
++}
++
++std::uint32_t argb(UINT16 c) {
++    if (!c) return 0;
++    return (255u << 24) | ((255u * (c / 2048u) / 31u) << 16) |
++           ((255u * ((c / 32u) % 64u) / 63u) << 8) | (255u * (c % 32u) / 31u);
++}
++
++bool check(const Case& c, unsigned page) {
++    if (!source(page, true) || !SetMouseCursorProperties(c.x, c.y, c.h, c.w)) return false;
++    DirtyCursor();
++    calls = 0; captured = false; injected = c.g; armed = true;
++    const bool refreshed = sgp::RefreshNativeCursor();
++    armed = false;
++    const bool dirty = guiMouseBufferState == BUFFER_DIRTY;
++    if (!source(page, false) || refreshed || !dirty || calls != (c.dw ? 1 : 0)) return false;
++    if (!c.dw) return true;
++    if (!captured || width != c.dw || height != c.dh || hotX != c.hx || hotY != c.hy) return false;
++    const auto& g = c.g;
++    for (int y = 0; y < c.dh; ++y) for (int x = 0; x < c.dw; ++x) {
++        const int sx = int(1LL * x * g.pixelWidth * g.logicalWidth /
++                           (1LL * g.contentWidth * g.windowWidth)) + (c.x < 0 ? c.x : 0);
++        const int sy = int(1LL * y * g.pixelHeight * g.logicalHeight /
++                           (1LL * g.contentHeight * g.windowHeight)) + (c.y < 0 ? c.y : 0);
++        const UINT16 color = sx >= 0 && sx < c.w && sy >= 0 && sy < c.h ? sample(page, static_cast<unsigned>(sy * 64 + sx)) : 0;
++        if (pixels[std::size_t(y) * std::size_t(c.dw) + std::size_t(x)] != argb(color)) return false;
++    }
++    return true;
++}
++
++int matrix() {
++    if (!sgp::ShutdownNativeVideo() || !sgp::ConfigureNativeVideo(32,20,16,1,"cursor raster") ||
++        !InitializeVideoManager(nullptr,0,nullptr)) return 1;
++    const char* driver = sgp::NativeVideoDriver();
++    bool ok = driver && std::strcmp(driver, "dummy") == 0;
++    constexpr Geometry id{32,20,32,20,32,20,0,0,32,20};
++    constexpr auto min16 = std::numeric_limits<INT16>::min();
++    constexpr auto lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
++    const Case cases[]{
++        {{32,20,256,192,512,384,0,32,512,320},3,2,11,9,88,72,24,16},
++        {{32,20,160,96,320,192,6,0,307,192},2,1,7,6,34,29,9,4},
++        {{32,20,32,20,32,20,0,0,48,15},-3,9,7,5,15,8,0,6},
++        {{32,20,32,20,64,60,lo,hi,80,90},4,3,12,10,15,15,5,4},
++        {{32,20,64,40,64,40,0,0,96,80},65,-2,64,64,198,264,195,0},
++        {{32,20,32,20,32,20,0,0,16,5},10,-3,8,9,6,3,5,0},
++        {{32,20,32,20,32,20,0,0,1,20},min16,0,64,2,1026,2,0,0},
++        {id,4095,-1,64,3,4096,4,4095,0}, {id,4096,0,64,3,0,0,0,0},
++        {id,0,min16,1,1,0,0,0,0}
++    };
++    unsigned n = 0;
++    for (unsigned p = 0; ok && p < 16; ++p) if ((ok = check({id,0,0,64,64,64,64,0,0}, p))) ++n;
++    for (const auto& c : cases) if (ok && (ok = check(c, 16))) ++n;
++    ok = (sgp::ShutdownNativeVideo() && ShutdownVideoSurfaceManager()) && ok;
++    if (!ok) { std::fprintf(stderr, "FAIL after %u cursor raster checks\n", n); return 1; }
++    std::printf("PASS: %u cursor raster checks digest=0x%016" PRIx64 "\n", n, digest);
++    return 0;
++}
++}
++#ifdef P710_TEST_RUST_VIEWPORT
++#include "ja2_blit.h"
++namespace cursor_test {
++unsigned plans = 0, draws = 0, altered = 0;
++extern "C" Ja2CursorPlan __real_ja2_blt_cursor_plan(Ja2CursorSpec);
++extern "C" std::uint32_t __real_ja2_blt_cursor_draw(Ja2CursorSpec, Ja2CursorPlan, const std::uint8_t*,
++    size_t, size_t, std::uint8_t*, size_t, size_t);
++extern "C" Ja2CursorPlan __wrap_ja2_blt_cursor_plan(Ja2CursorSpec spec) {
++    ++plans;
++    auto p = __real_ja2_blt_cursor_plan(spec);
++    if (altered == 1) p.width = 0;
++    if (altered == 2) p.hot_y += 1;
++    return p;
++}
++extern "C" std::uint32_t __wrap_ja2_blt_cursor_draw(Ja2CursorSpec s, Ja2CursorPlan p, const std::uint8_t* in,
++    size_t n, size_t sp, std::uint8_t* out, size_t m, size_t dp) {
++    ++draws;
++    const auto ok = __real_ja2_blt_cursor_draw(s,p,in,n,sp,out,m,dp);
++    if (altered == 3) return 0;
++    if (altered == 4 && ok) std::memset(out,0x33,4);
++    return ok;
++}
++int abi() {
++    static_assert(sizeof(Ja2CursorPlan) == 16 && sizeof(Ja2CursorSpec) == 48);
++    const Ja2CursorSpec s{{2,2,2,2,2,2,0,0,2,2},1,0,2,2};
++    const auto p = ja2_blt_cursor_plan(s);
++    if (p.width != 2 || p.height != 2 || p.hot_x != 1 || p.hot_y) return 1;
++    std::array<std::uint8_t,48> buf{};
++    buf.fill(0x5a);
++    const UINT16 colors[]{0,0xf800,0x07e0,0x001f};
++    std::memcpy(buf.data()+1,colors,4);
++    std::memcpy(buf.data()+6,colors+2,4);
++    auto before = buf, wanted = buf;
++    for (unsigned i = 0; i < 4; ++i) {
++        const auto color = argb(colors[i]);
++        std::memcpy(wanted.data()+11+(i/2)*11+(i%2)*4,&color,4);
++    }
++    auto* src = buf.data()+1;
++    auto* dst = buf.data()+11;
++    auto reject = [&](std::uint8_t* in, size_t n, size_t sp, std::uint8_t* out, size_t m, size_t dp) {
++        return !ja2_blt_cursor_draw(s,p,in,n,sp,out,m,dp) && buf == before;
++    };
++    if (!reject(nullptr,9,5,dst,19,11) || !reject(src,9,5,nullptr,19,11) ||
++        !reject(src,8,5,dst,19,11) || !reject(src,9,5,dst,18,11) ||
++        !reject(src,9,3,dst,19,11) || !reject(src,9,5,dst,19,7) ||
++        !reject(src,9,SIZE_MAX,dst,19,11) || !reject(src,9,5,dst,19,SIZE_MAX) ||
++        !reject(src,9,5,src,19,11) || !reject(src,9,5,src+8,19,11)) return 1;
++    auto wrong = p; wrong.hot_y = 1;
++    if (ja2_blt_cursor_draw(s,wrong,src,9,5,dst,19,11) || buf != before) return 1;
++    if (!ja2_blt_cursor_draw(s,p,src,9,5,dst,19,11) || buf != wanted) return 1;
++    std::puts("PASS: cursor ABI, 11 atomic rejections and padded output");
++    return 0;
++}
++int dispatch() {
++    if (!sgp::ShutdownNativeVideo() || !sgp::ConfigureNativeVideo(32,20,16,1,"cursor dispatch") ||
++        !InitializeVideoManager(nullptr,0,nullptr)) return 1;
++    injected = {32,20,32,20,32,20,0,0,32,20};
++    armed = true;
++    plans = draws = 0; calls = 0;
++    bool ok = source(16,true) && SetMouseCursorProperties(1,1,2,2);
++    for (altered = 1; ok && altered <= 4; ++altered) {
++        DirtyCursor();
++        ok = !sgp::RefreshNativeCursor() && guiMouseBufferState == BUFFER_DIRTY && source(16,false)
++            && plans == altered && draws == altered - 1 && calls == (altered == 4 ? 1 : 0);
++    }
++    ok = ok && captured && pixels[0] == 0x33333333;
++    armed = false;
++    if (!sgp::ShutdownNativeVideo() || !ShutdownVideoSurfaceManager() || !ok) return 1;
++    std::puts("PASS: cursor dispatch, four mutations of plan, status and pixels");
++    return 0;
++}
++}
++#endif
++int main(int argc, char** argv) {
++#ifdef P710_TEST_RUST_VIEWPORT
++    if (argc == 2 && !std::strcmp(argv[1], "--abi")) return cursor_test::abi();
++    if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) return cursor_test::dispatch();
++#endif
++    return argc == 2 && std::strcmp(argv[1], "--matrix") == 0 ? cursor_test::matrix() : 2;
++}

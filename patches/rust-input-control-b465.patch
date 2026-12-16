@@ -1,0 +1,759 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 06a15fc..3d94da4 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -225,14 +225,50 @@ void setOn(GUI_BUTTON* b, bool on) {
+     else b->uiFlags &= ~static_cast<UINT32>(BUTTON_CLICKED_ON);
+     b->uiFlags |= BUTTON_DIRTY;
+ }
++#ifdef P710_RUST_INPUT
++static_assert(BUTTON_ENABLED==1 && BUTTON_CLICKED_ON==2 && BUTTON_DIRTY==1024);
++static_assert(BUTTON_CLICK_CALLBACK==8 && BUTTON_MOVE_CALLBACK==16 && BUTTON_DELETION_PENDING==256);
++static_assert(BUTTON_FORCE_UNDIRTY==16384 && MSYS_PRIORITY_AUTO==-1 && MSYS_PRIORITY_HIGHEST==127);
++enum class PaintOp : UINT8 { mark, clear, force, render, drawn };
++bool updatePaint(GUI_BUTTON& b,PaintOp op) {
++    const auto paint=ja2_input_gui_paint(b.uiFlags,b.uiOldFlags,static_cast<UINT8>(op));
++    b.uiFlags=paint.flags;
++    b.uiOldFlags=paint.previous;
++    return paint.draw!=0;
++}
++enum class ControlOp : UINT8 { enable, disable, hide, show, remove };
++BOOLEAN controlButton(INT32 id,ControlOp op) {
++    auto* b=live(id);
++    if (!b) return FALSE;
++    auto& slot=slots[static_cast<std::size_t>(id)];
++    const bool match=op!=ControlOp::enable && op!=ControlOp::show;
++    const auto token=match?identity(b):Identity{};
++    const auto result=ja2_input_gui_control(guiState(*b,slot),slot.hidden,same(anchor,token),
++        same(previousAnchor,token),anchoredState,static_cast<UINT8>(op));
++    if (result.clear_anchor) anchor={};
++    if (result.clear_previous) previousAnchor={};
++    applyGuiState(*b,slot,result.state);
++    slot.hidden=result.hidden!=0;
++    if (result.region==1) MSYS_EnableRegion(&b->Area);
++    if (result.region==2) MSYS_DisableRegion(&b->Area);
++    if (result.region==3) { MSYS_RemoveRegion(&b->Area); collect(); }
++    return result.was_enabled;
++}
++#else
+ bool geometry(INT16 x, INT16 y, UINT32 width, UINT32 height) {
+     return x >= 0 && y >= 0 && width <= static_cast<UINT32>(std::numeric_limits<INT16>::max() - x) &&
+         height <= static_cast<UINT32>(std::numeric_limits<INT16>::max() - y);
+ }
++#endif
+ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+               UINT32 type, INT16 priority, GUI_CALLBACK move, GUI_CALLBACK click) {
++#ifdef P710_RUST_INPUT
++    const auto placement=ja2_input_gui_place(x,y,width,height,priority,type,move!=nullptr,click!=nullptr);
++    if (!placement.valid) return -1;
++#else
+     if (!geometry(x, y, width, height) || priority < MSYS_PRIORITY_AUTO || priority > MSYS_PRIORITY_HIGHEST)
+         return -1;
++#endif
+     const INT32 id = freeButton();
+     if (id < 0 || nextGeneration == std::numeric_limits<std::uint64_t>::max()) return -1;
+     GUI_BUTTON* b = new (std::nothrow) GUI_BUTTON{};
+@@ -253,15 +289,23 @@ INT32 install(UINT32 image, INT16 x, INT16 y, UINT32 width, UINT32 height,
+     b->sForeColorHilited = b->sShadowColorHilited = -1;
+     b->bTextXOffset = b->bTextYOffset = b->bIconXOffset = b->bIconYOffset = -1;
+     b->fShiftText = b->fShiftImage = TRUE;
++#ifdef P710_RUST_INPUT
++    b->uiFlags=placement.flags;
++#else
+     b->uiFlags = BUTTON_ENABLED | BUTTON_DIRTY | type |
+         (move ? BUTTON_MOVE_CALLBACK : 0u) | (click ? BUTTON_CLICK_CALLBACK : 0u);
++#endif
+     auto& slot = slots[static_cast<std::size_t>(id)];
+     slot = {};
+     slot.generation = nextGeneration++;
+     ButtonList[static_cast<std::size_t>(id)] = b;
+     MSYS_DefineRegion(&b->Area, static_cast<UINT16>(x), static_cast<UINT16>(y),
++#ifdef P710_RUST_INPUT
++        placement.right,placement.bottom,static_cast<INT8>(priority),
++#else
+         static_cast<UINT16>(static_cast<UINT32>(x) + width),
+         static_cast<UINT16>(static_cast<UINT32>(y) + height), static_cast<INT8>(priority),
++#endif
+         MSYS_NO_CURSOR, QuickButtonCallbackMMove, QuickButtonCallbackMButn);
+     slot.regionGeneration = sgp::NativeMouseRegionGeneration(&b->Area);
+     if (!slot.regionGeneration) {
+@@ -822,6 +866,13 @@ BOOLEAN SpecifyButtonImage(GUI_BUTTON* candidate, UINT32 image) {
+ }
+ BOOLEAN SpecifyButtonImage(INT32 id, UINT32 image) { return SpecifyButtonImage(live(id),image); }
+ 
++#ifdef P710_RUST_INPUT
++void RemoveButton(INT32 id) { controlButton(id,ControlOp::remove); }
++BOOLEAN EnableButton(INT32 id) { return controlButton(id,ControlOp::enable); }
++BOOLEAN DisableButton(INT32 id) { return controlButton(id,ControlOp::disable); }
++void HideButton(INT32 id) { controlButton(id,ControlOp::hide); }
++void ShowButton(INT32 id) { controlButton(id,ControlOp::show); }
++#else
+ void RemoveButton(INT32 id) {
+     GUI_BUTTON* b = live(id);
+     if (!b) return;
+@@ -875,14 +926,23 @@ void ShowButton(INT32 id) {
+         MSYS_EnableRegion(&b->Area);
+     }
+ }
++#endif
+ void SetButtonPosition(INT32 id, INT16 x, INT16 y) {
+     GUI_BUTTON* b = live(id);
+     if (!b) return;
+     const UINT32 width = static_cast<UINT32>(b->Area.RegionBottomRightX - b->Area.RegionTopLeftX);
+     const UINT32 height = static_cast<UINT32>(b->Area.RegionBottomRightY - b->Area.RegionTopLeftY);
++#ifdef P710_RUST_INPUT
++    if (!ja2_input_gui_place(x,y,width,height,MSYS_PRIORITY_AUTO,0,0,0).valid) return;
++#else
+     if (!geometry(x, y, width, height)) return;
++#endif
+     MSYS_MoveMouseRegionTo(&b->Area, x, y);
++#ifdef P710_RUST_INPUT
++    b->XLoc=x; b->YLoc=y; updatePaint(*b,PaintOp::mark);
++#else
+     b->XLoc = x; b->YLoc = y; b->uiFlags |= BUTTON_DIRTY;
++#endif
+ }
+ BOOLEAN SetButtonDestBuffer(UINT32 destination) {
+     UINT16 width = 0, height = 0;
+@@ -912,7 +972,11 @@ BOOLEAN DrawButton(INT32 id) {
+             if(style==DISABLED_STYLE_DEFAULT) style=b->string?DISABLED_STYLE_SHADED:DISABLED_STYLE_HATCHED;
+             result=drawDisabledOverlay(b,style,width,height);
+         }
++#ifdef P710_RUST_INPUT
++        if (result) updatePaint(*b,PaintOp::drawn);
++#else
+         if(result) {b->uiOldFlags=b->uiFlags;b->uiFlags&=~static_cast<UINT32>(BUTTON_DIRTY);}
++#endif
+         return result;
+     }
+     const BUTTON_PICS& image = ButtonPictures[b->ImageNum];
+@@ -970,7 +1034,11 @@ BOOLEAN DrawButton(INT32 id) {
+             style=(b->uiFlags & BUTTON_CHECKBOX) || !b->string ? DISABLED_STYLE_HATCHED : DISABLED_STYLE_SHADED;
+         result=drawDisabledOverlay(b,style,width,height);
+     }
++#ifdef P710_RUST_INPUT
++    if (result) updatePaint(*b,PaintOp::drawn);
++#else
+     if (result) { b->uiOldFlags = b->uiFlags; b->uiFlags &= ~static_cast<UINT32>(BUTTON_DIRTY); }
++#endif
+     return result;
+ }
+ namespace {
+@@ -996,19 +1064,31 @@ void RenderButtons() {
+     for (INT32 i = 0; i < static_cast<INT32>(ButtonList.size()); ++i) {
+         GUI_BUTTON* b = live(i);
+         if (!b) continue;
++#ifdef P710_RUST_INPUT
++        if (updatePaint(*b,PaintOp::render)) DrawButton(i);
++#else
+         if (b->uiFlags & BUTTON_FORCE_UNDIRTY) {
+             b->uiFlags &= ~static_cast<UINT32>(BUTTON_FORCE_UNDIRTY | BUTTON_DIRTY);
+             continue;
+         }
+         if (((b->uiFlags ^ b->uiOldFlags) & (BUTTON_CLICKED_ON | BUTTON_ENABLED)) ||
+             (b->uiFlags & BUTTON_DIRTY)) DrawButton(i);
++#endif
+     }
+ }
++#ifdef P710_RUST_INPUT
++void MarkAButtonDirty(INT32 id) { if (auto* b=live(id)) updatePaint(*b,PaintOp::mark); }
++void MarkButtonsDirty() { for (INT32 i=0;i<static_cast<INT32>(ButtonList.size());++i) MarkAButtonDirty(i); }
++void UnMarkButtonDirty(INT32 id) { if (auto* b=live(id)) updatePaint(*b,PaintOp::clear); }
++void UnmarkButtonsDirty() { for (INT32 i=0;i<static_cast<INT32>(ButtonList.size());++i) UnMarkButtonDirty(i); }
++void ForceButtonUnDirty(INT32 id) { if (auto* b=live(id)) updatePaint(*b,PaintOp::force); }
++#else
+ void MarkAButtonDirty(INT32 id) { if (GUI_BUTTON* b = live(id)) b->uiFlags |= BUTTON_DIRTY; }
+ void MarkButtonsDirty() { for (INT32 i = 0; i < static_cast<INT32>(ButtonList.size()); ++i) MarkAButtonDirty(i); }
+ void UnMarkButtonDirty(INT32 id) { if (GUI_BUTTON* b = live(id)) b->uiFlags &= ~static_cast<UINT32>(BUTTON_DIRTY); }
+ void UnmarkButtonsDirty() { for (INT32 i = 0; i < static_cast<INT32>(ButtonList.size()); ++i) UnMarkButtonDirty(i); }
+ void ForceButtonUnDirty(INT32 id) { if (GUI_BUTTON* b = live(id)) b->uiFlags |= BUTTON_FORCE_UNDIRTY; }
++#endif
+ void MSYS_SetBtnUserData(INT32 id, INT32 index, NativeUIPayload data) {
+     if (GUI_BUTTON* b = live(id); b && index >= 0 && index < 4) b->UserData[index] = data;
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index ad5d37b..00d6237 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1021,16 +1021,18 @@ if(P710_IMAGES)
+     set_tests_properties(ui.original_generic_buttons PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     set(layout_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/generic-buttons")
+     add_test(NAME input.layout_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout)
+-    set_tests_properties(input.layout_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
++    set_tests_properties(input.layout_matrix input.repaint_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+-      set_tests_properties(input.layout_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+@@ -1038,6 +1040,7 @@ if(P710_IMAGES)
+       p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_native_game_mouse_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_mouse_tests)
++    add_test(NAME input.control_matrix COMMAND p710_native_game_mouse_tests --control)
+     add_test(NAME input.registry_matrix COMMAND p710_native_game_mouse_tests --registry)
+     add_test(NAME input.pick_matrix COMMAND p710_native_game_mouse_tests --pick)
+     add_test(NAME input.region_matrix COMMAND p710_native_game_mouse_tests --region)
+@@ -1047,9 +1050,11 @@ if(P710_IMAGES)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_game_mouse_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_game_mouse_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS action replay motion region region_button pick notice cursor register mutate gui_press gui_sound gui_cancel gui_leave gui_anchor)
++      foreach(symbol IN ITEMS action replay motion region region_button pick notice cursor register mutate gui_control gui_paint gui_place gui_press gui_sound gui_cancel gui_leave gui_anchor)
+         target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
++      add_test(NAME input.control_abi COMMAND p710_native_game_mouse_tests --control-abi)
++      add_test(NAME input.control_dispatch COMMAND p710_native_game_mouse_tests --control-dispatch)
+       add_test(NAME input.registry_abi COMMAND p710_native_game_mouse_tests --registry-abi)
+       add_test(NAME input.registry_dispatch COMMAND p710_native_game_mouse_tests --registry-dispatch)
+       add_test(NAME input.pick_abi COMMAND p710_native_game_mouse_tests --pick-abi)
+diff --git a/tests/native-core/native_game_mouse_tests.cpp b/tests/native-core/native_game_mouse_tests.cpp
+index 565109f..858c68a 100644
+--- a/tests/native-core/native_game_mouse_tests.cpp
++++ b/tests/native-core/native_game_mouse_tests.cpp
+@@ -1471,6 +1471,385 @@ void guiRemove(GUI_BUTTON* b,INT32 reason) {
+     RemoveButton(b->IDNum);
+ }
+ 
++#ifdef P710_RUST_INPUT
++enum class ControlOverride { none, place, veto, disable, mark };
++ControlOverride controlOverride=ControlOverride::none;
++unsigned controlCount=0,paintCount=0,placementCount=0;
++
++extern "C" Ja2ButtonControl __real_ja2_input_gui_control(Ja2InputGuiState,UINT8,UINT8,UINT8,UINT8,UINT8);
++extern "C" Ja2ButtonControl __wrap_ja2_input_gui_control(Ja2InputGuiState state,UINT8 hidden,UINT8 anchored,
++        UINT8 previous,UINT8 anchor_on,UINT8 op) {
++    auto result=__real_ja2_input_gui_control(state,hidden,anchored,previous,anchor_on,op);
++    ++controlCount;
++    if (controlOverride==ControlOverride::disable && op==1) {
++        result.state.flags|=BUTTON_CLICKED_ON;
++        result.state.old=17;
++        result.state.active=71;
++        result.hidden=1;
++        result.was_enabled=0;
++        result.region=2;
++    }
++    return result;
++}
++extern "C" Ja2ButtonPaint __real_ja2_input_gui_paint(UINT32,UINT32,UINT8);
++extern "C" Ja2ButtonPaint __wrap_ja2_input_gui_paint(UINT32 flags,UINT32 previous,UINT8 op) {
++    auto result=__real_ja2_input_gui_paint(flags,previous,op);
++    ++paintCount;
++    if (controlOverride==ControlOverride::mark && op==0) {
++        result.flags=(flags|BUTTON_CLICKED_ON)&~BUTTON_DIRTY;
++        result.previous=0x70f2;
++    }
++    return result;
++}
++extern "C" Ja2ButtonPlacement __real_ja2_input_gui_place(INT16,INT16,UINT32,UINT32,INT16,UINT32,UINT8,UINT8);
++extern "C" Ja2ButtonPlacement __wrap_ja2_input_gui_place(INT16 x,INT16 y,UINT32 width,UINT32 height,
++        INT16 priority,UINT32 kind,UINT8 movement,UINT8 click) {
++    auto result=__real_ja2_input_gui_place(x,y,width,height,priority,kind,movement,click);
++    ++placementCount;
++    if (controlOverride==ControlOverride::place && result.valid) {
++        result.flags&=~BUTTON_DIRTY;
++        result.right=29;
++        result.bottom=35;
++    }
++    if (controlOverride==ControlOverride::veto) result.valid=0;
++    return result;
++}
++
++void controlDispatch() {
++    controlOverride=ControlOverride::veto;
++    check(CreateHotSpot(1,2,7,5,31,nullptr,nullptr)==-1,"placement veto prevents creation");
++    controlOverride=ControlOverride::place;
++    const auto id=CreateHotSpot(1,2,7,5,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(b && !(b->uiFlags&BUTTON_DIRTY) && b->Area.RegionBottomRightX==29 &&
++          b->Area.RegionBottomRightY==35,"placement flags and extents");
++    controlOverride=ControlOverride::veto;
++    SetButtonPosition(id,8,9);
++    check(b->XLoc==1 && b->YLoc==2 && b->Area.RegionTopLeftX==1 && b->Area.RegionTopLeftY==2,
++          "placement veto prevents movement");
++    check((b->Area.uiFlags&MSYS_REGION_ENABLED) && (b->uiFlags&BUTTON_ENABLED) &&
++          !(b->uiFlags&BUTTON_CLICKED_ON) && DrawButton(id),"visible enabled hot spot");
++    controlOverride=ControlOverride::disable;
++    check(DisableButton(id)==FALSE && (b->uiFlags&BUTTON_CLICKED_ON) &&
++          b->ubToggleButtonOldState==17 && b->ubToggleButtonActivated==71,"adopt control result");
++    check(!(b->Area.uiFlags&MSYS_REGION_ENABLED) && !DrawButton(id),"adopt region action and visibility");
++    controlOverride=ControlOverride::none;
++    ShowButton(id);
++    check((b->Area.uiFlags&MSYS_REGION_ENABLED) && DrawButton(id),"restore region and visibility");
++    b->uiFlags&=~BUTTON_CLICKED_ON;
++    controlOverride=ControlOverride::mark;
++    MarkAButtonDirty(id);
++    check(!(b->uiFlags&BUTTON_DIRTY) && (b->uiFlags&BUTTON_CLICKED_ON) && b->uiOldFlags==0x70f2,
++          "paint flags and history");
++    controlOverride=ControlOverride::none;
++    RemoveButton(id);
++    check(!GetButtonPtr(id) && placementCount==3 && controlCount==3 && paintCount==1,"control dispatch counts");
++}
++
++void controlAbi() {
++    using std::int16_t;
++    using std::uint8_t;
++    using std::uint32_t;
++    using std::uint64_t;
++
++    check(sizeof(Ja2InputGuiState) == 8 && offsetof(Ja2InputGuiState, flags) == 0 &&
++          offsetof(Ja2InputGuiState, old) == 4 && offsetof(Ja2InputGuiState, active) == 5 &&
++          offsetof(Ja2InputGuiState, pressed) == 6 && offsetof(Ja2InputGuiState, prepress) == 7,
++          "GUI state ABI layout");
++    check(sizeof(Ja2ButtonControl) == 16 && offsetof(Ja2ButtonControl, state) == 0 &&
++          offsetof(Ja2ButtonControl, hidden) == 8 && offsetof(Ja2ButtonControl, was_enabled) == 9 &&
++          offsetof(Ja2ButtonControl, clear_anchor) == 10 &&
++          offsetof(Ja2ButtonControl, clear_previous) == 11 && offsetof(Ja2ButtonControl, region) == 12,
++          "Button control ABI layout");
++    check(sizeof(Ja2ButtonPaint) == 12 && offsetof(Ja2ButtonPaint, flags) == 0 &&
++          offsetof(Ja2ButtonPaint, previous) == 4 && offsetof(Ja2ButtonPaint, draw) == 8,
++          "Button paint ABI layout");
++    check(sizeof(Ja2ButtonPlacement) == 12 && offsetof(Ja2ButtonPlacement, flags) == 0 &&
++          offsetof(Ja2ButtonPlacement, right) == 4 && offsetof(Ja2ButtonPlacement, bottom) == 6 &&
++          offsetof(Ja2ButtonPlacement, valid) == 8, "Button placement ABI layout");
++
++    constexpr uint32_t enabled = 1, clicked = 2, dirty = 1024, force = 0x4000;
++    constexpr uint8_t bytes[] = {0, 1, 255}, raw[] = {0, 1, 2, 255};
++    constexpr uint8_t ops[] = {0, 1, 2, 3, 4, 5, 255};
++    const auto runControl = [&](Ja2InputGuiState s, uint8_t h, uint8_t a, uint8_t p,
++                                uint8_t on, uint8_t op) {
++        const auto got = ja2_input_gui_control(s, h, a, p, on, op);
++        const bool disable = op == 1, hide = op == 2, show = op == 3, remove = op == 4;
++        const bool reset = disable || hide;
++        const bool untrack = reset || remove;
++        const bool restore_old = disable && s.active != 0;
++        const bool restore_press = reset && s.pressed != 0;
++        const bool restore_anchor = reset && a != 0;
++        uint32_t f = s.flags;
++        if (restore_old || restore_press || restore_anchor) {
++            const bool selected = restore_old ? s.old != 0 : restore_press ? s.prepress != 0 : on != 0;
++            f = (f & ~clicked) | (selected ? clicked : 0u) | dirty;
++        }
++        if (op == 0) f |= enabled;
++        if (disable) f &= ~enabled;
++        if (op == 0 || disable || show) f |= dirty;
++        if (remove) f |= 0x100u;
++        check(got.state.flags == f && got.state.old == s.old &&
++              got.state.active == (reset ? 0 : s.active) &&
++              got.state.pressed == (!reset && s.pressed != 0) &&
++              got.state.prepress == (s.prepress != 0) && got.hidden == (hide || (!show && h != 0)) &&
++              got.was_enabled == ((s.flags & enabled) != 0) && got.clear_anchor == (untrack && a != 0) &&
++              got.clear_previous == (untrack && p != 0) &&
++              got.region == (show ? 1u : hide ? 2u : remove ? 3u : 0u), "Button control result");
++        return got;
++    };
++
++    for (uint32_t bits = 0; bits < 16; ++bits)
++        for (auto op : ops)
++            for (auto old : raw) for (auto active : raw)
++                for (auto pressed : bytes) for (auto prepress : bytes)
++                    for (auto h : bytes) for (auto a : bytes) for (auto p : bytes)
++                        for (auto on : bytes)
++                            runControl({(bits & 3u) | ((bits & 4u) ? dirty : 0u) |
++                                        ((bits & 8u) ? 0xa5004100u : 0u), old, active, pressed, prepress},
++                                       h, a, p, on, op);
++
++    constexpr uint8_t control_sequence[] = {0, 0, 2, 2, 3, 3, 1, 1, 4, 4, 255};
++    Ja2InputGuiState s{0x80000002u, 255, 2, 255, 1};
++    uint8_t hidden = 255, anchor = 2, previous_anchor = 255;
++    for (auto op : control_sequence) {
++        const auto got = runControl(s, hidden, anchor, previous_anchor, 0, op);
++        s = got.state;
++        hidden = got.hidden;
++        if (got.clear_anchor) anchor = 0;
++        if (got.clear_previous) previous_anchor = 0;
++    }
++
++    const auto runPaint = [&](uint32_t f, uint32_t p, uint8_t op) {
++        const auto got = ja2_input_gui_paint(f, p, op);
++        const bool suppress = op == 3 && (f & force) != 0;
++        const bool draw = op == 3 && !suppress &&
++            ((f & dirty) != 0 || (f & 3u) != (p & 3u));
++        const uint32_t add = op == 0 ? dirty : op == 2 ? force : 0u;
++        const uint32_t clear = suppress ? force | dirty : (op == 1 || op == 4) ? dirty : 0u;
++        check(got.flags == ((f | add) & ~clear) && got.previous == (op == 4 ? f : p) &&
++              got.draw == draw, "Button paint result and previous flags");
++        return got;
++    };
++    const auto paintFlags = [&](uint32_t n) {
++        return (n & 3u) | ((n & 4u) ? dirty : 0u) | ((n & 8u) ? force : 0u) |
++               ((n & 16u) ? 0x80000000u : 0u) | ((n & 32u) ? 0x100u : 0u);
++    };
++    for (uint32_t f = 0; f < 64; ++f)
++        for (uint32_t p = 0; p < 64; ++p)
++            for (auto op : ops) runPaint(paintFlags(f), paintFlags(p), op);
++
++    constexpr uint8_t paint_sequence[] = {2, 0, 3, 3, 4, 3, 0, 3, 4, 3, 2, 4, 3, 3};
++    uint32_t f = 0x80000001u, p = 0;
++    for (auto op : paint_sequence) {
++        const auto got = runPaint(f, p, op);
++        f = got.flags;
++        p = got.previous;
++    }
++
++    constexpr auto lo = std::numeric_limits<int16_t>::min();
++    constexpr auto hi = std::numeric_limits<int16_t>::max();
++    constexpr int16_t coords[] = {lo, -1, 0, 1, 127, 32766, hi};
++    constexpr int16_t priorities[] = {lo, -2, -1, 0, 126, 127, 128, hi};
++    constexpr uint32_t kinds[] = {0, 0x8000011au};
++    constexpr auto umax = std::numeric_limits<uint32_t>::max();
++    for (auto x : coords) for (auto y : coords) {
++        const auto wx = static_cast<uint32_t>(hi - x);
++        const auto hy = static_cast<uint32_t>(hi - y);
++        const uint32_t widths[] = {0, 1, 32767, 32768, 0x80000000u, umax, wx, wx + 1};
++        const uint32_t heights[] = {0, 1, 32767, 32768, 0x80000000u, umax, hy, hy + 1};
++        for (auto w : widths) for (auto h : heights)
++            for (auto priority : priorities) for (auto kind : kinds)
++                for (auto move : bytes) for (auto click : bytes) {
++                    const auto got = ja2_input_gui_place(x, y, w, h, priority, kind, move, click);
++                    const uint64_t right = uint64_t{w} + static_cast<uint32_t>(x);
++                    const uint64_t bottom = uint64_t{h} + static_cast<uint32_t>(y);
++                    const bool valid = x >= 0 && y >= 0 && right <= hi && bottom <= hi &&
++                                       priority >= -1 && priority <= 127;
++                    const uint32_t flags = kind | enabled | dirty |
++                                           (move ? 16u : 0u) | (click ? 8u : 0u);
++                    check(got.valid == valid && got.flags == (valid ? flags : 0u) &&
++                          got.right == (valid ? right : 0u) && got.bottom == (valid ? bottom : 0u),
++                          "Button placement bounds and flags");
++                }
++    }
++}
++#endif
++
++struct ControlTrace {
++    std::uint64_t digest = 14695981039346656037ull;
++    bool binary = false, retire = false;
++    std::uint32_t calls = 0;
++    INT32 nested = -1, retired = -1, reason = 0;
++};
++ControlTrace controlLog;
++
++void controlWord(std::uint32_t value)
++{
++    static_assert(sizeof(value) == 4);
++    const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
++    for (std::size_t i = 0; i < sizeof(value); ++i)
++        controlLog.digest = (controlLog.digest ^ bytes[i]) * 1099511628211ull;
++    if (controlLog.binary)
++        std::cout.write(reinterpret_cast<const char*>(&value), sizeof(value));
++}
++
++void controlState(INT32 id)
++{
++    controlWord(id);
++    const auto* b = GetButtonPtr(id);
++    controlWord(b != nullptr);
++    if (!b) return;
++    const auto& a = b->Area;
++    for (auto v : std::array<std::uint32_t, 14>{
++        std::uint32_t(b->IDNum), b->ImageNum, b->uiFlags, b->uiOldFlags,
++        b->ubToggleButtonOldState, b->ubToggleButtonActivated, b->ubSoundSchemeID,
++        std::uint32_t(b->XLoc), std::uint32_t(b->YLoc), a.uiFlags,
++        std::uint32_t(a.RegionTopLeftX), std::uint32_t(a.RegionTopLeftY),
++        std::uint32_t(a.RegionBottomRightX), std::uint32_t(a.RegionBottomRightY)})
++        controlWord(v);
++}
++
++void controlClick(GUI_BUTTON* b, INT32 reason)
++{
++    const INT32 id = b->IDNum;
++    controlWord(0xc1);
++    controlWord(++controlLog.calls);
++    controlWord(controlLog.reason = reason);
++    controlState(id);
++    if (!controlLog.retire) return;
++    controlLog.retire = false;
++    controlLog.retired = id;
++    RemoveButton(id);
++    const bool pending = GetButtonPtr(id) && (GetButtonPtr(id)->uiFlags & BUTTON_DELETION_PENDING);
++    controlWord(pending);
++    check(pending, "callback removal defers slot collection");
++    const INT32 next = CreateHotSpot(11, 13, 2, 3, 31, DEFAULT_MOVE_CALLBACK, controlClick);
++    controlLog.nested = next;
++    controlState(next);
++    check(next >= 0 && next != id, "callback creation skips the pending slot");
++}
++
++void controlMatrix(bool binary)
++{
++    controlLog = {};
++    controlLog.binary = binary;
++    constexpr INT16 hi = std::numeric_limits<INT16>::max();
++    constexpr INT16 lo = std::numeric_limits<INT16>::min();
++    constexpr INT16 geometry[][5] = {
++        {0,0,hi,hi,31}, {hi,hi,0,0,31}, {hi-1,hi-1,1,1,31},
++        {hi,0,1,0,31}, {0,hi,0,1,31}, {lo,0,0,0,31}, {0,lo,0,0,31},
++        {0,0,-1,0,31}, {0,0,0,lo,31}, {0,0,1,1,hi}, {0,0,1,1,lo}
++    };
++    for (std::size_t i = 0; i < sizeof(geometry)/sizeof(*geometry); ++i) {
++        const auto& g = geometry[i];
++        controlWord(0xa0); controlWord(i);
++        const INT32 id = CreateHotSpot(g[0],g[1],g[2],g[3],g[4],DEFAULT_MOVE_CALLBACK,controlClick);
++        controlState(id);
++        check(i < 3 ? GetButtonPtr(id) != nullptr : id == -1, "hot spot geometry and priority");
++        RemoveButton(id);
++        controlState(id);
++    }
++    constexpr UINT8 raw[] = {0, 1, 17, 231};
++    constexpr UINT32 bits[] = {BUTTON_CLICKED_ON, BUTTON_NEWTOGGLE, BUTTON_CHECKBOX,
++        BUTTON_NO_TOGGLE, BUTTON_ALLOW_DISABLED_CALLBACK};
++    for (unsigned mask = 0; mask < 1024; ++mask) {
++        controlWord(0xa1); controlWord(mask);
++        const INT32 id = CreateHotSpot(2,3,7,5,31,DEFAULT_MOVE_CALLBACK,controlClick);
++        auto* b = GetButtonPtr(id);
++        check(b != nullptr, "create lifecycle hot spot");
++        b->ubSoundSchemeID = 0;
++        for (unsigned i = 0; i < 5; ++i) if (mask & (1u << i)) b->uiFlags |= bits[i];
++        const auto seed = [&] {
++            b->ubToggleButtonOldState = raw[(mask >> 6) & 3];
++            b->ubToggleButtonActivated = raw[(mask >> 8) & 3];
++        };
++        const auto state = [&](unsigned op) { controlWord(op); controlState(id); };
++        const auto draw = [&](bool visible) {
++            const auto flags = b->uiFlags, old = b->uiOldFlags;
++            const auto result = DrawButton(id);
++            controlWord(result); state(1);
++            check(result == (visible ? TRUE : FALSE), "hot spot draw reports visibility");
++            check(b->uiFlags == flags && b->uiOldFlags == old, "hot spot draw preserves flag history");
++        };
++        const auto send = [&](bool move, INT32 reason) {
++            controlWord(move ? 2 : 3); controlWord(reason);
++            if (move) QuickButtonCallbackMMove(&b->Area,reason);
++            else QuickButtonCallbackMButn(&b->Area,reason);
++            state(4);
++        };
++        const auto disable = [&] {
++            const bool enabled = (b->uiFlags & BUTTON_ENABLED) != 0;
++            const auto result = DisableButton(id);
++            controlWord(result); state(5);
++            check(result == (enabled ? TRUE : FALSE), "disable returns previous enabled state");
++            check(!(b->uiFlags & BUTTON_ENABLED) && !b->ubToggleButtonActivated, "disable clears enabled and active toggle");
++        };
++        const auto hide = [&] {
++            HideButton(id); state(6);
++            check(!b->ubToggleButtonActivated, "hide clears active toggle");
++            draw(false);
++        };
++        const auto position = [&](INT16 x, INT16 y, bool valid) {
++            const auto px = b->XLoc, py = b->YLoc;
++            const auto flags = b->uiFlags;
++            controlWord(x); controlWord(y); SetButtonPosition(id,x,y); state(7);
++            check(b->XLoc == (valid ? x : px) && b->YLoc == (valid ? y : py), "position accepts only valid geometry");
++            check(b->Area.RegionTopLeftX == b->XLoc && b->Area.RegionTopLeftY == b->YLoc &&
++                b->Area.RegionBottomRightX == b->XLoc+7 && b->Area.RegionBottomRightY == b->YLoc+5,
++                "position preserves hot spot extents");
++            check(valid || b->uiFlags == flags, "invalid position preserves flags");
++        };
++        MSYS_CurrentMX = 4; MSYS_CurrentMY = 4;
++        seed(); state(8); draw(true); send(true,128); send(false,4);
++        if (mask & 32) { ReleaseAnchorMode(); state(9); }
++        seed(); state(10);
++        if (mask & 32) { hide(); hide(); disable(); disable(); }
++        else { disable(); draw(true); disable(); seed(); hide(); hide(); }
++        MSYS_CurrentMX = 20; MSYS_CurrentMY = 20;
++        send(true,64); ReleaseAnchorMode(); state(11); send(false,8);
++        ShowButton(id); state(12); draw(true); ShowButton(id); state(13);
++        for (unsigned i = 0; i < 2; ++i) {
++            const auto result = EnableButton(id);
++            controlWord(result); state(14);
++            check(result == (i ? TRUE : FALSE), "enable returns previous enabled state");
++        }
++        position(hi-7,hi-5,true); position(hi-7,hi-5,true);
++        position(hi-6,hi-5,false); position(hi-7,hi-4,false);
++        position(lo,0,false); position(0,lo,false); position(2,3,true);
++        MarkAButtonDirty(id); state(15); RenderButtons(); state(16);
++        UnMarkButtonDirty(id); state(17); RenderButtons(); state(18);
++        MarkButtonsDirty(); state(19); UnmarkButtonsDirty(); state(20);
++        ForceButtonUnDirty(id); state(21); MarkAButtonDirty(id); state(22);
++        RenderButtons(); state(23); RenderButtons(); state(24);
++        check(!(b->uiFlags & (BUTTON_DIRTY | BUTTON_FORCE_UNDIRTY)), "render consumes forced undirty");
++        b = nullptr; RemoveButton(id); controlState(id); RemoveButton(id); controlState(id);
++        check(!GetButtonPtr(id), "removal clears the slot");
++    }
++    controlWord(0xa2);
++    MSYS_CurrentMX = 4; MSYS_CurrentMY = 4;
++    const INT32 id = CreateHotSpot(2,3,7,5,31,DEFAULT_MOVE_CALLBACK,controlClick);
++    check(GetButtonPtr(id) != nullptr, "create callback removal hot spot");
++    GetButtonPtr(id)->ubSoundSchemeID = 0;
++    const auto calls = controlLog.calls;
++    controlLog.retire = true;
++    QuickButtonCallbackMButn(&GetButtonPtr(id)->Area,4);
++    if (controlLog.retire) QuickButtonCallbackMButn(&GetButtonPtr(id)->Area,8);
++    check(controlLog.calls == calls+1 && controlLog.retired == id &&
++        (controlLog.reason == 4 || controlLog.reason == 8), "one real click callback removes its own button");
++    controlState(id); check(!GetButtonPtr(id), "dispatch exit collects the pending slot");
++    const INT32 replacement = CreateHotSpot(2,3,7,5,31,DEFAULT_MOVE_CALLBACK,controlClick);
++    check(replacement == id, "creation reuses the collected slot");
++    controlState(replacement); ReleaseAnchorMode(); controlState(replacement);
++    RemoveButton(replacement); RemoveButton(controlLog.nested);
++    controlState(replacement); controlState(controlLog.nested);
++#ifdef P710_RUST_INPUT
++    if (placementCount!=8204 || controlCount!=9222 || paintCount!=13312)
++        throw std::runtime_error("control dispatch totals");
++#endif
++    if (!binary) std::cout<<"PASS: "<<checks<<" control checks digest=0x"<<std::hex<<controlLog.digest<<"\n";
++}
++
+ void guiMatrix()
+ {
+     const INT32 id = CreateHotSpot(2, 3, 7, 5, 31, DEFAULT_MOVE_CALLBACK, guiMatrixRecord);
+@@ -1994,6 +2373,30 @@ int main(int argc,char** argv) {
+                 std::cout<<"PASS: "<<checks<<" region dispatch checks\n";
+                 return 0;
+             }
++#endif
++            if (!std::strcmp(argv[1],"--control") || !std::strcmp(argv[1],"--control-record")) {
++                guiObserve=true;
++                check(MSYS_Init() && InitButtonSystem(),"init controls");
++                controlMatrix(!std::strcmp(argv[1],"--control-record"));
++                ShutdownButtonSystem();
++                MSYS_Shutdown();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[1],"--control-abi")) {
++                controlAbi();
++                std::cout<<"PASS: "<<checks<<" control ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--control-dispatch")) {
++                guiObserve=true;
++                check(MSYS_Init() && InitButtonSystem(),"init control dispatch");
++                controlDispatch();
++                ShutdownButtonSystem();
++                MSYS_Shutdown();
++                std::cout<<"PASS: "<<checks<<" control dispatch checks\n";
++                return 0;
++            }
+ #endif
+             guiRecord=!std::strcmp(argv[1],"--gui-record");
+             if (guiRecord || !std::strcmp(argv[1],"--gui")) {
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index a320dac..348c54b 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -192,6 +192,91 @@ void textIcons(INT32 font){
+ }
+ std::uint64_t layoutDigest=14695981039346656037ULL;
+ bool layoutRecord=false;
++#ifdef P710_RUST_INPUT
++enum class PaintChange { none, veto, force, finish };
++PaintChange paintChange=PaintChange::none;
++unsigned paintPrepared=0,paintFinished=0;
++extern "C" Ja2ButtonPaint __real_ja2_input_gui_paint(UINT32,UINT32,UINT8);
++extern "C" Ja2ButtonPaint __wrap_ja2_input_gui_paint(UINT32 flags,UINT32 previous,UINT8 op) {
++    auto result=__real_ja2_input_gui_paint(flags,previous,op);
++    if (op==3) {
++        ++paintPrepared;
++        if (paintChange==PaintChange::veto) result.draw=0;
++        if (paintChange==PaintChange::force) result.draw=1;
++    }
++    if (op==4) {
++        ++paintFinished;
++        if (paintChange==PaintChange::finish) {
++            result.flags|=BUTTON_DIRTY; result.previous=0x9a728dc1u;
++        }
++    }
++    return result;
++}
++void repaintDispatch() {
++    const auto image=skin(true);
++    const auto id=CreateTextButton(nullptr,0,0,-1,image,2,2,12,8,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(b && (b->uiFlags&BUTTON_DIRTY),"dirty generic button");
++    clear();
++    const auto before=pixels();
++    paintChange=PaintChange::veto;
++    RenderButtons();
++    check(paintPrepared==1 && !paintFinished && (b->uiFlags&BUTTON_DIRTY) &&
++          pixels()==before,"Rust veto prevents pixel writes");
++    UnMarkButtonDirty(id); b->uiOldFlags=b->uiFlags;
++    paintChange=PaintChange::force;
++    RenderButtons();
++    check(paintPrepared==2 && paintFinished==1 && pixels()!=before,"force clean button to draw");
++    paintChange=PaintChange::finish;
++    MarkAButtonDirty(id);
++    RenderButtons();
++    check(paintPrepared==3 && paintFinished==2 && (b->uiFlags&BUTTON_DIRTY) &&
++          b->uiOldFlags==0x9a728dc1u,"Rust controls successful draw state");
++    paintChange=PaintChange::none;
++    RemoveButton(id);
++    check(UnloadGenericButtonImage(image),"release generic image");
++}
++#endif
++void repaintMatrix() {
++    const auto image=skin(true);
++    const auto frames=LoadButtonImage("generic_off.sti",0,1,2,3,4);
++    check(frames>=0,"quick button frames");
++    for (bool generic : {false,true}) {
++        const auto id=generic ? CreateTextButton(nullptr,0,0,-1,image,2,2,12,8,0,31,nullptr,nullptr)
++                              : QuickCreateButton(static_cast<UINT32>(frames),4,5,0,31,nullptr,nullptr);
++        auto* b=GetButtonPtr(id);
++        check(b!=nullptr,"real repaint button");
++        const auto base=b->uiFlags & ~static_cast<UINT32>(BUTTON_DIRTY|BUTTON_ENABLED|BUTTON_CLICKED_ON);
++        for (unsigned mode=0;mode<128;++mode) {
++            const bool hidden=mode&64;
++            if (hidden) HideButton(id); else ShowButton(id);
++            b->uiFlags=base|(mode&3u)|((mode&16)?BUTTON_DIRTY:0u)|((mode&32)?BUTTON_FORCE_UNDIRTY:0u);
++            b->uiOldFlags=base|((mode>>2)&3u)|0x80000000u;
++            const auto flags=b->uiFlags, old=b->uiOldFlags;
++            clear();
++            const auto empty=pixels();
++            RenderButtons();
++            const auto actual=pixels();
++            const bool force=mode&32;
++            const bool drawn=!hidden && !force && ((mode&16) || (mode&3u)!=((mode>>2)&3u));
++            check((actual!=empty)==drawn,"draw decision changes actual pixels");
++            check(b->uiOldFlags==(drawn?flags:old),"old flags captured before clearing dirty");
++            check(b->uiFlags==(force ? flags&~UINT32(BUTTON_DIRTY|BUTTON_FORCE_UNDIRTY) :
++                               drawn ? flags&~UINT32(BUTTON_DIRTY) : flags),"dirty state matches draw");
++            for (auto v:actual) layoutDigest=(layoutDigest^v)*1099511628211ULL;
++            layoutDigest=(layoutDigest^b->uiFlags)*1099511628211ULL;
++            layoutDigest=(layoutDigest^b->uiOldFlags)*1099511628211ULL;
++            if (layoutRecord) {
++                std::cout.write(reinterpret_cast<const char*>(actual.data()),32*24*2);
++                std::cout.write(reinterpret_cast<const char*>(&b->uiFlags),4);
++                std::cout.write(reinterpret_cast<const char*>(&b->uiOldFlags),4);
++            }
++        }
++        RemoveButton(id);
++    }
++    UnloadButtonImage(frames);
++    check(UnloadGenericButtonImage(image),"release painted image");
++}
+ void recordLayout(INT32 id) {
+     clear();
+     check(DrawButton(id),"draw layout matrix");
+@@ -435,6 +520,21 @@ int main(int argc,char** argv){try{
+     VSURFACE_DESC d{};d.fCreateFlags=VSURFACE_CREATE_DEFAULT;d.usWidth=32;d.usHeight=24;d.ubBitDepth=16;
+     check(AddVideoSurface(&d,&target)&&SetButtonDestBuffer(target),"real offscreen RGB565 destination");SGPRect all{0,0,32,24};SetClippingRect(&all);
+     if(argc==3) {
++        layoutRecord=!std::strcmp(argv[2],"--repaint-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--repaint")) {
++            repaintMatrix();
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" repaint checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--repaint-dispatch")) {
++            repaintDispatch();
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" repaint dispatch checks\n";
++            return 0;
++        }
++#endif
+         layoutRecord=!std::strcmp(argv[2],"--layout-record");
+         if(layoutRecord || !std::strcmp(argv[2],"--layout")) {
+             layoutMatrix(font);

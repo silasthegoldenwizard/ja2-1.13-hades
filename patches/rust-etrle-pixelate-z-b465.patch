@@ -1,0 +1,461 @@
+diff --git a/sgp/NativeEffectBlitters.cpp b/sgp/NativeEffectBlitters.cpp
+index df58bc3..a418a20 100644
+--- a/sgp/NativeEffectBlitters.cpp
++++ b/sgp/NativeEffectBlitters.cpp
+@@ -156,6 +156,15 @@ BOOLEAN blit(UINT16* b,UINT32 pitch,UINT16* z,UINT16 depth,HVOBJECT source,INT32
+             {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
+              static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
+             d.depth,d.writeZ ? UINT8(1) : UINT8(0),guiTranslucentMask);
++    if(effect==Effect::Pixelate && rustClipFits)
++        return ja2_blt_etrle_pixelate_z_to_16(d.color.data,
++            {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++            d.z.data,{d.z.bytes,d.z.pitch,d.z.width,d.z.height},
++            d.sprite.data,d.sprite.length,d.source->pShadeCurrent,
++            {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++            {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++             static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)},
++            d.depth,d.writeZ ? UINT8(1) : UINT8(0));
+     if((effect==Effect::Shadow || effect==Effect::Intensity) && rustClipFits) {
+         const auto* table=effect==Effect::Shadow ? ShadeTable : IntensityTable;
+         const auto tableBytes=effect==Effect::Shadow ? sizeof(ShadeTable) : sizeof(IntensityTable);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 4010be6..5b3415d 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -372,7 +372,8 @@ if(P710_IMAGES)
+       target_link_options(p710_native_rust_effect_dispatch_tests PRIVATE
+         "LINKER:--wrap=ja2_blt_etrle_shadow_to_16"
+         "LINKER:--wrap=ja2_blt_etrle_table_z_to_16"
+-        "LINKER:--wrap=ja2_blt_etrle_translucent_z_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_translucent_z_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_pixelate_z_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_effect_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
+       add_test(NAME rendering.etrle_shadow_rust_dispatch
+diff --git a/tests/native-core/native_effect_blitters_tests.cpp b/tests/native-core/native_effect_blitters_tests.cpp
+index 1ecc8ec..a1d4f26 100644
+--- a/tests/native-core/native_effect_blitters_tests.cpp
++++ b/tests/native-core/native_effect_blitters_tests.cpp
+@@ -17,6 +17,9 @@ unsigned checks=0;
+ unsigned rustTranslucentZCalls=0;
+ unsigned rustTranslucentWriteZCalls=0;
+ unsigned rustTranslucentNoWriteZCalls=0;
++unsigned rustPixelateZCalls=0;
++unsigned rustPixelateWriteZCalls=0;
++unsigned rustPixelateNoWriteZCalls=0;
+ unsigned rustShadowCalls=0;
+ unsigned rustIntensityCalls=0;
+ unsigned rustTableZCalls=0;
+@@ -27,17 +30,24 @@ unsigned rustNoWriteZCalls=0;
+ bool rejectRustShadow=false;
+ bool rejectRustTableZ=false;
+ bool rejectRustTranslucentZ=false;
++bool rejectRustPixelateZ=false;
+ Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
+ Ja2Rgb565Surface lastTranslucentColorSurface{},lastTranslucentDepthSurface{};
++Ja2Rgb565Surface lastPixelateColorSurface{},lastPixelateDepthSurface{};
+ Ja2ClipRect lastTableZClip{};
+ Ja2ClipRect lastTranslucentClip{};
++Ja2ClipRect lastPixelateClip{};
+ Ja2EtrleFrame lastTranslucentFrame{};
++Ja2EtrleFrame lastPixelateFrame{};
+ const UINT16* lastTableZTable=nullptr;
+ const UINT16* lastTranslucentPalette=nullptr;
++const UINT16* lastPixelatePalette=nullptr;
+ UINT16 lastTableZDepth=0;
+ UINT16 lastTranslucentDepth=0;
++UINT16 lastPixelateDepth=0;
+ UINT8 lastTableZWrite=0;
+ UINT8 lastTranslucentWrite=0;
++UINT8 lastPixelateWrite=0;
+ UINT32 lastTranslucentMask=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_translucent_z_to_16(UINT8*,
+     Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
+@@ -60,6 +70,24 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_translucent_z_to_16(UINT8* destination,
+         depthSurface,encoded,length,palette,frame,clip,depthValue,writeDepth,
+         translucentMask);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_pixelate_z_to_16(UINT8*,
++    Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
++    const UINT16*,Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_pixelate_z_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,UINT8* depth,Ja2Rgb565Surface depthSurface,
++    const UINT8* encoded,std::size_t length,const UINT16* palette,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 writeDepth)
++{
++    ++rustPixelateZCalls;
++    if(writeDepth==1)++rustPixelateWriteZCalls;
++    if(writeDepth==0)++rustPixelateNoWriteZCalls;
++    lastPixelateColorSurface=surface;lastPixelateDepthSurface=depthSurface;
++    lastPixelateClip=clip;lastPixelateFrame=frame;lastPixelatePalette=palette;
++    lastPixelateDepth=depthValue;lastPixelateWrite=writeDepth;
++    if(rejectRustPixelateZ)return 0;
++    return __real_ja2_blt_etrle_pixelate_z_to_16(destination,surface,depth,
++        depthSurface,encoded,length,palette,frame,clip,depthValue,writeDepth);
++}
+ extern "C" UINT8 __real_ja2_blt_etrle_shadow_to_16(UINT8*,Ja2Rgb565Surface,
+     const UINT8*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,Ja2ClipRect);
+ extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
+@@ -215,11 +243,15 @@ void test() {
+     using ZClipFn=BOOLEAN(*)(UINT16*,UINT32,UINT16*,UINT16,HVOBJECT,INT32,INT32,UINT16,SGPRect*);
+     ZFn trans[]{Blt8BPPDataTo16BPPBufferTransZTranslucent,Blt8BPPDataTo16BPPBufferTransZNBTranslucent};
+     ZClipFn transc[]{Blt8BPPDataTo16BPPBufferTransZClipTranslucent,Blt8BPPDataTo16BPPBufferTransZNBClipTranslucent};
+-    struct TranslucentSample {unsigned x,y,index;};
+-    const TranslucentSample translucentSamples[]{
++    struct PaletteSample {unsigned x,y,index;};
++    const PaletteSample translucentSamples[]{
+         {0,0,0},{1,0,255},{2,0,2},{3,0,254},{5,0,0},
+         {0,1,4},{1,1,5},{2,1,6},{3,1,254},{5,1,7}
+     };
++    const PaletteSample originalSamples[]{
++        {0,0,0},{1,0,1},{2,0,2},{3,0,254},{5,0,3},
++        {0,1,4},{1,1,5},{2,1,6},{3,1,254},{5,1,7}
++    };
+     const auto translucentBytes=f.bytes;const auto translucentPalette=f.pal;
+     const auto savedTranslucentMask=guiTranslucentMask;
+     f.bytes[2]=255;f.bytes[7]=0;
+@@ -315,21 +347,117 @@ void test() {
+     check(f.bytes[2]==255&&f.bytes[7]==0,"translucent paths preserve encoded literals");
+     f.bytes[2]=translucentBytes[2];f.bytes[7]=translucentBytes[7];
+     f.pal=translucentPalette;guiTranslucentMask=savedTranslucentMask;
++    f.bytes[1]=255;f.bytes[11]=0;
++    const PaletteSample pixelateSamples[]{
++        {0,0,255},{1,0,1},{2,0,2},{3,0,254},{5,0,3},
++        {0,1,4},{1,1,0},{2,1,6},{3,1,254},{5,1,7}
++    };
+     ZFn pix[]{Blt8BPPDataTo16BPPBufferTransZPixelate,Blt8BPPDataTo16BPPBufferTransZNBPixelate};
+     ZClipFn pixc[]{Blt8BPPDataTo16BPPBufferTransZClipPixelate,Blt8BPPDataTo16BPPBufferTransZNBClipPixelate};
++    const UINT16 pixelateDepth=0x8000;
++    const UINT16 pixelateDepths[]{0x7fff,0x8000,0x8001,0xffff};
++    const auto pixelateSource=f.bytes;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto pixelateCallsBefore=rustPixelateZCalls;
++    const auto pixelateWriteBefore=rustPixelateWriteZCalls;
++    const auto pixelateNoWriteBefore=rustPixelateNoWriteZCalls;
++#endif
+     for(unsigned mode=0;mode<4;++mode) {
+-        reset();setz(2,0,depth);
+-        check(mode<2?pix[mode](b,pitch,z,depth,&f.source,0,0,0):pixc[mode-2](b,pitch,z,depth,&f.source,0,0,0,&full),"all pixelate exports");
+-        check(px(0,0)==0x4000&&px(1,0)==0x2222&&px(2,0)==0x4002&&px(3,0)==0x2222,"even physical-address checker draws equal depth");
+-        check(px(0,1)==0x2222&&px(1,1)==0x4005&&px(3,1)==0x40fe&&px(5,1)==0x4007,"odd row checker and index254 palette");
+-        check(zp(0,0)==(mode%2==0?depth:depth-1)&&zp(1,0)==depth-1,"checker Z updates only drawn positions");
++        reset();
++        for(unsigned yy=0;yy<2;++yy)for(unsigned xx=0;xx<6;++xx)
++            setz(xx,yy,pixelateDepths[(xx+2*yy)%4]);
++        std::vector<BYTE> expectedColor(color,color+cv.bytes);
++        std::vector<BYTE> expectedZ(zv.data,zv.data+zv.bytes);
++        for(const auto& sample:pixelateSamples) {
++            const auto offset=std::size_t(sample.y)*pitch+std::size_t(sample.x)*2;
++            const bool checker=bool(reinterpret_cast<std::uintptr_t>(color+offset)&2)==bool(sample.y&1);
++            if(!checker || read(expectedZ.data(),offset)>pixelateDepth)continue;
++            write(expectedColor.data(),offset,f.pal[sample.index]);
++            if(mode%2==0)write(expectedZ.data(),offset,pixelateDepth);
++        }
++        check(mode<2?pix[mode](b,pitch,z,pixelateDepth,&f.source,0,0,0):
++              pixc[mode-2](b,pitch,z,pixelateDepth,&f.source,0,0,0,&full),
++              "all pixelate exports");
++        check(!std::memcmp(color,expectedColor.data(),cv.bytes),
++              "pixelate complete color buffer including literals and padding");
++        check(!std::memcmp(zv.data,expectedZ.data(),zv.bytes),
++              "pixelate complete Z buffer including thresholds and NB");
++    }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBefore+4&&
++          rustPixelateWriteZCalls==pixelateWriteBefore+2&&
++          rustPixelateNoWriteZCalls==pixelateNoWriteBefore+2,
++          "all four pixelate exports reach Rust with write and NB policies");
++    check(lastPixelateColorSurface.bytes==cv.bytes&&
++          lastPixelateColorSurface.pitch==cv.pitch&&
++          lastPixelateColorSurface.width==cv.width&&
++          lastPixelateColorSurface.height==cv.height&&
++          lastPixelateDepthSurface.bytes==zv.bytes&&
++          lastPixelateDepthSurface.pitch==zv.pitch&&
++          lastPixelateDepthSurface.width==zv.width&&
++          lastPixelateDepthSurface.height==zv.height,
++          "pixelate dispatch passes complete color and depth views");
++    check(lastPixelatePalette==f.pal.data()&&lastPixelateDepth==pixelateDepth&&
++          lastPixelateWrite==0&&lastPixelateClip.left==0&&
++          lastPixelateClip.top==0&&lastPixelateClip.right==6&&
++          lastPixelateClip.bottom==2&&lastPixelateFrame.x==0&&
++          lastPixelateFrame.y==0&&lastPixelateFrame.width==6&&
++          lastPixelateFrame.height==2,
++          "pixelate dispatch passes palette, frame, depth, write and clip");
++#endif
++    check(f.bytes==pixelateSource,"pixelate paths preserve the ETRLE source");
++    auto* phaseColor=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(7,2));
++    auto* phaseZ=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(7,2));
++    check(phaseColor&&phaseZ,"pixelate phase buffers allocate");
++    sgp::BackgroundView phaseColorView,phaseZView;
++    check(sgp::BackgroundBufferView(phaseColor,&phaseColorView)&&
++          sgp::BackgroundBufferView(phaseZ,&phaseZView)&&
++          phaseColorView.pitch==14&&phaseZView.pitch==14,
++          "pixelate phase fixture uses a two-mod-four pitch");
++    std::memset(phaseColorView.data,0x22,phaseColorView.bytes);
++    for(unsigned yy=0;yy<2;++yy)for(unsigned xx=0;xx<7;++xx)
++        write(phaseZView.data,std::size_t(yy)*14+std::size_t(xx)*2,0x7fff);
++    std::vector<BYTE> expectedPhaseColor(phaseColorView.data,
++                                         phaseColorView.data+phaseColorView.bytes);
++    std::vector<BYTE> expectedPhaseZ(phaseZView.data,phaseZView.data+phaseZView.bytes);
++    for(const auto& sample:pixelateSamples) {
++        const auto offset=std::size_t(sample.y)*14+std::size_t(sample.x)*2;
++        const bool checker=bool(reinterpret_cast<std::uintptr_t>(phaseColorView.data+offset)&2)==
++                           bool(sample.y&1);
++        if(!checker)continue;
++        write(expectedPhaseColor.data(),offset,f.pal[sample.index]);
++        write(expectedPhaseZ.data(),offset,pixelateDepth);
+     }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto pixelateCallsBeforePhase=rustPixelateZCalls;
++#endif
++    check(Blt8BPPDataTo16BPPBufferTransZPixelate(
++              phaseColor,14,phaseZ,pixelateDepth,&f.source,0,0,0),
++          "pixelate physical-address phase with two-mod-four pitch");
++    check(!std::memcmp(phaseColorView.data,expectedPhaseColor.data(),phaseColorView.bytes)&&
++          !std::memcmp(phaseZView.data,expectedPhaseZ.data(),phaseZView.bytes),
++          "pixelate physical-address phase preserves both complete buffers");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBeforePhase+1&&
++          lastPixelateColorSurface.pitch==14&&lastPixelateDepthSurface.pitch==14,
++          "two-mod-four pitch reaches Rust unchanged");
++#endif
++    check(sgp::FreeBackgroundBuffer(phaseColor)&&sgp::FreeBackgroundBuffer(phaseZ),
++          "pixelate phase buffers release");
++    f.bytes[1]=translucentBytes[1];f.bytes[11]=translucentBytes[11];
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto pixelateCallsBeforeObscured=rustPixelateZCalls;
++#endif
+     for(unsigned mode=0;mode<2;++mode) {
+         reset();setz(1,0,depth);setz(2,0,depth+1);setz(3,0,depth+1);
+         check(mode?Blt8BPPDataTo16BPPBufferTransZClipPixelateObscured(b,pitch,z,depth,&f.source,0,0,0,&full):Blt8BPPDataTo16BPPBufferTransZPixelateObscured(b,pitch,z,depth,&f.source,0,0,0),"both obscured exports");
+         check(px(0,0)==0x4000&&px(1,0)==0x2222&&px(2,0)==0x4002&&px(3,0)==0x2222,"obscured strict depth then checker");
+         check(zp(0,0)==depth&&zp(2,0)==depth+1,"obscured checker keeps old depth");
+     }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBeforeObscured,
++          "obscured exports remain outside the pixelate Rust ABI");
++#endif
+ 
+ 
+     ShadeTable[0x2222]=0x1111;IntensityTable[0x2222]=0x3333;
+@@ -470,14 +598,65 @@ void test() {
+ 
+ 
+     reset();SGPRect strip{1,1,4,2};SetClippingRect(&strip);
++    std::vector<BYTE> expectedPixelateClipColor(color,color+cv.bytes);
++    std::vector<BYTE> expectedPixelateClipZ(zv.data,zv.data+zv.bytes);
++    for(const auto& sample:originalSamples) {
++        if(sample.x<1||sample.x>=4||sample.y!=1)continue;
++        const auto offset=std::size_t(sample.y)*pitch+std::size_t(sample.x)*2;
++        const bool checker=bool(reinterpret_cast<std::uintptr_t>(color+offset)&2)==false;
++        if(checker)write(expectedPixelateClipColor.data(),offset,f.pal[sample.index]);
++    }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto pixelateCallsBeforeGlobalClip=rustPixelateZCalls;
++#endif
+     check(Blt8BPPDataTo16BPPBufferTransZNBClipPixelate(b,pitch,z,depth,&f.source,0,0,0,nullptr),"top/left/right clipping and global clip");
+-    check(px(1,1)==0x2222&&px(2,1)==0x4006&&px(3,1)==0x2222&&px(0,1)==0x2222,"ordinary clip retains parity without top skip toggle");
++    check(!std::memcmp(color,expectedPixelateClipColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedPixelateClipZ.data(),zv.bytes),
++          "ordinary global clip retains phase and both complete buffers");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBeforeGlobalClip+1&&
++          lastPixelateWrite==0&&lastPixelateClip.left==1&&
++          lastPixelateClip.top==1&&lastPixelateClip.right==4&&
++          lastPixelateClip.bottom==2,
++          "global pixelate clip reaches Rust with its effective rectangle");
++#endif
+     reset();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&strip),"shadow explicit top clipping decodes structural runs");
+     check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(5,1)==0x2222&&px(1,0)==0x2222,"explicit shadow clip shades all literals and preserves outside edges");
+     reset();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,nullptr),"shadow null clip uses global clipping rectangle");
+     check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(5,1)==0x2222&&px(1,0)==0x2222,"global shadow clip matches explicit clip");
++    reset();f.object.sOffsetX=f.object.sOffsetY=-1;
++    SGPRect negativePixelateClip{0,0,4,1};
++    std::vector<BYTE> expectedNegativePixelateColor(color,color+cv.bytes);
++    std::vector<BYTE> expectedNegativePixelateZ(zv.data,zv.data+zv.bytes);
++    for(const auto& sample:originalSamples) {
++        const INT32 x=INT32(sample.x)-1,y=INT32(sample.y)-1;
++        if(x<0||x>=4||y!=0)continue;
++        const auto offset=std::size_t(y)*pitch+std::size_t(x)*2;
++        const bool checker=bool(reinterpret_cast<std::uintptr_t>(color+offset)&2)==true;
++        if(!checker)continue;
++        write(expectedNegativePixelateColor.data(),offset,f.pal[sample.index]);
++        write(expectedNegativePixelateZ.data(),offset,pixelateDepth);
++    }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto pixelateCallsBeforeNegative=rustPixelateZCalls;
++#endif
++    check(Blt8BPPDataTo16BPPBufferTransZClipPixelate(
++              b,pitch,z,pixelateDepth,&f.source,0,0,0,&negativePixelateClip),
++          "negative pixelate frame offset clips safely");
++    check(!std::memcmp(color,expectedNegativePixelateColor.data(),cv.bytes)&&
++          !std::memcmp(zv.data,expectedNegativePixelateZ.data(),zv.bytes),
++          "negative pixelate frame preserves both complete buffers");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBeforeNegative+1&&
++          lastPixelateWrite==1&&lastPixelateFrame.x==-1&&
++          lastPixelateFrame.y==-1&&lastPixelateClip.left==0&&
++          lastPixelateClip.top==0&&lastPixelateClip.right==4&&
++          lastPixelateClip.bottom==1,
++          "negative pixelate frame and clip reach Rust unchanged");
++#endif
++    f.object.sOffsetX=f.object.sOffsetY=0;
+     reset();
+     check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(b,pitch,&f.source,0,0,0,&strip),"outline shadow top clipping decodes structural runs");
+     check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(1,0)==0x2222,"top-clipped row includes254 and preserves all outside edges");
+@@ -501,6 +680,17 @@ void test() {
+     rejectRustTranslucentZ=false;
+     check(rustTranslucentZCalls==translucentCallsBeforeRejection+2,
+           "rejected Rust translucent calls have no C++ retry");
++    const auto pixelateCallsBeforeRejection=rustPixelateZCalls;
++    rejectRustPixelateZ=true;
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,z,depth,&f.source,0,0,0),
++          "Rust pixelate writing Z rejection is final");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZNBPixelate(
++              b,pitch,z,depth,&f.source,0,0,0),
++          "Rust pixelate NB rejection is final");unchanged();
++    rejectRustPixelateZ=false;
++    check(rustPixelateZCalls==pixelateCallsBeforeRejection+2,
++          "rejected Rust pixelate calls have no C++ retry");
+     const auto callsBeforeRejection=rustShadowCalls;rejectRustShadow=true;
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"Rust shadow rejection is final");
+     rejectRustShadow=false;unchanged();
+@@ -517,6 +707,7 @@ void test() {
+     f.bytes.back()=7;
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto translucentCallsBeforeMalformed=rustTranslucentZCalls;
++    const auto pixelateCallsBeforeMalformed=rustPixelateZCalls;
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+               b,pitch,z,depth,&f.source,0,0,0),
+@@ -524,6 +715,13 @@ void test() {
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     check(rustTranslucentZCalls==translucentCallsBeforeMalformed+1,
+           "malformed translucent stream reaches Rust exactly once");
++#endif
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,z,depth,&f.source,0,0,0),
++          "malformed later row reaches pixelate Z validation");unchanged();
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustPixelateZCalls==pixelateCallsBeforeMalformed+1,
++          "malformed pixelate stream reaches Rust exactly once");
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"malformed later row");unchanged();
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+@@ -542,6 +740,7 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,8,0,0),"Rust shadow selection keeps actual width bounds");unchanged();
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto translucentCallsBeforePrevalidation=rustTranslucentZCalls;
++    const auto pixelateCallsBeforePrevalidation=rustPixelateZCalls;
+     const auto tableZCallsBeforePrevalidation=rustTableZCalls;
+ #endif
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+@@ -553,6 +752,18 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+               b,pitch,b,depth,&f.source,0,0,0),
+           "translucent Z/color alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch+2,z,depth,&f.source,0,0,0),
++          "pixelate actual pitch");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,nullptr,depth,&f.source,0,0,0),
++          "pixelate null Z");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,b,depth,&f.source,0,0,0),
++          "pixelate Z/color alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,z,depth,&f.source,8,0,0),
++          "pixelate actual width");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch+2,z,depth,&f.source,0,0,0),"actual pitch");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,nullptr,depth,&f.source,0,0,0),"null Z");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,b,depth,&f.source,0,0,0),"shadow Z/color alias");unchanged();
+@@ -566,11 +777,17 @@ void test() {
+     const std::vector<BYTE> mismatchedBefore(mismatchedBytes,mismatchedBytes+std::size_t(pitch)*2);
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,reinterpret_cast<UINT16*>(mismatchedBytes),depth,&f.source,0,0,0),
+           "mismatched registered Z geometry");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,reinterpret_cast<UINT16*>(mismatchedBytes),depth,&f.source,0,0,0),
++          "pixelate mismatched registered Z geometry");unchanged();
+     check(!std::memcmp(mismatchedBytes,mismatchedBefore.data(),mismatchedBefore.size()),
+           "mismatched registered Z remains unchanged");
+     check(sgp::FreeBackgroundBuffer(mismatched),"free mismatched registered Z");
+     check(!Blt8BPPDataTo16BPPBufferShadow(foreign,20,&f.source,0,0,0),"foreign destination");unchanged();
+     auto* save=f.source.pPixData;f.source.pPixData=color;f.source.uiSizePixData=static_cast<UINT32>(cv.bytes);
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,z,depth,&f.source,0,0,0),
++          "pixelate encoded stream alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"encoded stream alias");unchanged();f.source.pPixData=save;f.source.uiSizePixData=static_cast<UINT32>(f.bytes.size());
+     f.source.pPixData=zv.data;f.source.uiSizePixData=static_cast<UINT32>(zv.bytes);
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch,z,depth,&f.source,0,0,0),"encoded stream aliases Z");unchanged();
+@@ -583,10 +800,15 @@ void test() {
+     check(!Blt8BPPDataTo16BPPBufferTransZTranslucent(
+               b,pitch,z,depth,&f.source,0,0,0),
+           "translucent palette alias");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferTransZPixelate(
++              b,pitch,z,depth,&f.source,0,0,0),
++          "pixelate palette alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferTransMirror(b,pitch,&f.source,0,0,0),"palette alias");unchanged();f.source.pShadeCurrent=pal;
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     check(rustTranslucentZCalls==translucentCallsBeforePrevalidation,
+           "translucent prevalidation rejects before Rust dispatch");
++    check(rustPixelateZCalls==pixelateCallsBeforePrevalidation,
++          "pixelate prevalidation rejects before Rust dispatch");
+ #endif
+     patch.fill(47);check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"invalid bank OR rejected");unchanged();
+     patch.fill(0);patch[0]=1;f.object.sOffsetX=200;SGPRect invalid{0,0,400,4};
+@@ -594,12 +816,16 @@ void test() {
+     SGPRect off{50,50,60,60},inverted{4,2,1,1};
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto translucentCallsBeforeNoOps=rustTranslucentZCalls;
++    const auto pixelateCallsBeforeNoOps=rustPixelateZCalls;
+     const auto tableZCallsBeforeNoOps=rustTableZCalls;
+ #endif
+     f.bytes.back()=7;
+     check(Blt8BPPDataTo16BPPBufferTransZClipTranslucent(
+               b,pitch,z,depth,&f.source,0,0,0,&off),
+           "fully clipped translucent keeps no-decode early success");unchanged();
++    check(Blt8BPPDataTo16BPPBufferTransZClipPixelate(
++              b,pitch,z,depth,&f.source,0,0,0,&off),
++          "fully clipped pixelate keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&off),"fully clipped keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowZClip(b,pitch,z,depth,&f.source,0,0,0,&off),"fully clipped table Z keeps no-decode early success");unchanged();
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();
+@@ -608,6 +834,8 @@ void test() {
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     check(rustTranslucentZCalls==translucentCallsBeforeNoOps,
+           "fully clipped translucent no-op does not reach Rust");
++    check(rustPixelateZCalls==pixelateCallsBeforeNoOps,
++          "fully clipped pixelate no-op does not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeNoOps,
+           "fully clipped table Z no-ops do not reach Rust");
+ #endif
+@@ -615,6 +843,7 @@ void test() {
+     f.source.pPixData=nullptr;f.source.pShadeCurrent=nullptr;
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     const auto translucentCallsBeforeBlank=rustTranslucentZCalls;
++    const auto pixelateCallsBeforeBlank=rustPixelateZCalls;
+     const auto tableZCallsBeforeBlank=rustTableZCalls;
+ #endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+@@ -631,6 +860,8 @@ void test() {
+ #ifdef P710_TEST_RUST_SHADOW_DISPATCH
+     check(rustTranslucentZCalls==translucentCallsBeforeBlank,
+           "blank translucent inputs do not reach Rust");
++    check(rustPixelateZCalls==pixelateCallsBeforeBlank,
++          "blank pixelate inputs do not reach Rust");
+     check(rustTableZCalls==tableZCallsBeforeBlank,
+           "blank table Z inputs do not reach Rust");
+ #endif
+@@ -641,6 +872,9 @@ void test() {
+     check(rustTranslucentZCalls==16&&rustTranslucentWriteZCalls==9&&
+           rustTranslucentNoWriteZCalls==7,
+           "valid, malformed and forced-rejection translucent paths reach Rust once");
++    check(rustPixelateZCalls==10&&rustPixelateWriteZCalls==6&&
++          rustPixelateNoWriteZCalls==4,
++          "valid, malformed and forced-rejection pixelate paths reach Rust once");
+     check(rustShadowCalls==10&&rustIntensityCalls==2,
+           "eight shadow and two intensity non-Z paths reached Rust");
+     check(rustTableZCalls==17&&rustShadowZCalls==10&&rustIntensityZCalls==7&&
+

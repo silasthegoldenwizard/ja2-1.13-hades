@@ -1,0 +1,332 @@
+diff --git a/sgp/NativeVideo.cpp b/sgp/NativeVideo.cpp
+index fbdbc41..f0aea9d 100644
+--- a/sgp/NativeVideo.cpp
++++ b/sgp/NativeVideo.cpp
+@@ -2,6 +2,9 @@
+ #include "SDLPresentation.h"
+ #include "vobject.h"
+ #include "clip_state.h"
++#ifdef P710_RUST_VIEWPORT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -48,11 +51,15 @@ void closeCursor()
+ }
+ bool dimensions(UINT32 w, UINT32 h, UINT32 depth, UINT32 s)
+ {
++#ifdef P710_RUST_VIEWPORT
++    return ja2_blt_video_dimensions(w,h,depth,s) != 0;
++#else
+     if (!w || !h || w>65535 || h>65535 || depth!=16 || !s || s>static_cast<UINT32>(std::numeric_limits<int>::max())/w || s>static_cast<UINT32>(std::numeric_limits<int>::max())/h) return false;
+     const std::uint64_t pitch=((static_cast<std::uint64_t>(w)*2+7)&~std::uint64_t(7))+8;
+     const std::uint64_t sw=static_cast<std::uint64_t>(w)*s, sh=static_cast<std::uint64_t>(h)*s;
+     const auto limit=std::min(static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),static_cast<std::uint64_t>(std::numeric_limits<std::ptrdiff_t>::max()));
+     return pitch*h<=limit/3 && sw*sh<=limit/4;
++#endif
+ }
+ void copy(BYTE* d, UINT32 dp, const BYTE* s, UINT32 sp, const SGPRect& r)
+ {
+@@ -65,6 +72,19 @@ sgp::NativeVideoRegionState regionState()
+     state.viewportBottom=std::clamp(state.viewportBottom,INT32{0},static_cast<INT32>(height));
+     return state;
+ }
++#ifdef P710_RUST_VIEWPORT
++void queueRegion(decltype(dirty)& target, std::size_t& used, Ja2ScrollRect rect, INT32 split)
++{
++    const auto remaining = static_cast<UINT32>(target.size() - used);
++    const auto plan = ja2_blt_video_regions(width, height, rect, split, remaining);
++    if (plan.count > remaining || plan.count > std::size(plan.rects)) { InvalidateScreen(); return; }
++    for (UINT32 i = 0; i < plan.count; ++i) {
++        const auto& part = plan.rects[i];
++        target[used++] = {part.left, part.top, part.right, part.bottom};
++    }
++    if (plan.full) InvalidateScreen();
++}
++#else
+ void addExtended(INT32 l,INT32 t,INT32 r,INT32 b)
+ {
+     const auto left=std::max<INT32>(0,l), top=std::max<INT32>(0,t);
+@@ -74,6 +94,7 @@ void addExtended(INT32 l,INT32 t,INT32 r,INT32 b)
+     if (extendedCount==extendedDirty.size()) { InvalidateScreen(); return; }
+     extendedDirty[extendedCount++]={left,top,right,bottom};
+ }
++#endif
+ }
+ void sgp::SetNativeVideoRegionSource(NativeVideoRegionSource source) { regionSource=source; }
+ void sgp::SetNativeVideoScrollHooks(NativeVideoScrollHooks hooks) { scrollHooks=hooks; }
+@@ -156,11 +177,15 @@ void EndFrameBufferRender()
+ void InvalidateRegion(INT32 l, INT32 t, INT32 r, INT32 b)
+ {
+     if (!active || full) return;
++#ifdef P710_RUST_VIEWPORT
++    queueRegion(dirty, count, {l,t,r,b}, -1);
++#else
+     const std::int64_t left=std::max<std::int64_t>(0,l), top=std::max<std::int64_t>(0,t);
+     const std::int64_t right=std::min<std::int64_t>(width,r), bottom=std::min<std::int64_t>(height,b);
+     if (left>=right || top>=bottom) return;
+     if (count==dirty.size()) { InvalidateScreen(); return; }
+     dirty[count++]={static_cast<INT32>(left),static_cast<INT32>(top),static_cast<INT32>(right),static_cast<INT32>(bottom)};
++#endif
+ }
+ void InvalidateRegionEx(INT32 l,INT32 t,INT32 r,INT32 b,UINT32  )
+ {
+@@ -168,10 +193,14 @@ void InvalidateRegionEx(INT32 l,INT32 t,INT32 r,INT32 b,UINT32  )
+     const auto state=regionState();
+ 
+ 
++#ifdef P710_RUST_VIEWPORT
++    queueRegion(extendedDirty, extendedCount, {l,t,r,b}, state.viewportBottom);
++#else
+     if (t<=state.viewportBottom && b>state.viewportBottom) {
+         addExtended(l,t,r,state.viewportBottom);
+         if (!full) addExtended(l,state.viewportBottom,r,b);
+     } else addExtended(l,t,r,b);
++#endif
+ }
+ void InvalidateRegions(SGPRect* regions, UINT32 n)
+ {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 4116643..a09c873 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -753,6 +753,23 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_render_viewer)
+     add_library(p710_video OBJECT "${P710_SOURCE_ROOT}/sgp/NativeVideo.cpp")
+     target_link_libraries(p710_video PUBLIC p710_presentation p710_render p710_scroll p710_background)
++    add_executable(p710_native_video_region_tests native_video_region_tests.cpp)
++    target_link_libraries(p710_native_video_region_tests PRIVATE p710_presentation p710_scroll p710_background
++      p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_video_region_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_video_region_tests)
++    add_test(NAME video.dirty_geometry COMMAND p710_native_video_region_tests --matrix)
++    if(P710_RUST_VIEWPORT)
++      add_dependencies(p710_video p710_rust_blit_header)
++      target_compile_definitions(p710_video PRIVATE P710_RUST_VIEWPORT)
++      add_dependencies(p710_native_video_region_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_video_region_tests PRIVATE P710_RUST_VIEWPORT P710_TEST_RUST_VIEWPORT)
++      foreach(symbol IN ITEMS dimensions regions)
++        target_link_options(p710_native_video_region_tests PRIVATE "LINKER:--wrap=ja2_blt_video_${symbol}")
++      endforeach()
++      add_test(NAME video.dirty_ffi_contract COMMAND p710_native_video_region_tests --abi)
++      add_test(NAME video.dirty_rust_dispatch COMMAND p710_native_video_region_tests --dispatch)
++    endif()
+     foreach(kind tests viewer)
+       add_executable(p710_native_video_${kind} native_video_${kind}.cpp)
+       target_link_libraries(p710_native_video_${kind} PRIVATE p710_video p710_presentation
+diff --git a/tests/native-core/native_video_region_tests.cpp b/tests/native-core/native_video_region_tests.cpp
+new file mode 100644
+index 0000000..e5c65f2
+--- /dev/null
++++ b/tests/native-core/native_video_region_tests.cpp
+@@ -0,0 +1,209 @@
++#include <iostream>
++#include <cstring>
++#include <climits>
++#include <stdexcept>
++#include <cstdint>
++#include <limits>
++#include "NativeVideo.cpp"
++
++namespace region_test {
++std::uint64_t digest = 0xcbf29ce484222325ULL, checks = 0;
++INT32 sourceEdge = 17;
++bool sourceScrolling = false;
++unsigned sourceCalls = 0;
++decltype(dirty) expectedDirty{}, expectedExtended{};
++
++sgp::NativeVideoRegionState testSource() noexcept {
++    ++sourceCalls;
++    return sgp::NativeVideoRegionState{sourceEdge, sourceScrolling};
++}
++void mix(std::uint64_t value) { digest = (digest ^ value) * 0x100000001b3ULL; }
++void require(bool ok, const char* reason) {
++    ++checks;
++    if (!ok) throw std::runtime_error(reason);
++}
++void reset(std::size_t ordinary, std::size_t extended, bool on = true, bool filled = false) {
++    active = on; full = filled; width = 32; height = 24;
++    count = ordinary; extendedCount = extended;
++    regionSource = testSource; sourceCalls = 0; sourceEdge = 17; sourceScrolling = false;
++    for (std::size_t i = 0; i < dirty.size(); ++i) {
++        const auto x = static_cast<INT32>(i);
++        dirty[i] = expectedDirty[i] = {-101, x, -103, -104};
++        extendedDirty[i] = expectedExtended[i] = {-201, -202, x, -204};
++    }
++}
++void slot(const SGPRect& actual, const SGPRect& expected, const char* reason) {
++    require(actual.iLeft == expected.iLeft && actual.iTop == expected.iTop &&
++            actual.iRight == expected.iRight && actual.iBottom == expected.iBottom, reason);
++    mix(static_cast<std::uint32_t>(actual.iLeft)); mix(static_cast<std::uint32_t>(actual.iTop));
++    mix(static_cast<std::uint32_t>(actual.iRight)); mix(static_cast<std::uint32_t>(actual.iBottom));
++}
++void verify(bool filled, std::size_t ordinary, std::size_t extended, unsigned calls = 0) {
++    require(full == filled, "full"); require(count == ordinary, "count");
++    require(extendedCount == extended, "extendedCount"); require(sourceCalls == calls, "source calls");
++    mix(full); mix(count); mix(extendedCount); mix(sourceCalls);
++    for (std::size_t i = 0; i < dirty.size(); ++i) {
++        slot(dirty[i], expectedDirty[i], "ordinary slot");
++        slot(extendedDirty[i], expectedExtended[i], "extended slot");
++    }
++}
++void matrix() {
++    const struct { UINT32 w, h, depth, factor; bool valid; } sizes[] = {
++        {0,1,16,1,false}, {1,0,16,1,false}, {1,1,16,0,false}, {1,1,32,1,false},
++        {65536,1,16,1,false}, {1,65536,16,1,false}, {65535,65535,16,1,true},
++        {65535,1,16,32768,true}, {1,65535,16,32769,false}, {65535,65535,16,32768,false},
++        {1,1,16,1518500249,true}, {1,1,16,1518500250,false}, {1,1,16,UINT32_MAX,false}
++    };
++    for (const auto& row : sizes) {
++        const bool result = dimensions(row.w, row.h, row.depth, row.factor);
++        require(result == row.valid, "dimensions"); mix(result);
++    }
++    const std::size_t levels[] = {0,126,127,128};
++    for (auto c : levels) for (auto e : levels) {
++        reset(c, e);
++        InvalidateRegion(INT_MIN, INT_MIN, INT_MAX, INT_MAX);
++        if (c < 128) expectedDirty[c] = {0,0,32,24};
++        verify(c == 128, c == 128 ? 0 : c + 1, c == 128 ? 0 : e);
++
++        reset(c, e); sourceScrolling = c != e;
++        InvalidateRegionEx(INT_MIN, INT_MIN, INT_MAX, INT_MAX, 0);
++        if (e < 128) expectedExtended[e] = {0,0,32,17};
++        if (e < 127) expectedExtended[e + 1] = {0,17,32,24};
++        verify(e >= 127, e >= 127 ? 0 : c, e >= 127 ? 0 : e + 2, 1);
++
++        reset(c, e);
++        InvalidateRegion(8, 0, 7, 24);
++        InvalidateRegionEx(32, -1, INT_MAX, INT_MAX, 0);
++        verify(false, c, e, 1);
++    }
++    const INT32 edges[] = {INT_MIN, 0, 24, INT_MAX};
++    for (auto edge : edges) {
++        reset(126, 127); sourceEdge = edge;
++        InvalidateRegionEx(-3, -4, 16, 30, 0);
++        expectedExtended[127] = {0,0,16,24};
++        verify(false, 126, 128, 1);
++    }
++    reset(127, 126); regionSource = nullptr;
++    InvalidateRegionEx(3, 4, 9, 30, 0);
++    expectedExtended[126] = {3,4,9,24};
++    verify(false, 127, 127);
++    reset(126, 127);
++    InvalidateRegionEx(1, 17, 9, 20, 0);
++    expectedExtended[127] = {1,17,9,20};
++    verify(false, 126, 128, 1);
++
++    SGPRect one{1,2,3,4};
++    for (int mode = 0; mode < 2; ++mode) {
++        reset(127, 126, mode != 0, mode != 0);
++        InvalidateRegion(1, 2, 3, 4);
++        InvalidateRegionEx(1, 2, 3, 20, 0);
++        InvalidateRegions(&one, 129);
++        verify(mode != 0, 127, 126);
++    }
++    reset(127, 126); InvalidateRegions(nullptr, 129); verify(false, 127, 126);
++    reset(127, 126); InvalidateRegions(&one, 129); verify(true, 0, 0);
++
++    SGPRect batch[128];
++    reset(0, 126);
++    for (auto& item : batch) item = one;
++    InvalidateRegions(batch, 128);
++    expectedDirty.fill(one);
++    verify(false, 128, 126);
++    reset(127, 128);
++    batch[0] = {4,2,4,5}; batch[1] = {-1,2,5,9}; batch[2] = {0,24,8,30};
++    InvalidateRegions(batch, 128);
++    expectedDirty[127] = {0,2,5,9};
++    verify(true, 0, 0);
++}
++}
++
++#ifdef P710_TEST_RUST_VIEWPORT
++namespace {
++unsigned dimensionCalls = 0, regionCalls = 0;
++int mutation = 0;
++}
++extern "C" UINT32 __real_ja2_blt_video_dimensions(UINT32, UINT32, UINT32, UINT32);
++extern "C" Ja2VideoPlan __real_ja2_blt_video_regions(UINT32, UINT32, Ja2ScrollRect, INT32, UINT32);
++extern "C" UINT32 __wrap_ja2_blt_video_dimensions(UINT32 w, UINT32 h, UINT32 depth, UINT32 s)
++{
++    ++dimensionCalls;
++    const auto value = __real_ja2_blt_video_dimensions(w,h,depth,s);
++    return mutation ? 1u - value : value;
++}
++extern "C" Ja2VideoPlan __wrap_ja2_blt_video_regions(UINT32 w, UINT32 h, Ja2ScrollRect rect, INT32 split, UINT32 slots)
++{
++    ++regionCalls;
++    auto value = __real_ja2_blt_video_regions(w,h,rect,split,slots);
++    if (mutation == 1) value.rects[0].left = 7;
++    if (mutation == 2) value.rects[1].top = 21;
++    if (mutation == 3) value.full = 1;
++    if (mutation == 4) value.count = 3;
++    return value;
++}
++namespace region_test {
++void check(bool ok) { require(ok, "video region ABI"); }
++void abi()
++{
++    static_assert(sizeof(Ja2VideoPlan) == 40);
++    check(ja2_blt_video_dimensions(65535,65535,16,1) == 1);
++    check(ja2_blt_video_dimensions(1,1,16,INT_MAX) == 0);
++    check(ja2_blt_video_dimensions(640,480,32,1) == 0);
++    const Ja2ScrollRect extent{INT_MIN,INT_MIN,INT_MAX,INT_MAX};
++    const auto all = ja2_blt_video_regions(84,42,extent,-1,1);
++    check(all.count == 1 && !all.full && !all.rects[0].left && !all.rects[0].top);
++    check(all.rects[0].right == 84 && all.rects[0].bottom == 42);
++    const auto parts = ja2_blt_video_regions(84,42,extent,17,2);
++    check(parts.count == 2 && !parts.full && parts.rects[0].bottom == 17);
++    check(parts.rects[1].top == 17 && parts.rects[1].bottom == 42);
++    const auto over = ja2_blt_video_regions(84,42,extent,17,1);
++    check(over.count == 1 && over.full == 1 && over.rects[0].bottom == 17);
++    const auto empty = ja2_blt_video_regions(84,42,{4,5,4,50},0,0);
++    check(!empty.count && !empty.full);
++    check(!ja2_blt_video_regions(0,42,extent,0,2).count);
++    check(!ja2_blt_video_regions(84,42,extent,43,2).count);
++}
++
++void dispatch()
++{
++    active = true;
++    width = 84; height = 42; count = extendedCount = 0; full = false;
++    regionSource = []() noexcept { return sgp::NativeVideoRegionState{17,false}; };
++    mutation = 1;
++    check(!dimensions(640,480,16,1) && dimensionCalls == 1);
++    InvalidateRegion(1,2,12,24);
++    check(count == 1 && dirty[0].iLeft == 7 && regionCalls == 1);
++    mutation = 2;
++    InvalidateRegionEx(1,2,12,24,0);
++    check(extendedCount == 2 && extendedDirty[1].iTop == 21 && regionCalls == 2);
++    mutation = 3;
++    InvalidateRegion(0,0,2,3);
++    check(full && !count && !extendedCount && regionCalls == 3);
++    InvalidateRegionEx(1,2,12,24,0);
++    check(regionCalls == 3);
++    mutation = 4;
++    full = false;
++    InvalidateRegion(0,0,2,3);
++    check(full && !count && regionCalls == 4);
++    active = false;
++    regionSource = nullptr;
++}
++}
++#endif
++int main(int argc, char** argv) {
++    if (argc != 2) return 2;
++    try {
++        if (!std::strcmp(argv[1], "--matrix")) region_test::matrix();
++#ifdef P710_TEST_RUST_VIEWPORT
++        else if (!std::strcmp(argv[1], "--abi")) region_test::abi();
++        else if (!std::strcmp(argv[1], "--dispatch")) region_test::dispatch();
++#endif
++        else return 2;
++        std::cout << "PASS: " << region_test::checks << " video region " << argv[1] << " checks";
++        if (!std::strcmp(argv[1], "--matrix")) std::cout << " digest=0x" << std::hex << region_test::digest;
++        std::cout << '\n';
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << "FAIL: " << error.what() << '\n';
++        return 1;
++    }
++}

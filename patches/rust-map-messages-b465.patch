@@ -1,0 +1,655 @@
+diff --git a/Strategic/Map Screen Interface Bottom.cpp b/Strategic/Map Screen Interface Bottom.cpp
+index 9020ff4..fc71578 100644
+--- a/Strategic/Map Screen Interface Bottom.cpp	
++++ b/Strategic/Map Screen Interface Bottom.cpp	
+@@ -54,6 +54,9 @@
+ #include "connect.h"
+ 
+ #include <language.hpp>
++#ifdef P710_RUST_MAP
++#include "ja2_map.h"
++#endif
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -776,8 +779,50 @@ void BtnTimeCompressLessMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ 
+ 
+ 
++#ifdef P710_RUST_MAP
++static void HandleMessageButton(GUI_BUTTON* btn, INT32 reason, bool up, UINT32& last)
++{
++	static_assert(BUTTON_CLICKED_ON == 2 && MSYS_HAS_BACKRECT == 512 && MESSAGE_BTN_SCROLL_TIME == 100);
++	static_assert(MSYS_CALLBACK_REASON_LBUTTON_DWN == 4 && MSYS_CALLBACK_REASON_LBUTTON_UP == 8 &&
++	              MSYS_CALLBACK_REASON_LBUTTON_REPEAT == 256 && MSYS_CALLBACK_REASON_RBUTTON_DWN == 16 &&
++	              MSYS_CALLBACK_REASON_RBUTTON_UP == 32 && MSYS_CALLBACK_REASON_RBUTTON_REPEAT == 512);
++	static_assert(SLIDER_HEIGHT == 11);
++	const auto result = ja2_map_message_button(reason, up, MAX_MESSAGES_ON_MAP_BOTTOM,
++	                                           btn ? btn->uiFlags : 0, btn ? btn->Area.uiFlags : 0,
++	                                           GetJA2Clock(), last);
++	if (result.action == 1)
++	{
++		if (IsMapScreenHelpTextUp())
++		{
++			StopMapScreenHelpText();
++			return;
++		}
++		if (!btn) return;
++		btn->uiFlags |= BUTTON_CLICKED_ON;
++		last = 0;
++	}
++	else if (result.action == 2)
++		btn->uiFlags &= ~BUTTON_CLICKED_ON;
++	if (result.dirty)
++		fMapScreenBottomDirty = TRUE;
++	if (result.action == 2 || result.action == 3)
++	{
++		if (up)
++			MapScreenMsgScrollUp(result.lines);
++		else
++			MapScreenMsgScrollDown(result.lines);
++		if (result.action == 3)
++			last = GetJA2Clock();
++	}
++}
++#endif
++
+ void BtnMessageDownMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ {
++#ifdef P710_RUST_MAP
++	static UINT32 last = 0;
++	HandleMessageButton(btn, reason, false, last);
++#else
+ 	static INT32 iLastRepeatScrollTime = 0;
+ 
+ 	if( reason & MSYS_CALLBACK_REASON_LBUTTON_DWN )
+@@ -870,11 +915,16 @@ void BtnMessageDownMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ 		iLastRepeatScrollTime = GetJA2Clock( );
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+ void BtnMessageUpMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ {
++#ifdef P710_RUST_MAP
++	static UINT32 last = 0;
++	HandleMessageButton(btn, reason, true, last);
++#else
+ 	static INT32 iLastRepeatScrollTime = 0;
+ 
+ 
+@@ -969,6 +1019,7 @@ void BtnMessageUpMapScreenCallback( GUI_BUTTON *btn,INT32 reason )
+ 		iLastRepeatScrollTime = GetJA2Clock( );
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+@@ -980,7 +1031,12 @@ void EnableDisableMessageScrollButtonsAndRegions( void )
+ 	ubNumMessages = GetRangeOfMapScreenMessages();
+ 
+ 	// if no scrolling required, or already showing the topmost message
++#ifdef P710_RUST_MAP
++	const auto bar = ja2_map_message_bar(ubNumMessages, MAX_MESSAGES_ON_MAP_BOTTOM, gubFirstMapscreenMessageIndex);
++	if (!bar.up)
++#else
+ 	if( ( ubNumMessages <= MAX_MESSAGES_ON_MAP_BOTTOM ) || ( gubFirstMapscreenMessageIndex == 0 ) )
++#endif
+ 	{
+ 		DisableButton( guiMapMessageScrollButtons[ MAP_SCROLL_MESSAGE_UP ] );
+ 		ButtonList[ guiMapMessageScrollButtons[ MAP_SCROLL_MESSAGE_UP ] ]->uiFlags &= ~( BUTTON_CLICKED_ON );
+@@ -991,8 +1047,12 @@ void EnableDisableMessageScrollButtonsAndRegions( void )
+ 	}
+ 
+ 	// if no scrolling required, or already showing the last message
++#ifdef P710_RUST_MAP
++	if (!bar.down)
++#else
+ 	if( ( ubNumMessages <= MAX_MESSAGES_ON_MAP_BOTTOM ) ||
+ 			( ( gubFirstMapscreenMessageIndex + MAX_MESSAGES_ON_MAP_BOTTOM ) >= ubNumMessages ) )
++#endif
+ 	{
+ 		DisableButton( guiMapMessageScrollButtons[ MAP_SCROLL_MESSAGE_DOWN ] );
+ 		ButtonList[ guiMapMessageScrollButtons[ MAP_SCROLL_MESSAGE_DOWN ] ]->uiFlags &= ~( BUTTON_CLICKED_ON );
+@@ -1002,7 +1062,11 @@ void EnableDisableMessageScrollButtonsAndRegions( void )
+ 		EnableButton( guiMapMessageScrollButtons[ MAP_SCROLL_MESSAGE_DOWN ] );
+ 	}
+ 
++#ifdef P710_RUST_MAP
++	if (!bar.enabled)
++#else
+ 	if( ubNumMessages <= MAX_MESSAGES_ON_MAP_BOTTOM )
++#endif
+ 	{
+ 		MSYS_DisableRegion( &gMapMessageScrollBarRegion );
+ 	}
+@@ -1134,9 +1198,11 @@ void DeleteMapScreenBottomMessageScrollRegion( void )
+ void MapScreenMessageScrollBarCallBack( MOUSE_REGION *pRegion, INT32 iReason )
+ {
+ 	SGP_POINT_XY MousePos;
++#ifndef P710_RUST_MAP
+ 	UINT8 ubMouseYOffset;
+ 	UINT8	ubDesiredSliderOffset;
+ 	UINT8 ubDesiredMessageIndex;
++#endif
+ 	UINT8 ubNumMessages;
+ 
+ 
+@@ -1164,6 +1230,12 @@ void MapScreenMessageScrollBarCallBack( MOUSE_REGION *pRegion, INT32 iReason )
+ 			ScreenToClient(ghWindow, &MousePos); // In window coords!
+ #endif
+ 
++#ifdef P710_RUST_MAP
++			const INT16 target = ja2_map_message_target(ubNumMessages, MAX_MESSAGES_ON_MAP_BOTTOM,
++			                                           gubFirstMapscreenMessageIndex, MousePos.y, MESSAGE_SCROLL_AREA_START_Y);
++			if (target >= 0)
++				ChangeCurrentMapscreenMessageIndex(static_cast<UINT8>(target));
++#else
+ 			ubMouseYOffset = (UINT8) MousePos.y - MESSAGE_SCROLL_AREA_START_Y;
+ 
+ 			// if clicking in the top 5 pixels of the slider bar
+@@ -1194,6 +1266,7 @@ void MapScreenMessageScrollBarCallBack( MOUSE_REGION *pRegion, INT32 iReason )
+ 			{
+ 				ChangeCurrentMapscreenMessageIndex( ubDesiredMessageIndex );
+ 			}
++#endif
+ 		}
+ 	}
+ }
+@@ -1210,10 +1283,17 @@ void DisplayScrollBarSlider( )
+ 	ubNumMessages = GetRangeOfMapScreenMessages();
+ 
+ 	// only show the slider if there are more messages than will fit on screen
++#ifdef P710_RUST_MAP
++	const auto bar = ja2_map_message_bar(ubNumMessages, MAX_MESSAGES_ON_MAP_BOTTOM, gubFirstMapscreenMessageIndex);
++	if (bar.enabled)
++	{
++		ubSliderOffset = bar.offset;
++#else
+ 	if ( ubNumMessages > MAX_MESSAGES_ON_MAP_BOTTOM )
+ 	{
+ 		// calculate where slider should be positioned
+ 		ubSliderOffset = ( SLIDER_BAR_RANGE * gubFirstMapscreenMessageIndex ) / ( ubNumMessages - MAX_MESSAGES_ON_MAP_BOTTOM );
++#endif
+ 
+ 		GetVideoObject( &hHandle, guiSliderBar );
+ 		BltVideoObject( FRAME_BUFFER, hHandle, 8, MESSAGE_SCROLL_AREA_START_X + 2, MESSAGE_SCROLL_AREA_START_Y + ubSliderOffset, VO_BLT_SRCTRANSPARENCY, NULL );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 9110f1f..e2cf1fc 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -271,6 +271,7 @@ if(P710_RUST_MAP)
+   set(_p710_map_sources
+     "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Border.cpp"
++    "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
+     "${P710_ENGINE_ROOT}/Strategic/mapscreen.cpp")
+   set_property(SOURCE ${_p710_map_sources} APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -629,7 +630,14 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z16InItemStackPopupv"
+   "LINKER:--wrap=_Z22ChangeSelectedInfoCharsh"
+   "LINKER:--wrap=_Z14GetVideoObjectPP12TAG_HVOBJECTj"
+-  "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx")
++  "LINKER:--wrap=_Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx"
++  "LINKER:--wrap=GetMousePos"
++  "LINKER:--wrap=_Z21IsMapScreenHelpTextUpv"
++  "LINKER:--wrap=_Z21StopMapScreenHelpTextv"
++  "LINKER:--wrap=_Z12EnableButtoni"
++  "LINKER:--wrap=_Z13DisableButtoni"
++  "LINKER:--wrap=_Z17MSYS_EnableRegionP13_MOUSE_REGION"
++  "LINKER:--wrap=_Z18MSYS_DisableRegionP13_MOUSE_REGION")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
+ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
+@@ -637,6 +645,7 @@ add_test(NAME strategic.map_roster COMMAND p710_native_map_filter_tests --roster
+ add_test(NAME strategic.map_selection COMMAND p710_native_map_filter_tests --selection)
+ add_test(NAME strategic.map_panel COMMAND p710_native_map_filter_tests --panel)
+ add_test(NAME strategic.map_highlight COMMAND p710_native_map_filter_tests --highlight)
++add_test(NAME strategic.map_messages COMMAND p710_native_map_filter_tests --messages)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+@@ -659,12 +668,16 @@ if(P710_RUST_MAP)
+     "LINKER:--wrap=ja2_map_highlight"
+     "LINKER:--wrap=ja2_map_arrow_origin"
+     "LINKER:--wrap=ja2_map_arrow_y"
+-    "LINKER:--wrap=ja2_map_arrow_row")
++    "LINKER:--wrap=ja2_map_arrow_row"
++    "LINKER:--wrap=ja2_map_message_bar"
++    "LINKER:--wrap=ja2_map_message_target"
++    "LINKER:--wrap=ja2_map_message_button")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
+   add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
+   add_test(NAME strategic.map_selection_dispatch COMMAND p710_native_map_filter_tests --selection-dispatch)
+   add_test(NAME strategic.map_panel_dispatch COMMAND p710_native_map_filter_tests --panel-dispatch)
+   add_test(NAME strategic.map_highlight_dispatch COMMAND p710_native_map_filter_tests --highlight-dispatch)
++  add_test(NAME strategic.map_messages_dispatch COMMAND p710_native_map_filter_tests --messages-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index 2c9d0fa..2a35e6a 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -461,6 +461,81 @@ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...)
+ static bool rosterRequest, selectionActive;
+ extern UILayout_CharList UI_CHARLIST;
+ extern UINT32 guiSAVEBUFFER;
++extern int MAX_MESSAGES_ON_MAP_BOTTOM;
++extern UINT8 gubStartOfMapScreenMessageList, gubEndOfMapScreenMessageList, gubFirstMapscreenMessageIndex;
++extern UINT32 guiBaseJA2Clock, guiSliderBar, guiMapMessageScrollButtons[2];
++extern UINT16 MESSAGE_SCROLL_AREA_START_X;
++extern MOUSE_REGION gMapMessageScrollBarRegion;
++void BtnMessageDownMapScreenCallback(GUI_BUTTON*, INT32);
++void BtnMessageUpMapScreenCallback(GUI_BUTTON*, INT32);
++void EnableDisableMessageScrollButtonsAndRegions();
++void MapScreenMessageScrollBarCallBack(MOUSE_REGION*, INT32);
++void DisplayScrollBarSlider();
++
++static bool messagesActive, messagesHelp, messagesFetched;
++static int messagesMouse, messagesY, messagesStates[3];
++static unsigned messagesReads, messagesStops;
++static GUI_BUTTON messagesButtons[2]{};
++
++static void messagesPrepare() {
++    messagesActive = true;
++    SCREEN_HEIGHT = 720;
++    MESSAGE_SCROLL_AREA_START_X = 714;
++    guiSliderBar = 347;
++    ButtonList = {&messagesButtons[0], &messagesButtons[1]};
++    guiMapMessageScrollButtons[0] = 0;
++    guiMapMessageScrollButtons[1] = 1;
++}
++
++extern "C" void __real_GetMousePos(SGPPoint*);
++extern "C" void __wrap_GetMousePos(SGPPoint* point) {
++    if (!messagesActive) return __real_GetMousePos(point);
++    ++messagesReads;
++    point->iX = MESSAGE_SCROLL_AREA_START_X;
++    point->iY = messagesMouse;
++}
++
++extern "C" BOOLEAN __real__Z21IsMapScreenHelpTextUpv();
++extern "C" BOOLEAN __wrap__Z21IsMapScreenHelpTextUpv() {
++    return messagesActive ? static_cast<BOOLEAN>(messagesHelp) : __real__Z21IsMapScreenHelpTextUpv();
++}
++
++extern "C" void __real__Z21StopMapScreenHelpTextv();
++extern "C" void __wrap__Z21StopMapScreenHelpTextv() {
++    if (!messagesActive) return __real__Z21StopMapScreenHelpTextv();
++    ++messagesStops;
++}
++
++extern "C" BOOLEAN __real__Z12EnableButtoni(INT32 id);
++extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id) {
++    if (!messagesActive) return __real__Z12EnableButtoni(id);
++    check(id == 0 || id == 1, "message control");
++    messagesStates[id] = 1;
++    return TRUE;
++}
++
++extern "C" BOOLEAN __real__Z13DisableButtoni(INT32 id);
++extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id) {
++    if (!messagesActive) return __real__Z13DisableButtoni(id);
++    check(id == 0 || id == 1, "message control");
++    messagesStates[id] = 0;
++    return TRUE;
++}
++
++extern "C" void __real__Z17MSYS_EnableRegionP13_MOUSE_REGION(MOUSE_REGION* region);
++extern "C" void __wrap__Z17MSYS_EnableRegionP13_MOUSE_REGION(MOUSE_REGION* region) {
++    if (!messagesActive) return __real__Z17MSYS_EnableRegionP13_MOUSE_REGION(region);
++    check(region == &gMapMessageScrollBarRegion, "message control");
++    messagesStates[2] = 1;
++}
++
++extern "C" void __real__Z18MSYS_DisableRegionP13_MOUSE_REGION(MOUSE_REGION* region);
++extern "C" void __wrap__Z18MSYS_DisableRegionP13_MOUSE_REGION(MOUSE_REGION* region) {
++    if (!messagesActive) return __real__Z18MSYS_DisableRegionP13_MOUSE_REGION(region);
++    check(region == &gMapMessageScrollBarRegion, "message control");
++    messagesStates[2] = 0;
++}
++
+ static bool highlightActive, highlightVariable, highlightFetched;
+ static INT16 highlightDest = -1;
+ static UINT16 highlightFont;
+@@ -469,6 +544,12 @@ static std::vector<INT32> highlightYs;
+ 
+ extern "C" BOOLEAN __real__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT*, UINT32);
+ extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* out, UINT32 id) {
++    if (messagesActive) {
++        check(out && id == guiSliderBar && !messagesFetched, "slider object");
++        *out = nullptr;
++        messagesFetched = true;
++        return TRUE;
++    }
+     if (!highlightActive) return __real__Z14GetVideoObjectPP12TAG_HVOBJECTj(out, id);
+     check(id == guiSelectedCharArrow && out && !highlightFetched, "arrow lookup");
+     *out = nullptr;
+@@ -479,6 +560,13 @@ extern "C" BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* out, UIN
+ extern "C" BOOLEAN __real__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(UINT32, HVOBJECT, UINT16, INT32, INT32, UINT32, blt_fx*);
+ extern "C" BOOLEAN __wrap__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(
+     UINT32 surface, HVOBJECT object, UINT16 frame, INT32 x, INT32 y, UINT32 flags, blt_fx* fx) {
++    if (messagesActive) {
++        check(messagesFetched && !object && frame == 8 && !fx && surface == FRAME_BUFFER &&
++              flags == VO_BLT_SRCTRANSPARENCY && x == MESSAGE_SCROLL_AREA_START_X + 2 && messagesY == -1, "slider draw");
++        messagesFetched = false;
++        messagesY = y;
++        return TRUE;
++    }
+     if (!highlightActive) return __real__Z14BltVideoObjectjP12TAG_HVOBJECTtiijP6blt_fx(surface, object, frame, x, y, flags, fx);
+     check(highlightFetched && !object && frame == 0 && !fx && surface == guiSAVEBUFFER &&
+           flags == VO_BLT_SRCTRANSPARENCY && x == static_cast<UINT16>(UI_CHARLIST.Region.x + 1), "arrow draw");
+@@ -2221,7 +2309,308 @@ void highlightDispatch()
+ }
+ #endif
+ 
++static void messagesEq(UINT32 actual, UINT32 expected, const char* what) {
++    record32(actual);
++    check(actual == expected, what);
++}
++
++static int messagesLimit(int count, int visible) {
++    return count > visible ? count - visible : 0;
++}
++
++static int messagesClamp(int first, int limit) {
++    return first < 0 ? 0 : first > limit ? limit : first;
++}
++
++static int messagesTop() { return SCREEN_HEIGHT - 90; }
++
++static void messagesInit() {
++    messagesPrepare();
++    messagesY = -1;
++    messagesMouse = 0;
++    messagesReads = messagesStops = 0;
++    messagesHelp = false;
++    for (int i = 0; i < 3; ++i) messagesStates[i] = -1;
++}
++
++static void messagesSet(int v, int c, int f) {
++    MAX_MESSAGES_ON_MAP_BOTTOM = v;
++    gubStartOfMapScreenMessageList = 250;
++    gubEndOfMapScreenMessageList = UINT8(250 + c);
++    gubFirstMapscreenMessageIndex = UINT8(f);
++    gubCurrentMapMessageString = UINT8(250 + f);
++    fMapScreenBottomDirty = 0;
++}
++
++static void messagesPosition(int f, bool dirty) {
++    messagesEq(gubFirstMapscreenMessageIndex, f, "first");
++    messagesEq(gubCurrentMapMessageString, UINT8(250 + f), "current");
++    messagesEq(fMapScreenBottomDirty, dirty, "dirty");
++}
++
++static void messagesControls(bool up, bool down, bool region) {
++    for (int i = 0; i < 3; ++i) messagesStates[i] = -1;
++    messagesButtons[0].uiFlags = messagesButtons[1].uiFlags = 2;
++    EnableDisableMessageScrollButtonsAndRegions();
++    messagesEq(messagesStates[0], up, "up enabled");
++    messagesEq(messagesStates[1], down, "down enabled");
++    messagesEq(messagesStates[2], region, "region enabled");
++    messagesEq(messagesButtons[0].uiFlags, up ? 2 : 0, "up clicked");
++    messagesEq(messagesButtons[1].uiFlags, down ? 2 : 0, "down clicked");
++}
++
++static void messagesSlider(int y) {
++    messagesY = -1;
++    DisplayScrollBarSlider();
++    messagesEq(messagesY, y, "slider y");
++    messagesEq(messagesFetched, 0, "slider lookup without draw");
++}
++
++static int messagesTarget(int c, int v, int f, INT32 y, INT32 top) {
++    if (c <= v) return -1;
++    int d = UINT8(UINT8(y) - UINT8(top)), l = c - v;
++    int t = d < 5 ? 0 : d >= 54 ? l : ((d - 5) * l + 24) / 48;
++    return t == f ? -1 : t;
++}
++
++static void messagesMouseCase(int v, int c, int f, int y, INT32 reason) {
++    messagesSet(v, c, f);
++    messagesMouse = y;
++    messagesReads = 0;
++    bool read = c > v && !(reason & 1) && (reason & (4 | 256));
++    int target = read ? messagesTarget(c, v, f, y, messagesTop()) : -1;
++    MapScreenMessageScrollBarCallBack(nullptr, reason);
++    messagesEq(messagesReads, read, "mouse reads");
++    messagesPosition(target < 0 ? f : target, target >= 0);
++}
++
++static void messagesCall(GUI_BUTTON& b, bool up, INT32 reason) {
++    if (up) BtnMessageUpMapScreenCallback(&b, reason);
++    else BtnMessageDownMapScreenCallback(&b, reason);
++}
++
++static void messagesPrime(GUI_BUTTON& b, bool up, UINT32 last) {
++    messagesHelp = false;
++    b.uiFlags = b.Area.uiFlags = 0;
++    guiBaseJA2Clock = last;
++    messagesCall(b, up, 4);
++    if (last) {
++        const UINT8 first = gubFirstMapscreenMessageIndex;
++        const UINT8 current = gubCurrentMapMessageString;
++        const BOOLEAN dirty = fMapScreenBottomDirty;
++        messagesCall(b, up, 256);
++        gubFirstMapscreenMessageIndex = first;
++        gubCurrentMapMessageString = current;
++        fMapScreenBottomDirty = dirty;
++    }
++}
++
++struct MessagesAction { int action, lines; bool dirty; };
++
++static MessagesAction messagesExpected(INT32 reason, bool up, int v,
++                                      UINT32 flags, UINT32 area,
++                                      UINT32 now, UINT32 last) {
++    int bit = 0;
++    for (int k : {4, 8, 256, 16, 32, 512})
++        if (reason & k) { bit = k; break; }
++    if (bit == 4 || bit == 16)
++        return {1, 0, ((up && bit == 4 ? area : flags) & 512) != 0};
++    int lines = (bit & (32 | 512)) ? v : 1;
++    if (bit == 8 || bit == 32)
++        return flags & 2 ? MessagesAction{2, lines, (flags & 512) != 0}
++                         : MessagesAction{};
++    if ((bit == 256 || bit == 512) && UINT32(now - last) >= 100)
++        return {3, lines, false};
++    return {};
++}
++
++static void messagesStep(GUI_BUTTON& b, bool up, int v, int& f, INT32 reason,
++                         UINT32 now, UINT32 last, bool help) {
++    UINT32 flags = b.uiFlags, area = b.Area.uiFlags;
++    auto a = messagesExpected(reason, up, v, flags, area, now, last);
++    bool dismiss = a.action == 1 && help;
++    if (dismiss) a = {};
++    if (a.action == 1) flags |= 2;
++    if (a.action == 2) flags &= ~UINT32(2);
++    int next = messagesClamp(f + (up ? -a.lines : a.lines), 60 - v);
++    messagesHelp = help;
++    messagesStops = 0;
++    guiBaseJA2Clock = now;
++    fMapScreenBottomDirty = 0;
++    messagesCall(b, up, reason);
++    messagesEq(messagesStops, dismiss, "help dismissals");
++    messagesEq(b.uiFlags, flags, "button flags");
++    messagesEq(b.Area.uiFlags, area, "area flags");
++    messagesPosition(next, a.dirty || next != f);
++    f = next;
++}
++
++void messagesMatrix() {
++    messagesInit();
++    for (int v : {6, 9}) {
++        for (int c : {0, v - 1, v, v + 1, v + 2, 57, 255}) {
++            int l = messagesLimit(c, v);
++            for (int f = 0; f <= l; ++f) {
++                messagesSet(v, c, f);
++                messagesControls(f != 0, f < l, l != 0);
++                messagesSlider(l ? messagesTop() + 48 * f / l : -1);
++                messagesPosition(f, false);
++            }
++        }
++        for (int c : {v + 1, 57, 255}) {
++            int l = c - v;
++            for (int bias : {-1024, 0, 1024})
++                for (int d = 0; d < 256; ++d)
++                    messagesMouseCase(v, c, l / 2, messagesTop() + d + bias,
++                                      bias < 0 ? 4 : bias ? 260 : 256);
++            messagesMouseCase(v, c, 0, messagesTop() + 4, 4);
++            messagesMouseCase(v, c, l, messagesTop() + 54, 256);
++        }
++        for (int c : {0, v - 1, v, 57})
++            for (INT32 r : {0, 1, 2, 4, 5, 8, 16, 32, 256, 257, 260, 261, 512, 772})
++                messagesMouseCase(v, c, messagesLimit(c, v) / 2, messagesTop() + 54, r);
++
++        for (bool up : {false, true}) {
++            for (int start : {20, 0, 1, 59 - v, 60 - v})
++                for (UINT32 flags : {0u, 2u, 512u, 514u})
++                    for (UINT32 area : {0u, 512u})
++                        for (int mask = 0; mask < 64; ++mask)
++                            for (bool help : {false, true}) {
++                                constexpr int bits[] = {4, 8, 256, 16, 32, 512};
++                                INT32 r = 0;
++                                for (int i = 0; i < 6; ++i)
++                                    if (mask & (1 << i)) r |= bits[i];
++                                GUI_BUTTON b{};
++                                messagesSet(v, 60, start);
++                                messagesPrime(b, up, 1000);
++                                b.uiFlags = flags;
++                                b.Area.uiFlags = area;
++                                int f = start;
++                                messagesStep(b, up, v, f, r, 1100, 1000, help);
++                            }
++
++            for (UINT32 base : {UINT32(1000), UINT32(0xffffffceu)}) {
++                GUI_BUTTON b{}, other{};
++                int f = 20;
++                messagesSet(v, 60, f);
++                messagesPrime(b, up, base);
++                messagesPrime(other, !up, base + 50);
++                b.uiFlags = 512;
++                messagesStep(b, up, v, f, 16, base + 99, base, true);
++                messagesStep(b, up, v, f, 256, base + 99, base, false);
++                messagesStep(other, !up, v, f, 512, base + 100, base + 50, false);
++                messagesStep(b, up, v, f, 256, base + 100, base, false);
++                messagesStep(other, !up, v, f, 512, base + 149, base + 50, false);
++                messagesStep(other, !up, v, f, 512, base + 150, base + 50, false);
++            }
++        }
++    }
++}
++
++#ifdef P710_RUST_MAP
++static int messagesMode, messagesHits;
++
++extern "C" {
++Ja2MapMessageBar __real_ja2_map_message_bar(UINT8, UINT8, UINT8);
++std::int16_t __real_ja2_map_message_target(UINT8, UINT8, UINT8, INT32, INT32);
++Ja2MapMessageButton __real_ja2_map_message_button(INT32, UINT8, UINT8, UINT32,
++                                                 UINT32, UINT32, UINT32);
++
++Ja2MapMessageBar __wrap_ja2_map_message_bar(UINT8 c, UINT8 v, UINT8 f) {
++    auto r = __real_ja2_map_message_bar(c, v, f);
++    if (messagesMode != 1 && messagesMode != 2) return r;
++    ++messagesHits;
++    check(c == 57 && v == 6 && f == 0, "bar ABI arguments");
++    messagesEq(r.up, 0, "real bar up");
++    messagesEq(r.down, 1, "real bar down");
++    messagesEq(r.enabled, 1, "real bar enabled");
++    messagesEq(r.offset, 0, "real bar offset");
++    return messagesMode == 1 ? Ja2MapMessageBar{1, 0, 1, 48} : Ja2MapMessageBar{};
++}
++
++std::int16_t __wrap_ja2_map_message_target(UINT8 c, UINT8 v, UINT8 f,
++                                          INT32 y, INT32 top) {
++    auto r = __real_ja2_map_message_target(c, v, f, y, top);
++    if (messagesMode != 3) return r;
++    ++messagesHits;
++    check(c == 57 && v == 6 && f == 20 && y == messagesTop() + 5 &&
++          top == messagesTop(), "target ABI arguments");
++    messagesEq(r, 0, "real target");
++    return 31;
++}
++
++Ja2MapMessageButton __wrap_ja2_map_message_button(INT32 reason, UINT8 up, UINT8 v,
++                                                 UINT32 flags, UINT32 area,
++                                                 UINT32 now, UINT32 last) {
++    auto r = __real_ja2_map_message_button(reason, up, v, flags, area, now, last);
++    if (messagesMode != 4) return r;
++    ++messagesHits;
++    check(reason == 8 && up == 0 && v == 6 && flags == 514 && area == 0 &&
++          now == 600 && last == 500, "button ABI arguments");
++    messagesEq(r.action, 2, "real button action");
++    messagesEq(r.lines, 1, "real button lines");
++    messagesEq(r.dirty, 1, "real button dirty");
++    return {3, 6, 0};
++}
++}
++
++void messagesDispatch() {
++    messagesInit();
++    for (int mode : {1, 2}) {
++        messagesSet(6, 57, 0);
++        messagesMode = mode;
++        messagesHits = 0;
++        messagesControls(mode == 1, false, mode == 1);
++        messagesEq(messagesHits, 1, "controls dispatch");
++        messagesHits = 0;
++        messagesSlider(mode == 1 ? messagesTop() + 48 : -1);
++        messagesEq(messagesHits, 1, "slider dispatch");
++        messagesPosition(0, false);
++    }
++
++    messagesSet(6, 57, 20);
++    messagesMode = 3;
++    messagesHits = 0;
++    messagesReads = 0;
++    messagesMouse = messagesTop() + 5;
++    MapScreenMessageScrollBarCallBack(nullptr, 4);
++    messagesEq(messagesHits, 1, "target dispatch");
++    messagesEq(messagesReads, 1, "dispatch mouse reads");
++    messagesPosition(31, true);
++
++    for (int f : {20, 54}) {
++        GUI_BUTTON b{};
++        messagesMode = 0;
++        messagesSet(6, 60, f);
++        messagesPrime(b, false, 500);
++        b.uiFlags = 514;
++        guiBaseJA2Clock = 600;
++        fMapScreenBottomDirty = 0;
++        messagesMode = 4;
++        messagesHits = 0;
++        messagesCall(b, false, 8);
++        messagesEq(messagesHits, 1, "button dispatch");
++        messagesEq(b.uiFlags, 514, "substituted repeat flags");
++        messagesPosition(f == 20 ? 26 : 54, f == 20);
++    }
++    messagesMode = 0;
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--messages-dispatch")) {
++        messagesDispatch();
++        std::cout << "PASS: " << checks << " messages dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--messages-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--messages"))) {
++        messagesMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " messages checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--highlight-dispatch")) {
+         highlightDispatch();

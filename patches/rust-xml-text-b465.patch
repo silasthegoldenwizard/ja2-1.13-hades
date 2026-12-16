@@ -1,0 +1,924 @@
+diff --git a/Laptop/XML_History.cpp b/Laptop/XML_History.cpp
+index 6977f10..0ea03fa 100644
+--- a/Laptop/XML_History.cpp
++++ b/Laptop/XML_History.cpp
+@@ -6,6 +6,9 @@
+ 	#include "Soldier Profile.h"
+ 	#include "Text.h"
+ 	#include "history.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "ja2_text.h"
++#endif
+ 
+ struct
+ {
+@@ -19,17 +22,39 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ 	//CHAR16 gzMercNames[MAX_ENEMY_NAMES_CHARS];
+ }
+ typedef mercHistoryParseData;
+ 
+ BOOLEAN MercHistory_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 mercHistoryTag(const XML_Char *name)
++{
++	if(strcmp(name, "STRINGS") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "TEXT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "sHistory") == 0) return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ mercHistoryStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextResult result = ja2_text_xml_start(pData->rustState, mercHistoryTag(name));
++	if(result.status == JA2_XML_TEXT_OK)
++	{
++		pData->rustState = result.state;
++		if(result.value) pData->szCharData[0] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "STRINGS") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -58,6 +83,7 @@ mercHistoryStartElementHandle(void *userData, const XML_Char *name, const XML_Ch
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -66,11 +92,29 @@ mercHistoryCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(len > 0)
++	{
++		const UINT32 offset = pData->rustState.text_length;
++		Ja2XmlTextResult result = ja2_text_xml_data(
++			pData->rustState, static_cast<UINT32>(len), MAX_CHAR_DATA_LENGTH);
++		if(result.status == JA2_XML_TEXT_OK)
++		{
++			pData->rustState = result.state;
++			if(result.value)
++			{
++				memcpy(pData->szCharData + offset, str, result.value);
++				pData->szCharData[offset + result.value] = '\0';
++			}
++		}
++	}
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -79,6 +123,28 @@ mercHistoryEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextResult result = ja2_text_xml_end(pData->rustState, mercHistoryTag(name));
++	if(result.status != JA2_XML_TEXT_OK) return;
++	pData->rustState = result.state;
++	if(result.value == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		wcscpy(HistoryName[pData->curMercHistorys.uiIndex].sHistory, pData->curMercHistorys.sHistory);
++	}
++	else if(result.value == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curMercHistorys.uiIndex = (UINT16) atol(pData->szCharData);
++	}
++	else if(result.value == JA2_XML_TEXT_ACTION_TEXT)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMercHistorys.sHistory, sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curMercHistorys.sHistory, sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]));
++#endif
++		pData->curMercHistorys.sHistory[sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]) - 1] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "STRINGS") == 0)
+@@ -120,6 +186,7 @@ mercHistoryEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ 
+diff --git a/Utils/XML_SenderNameList.cpp b/Utils/XML_SenderNameList.cpp
+index 62adf20..8de432e 100644
+--- a/Utils/XML_SenderNameList.cpp
++++ b/Utils/XML_SenderNameList.cpp
+@@ -4,6 +4,9 @@
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "Text.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "ja2_text.h"
++#endif
+ 
+ struct
+ {
+@@ -17,16 +20,38 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef senderNameListParseData;
+ 
+ BOOLEAN SenderNameList_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 senderNameListTag(const XML_Char *name)
++{
++	if(strcmp(name, "SENDER_LIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "NAME") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "Name") == 0) return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ senderNameListStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextResult result = ja2_text_xml_start(pData->rustState, senderNameListTag(name));
++	if(result.status == JA2_XML_TEXT_OK)
++	{
++		pData->rustState = result.state;
++		if(result.value) pData->szCharData[0] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "SENDER_LIST") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -52,6 +77,7 @@ senderNameListStartElementHandle(void *userData, const XML_Char *name, const XML
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -60,11 +86,29 @@ senderNameListCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(len > 0)
++	{
++		const UINT32 offset = pData->rustState.text_length;
++		Ja2XmlTextResult result = ja2_text_xml_data(
++			pData->rustState, static_cast<UINT32>(len), MAX_CHAR_DATA_LENGTH);
++		if(result.status == JA2_XML_TEXT_OK)
++		{
++			pData->rustState = result.state;
++			if(result.value)
++			{
++				memcpy(pData->szCharData + offset, str, result.value);
++				pData->szCharData[offset + result.value] = '\0';
++			}
++		}
++	}
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -73,6 +117,28 @@ senderNameListEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextResult result = ja2_text_xml_end(pData->rustState, senderNameListTag(name));
++	if(result.status != JA2_XML_TEXT_OK) return;
++	pData->rustState = result.state;
++	if(result.value == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		wcscpy(pSenderNameList[pData->curSenderNameList.uiIndex], pData->curSenderNameList.Name);
++	}
++	else if(result.value == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curSenderNameList.uiIndex = (UINT16) atol(pData->szCharData);
++	}
++	else if(result.value == JA2_XML_TEXT_ACTION_TEXT)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curSenderNameList.Name, sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curSenderNameList.Name, sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]));
++#endif
++		pData->curSenderNameList.Name[sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]) - 1] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //we're at the end of an element that we've been reading
+ 	{
+ 		if(strcmp(name, "SENDER_LIST") == 0)
+@@ -106,6 +172,7 @@ senderNameListEndElementHandle(void *userData, const XML_Char *name)
+ 	}
+ 
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 418d19b..695b99f 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -16,12 +16,13 @@ option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
+ option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
++option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+-    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE)
++    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -227,6 +228,17 @@ endif()
+ if(P710_RUST_RECOIL)
+   target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_RECOIL)
+ endif()
++if(P710_RUST_XML_TEXT)
++  get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  foreach(source
++      "${P710_ENGINE_ROOT}/Utils/XML_SenderNameList.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_History.cpp")
++    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_XML_TEXT)
++    set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_xml_text_include}")
++  endforeach()
++  add_dependencies(p710_engine_Utils p710_rust_text_header)
++  add_dependencies(p710_engine_Laptop p710_rust_text_header)
++endif()
+ if(P710_MULTIPLAYER)
+ 
+ 
+@@ -265,13 +277,36 @@ endif()
+ if(P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_text_ffi)
+ endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+ target_link_libraries(p710_native_game PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_game PRIVATE -rdynamic)
+ 
++add_executable(p710_native_xml_text_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_xml_text_tests.cpp")
++target_link_libraries(p710_native_xml_text_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_xml_text_tests PRIVATE
++  "LINKER:--wrap=XML_ParserCreate"
++  "LINKER:--wrap=XML_ParserFree")
++if(P710_RUST_XML_TEXT)
++  target_compile_definitions(p710_native_xml_text_tests PRIVATE P710_TEST_RUST_XML_TEXT)
++  target_link_options(p710_native_xml_text_tests PRIVATE
++    "LINKER:--wrap=ja2_text_xml_start"
++    "LINKER:--wrap=ja2_text_xml_data"
++    "LINKER:--wrap=ja2_text_xml_end")
++endif()
++add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
++  "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/parity")
++add_test(NAME text.original_xml_error_paths COMMAND p710_native_xml_text_tests
++  --errors "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/errors")
++if(P710_RUST_XML_TEXT)
++  add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
++    --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
++endif()
++
+ add_executable(p710_native_profile101_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_profile101_tests.cpp")
+ target_link_libraries(p710_native_profile101_tests PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index d472abb..2183cc2 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -15,6 +15,7 @@ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
++option(P710_RUST_XML_TEXT "Evaluate shared XML text transitions in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -32,7 +33,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+-    P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR
++    P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+@@ -43,7 +44,7 @@ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+   include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
+ endif()
+-if(P710_RUST_ENCRYPTED_TEXT)
++if(P710_RUST_ENCRYPTED_TEXT OR P710_RUST_XML_TEXT)
+   include("${P710_RUST_WORKSPACE}/cmake/Text.cmake")
+ endif()
+ if(P710_RUST_PALETTE)
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+new file mode 100644
+index 0000000..0d6cebc
+--- /dev/null
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -0,0 +1,556 @@
++#include "FileManBackend.h"
++#include "FileManIO.h"
++#include "Text.h"
++#include "XML.h"
++#include "expat.h"
++#include "laptop.h"
++#include "email.h"
++#include "history.h"
++#ifdef P710_TEST_RUST_XML_TEXT
++#include "ja2_text.h"
++#endif
++#include <vfs/Core/Location/vfs_directory_tree.h>
++#include <vfs/Core/vfs.h>
++#include <vfs/Core/vfs_profile.h>
++#include <vfs/Tools/vfs_log.h>
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include <filesystem>
++#include <fstream>
++#include <iomanip>
++#include <iostream>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace fs = std::filesystem;
++
++extern "C" XML_Parser __real_XML_ParserCreate(const XML_Char*);
++extern "C" void __real_XML_ParserFree(XML_Parser);
++template<std::size_t N>
++void ProcessHistoryTransactionString(CHAR16 (&text)[N], HistoryUnitPtr entry);
++extern BOOLEAN fSortSenderUpwards;
++void FromCallback(GUI_BUTTON*, INT32);
++void PlaceMessagesinPages();
++
++namespace {
++unsigned checks = 0;
++std::uint64_t digest = UINT64_C(1469598103934665603);
++unsigned parserCreates = 0;
++unsigned parserFrees = 0;
++unsigned unknownParserFrees = 0;
++std::vector<XML_Parser> liveParsers;
++
++void check(bool condition, const char* message)
++{
++    ++checks;
++    if (!condition) throw std::runtime_error(message);
++}
++
++void hash(std::wstring_view text)
++{
++    for (const wchar_t codepoint : text)
++    {
++        const auto value = static_cast<std::uint32_t>(codepoint);
++        for (unsigned shift = 0; shift < 32; shift += 8)
++        {
++            digest ^= (value >> shift) & 0xff;
++            digest *= UINT64_C(1099511628211);
++        }
++    }
++    digest ^= 0xff;
++    digest *= UINT64_C(1099511628211);
++}
++
++void resetParserTracking()
++{
++    check(liveParsers.empty(), "parser tracker starts empty");
++    parserCreates = parserFrees = unknownParserFrees = 0;
++}
++
++void verifyParserTracking(unsigned creates, unsigned frees, unsigned live, const char* message)
++{
++    check(parserCreates == creates && parserFrees == frees && unknownParserFrees == 0 &&
++            liveParsers.size() == live,
++        message);
++}
++
++void releaseTrackedParsers()
++{
++    for (XML_Parser parser : liveParsers) __real_XML_ParserFree(parser);
++    liveParsers.clear();
++}
++
++void setText(wchar_t* destination, std::wstring_view text)
++{
++    check(text.size() < 128, "test text fits engine table");
++    std::wmemset(destination, 0, 128);
++    std::wmemcpy(destination, text.data(), text.size());
++}
++
++void write(const fs::path& path, const std::string& bytes)
++{
++    std::ofstream output(path, std::ios::binary | std::ios::trunc);
++    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
++    check(bool(output), "write synthetic XML fixture");
++}
++
++void mount(const fs::path& root)
++{
++    auto location = std::make_unique<vfs::CReadOnlyDirectoryTree>(
++        vfs::Path(), vfs::Path(root.u8string()));
++    check(location->init(), "initialize XML fixture directory");
++    auto profile = std::make_unique<vfs::CVirtualProfile>(
++        "xml-text", vfs::Path(root.u8string()), false);
++    auto* mounted = profile.get();
++    auto* directory = location.get();
++    profile->addLocation(location.release());
++    getVFS()->getProfileStack()->pushProfile(profile.release());
++    check(getVFS()->addLocation(directory, mounted), "mount XML fixture directory");
++}
++
++void cleanup()
++{
++    fileman::CloseAll();
++    vfs::Log::flushDeleteAll();
++    vfs::CVirtualFileSystem::shutdownVFS();
++}
++
++std::string repeated(std::string_view value, std::size_t count)
++{
++    std::string result;
++    result.reserve(value.size() * count);
++    for (std::size_t i = 0; i < count; ++i) result += value;
++    return result;
++}
++
++std::wstring repeated(wchar_t value, std::size_t count)
++{
++    return std::wstring(count, value);
++}
++
++struct BoundaryText
++{
++    std::string bytes499;
++    std::string bytes500;
++    std::string bytes501;
++    std::string splitCodepoint;
++    std::string ascii127;
++    std::string ascii128;
++    std::wstring wide499;
++    std::wstring wide500;
++    std::wstring wide127;
++};
++
++BoundaryText boundaries()
++{
++    const std::string emoji = u8"😀";
++    BoundaryText result;
++    result.bytes499 = repeated(emoji, 124) + u8"€";
++    result.bytes500 = repeated(emoji, 125);
++    result.bytes501 = result.bytes500 + "x";
++    result.splitCodepoint = result.bytes499 + u8"€";
++    result.ascii127 = repeated("b", 127);
++    result.ascii128 = repeated("c", 128);
++    result.wide499 = repeated(L'\U0001f600', 124) + L"€";
++    result.wide500 = repeated(L'\U0001f600', 125);
++    result.wide127 = repeated(L'b', 127);
++    check(result.bytes499.size() == 499 && result.bytes500.size() == 500 &&
++            result.bytes501.size() == 501 && result.splitCodepoint.size() == 502 &&
++            result.ascii127.size() == 127 && result.ascii128.size() == 128,
++        "construct exact XML byte boundaries");
++    return result;
++}
++
++std::string senderBase(const BoundaryText& boundary)
++{
++    std::string xml =
++        "<SENDER_LIST>"
++        "<IGNORED><NAME><uiIndex>400</uiIndex><Name>wrong</Name></NAME></IGNORED>"
++        "<NAME><uiIndex>0</uiIndex><Name>Base zero</Name></NAME>"
++        u8"<NAME><uiIndex>1</uiIndex><Name>Grü<![CDATA[ß]]>e 🌍</Name></NAME>"
++        "<NAME><uiIndex>2</uiIndex><Name>before<UNKNOWN>discard</UNKNOWN>after</Name></NAME>"
++        "<NAME><UNKNOWN><uiIndex>401</uiIndex><Name>wrong</Name></UNKNOWN>"
++        "<uiIndex>3</uiIndex><Name>kept</Name></NAME>"
++        "<NAME><uiIndex>10</uiIndex><Name>";
++    xml += boundary.bytes499;
++    xml += "</Name></NAME><NAME><uiIndex>11</uiIndex><Name>";
++    xml += boundary.bytes500;
++    xml += "</Name></NAME><NAME><uiIndex>12</uiIndex><Name>";
++    xml += boundary.bytes501;
++    xml += "</Name></NAME><NAME><uiIndex>13</uiIndex><Name>";
++    xml += boundary.splitCodepoint;
++    xml += "</Name></NAME><NAME><uiIndex>14</uiIndex><Name>";
++    xml += boundary.ascii127;
++    xml += "</Name></NAME><NAME><uiIndex>15</uiIndex><Name>";
++    xml += boundary.ascii128;
++    xml += "</Name></NAME>"
++           "<NAME><uiIndex>16</uiIndex><Name>carried sender</Name></NAME>"
++           "<NAME><uiIndex>17</uiIndex></NAME>"
++           "<NAME><uiIndex>4<![CDATA[9]]>9</uiIndex><Name>last</Name></NAME>"
++           "</SENDER_LIST>";
++    return xml;
++}
++
++std::string historyBase(const BoundaryText& boundary)
++{
++    std::string xml =
++        "<STRINGS>"
++        "<IGNORED><TEXT><uiIndex>400</uiIndex><sHistory>wrong</sHistory></TEXT></IGNORED>"
++        "<TEXT><uiIndex>0</uiIndex><sHistory>History zero</sHistory></TEXT>"
++        u8"<TEXT><uiIndex>1</uiIndex><sHistory>Än<![CDATA[der]]>ung 🌍</sHistory></TEXT>"
++        "<TEXT><uiIndex>2</uiIndex><sHistory>before<UNKNOWN>discard</UNKNOWN>after</sHistory></TEXT>"
++        "<TEXT><UNKNOWN><uiIndex>401</uiIndex><sHistory>wrong</sHistory></UNKNOWN>"
++        "<uiIndex>3</uiIndex><sHistory>kept</sHistory></TEXT>"
++        "<TEXT><uiIndex>10</uiIndex><sHistory>";
++    xml += boundary.bytes499;
++    xml += "</sHistory></TEXT><TEXT><uiIndex>11</uiIndex><sHistory>";
++    xml += boundary.bytes500;
++    xml += "</sHistory></TEXT><TEXT><uiIndex>12</uiIndex><sHistory>";
++    xml += boundary.bytes501;
++    xml += "</sHistory></TEXT><TEXT><uiIndex>13</uiIndex><sHistory>";
++    xml += boundary.splitCodepoint;
++    xml += "</sHistory></TEXT><TEXT><uiIndex>14</uiIndex><sHistory>";
++    xml += boundary.ascii127;
++    xml += "</sHistory></TEXT><TEXT><uiIndex>15</uiIndex><sHistory>";
++    xml += boundary.ascii128;
++    xml += "</sHistory></TEXT>"
++           "<TEXT><uiIndex>16</uiIndex><sHistory>carried history</sHistory></TEXT>"
++           "<TEXT><uiIndex>17</uiIndex></TEXT>"
++           "<TEXT><uiIndex>4<![CDATA[9]]>9</uiIndex><sHistory>last</sHistory></TEXT>"
++           "</STRINGS>";
++    return xml;
++}
++
++void prepareTables()
++{
++    for (const std::size_t index :
++        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
++    {
++        setText(pSenderNameList[index], L"sender sentinel");
++        setText(HistoryName[index].sHistory, L"history sentinel");
++    }
++}
++
++void verifySender(const BoundaryText& boundary)
++{
++    check(std::wstring(pSenderNameList[0]) == L"Base zero", "sender base index zero");
++    check(std::wstring(pSenderNameList[1]) == L"Grüße 🌍", "sender split UTF-8 and CDATA");
++    check(std::wstring(pSenderNameList[2]) == L"after", "sender unknown child resets active text");
++    check(std::wstring(pSenderNameList[3]) == L"kept", "sender unknown subtree is skipped");
++    check(std::wstring(pSenderNameList[10]) == boundary.wide499, "sender 499-byte field");
++    check(std::wstring(pSenderNameList[11]) == boundary.wide500, "sender 500-byte field");
++    check(std::wstring(pSenderNameList[12]) == boundary.wide500, "sender 501-byte field truncates at 500");
++    check(std::wstring(pSenderNameList[13]) == boundary.wide500,
++        "sender partial UTF-8 at byte cap retains previous converted value");
++    check(std::wstring(pSenderNameList[14]) == boundary.wide127, "sender 127-wide-character field");
++    check(std::wstring(pSenderNameList[15]) == boundary.wide127,
++        "sender 128-wide-character overflow retains previous value");
++    check(std::wstring(pSenderNameList[16]) == L"carried sender" &&
++            std::wstring(pSenderNameList[17]) == L"carried sender",
++        "sender missing text field carries prior parsed value");
++    check(std::wstring(pSenderNameList[400]) == L"sender sentinel" &&
++            std::wstring(pSenderNameList[401]) == L"sender sentinel",
++        "sender ignored indices remain untouched");
++    check(std::wstring(pSenderNameList[499]) == L"last", "sender maximum table index");
++}
++
++void verifyHistory(const BoundaryText& boundary)
++{
++    check(std::wstring(HistoryName[0].sHistory) == L"History zero", "history base index zero");
++    check(std::wstring(HistoryName[1].sHistory) == L"Änderung 🌍", "history split UTF-8 and CDATA");
++    check(std::wstring(HistoryName[2].sHistory) == L"after", "history unknown child resets active text");
++    check(std::wstring(HistoryName[3].sHistory) == L"kept", "history unknown subtree is skipped");
++    check(std::wstring(HistoryName[10].sHistory) == boundary.wide499, "history 499-byte field");
++    check(std::wstring(HistoryName[11].sHistory) == boundary.wide500, "history 500-byte field");
++    check(std::wstring(HistoryName[12].sHistory) == boundary.wide500, "history 501-byte field truncates at 500");
++    check(std::wstring(HistoryName[13].sHistory) == boundary.wide500,
++        "history partial UTF-8 at byte cap retains previous converted value");
++    check(std::wstring(HistoryName[14].sHistory) == boundary.wide127, "history 127-wide-character field");
++    check(std::wstring(HistoryName[15].sHistory) == boundary.wide127,
++        "history 128-wide-character overflow retains previous value");
++    check(std::wstring(HistoryName[16].sHistory) == L"carried history" &&
++            std::wstring(HistoryName[17].sHistory) == L"carried history",
++        "history missing text field carries prior parsed value");
++    check(std::wstring(HistoryName[400].sHistory) == L"history sentinel" &&
++            std::wstring(HistoryName[401].sHistory) == L"history sentinel",
++        "history ignored indices remain untouched");
++    check(std::wstring(HistoryName[499].sHistory) == L"last", "history maximum table index");
++}
++
++void verifyConsumers(const wchar_t* expectedHistory, UINT8 firstSender)
++{
++    history entry{};
++    entry.ubCode = HISTORY_ENTERED_HISTORY_MODE;
++    CHAR16 text[512]{};
++    ProcessHistoryTransactionString(text, &entry);
++    check(std::wstring_view(text) == expectedHistory, "format history entry from the active table");
++    hash(text);
++
++    CHAR16 subjects[2][128] = {L"first", L"second"};
++    Email first{}, second{};
++    first.pSubject = subjects[0];
++    second.pSubject = subjects[1];
++    first.iId = 1;
++    second.iId = 2;
++    first.ubSender = 0;
++    second.ubSender = 1;
++    first.Next = &second;
++    second.Prev = &first;
++    GUI_BUTTON button{};
++    fSortSenderUpwards = FALSE;
++    pEmailList = &first;
++    FromCallback(&button, MSYS_CALLBACK_REASON_LBUTTON_UP);
++    pEmailList = nullptr;
++    PlaceMessagesinPages();
++    check(first.ubSender == firstSender && second.ubSender == 1 - firstSender &&
++            first.iId == 1 + firstSender && second.iId == 2 - firstSender,
++        "sort email by the active sender names");
++    hash(pSenderNameList[first.ubSender]);
++    hash(pSenderNameList[second.ubSender]);
++}
++
++void parity(const fs::path& root)
++{
++    const BoundaryText boundary = boundaries();
++    write(root / "sender-base.xml", senderBase(boundary));
++    write(root / "sender-overlay.xml",
++        u8"<SENDER_LIST><NAME><uiIndex>0</uiIndex><Name>Überlagert</Name></NAME>"
++        "<NAME><uiIndex>499</uiIndex><Name>overlay last</Name></NAME></SENDER_LIST>");
++    write(root / "history-base.xml", historyBase(boundary));
++    write(root / "history-overlay.xml",
++        u8"<STRINGS><TEXT><uiIndex>0</uiIndex><sHistory>Überschrieben</sHistory></TEXT>"
++        "<TEXT><uiIndex>499</uiIndex><sHistory>overlay last</sHistory></TEXT></STRINGS>");
++    mount(root);
++    prepareTables();
++    resetParserTracking();
++
++    check(ReadInSenderNameList(const_cast<char*>("sender-base.xml"), FALSE), "load sender base through FileMan/VFS");
++    verifySender(boundary);
++    check(ReadInHistorys(const_cast<char*>("history-base.xml"), FALSE), "load history base through FileMan/VFS");
++    verifyHistory(boundary);
++    verifyConsumers(L"History zero", 1);
++
++    for (const std::size_t index :
++        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
++    {
++        hash(pSenderNameList[index]);
++        hash(HistoryName[index].sHistory);
++    }
++
++    check(ReadInSenderNameList(const_cast<char*>("sender-overlay.xml"), TRUE), "load sender language overlay");
++    check(std::wstring(pSenderNameList[0]) == L"Überlagert" &&
++            std::wstring(pSenderNameList[499]) == L"overlay last" &&
++            std::wstring(pSenderNameList[3]) == L"kept",
++        "sender overlay replaces only authored indices");
++    check(ReadInHistorys(const_cast<char*>("history-overlay.xml"), TRUE), "load history language overlay");
++    check(std::wstring(HistoryName[0].sHistory) == L"Überschrieben" &&
++            std::wstring(HistoryName[499].sHistory) == L"overlay last" &&
++            std::wstring(HistoryName[3].sHistory) == L"kept",
++        "history overlay replaces only authored indices");
++    verifyConsumers(L"Überschrieben", 0);
++
++    for (const std::size_t index :
++        {0u, 1u, 2u, 3u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 400u, 401u, 499u})
++    {
++        hash(pSenderNameList[index]);
++        hash(HistoryName[index].sHistory);
++    }
++    verifyParserTracking(4, 4, 0, "successful loaders release every Expat parser");
++}
++
++void errors(const fs::path& root)
++{
++    write(root / "sender-broken.xml",
++        "<SENDER_LIST><NAME><uiIndex>7</uiIndex><Name>partial sender</Name></NAME><BROKEN>");
++    write(root / "history-broken.xml",
++        "<STRINGS><TEXT><uiIndex>7</uiIndex><sHistory>partial history</sHistory></TEXT><BROKEN>");
++    mount(root);
++    setText(pSenderNameList[7], L"sender sentinel");
++    setText(HistoryName[7].sHistory, L"history sentinel");
++    resetParserTracking();
++    check(!ReadInSenderNameList(const_cast<char*>("missing-sender.xml"), FALSE),
++        "missing sender base remains fatal");
++    check(ReadInSenderNameList(const_cast<char*>("missing-sender.xml"), TRUE),
++        "missing sender overlay remains optional");
++    check(!ReadInHistorys(const_cast<char*>("missing-history.xml"), FALSE),
++        "missing history base remains fatal");
++    check(ReadInHistorys(const_cast<char*>("missing-history.xml"), TRUE),
++        "missing history overlay remains optional");
++    check(!ReadInSenderNameList(const_cast<char*>("sender-broken.xml"), FALSE),
++        "malformed sender XML remains rejected");
++    check(std::wstring(pSenderNameList[7]) == L"partial sender",
++        "sender writes completed entries before a later parser error");
++    check(!ReadInHistorys(const_cast<char*>("history-broken.xml"), FALSE),
++        "malformed history XML remains rejected");
++    check(std::wstring(HistoryName[7].sHistory) == L"partial history",
++        "history writes completed entries before a later parser error");
++    hash(pSenderNameList[7]);
++    hash(HistoryName[7].sHistory);
++    verifyParserTracking(6, 0, 6, "legacy early returns retain exactly six Expat parsers");
++}
++
++#ifdef P710_TEST_RUST_XML_TEXT
++enum class DispatchMode { Forward, SuppressStart, SuppressData, SuppressEnd };
++DispatchMode dispatchMode = DispatchMode::Forward;
++unsigned startCalls = 0;
++unsigned dataCalls = 0;
++unsigned endCalls = 0;
++unsigned propertyDataCalls = 0;
++
++void resetDispatch(DispatchMode mode)
++{
++    dispatchMode = mode;
++    startCalls = dataCalls = endCalls = propertyDataCalls = 0;
++}
++
++void dispatchLoader(bool sender, const char* file, wchar_t* destination, const wchar_t* sentinel)
++{
++    setText(destination, sentinel);
++    const BOOLEAN loaded = sender
++        ? ReadInSenderNameList(const_cast<char*>(file), FALSE)
++        : ReadInHistorys(const_cast<char*>(file), FALSE);
++    check(loaded, "dispatch fixture loads through production XML parser");
++    check(startCalls > 0 && dataCalls > 0 && endCalls > 0,
++        "all three Rust XML transitions are called");
++}
++
++void dispatch(const fs::path& root)
++{
++    write(root / "sender-dispatch.xml",
++        "<SENDER_LIST><NAME><uiIndex>20</uiIndex><Name>value</Name></NAME></SENDER_LIST>");
++    write(root / "history-dispatch.xml",
++        "<STRINGS><TEXT><uiIndex>20</uiIndex><sHistory>value</sHistory></TEXT></STRINGS>");
++    mount(root);
++    resetParserTracking();
++
++    for (const bool sender : {true, false})
++    {
++        wchar_t* destination = sender ? pSenderNameList[20] : HistoryName[20].sHistory;
++        const char* file = sender ? "sender-dispatch.xml" : "history-dispatch.xml";
++
++        resetDispatch(DispatchMode::SuppressStart);
++        dispatchLoader(sender, file, destination, L"start sentinel");
++        check(std::wstring(destination) == L"start sentinel", "loader consumes Rust start state");
++        hash(destination);
++
++        resetDispatch(DispatchMode::SuppressData);
++        dispatchLoader(sender, file, destination, L"data sentinel");
++        check(std::wstring(destination).empty(), "loader consumes Rust append length");
++        hash(destination);
++
++        resetDispatch(DispatchMode::SuppressEnd);
++        dispatchLoader(sender, file, destination, L"end sentinel");
++        check(std::wstring(destination) == L"end sentinel", "loader consumes Rust end action");
++        hash(destination);
++    }
++    verifyParserTracking(6, 6, 0, "dispatch loaders release every Expat parser");
++}
++#endif
++}
++
++extern "C" XML_Parser __wrap_XML_ParserCreate(const XML_Char* encoding)
++{
++    XML_Parser parser = __real_XML_ParserCreate(encoding);
++    ++parserCreates;
++    if (parser) liveParsers.push_back(parser);
++    return parser;
++}
++
++extern "C" void __wrap_XML_ParserFree(XML_Parser parser)
++{
++    ++parserFrees;
++    const auto position = std::find(liveParsers.begin(), liveParsers.end(), parser);
++    if (position == liveParsers.end()) ++unknownParserFrees;
++    else liveParsers.erase(position);
++    __real_XML_ParserFree(parser);
++}
++
++#ifdef P710_TEST_RUST_XML_TEXT
++extern "C" Ja2XmlTextResult __real_ja2_text_xml_start(Ja2XmlTextState, std::uint32_t);
++extern "C" Ja2XmlTextResult __real_ja2_text_xml_data(Ja2XmlTextState, std::uint32_t, std::uint32_t);
++extern "C" Ja2XmlTextResult __real_ja2_text_xml_end(Ja2XmlTextState, std::uint32_t);
++
++extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_start(Ja2XmlTextState state, std::uint32_t tag)
++{
++    ++startCalls;
++    Ja2XmlTextResult result = __real_ja2_text_xml_start(state, tag);
++    if (dispatchMode == DispatchMode::SuppressStart && tag == JA2_XML_TEXT_TAG_ENTRY &&
++        state.stage == JA2_XML_TEXT_STAGE_LIST)
++    {
++        result.status = JA2_XML_TEXT_OK;
++        result.state = state;
++        ++result.state.current_depth;
++        result.state.text_length = 0;
++        result.value = 1;
++    }
++    return result;
++}
++
++extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_data(
++    Ja2XmlTextState state, std::uint32_t length, std::uint32_t capacity)
++{
++    ++dataCalls;
++    Ja2XmlTextResult result = __real_ja2_text_xml_data(state, length, capacity);
++    if (state.stage == JA2_XML_TEXT_STAGE_PROPERTY && state.current_depth <= state.max_read_depth)
++    {
++        ++propertyDataCalls;
++        if (dispatchMode == DispatchMode::SuppressData && propertyDataCalls == 2)
++        {
++            result.state.text_length = state.text_length;
++            result.value = 0;
++        }
++    }
++    return result;
++}
++
++extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_end(Ja2XmlTextState state, std::uint32_t tag)
++{
++    ++endCalls;
++    Ja2XmlTextResult result = __real_ja2_text_xml_end(state, tag);
++    if (dispatchMode == DispatchMode::SuppressEnd && result.value == JA2_XML_TEXT_ACTION_COMMIT)
++        result.value = JA2_XML_TEXT_ACTION_NONE;
++    return result;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    try
++    {
++        static_assert(sizeof(wchar_t) == 4, "exercise Linux native character width");
++        static_assert(sizeof(pSenderNameList[0]) / sizeof(wchar_t) == 128,
++            "sender table width remains pinned");
++        if (argc != 2 && argc != 3) throw std::runtime_error("expected mode and fixture directory");
++        const bool hasMode = argc == 3;
++        const std::string_view mode = hasMode ? argv[1] : "--parity";
++        const fs::path root = fs::absolute(hasMode ? argv[2] : argv[1]);
++        fs::create_directories(root);
++
++        if (mode == "--parity") parity(root);
++        else if (mode == "--errors") errors(root);
++#ifdef P710_TEST_RUST_XML_TEXT
++        else if (mode == "--dispatch") dispatch(root);
++#endif
++        else throw std::runtime_error("unknown XML text test mode");
++
++        releaseTrackedParsers();
++        cleanup();
++        std::cout << "PASS: " << checks << " XML text loader assertions; digest=0x"
++                  << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
++        return 0;
++    }
++    catch (const std::exception& error)
++    {
++        releaseTrackedParsers();
++        cleanup();
++        std::cerr << "FAIL after " << checks << ": " << error.what() << '\n';
++        return 1;
++    }
++}

@@ -1,0 +1,85 @@
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -34,15 +34,23 @@
+ option(P710_SANITIZERS "Instrument the isolated native tests with ASan and UBSan" OFF)
+ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" ON)
+ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
++option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+ endif()
+ option(P710_IMAGES "Build original STCI and scalar transparent sprite tests" ON)
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
++if(P710_RUST_BLIT AND NOT P710_RESOURCE_MANAGERS)
++  message(FATAL_ERROR "P710_RUST_BLIT requires P710_RESOURCE_MANAGERS")
++endif()
+ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier" OFF)
+
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
++if(P710_RUST_SLF OR P710_RUST_BLIT)
++  set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
++    "Path to the JA2 Cargo workspace")
++endif()
+
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -96,8 +104,6 @@
+     if(NOT BFVFS_WITH_SLF)
+       message(FATAL_ERROR "P710_RUST_SLF requires BFVFS_WITH_SLF")
+     endif()
+-    set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+-      "Path to the JA2 Cargo workspace")
+     include("${P710_RUST_WORKSPACE}/cmake/Slf.cmake")
+   endif()
+   add_library(p710_fileman_vfs OBJECT "${P710_SOURCE_ROOT}/sgp/FileManVFS.cpp")
+@@ -277,6 +283,17 @@
+       target_link_libraries(p710_${provider}_blitters PUBLIC p710_background p710_render)
+       list(APPEND P710_NATIVE_TARGETS p710_${provider}_blitters)
+     endforeach()
++    if(P710_RUST_BLIT)
++      include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
++      target_compile_definitions(p710_raw_blitters PRIVATE P710_RUST_BLIT)
++      target_link_libraries(p710_raw_blitters PRIVATE ja2_blit_ffi)
++      p710_add_blit_comparison(p710_native_rust_blit_tests)
++      target_compile_definitions(p710_native_rust_blit_tests PRIVATE P710_TEST_RUST_DISPATCH)
++      target_link_options(p710_native_rust_blit_tests PRIVATE "LINKER:--wrap=ja2_blt16_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_blit_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_blit_tests)
++      add_test(NAME rendering.rgb565_rust_dispatch COMMAND p710_native_rust_blit_tests)
++    endif()
+     foreach(kind raw shadow effect tile)
+       add_executable(p710_native_${kind}_blitters_tests native_${kind}_blitters_tests.cpp)
+       target_link_libraries(p710_native_${kind}_blitters_tests PRIVATE
+--- a/sgp/NativeRawBlitters.cpp
++++ b/sgp/NativeRawBlitters.cpp
+@@ -11,6 +11,9 @@
+ #include "NativeRawBlitters.h"
+ #include "vobject_blitters.h"
+ #include "native_background.h"
++#ifdef P710_RUST_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -131,7 +134,18 @@
+ }
+
+ BOOLEAN Blt16BPPTo16BPP(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h)
+-{ return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Plain); }
++{
++#ifdef P710_RUST_BLIT
++    // The legacy signature carries no capacities. Only registered base
++    // pointers describe two live, bounded buffers. Never retry a rejection.
++    sgp::BackgroundView dest{},source{};
++    if (sgp::BackgroundBufferView(d,&dest) && sgp::BackgroundBufferView(s,&source)) {
++        return ja2_blt16_to_16(dest.data,{dest.bytes,dp,dx,dy,dest.pitch,dest.width,dest.height},
++                              source.data,{source.bytes,sp,sx,sy,source.pitch,source.width,source.height},w,h);
++    }
++#endif
++    return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Plain);
++}
+ BOOLEAN Blt16BPPTo16BPPTrans(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h,UINT16 key)
+ { return copy(d,dp,s,sp,dx,dy,sx,sy,w,h,2,CopyMode::Key,key); }
+ BOOLEAN Blt16BPPTo16BPPTransShadow(UINT16*d,UINT32 dp,UINT16*s,UINT32 sp,INT32 dx,INT32 dy,INT32 sx,INT32 sy,UINT32 w,UINT32 h,UINT16 key)

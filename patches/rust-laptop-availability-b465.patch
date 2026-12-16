@@ -1,0 +1,537 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index b754f58..51330ce 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -3197,6 +3197,13 @@ void SelectShutUpMercRegionCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ UINT8 WillMercAcceptCall()
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(AIM_VIDEO_FIRST_CONTACT_MERC_MODE == 3 && AIM_VIDEO_MERC_ANSWERING_MACHINE_MODE == 5 &&
++	              AIM_VIDEO_MERC_UNAVAILABLE_MODE == 6);
++	const auto mode = ja2_laptop_availability(gMercProfiles[gbCurrentSoldier].bMercStatus, 0).call;
++	if (mode) return mode;
++	return IsMercHireable(gbCurrentSoldier) ? AIM_VIDEO_FIRST_CONTACT_MERC_MODE : AIM_VIDEO_MERC_ANSWERING_MACHINE_MODE;
++#else
+ 	//if merc has hung up on the player twice within a period of time (MERC_ANNOYED_WONT_CONTACT_TIME_MINUTES )the merc cant ber hired
+ 	if( gMercProfiles[ gbCurrentSoldier ].bMercStatus == MERC_ANNOYED_WONT_CONTACT )
+ 	{
+@@ -3216,6 +3223,7 @@ UINT8 WillMercAcceptCall()
+ 	}
+ 	else
+ 		return(AIM_VIDEO_MERC_ANSWERING_MACHINE_MODE);
++#endif
+ }
+ 
+ 
+@@ -3839,6 +3847,46 @@ void HandleMercAttitude()
+ 
+ 	uiCurrentTime = GetJA2Clock();
+ 
++#ifdef P710_RUST_LAPTOP
++	static_assert(QUOTE_FIRST_ATTITUDE_TIME == 3000 && QUOTE_ATTITUDE_TIME == 10000 &&
++	              QUOTE_DELAY_SMALL_TALK == 1 && QUOTE_DELAY_IMPATIENT_TALK == 2 &&
++	              QUOTE_DELAY_VERY_IMPATIENT_TALK == 3 && QUOTE_DELAY_HANGUP_TALK == 4 &&
++	              QUOTE_DELAY_NO_ACTION == 5 && QUOTE_MERC_BUSY == 6 &&
++	              MERC_ANNOYED_WONT_CONTACT_TIME_MINUTES == 360);
++	const auto step = ja2_laptop_attitude(guiMercAttitudeTime, uiCurrentTime, gubMercAttitudeLevel);
++	if (!step.due) return;
++	switch (step.action)
++	{
++	case QUOTE_DELAY_SMALL_TALK:
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_SMALL_TALK);
++		break;
++	case QUOTE_DELAY_IMPATIENT_TALK:
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_IMPATIENT_QUOTE);
++		break;
++	case QUOTE_DELAY_VERY_IMPATIENT_TALK:
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_PRECEDENT_TO_REPEATING_ONESELF);
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_IMPATIENT_QUOTE);
++		break;
++	case QUOTE_DELAY_HANGUP_TALK:
++	{
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_COMMENT_BEFORE_HANG_UP);
++		if (gubVideoConferencingPreviousMode == AIM_VIDEO_HIRE_MERC_MODE)
++			EnableDisableCurrentVideoConferenceButtons(FALSE);
++		auto& status = gMercProfiles[gbCurrentSoldier].bMercStatus;
++		status = ja2_laptop_annoyed(status);
++		const UINT32 jitter = Random(600);
++		const auto expiry = ja2_laptop_expiry(GetWorldTotalMin(), jitter);
++		AddStrategicEvent(EVENT_AIM_RESET_MERC_ANNOYANCE, expiry, gbCurrentSoldier);
++		break;
++	}
++	case QUOTE_MERC_BUSY:
++		InitVideoFaceTalking(gbCurrentSoldier, QUOTE_LAME_REFUSAL);
++		break;
++	}
++	if (step.hang) gfHangUpMerc = TRUE;
++	gubMercAttitudeLevel = step.level;
++	guiMercAttitudeTime = GetJA2Clock();
++#else
+ 	if( ( gubMercAttitudeLevel <= 1 && ( ( uiCurrentTime -	guiMercAttitudeTime ) > QUOTE_FIRST_ATTITUDE_TIME ) ) ||
+ 			( ( uiCurrentTime -	guiMercAttitudeTime ) > QUOTE_ATTITUDE_TIME ) )
+ 	{
+@@ -3894,6 +3942,7 @@ void HandleMercAttitude()
+ 
+ 		guiMercAttitudeTime = GetJA2Clock();
+ 	}
++#endif
+ }
+ 
+ void StopMercTalking()
+@@ -4745,8 +4794,13 @@ void ResetMercAnnoyanceAtPlayer( UINT8 ubMercID )
+ 			ubMercID = LARRY_NORMAL;
+ 		}
+ 	}
++#ifdef P710_RUST_LAPTOP
++	auto& status = gMercProfiles[ubMercID].bMercStatus;
++	status = ja2_laptop_availability(status, 0).reset;
++#else
+ 	if( ( gMercProfiles[ ubMercID ].bMercStatus == MERC_ANNOYED_WONT_CONTACT ) || ( gMercProfiles[ ubMercID ].bMercStatus == MERC_ANNOYED_BUT_CAN_STILL_CONTACT ) )
+ 		gMercProfiles[ ubMercID ].bMercStatus = 0;
++#endif
+ }
+ 
+ BOOLEAN DisableNewMailMessage()
+diff --git a/Tactical/Merc Hiring.cpp b/Tactical/Merc Hiring.cpp
+index 99d9307..bb0e87a 100644
+--- a/Tactical/Merc Hiring.cpp	
++++ b/Tactical/Merc Hiring.cpp	
+@@ -13,6 +13,9 @@
+ 	#include "Game Clock.h"
+ 	#include "Soldier Create.h"
+ 	#include "Merc Hiring.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 	#include "Game Event Hook.h"
+ 	#include "message.h"
+ 	#include "strategicmap.h"
+@@ -632,6 +635,14 @@ BOOLEAN IsMercHireable( UINT8 ubMercID )
+ 		return(FALSE);
+ 
+ 	//If the merc has an .EDT file, is not away on assignment, and isnt already hired (but not arrived yet), he is not DEAD and he isnt returning home
++#ifdef P710_RUST_LAPTOP
++	static_assert(MERC_HAS_NO_TEXT_FILE == -1 && MERC_ANNOYED_BUT_CAN_STILL_CONTACT == -2 &&
++	              MERC_ANNOYED_WONT_CONTACT == -3 && MERC_HIRED_BUT_NOT_ARRIVED_YET == -4 &&
++	              MERC_IS_DEAD == -5 && MERC_RETURNING_HOME == -6 &&
++	              MERC_WORKING_ELSEWHERE == -7 && MERC_FIRED_AS_A_POW == -8);
++	const auto& profile = gMercProfiles[ubMercID];
++	return ja2_laptop_availability(profile.bMercStatus, profile.uiDayBecomesAvailable).hireable;
++#else
+ 	if( ( gMercProfiles[ ubMercID ].bMercStatus == MERC_HAS_NO_TEXT_FILE ) ||
+ 			( gMercProfiles[ ubMercID ].bMercStatus > 0 ) ||
+ 			( gMercProfiles[ ubMercID ].bMercStatus == MERC_HIRED_BUT_NOT_ARRIVED_YET ) ||
+@@ -643,14 +654,19 @@ BOOLEAN IsMercHireable( UINT8 ubMercID )
+ 		return(FALSE);
+ 	else
+ 		return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN IsMercDead( UINT8 ubMercID )
+ {
++#ifdef P710_RUST_LAPTOP
++	return ja2_laptop_availability(gMercProfiles[ubMercID].bMercStatus, 0).dead;
++#else
+ 	if( gMercProfiles[ ubMercID ].bMercStatus == MERC_IS_DEAD )
+ 		return(TRUE);
+ 	else
+ 		return(FALSE);
++#endif
+ }
+ 
+ BOOLEAN IsTheSoldierAliveAndConcious( SOLDIERTYPE		*pSoldier )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 26720f4..d8801c8 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -271,6 +271,10 @@ if(P710_RUST_LAPTOP)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+     "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  add_dependencies(p710_engine_Tactical p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+   include("${P710_RUST_WORKSPACE}/cmake/Save.cmake")
+@@ -612,6 +616,13 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z18GetMercSwapPartnerh"
++  "LINKER:--wrap=_Z12IsMercOnTeamhhh"
++  "LINKER:--wrap=_Z16GetWorldTotalMinv"
++  "LINKER:--wrap=_Z17AddStrategicEventhjj"
++  "LINKER:--wrap=_Z9CheckFactth"
++  "LINKER:--wrap=_Z12EnableButtoni"
++  "LINKER:--wrap=_Z13DisableButtoni"
+   "LINKER:--wrap=_Z22ShadowVideoSurfaceRectjiiii"
+   "LINKER:--wrap=_Z17CharacterDialoguehtihhh"
+   "LINKER:--wrap=_Z25ColorFillVideoSurfaceAreajiiiit"
+@@ -635,11 +646,12 @@ add_test(NAME laptop.nav COMMAND p710_native_laptop_state_tests --nav)
+ add_test(NAME laptop.member COMMAND p710_native_laptop_state_tests --member)
+ add_test(NAME laptop.conf COMMAND p710_native_laptop_state_tests --conf)
+ add_test(NAME laptop.noise COMMAND p710_native_laptop_state_tests --noise)
++add_test(NAME laptop.avail COMMAND p710_native_laptop_state_tests --avail)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -650,6 +662,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.member_dispatch COMMAND p710_native_laptop_state_tests --member-dispatch)
+   add_test(NAME laptop.conf_dispatch COMMAND p710_native_laptop_state_tests --conf-dispatch)
+   add_test(NAME laptop.noise_dispatch COMMAND p710_native_laptop_state_tests --noise-dispatch)
++  add_test(NAME laptop.avail_dispatch COMMAND p710_native_laptop_state_tests --avail-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 43469c3..d2ceed7 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,16 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Game Event Hook.h"
++extern UINT8 WillMercAcceptCall();
++extern void ResetMercAnnoyanceAtPlayer(UINT8);
++extern BOOLEAN IsMercHireable(UINT8);
++extern void HandleMercAttitude();
++extern BOOLEAN EnableDisableCurrentVideoConferenceButtons(BOOLEAN);
++extern UINT32 guiMercAttitudeTime;
++extern UINT8 gubMercAttitudeLevel, gubVideoConferencingPreviousMode;
++extern INT32 giContractLengthButton[3], giBuyEquipmentButton[2], giAuthorizeButton[2];
++extern "C" BOOLEAN __real__Z10IsMercDeadh(UINT8);
+ extern UINT8 gubCurrentStaticMode;
+ extern BOOLEAN gfIsAnsweringMachineActive;
+ extern void HandleVideoDistortion();
+@@ -121,7 +131,7 @@ using DeviceRect = std::array<INT32, 4>;
+ DeviceEvent deviceEvents[5];
+ unsigned deviceUsed, deviceRandomCalls;
+ bool noiseActive;
+-UINT8 noiseSample;
++UINT32 noiseSample;
+ 
+ template<class... T>
+ DeviceEvent deviceEvent(T... v)
+@@ -1530,6 +1540,286 @@ void noiseDispatch()
+ }
+ #endif
+ 
++UINT8 availPartner;
++int availFacts, availLookups, availTeam, availEvents, availMinutesRead, availEnabled, availDisabled;
++bool availChanged;
++UINT32 availMinutes, availExpiry;
++
++extern "C" UINT8 __wrap__Z18GetMercSwapPartnerh(UINT8 id)
++{
++    check(id == 2, "profile lookup");
++    ++availLookups;
++    return availPartner ? 7 : NO_PROFILE;
++}
++
++extern "C" BOOLEAN __wrap__Z12IsMercOnTeamhhh(UINT8 id, BOOLEAN here, BOOLEAN alive)
++{
++    check(id == 7 && !here && !alive, "partner query");
++    ++availTeam;
++    return availPartner == 2;
++}
++
++extern "C" BOOLEAN __wrap__Z9CheckFactth(UINT16 fact, UINT8 profile)
++{
++    check(fact == 334 && profile == 0, "alternate profile fact");
++    ++availFacts;
++    return availChanged;
++}
++
++extern "C" UINT32 __wrap__Z16GetWorldTotalMinv()
++{
++    check(deviceRandomCalls == 1, "jitter before minutes");
++    ++availMinutesRead;
++    return availMinutes;
++}
++
++extern "C" BOOLEAN __wrap__Z17AddStrategicEventhjj(UINT8 code, UINT32 minutes, UINT32 profile)
++{
++    check(code == EVENT_AIM_RESET_MERC_ANNOYANCE && profile == 2 && availMinutesRead == 1, "reset event");
++    ++availEvents;
++    availExpiry = minutes;
++    record32(code); record32(minutes); record32(profile); record32(gMercProfiles[profile].bMercStatus);
++    record32(gfHangUpMerc); record32(confCalls); record32(availEnabled);
++    return FALSE;
++}
++
++extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id)
++{
++    check(id == 20 + availEnabled, "enabled button");
++    ++availEnabled;
++    return TRUE;
++}
++
++extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id)
++{
++    check(id == 20 + availDisabled, "disabled button");
++    ++availDisabled;
++    return TRUE;
++}
++
++struct AvailResult { bool dead, hireable; UINT8 mode; int lookups, team; INT8 reset; };
++
++AvailResult availProbe(INT8 status, UINT32 day, UINT8 partner)
++{
++    gbCurrentSoldier = 2;
++    auto& p = gMercProfiles[gbCurrentSoldier];
++    p.bMercStatus = status;
++    p.uiDayBecomesAvailable = day;
++    availPartner = partner;
++    availLookups = availTeam = availFacts = 0;
++    record32(status); record32(day); record32(partner);
++    const bool dead = __real__Z10IsMercDeadh(gbCurrentSoldier);
++    const bool hire = IsMercHireable(gbCurrentSoldier);
++    const UINT8 mode = WillMercAcceptCall();
++    check(p.bMercStatus == status && p.uiDayBecomesAvailable == day, "status lookup changed profile");
++    ResetMercAnnoyanceAtPlayer(gbCurrentSoldier);
++    check(!availFacts && p.uiDayBecomesAvailable == day, "regular reset");
++    record32(dead); record32(hire); record32(mode); record32(availLookups);
++    record32(availTeam); record32(p.bMercStatus);
++    return {dead, hire, mode, availLookups, availTeam, p.bMercStatus};
++}
++
++struct AttitudeResult {
++    UINT32 updated;
++    UINT8 level;
++    UINT32 phrases;
++    bool hang;
++    INT8 status;
++    int events;
++    UINT32 expiry;
++};
++
++AttitudeResult attitudeProbe(UINT32 last, UINT32 now, UINT8 level, INT8 status,
++                             bool hang, UINT32 minutes, UINT32 jitter, bool buttons)
++{
++    gbCurrentSoldier = 2;
++    auto& p = gMercProfiles[gbCurrentSoldier];
++    p.bMercStatus = status;
++    guiBaseJA2Clock = now;
++    guiMercAttitudeTime = last;
++    gubMercAttitudeLevel = level;
++    gfHangUpMerc = hang;
++    gubVideoConferencingPreviousMode = buttons ? 4 : 3;
++    gGameExternalOptions.fNewRandom = TRUE;
++    noiseActive = true;
++    noiseSample = jitter;
++    availMinutes = minutes;
++    availEnabled = availDisabled = availEvents = availMinutesRead = 0;
++    confCalls = availExpiry = deviceUsed = deviceRandomCalls = 0;
++    for (int i = 0; i < 3; ++i) giContractLengthButton[i] = 20 + i;
++    for (int i = 0; i < 2; ++i) {
++        giBuyEquipmentButton[i] = 23 + i;
++        giAuthorizeButton[i] = 25 + i;
++    }
++    EnableDisableCurrentVideoConferenceButtons(TRUE);
++    check(availDisabled == 7, "button setup");
++    record32(last); record32(now); record32(level); record32(status);
++    record32(hang); record32(minutes); record32(jitter); record32(buttons);
++    HandleMercAttitude();
++    check(availEnabled == (buttons && availEvents ? 7 : 0), "button release");
++    check(availMinutesRead == availEvents && deviceRandomCalls == unsigned(availEvents) &&
++          deviceUsed == deviceRandomCalls, "event ordering");
++    if (availEvents) check(deviceEvents[0] == deviceEvent(4, 600, jitter), "event RNG");
++    if (confCalls) check(confProfile == gbCurrentSoldier, "speaker");
++    record32(guiMercAttitudeTime); record32(gubMercAttitudeLevel); record32(confCalls);
++    record32(gfHangUpMerc); record32(p.bMercStatus); record32(availEvents);
++    record32(availExpiry); record32(availEnabled);
++    EnableDisableCurrentVideoConferenceButtons(FALSE);
++    check(availEnabled == 7, "button cleanup");
++    return {guiMercAttitudeTime, gubMercAttitudeLevel, confCalls, bool(gfHangUpMerc),
++            p.bMercStatus, availEvents, availExpiry};
++}
++
++void availMatrix() {
++    for (bool changed : {false, true}) {
++        for (auto id : {LARRY_NORMAL, LARRY_DRUNK}) {
++            availChanged = changed;
++            availFacts = 0;
++            gMercProfiles[LARRY_NORMAL].bMercStatus = -3;
++            gMercProfiles[LARRY_DRUNK].bMercStatus = -2;
++            ResetMercAnnoyanceAtPlayer(id);
++            check(availFacts == 1 && gMercProfiles[LARRY_NORMAL].bMercStatus == (changed ? -3 : 0) &&
++                  gMercProfiles[LARRY_DRUNK].bMercStatus == (changed ? 0 : -2), "alternate profile reset");
++            record32(id); record32(changed);
++            record32(gMercProfiles[LARRY_NORMAL].bMercStatus); record32(gMercProfiles[LARRY_DRUNK].bMercStatus);
++        }
++    }
++    const UINT32 max = static_cast<UINT32>(-1);
++    const UINT32 days[] = {0, 1, max};
++
++    for (int s = -128; s <= 127; ++s) {
++        const bool blocked = s > 0 || s == -1 || s == -4;
++        const bool eligible = !blocked && (s < -8 || s > -5);
++        const int lookups = (blocked || s == -3) ? 1 : 2;
++        const int reset = (s == -2 || s == -3) ? 0 : s;
++
++        for (UINT32 day : days) {
++            for (UINT8 partner = 0; partner < 3; ++partner) {
++                const bool hireable = eligible && day == 0 && partner != 2;
++                const int mode = s == -3 ? 6 : (hireable ? 3 : 5);
++                const auto r = availProbe(static_cast<INT8>(s), day, partner);
++                check(r.dead == (s == -5), "dead");
++                check(r.hireable == hireable, "hireable");
++                check(r.mode == mode, "mode");
++                check(r.lookups == lookups, "lookups");
++                check(r.team == (partner == 0 ? 0 : lookups), "team");
++                check(r.reset == reset, "reset");
++            }
++        }
++    }
++
++    const auto test = [](UINT32 last, UINT32 now, int level, int status,
++                         bool hang, UINT32 minutes, UINT32 jitter,
++                         bool buttons, bool due) {
++        const auto r = attitudeProbe(last, now, static_cast<UINT8>(level),
++                                     static_cast<INT8>(status), hang,
++                                     minutes, jitter, buttons);
++        int phrases = 0;
++        if (due) {
++            switch (level) {
++                case 1: case 2: case 4: case 6: phrases = 1; break;
++                case 3: phrases = 2; break;
++            }
++        }
++        const bool event = due && level == 4;
++        const int nextLevel = due && level != 5 && level != 6
++                                  ? (level + 1) % 256 : level;
++        check(r.updated == (due ? now : last), "updated");
++        check(r.level == nextLevel, "level");
++        check(r.phrases == phrases, "phrases");
++        check(r.hang == (hang || (due && (level == 4 || level == 6))), "hang");
++        check(r.status == (event && (status == 0 || status == -2) ? (status == 0 ? -2 : -3) : status), "status");
++        check(r.events == (event ? 1 : 0), "events");
++        check(r.expiry == (event ? static_cast<UINT32>(minutes + 360u + jitter)
++                                 : 0u), "expiry");
++    };
++
++    for (int level = 0; level < 256; ++level) {
++        const int limit = level < 2 ? 3000 : 10000;
++        for (int offset = -1; offset <= 1; ++offset) {
++            for (int wrap = 0; wrap < 2; ++wrap) {
++                const UINT32 last = wrap ? max - 2 : 123;
++                const UINT32 now = static_cast<UINT32>(last + limit + offset);
++                test(last, now, level, wrap ? -2 : 0, wrap != 0,
++                     wrap ? max - 100 : 42, wrap ? 599 : 0,
++                     (level + wrap) % 2 != 0, offset > 0);
++            }
++        }
++    }
++
++    for (int s = -128; s <= 127; ++s) {
++        for (int offset = -1; offset <= 1; ++offset) {
++            const bool odd = s % 2 != 0;
++            const UINT32 last = odd ? max - 2 : 123;
++            const UINT32 now = static_cast<UINT32>(last + 10000 + offset);
++            for (int buttons = 0; buttons < 2; ++buttons) {
++                test(last, now, 4, s, odd, odd ? max - 100 : 42,
++                     odd ? 599 : 0, buttons != 0, offset > 0);
++            }
++        }
++    }
++
++    test(0, 10001, 4, 0, false, max - 359, 0, false, true);
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopAvailability) == 4 && sizeof(Ja2LaptopAttitude) == 4);
++extern "C" Ja2LaptopAvailability __real_ja2_laptop_availability(int8_t, uint32_t);
++extern "C" Ja2LaptopAttitude __real_ja2_laptop_attitude(uint32_t, uint32_t, uint8_t);
++extern "C" int8_t __real_ja2_laptop_annoyed(int8_t);
++extern "C" uint32_t __real_ja2_laptop_expiry(uint32_t, uint32_t);
++bool alterAvail;
++unsigned availStatusCalls, availSteps, availChanges, availTimes;
++
++extern "C" Ja2LaptopAvailability __wrap_ja2_laptop_availability(int8_t status, uint32_t day)
++{
++    auto out = __real_ja2_laptop_availability(status, day);
++    if (!alterAvail) return out;
++    ++availStatusCalls;
++    check(status == 0 && day == 0 && out.hireable && !out.dead && !out.call && !out.reset, "profile dispatch");
++    return {1, 0, 6, -2};
++}
++
++extern "C" Ja2LaptopAttitude __wrap_ja2_laptop_attitude(uint32_t last, uint32_t now, uint8_t level)
++{
++    auto out = __real_ja2_laptop_attitude(last, now, level);
++    if (!alterAvail) return out;
++    ++availSteps;
++    check(last == 0 && now == 100 && level == 0 && !out.due, "attitude dispatch");
++    return {1, 4, 17, 1};
++}
++
++extern "C" int8_t __wrap_ja2_laptop_annoyed(int8_t status)
++{
++    const auto out = __real_ja2_laptop_annoyed(status);
++    if (!alterAvail) return out;
++    ++availChanges;
++    check(out == -2, "annoyance input");
++    return -3;
++}
++
++extern "C" uint32_t __wrap_ja2_laptop_expiry(uint32_t minutes, uint32_t jitter)
++{
++    const auto out = __real_ja2_laptop_expiry(minutes, jitter);
++    if (!alterAvail) return out;
++    ++availTimes;
++    check(minutes == 77 && jitter == 391 && out == 828, "reset delay input");
++    return 499;
++}
++
++void availDispatch()
++{
++    alterAvail = true;
++    const auto a = availProbe(0, 0, 0);
++    check(a.dead && !a.hireable && a.mode == 6 && a.reset == -2 && a.lookups == 1 &&
++          availStatusCalls == 4, "availability ignored");
++    const auto t = attitudeProbe(0, 100, 0, 0, false, 77, 391, true);
++    check(t.updated == 100 && t.level == 17 && t.phrases == 1 && t.hang && t.status == -3 &&
++          t.events == 1 && t.expiry == 499, "attitude ignored");
++    check(availSteps == 1 && availChanges == 1 && availTimes == 1, "attitude calls");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -2163,6 +2453,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " noise checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--avail-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--avail"))) {
++            availMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " avail checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -2199,6 +2495,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " noise dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--avail-dispatch")) {
++            availDispatch();
++            std::cout << "PASS: " << checks << " avail dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

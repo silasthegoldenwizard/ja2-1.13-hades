@@ -1,0 +1,362 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7b06016..7839891 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1479,7 +1479,8 @@ if(P710_RUST_ETRLE_BLIT)
+   target_link_options(p710_native_rust_etrle_dispatch_tests PRIVATE
+     "LINKER:--wrap=ja2_blt_etrle_to_16"
+     "LINKER:--wrap=ja2_blt_etrle_outline_to_16"
+-    "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16")
++    "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16"
++    "LINKER:--wrap=ja2_blt_etrle_shadow_to_16")
+   add_test(NAME rendering.etrle_rust_dispatch COMMAND p710_native_rust_etrle_dispatch_tests)
+   add_executable(p710_native_etrle_shade_table_tests
+     "${P710_RUST_WORKSPACE}/ja2-blit-ffi/tests/shade_table.cpp")
+diff --git a/sgp/NativeEffectBlitters.cpp b/sgp/NativeEffectBlitters.cpp
+index 98f4823..f30c79f 100644
+--- a/sgp/NativeEffectBlitters.cpp
++++ b/sgp/NativeEffectBlitters.cpp
+@@ -1,9 +1,13 @@
+ #include "NativeEffectBlitters.h"
+ #include "native_background.h"
+ #include "shading.h"
++#ifdef P710_RUST_ETRLE_BLIT
++#include "ja2_blit.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
++#include <limits>
+ 
+ // Scalar translations of sgp/vobject_blitters.cpp at 3394695a387a14c78e92b158cfdcf50e4068c96b.
+ // Original engine source license applies. See EFFECT-IMPLEMENTATION.md for quirks.
+@@ -137,8 +141,23 @@ BOOLEAN blit(UINT16* b,UINT32 pitch,UINT16* z,UINT16 depth,HVOBJECT source,INT32
+         d.sprite.length=object.uiDataLength;
+     }
+     if(aliases(d,source,sizeof(*source)) || aliases(d,source->pETRLEObject,std::size_t(source->usNumberOfObjects)*sizeof(ETRLEObject)) ||
+-       aliases(d,d.sprite.data,d.sprite.length) || (usesCurrent && aliases(d,source->pShadeCurrent,256*sizeof(UINT16))) ||
+-       !sgp::etrle::ValidateEncoding(d.sprite))return FALSE;
++       aliases(d,d.sprite.data,d.sprite.length) || (usesCurrent && aliases(d,source->pShadeCurrent,256*sizeof(UINT16))))return FALSE;
++#ifdef P710_RUST_ETRLE_BLIT
++    const bool rustClipFits=d.left>=std::numeric_limits<INT32>::min() &&
++        d.top>=std::numeric_limits<INT32>::min() &&
++        d.right<=std::numeric_limits<INT32>::max() &&
++        d.bottom<=std::numeric_limits<INT32>::max();
++    if(!z && effect==Effect::Shadow && rustClipFits) {
++        if(aliases(d,ShadeTable,sizeof(ShadeTable)))return FALSE;
++        return ja2_blt_etrle_shadow_to_16(d.color.data,
++            {d.color.bytes,d.color.pitch,d.color.width,d.color.height},
++            d.sprite.data,d.sprite.length,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++            {d.sprite.x,d.sprite.y,d.sprite.object->usWidth,d.sprite.object->usHeight},
++            {static_cast<INT32>(d.left),static_cast<INT32>(d.top),
++             static_cast<INT32>(d.right),static_cast<INT32>(d.bottom)});
++    }
++#endif
++    if(!sgp::etrle::ValidateEncoding(d.sprite))return FALSE;
+     if(effect==Effect::Shadow || effect==Effect::OutlineShadow || effect==Effect::OutlineShadowClip) {
+         if(aliases(d,ShadeTable,sizeof(ShadeTable)))return FALSE;
+     }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index e0c1894..a8a39d2 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -335,6 +335,10 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_blit_tests)
+       add_test(NAME rendering.rgb565_rust_dispatch COMMAND p710_native_rust_blit_tests)
+     endif()
++    if(P710_RUST_ETRLE_BLIT)
++      target_compile_definitions(p710_effect_blitters PRIVATE P710_RUST_ETRLE_BLIT)
++      target_link_libraries(p710_effect_blitters PUBLIC ja2_blit_ffi)
++    endif()
+     foreach(kind raw shadow effect tile)
+       add_executable(p710_native_${kind}_blitters_tests native_${kind}_blitters_tests.cpp)
+       target_link_libraries(p710_native_${kind}_blitters_tests PRIVATE
+@@ -344,6 +348,20 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_${kind}_blitters_tests)
+       add_test(NAME rendering.original_${kind}_kernels COMMAND p710_native_${kind}_blitters_tests)
+     endforeach()
++    if(P710_RUST_ETRLE_BLIT)
++      add_executable(p710_native_rust_effect_dispatch_tests native_effect_blitters_tests.cpp)
++      target_compile_definitions(p710_native_rust_effect_dispatch_tests PRIVATE
++        P710_TEST_RUST_SHADOW_DISPATCH)
++      target_link_libraries(p710_native_rust_effect_dispatch_tests PRIVATE
++        p710_effect_blitters p710_raw_blitters p710_world_blitters p710_background
++        p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
++      target_link_options(p710_native_rust_effect_dispatch_tests PRIVATE
++        "LINKER:--wrap=ja2_blt_etrle_shadow_to_16")
++      list(APPEND P710_NATIVE_TARGETS p710_native_rust_effect_dispatch_tests)
++      list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_effect_dispatch_tests)
++      add_test(NAME rendering.etrle_shadow_rust_dispatch
++        COMMAND p710_native_rust_effect_dispatch_tests)
++    endif()
+     add_library(p710_scroll STATIC "${P710_SOURCE_ROOT}/sgp/NativeScroll.cpp")
+     target_link_libraries(p710_scroll PUBLIC p710_background)
+     add_executable(p710_native_scroll_tests native_scroll_tests.cpp)
+diff --git a/tests/native-core/native_effect_blitters_tests.cpp b/tests/native-core/native_effect_blitters_tests.cpp
+index a6a7609..bdfb3a1 100644
+--- a/tests/native-core/native_effect_blitters_tests.cpp
++++ b/tests/native-core/native_effect_blitters_tests.cpp
+@@ -1,6 +1,10 @@
+ #include "NativeEffectBlitters.h"
+ #include "native_background.h"
+ #include "shading.h"
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++#include "ja2_blit.h"
++#endif
++#include <algorithm>
+ #include <array>
+ #include <cstring>
+ #include <iostream>
+@@ -8,6 +12,21 @@
+ #include <vector>
+ namespace {
+ unsigned checks=0;
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++unsigned rustShadowCalls=0;
++bool rejectRustShadow=false;
++extern "C" UINT8 __real_ja2_blt_etrle_shadow_to_16(UINT8*,Ja2Rgb565Surface,
++    const UINT8*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,Ja2ClipRect);
++extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,const UINT8* encoded,std::size_t length,
++    const UINT16* table,std::size_t entries,Ja2EtrleFrame frame,Ja2ClipRect clip)
++{
++    ++rustShadowCalls;
++    if(rejectRustShadow)return 0;
++    return __real_ja2_blt_etrle_shadow_to_16(destination,surface,encoded,length,
++        table,entries,frame,clip);
++}
++#endif
+ void check(bool b,const char* why) {++checks;if(!b)throw std::runtime_error(why);}
+ UINT16 read(BYTE* p,std::size_t o) {UINT16 v;std::memcpy(&v,p+o,2);return v;}
+ void write(BYTE* p,std::size_t o,UINT16 v) {std::memcpy(p+o,&v,2);}
+@@ -28,6 +47,90 @@ struct Fixture {
+         source.pPixData=bytes.data();source.uiSizePixData=bytes.size();source.pShadeCurrent=pal.data();
+     }
+ };
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++struct ShadeCanvas {
++    UINT32 id=0,pitch=0;
++    static constexpr unsigned inner=256,width=inner+2,height=inner+2;
++    ShadeCanvas() {
++        id=surface(width,height);BYTE* data=LockVideoSurface(id,&pitch);
++        check(data&&pitch>=width*2,"exhaustive shadow surface lock and pitch");
++        UnLockVideoSurface(id);
++    }
++    ~ShadeCanvas() {DeleteVideoSurfaceFromIndex(id);}
++    std::vector<BYTE> reset() {
++        UINT32 actual=0;BYTE* data=LockVideoSurface(id,&actual);
++        check(data&&actual==pitch,"exhaustive shadow reset lock");
++        std::memset(data,0xa5,pitch*height);
++        for(unsigned value=0;value<=UINT16_MAX;++value) {
++            const UINT16 pixel=static_cast<UINT16>(value);
++            const unsigned y=value/inner+1,x=value%inner+1;
++            std::memcpy(data+std::size_t(y)*pitch+std::size_t(x)*2,&pixel,2);
++        }
++        std::vector<BYTE> result(data,data+pitch*height);UnLockVideoSurface(id);
++        return result;
++    }
++    std::vector<BYTE> snapshot() {
++        UINT32 actual=0;BYTE* data=LockVideoSurface(id,&actual);
++        check(data&&actual==pitch,"exhaustive shadow readback lock");
++        std::vector<BYTE> result(data,data+pitch*height);UnLockVideoSurface(id);
++        return result;
++    }
++};
++struct ShadeState {
++    std::array<UINT16,65536> table{};
++    ShadeState() {std::memcpy(table.data(),ShadeTable,sizeof(ShadeTable));}
++    ~ShadeState() {std::memcpy(ShadeTable,table.data(),sizeof(ShadeTable));}
++};
++void exhaustiveShadowParity()
++{
++    ShadeState restore;
++    for(unsigned value=0;value<=UINT16_MAX;++value)
++        ShadeTable[value]=static_cast<UINT16>((UINT16(value)<<5)|(UINT16(value)>>11))^0x5a5a;
++    std::array<UINT16,65536> configured{};
++    std::memcpy(configured.data(),ShadeTable,sizeof(ShadeTable));
++
++    std::vector<UINT8> encoded;
++    encoded.reserve(ShadeCanvas::inner*(ShadeCanvas::inner+4));
++    for(unsigned y=0;y<ShadeCanvas::inner;++y) {
++        unsigned remaining=ShadeCanvas::inner;
++        while(remaining) {
++            const UINT8 count=static_cast<UINT8>(std::min(remaining,127u));
++            encoded.push_back(count);encoded.insert(encoded.end(),count,UINT8(1));remaining-=count;
++        }
++        encoded.push_back(0);
++    }
++    const auto encodedBefore=encoded;
++    ETRLEObject frame{0,static_cast<UINT32>(encoded.size()),0,0,
++                      ShadeCanvas::inner,ShadeCanvas::inner};
++    SGPVObject source{};source.ubBitDepth=8;source.usNumberOfObjects=1;
++    source.pETRLEObject=&frame;source.pPixData=encoded.data();
++    source.uiSizePixData=static_cast<UINT32>(encoded.size());source.pShadeCurrent=nullptr;
++    ShadeCanvas cpp,rust;auto expected=cpp.reset();rust.reset();
++    check(cpp.pitch==rust.pitch,"C++ and Rust exhaustive shadow surfaces share pitch");
++    for(unsigned value=0;value<=UINT16_MAX;++value) {
++        const unsigned y=value/ShadeCanvas::inner+1,x=value%ShadeCanvas::inner+1;
++        const UINT16 pixel=ShadeTable[value];
++        std::memcpy(expected.data()+std::size_t(y)*cpp.pitch+std::size_t(x)*2,&pixel,2);
++    }
++    SGPRect full{0,0,ShadeCanvas::width,ShadeCanvas::height};
++    UINT32 pitch=0;BYTE* data=LockVideoSurface(cpp.id,&pitch);
++    check(data&&pitch==cpp.pitch,"lock C++ exhaustive shadow destination");
++    const auto cppResult=Blt8BPPDataTo16BPPBufferOutlineShadowClip(
++        reinterpret_cast<UINT16*>(data),pitch,&source,1,1,0,&full);
++    UnLockVideoSurface(cpp.id);check(cppResult,"C++ exhaustive shadow oracle succeeds");
++    const auto callsBefore=rustShadowCalls;
++    UINT32 rustPitch=0;BYTE* rustData=LockVideoSurface(rust.id,&rustPitch);
++    check(rustData&&rustPitch==rust.pitch,"lock Rust exhaustive shadow destination");
++    const auto rustResult=Blt8BPPDataTo16BPPBufferShadow(
++        reinterpret_cast<UINT16*>(rustData),rustPitch,&source,1,1,0);
++    UnLockVideoSurface(rust.id);check(rustResult,"Rust production exhaustive shadow succeeds");
++    check(rustShadowCalls==callsBefore+1,"exhaustive shadow reaches Rust once");
++    check(cpp.snapshot()==expected,"C++ shades every RGB565 value and preserves guards and padding");
++    check(rust.snapshot()==expected,"Rust matches every C++ RGB565 result, guard and padding");
++    check(encoded==encodedBefore,"both shadow paths preserve the ETRLE source");
++    check(!std::memcmp(ShadeTable,configured.data(),sizeof(ShadeTable)),"both shadow paths preserve the shade table");
++}
++#endif
+ void test() {
+     check(InitializeVideoSurfaceManager(),"manager init");
+     UINT32 ids[]{surface(10,4),surface(10,4),surface(10,4),surface(2,2)};
+@@ -91,6 +194,9 @@ void test() {
+         check(px(0,0)==(mode%3==1?0x3333:0x1111)&&px(4,0)==0x2222,"table output and transparent skip");
+         check(px(3,0)==(mode==2?0x2222:mode%3==1?0x3333:0x1111),"OutlineShadowClip shades index254 unlike nonclip");
+     }
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    exhaustiveShadowParity();
++#endif
+     reset();check(Blt8BPPDataTo16BPPBufferMonoShadow(b,pitch,&f.source,0,0,0,0xbeef,0xabcd),"mono original");
+     check(px(0,0)==0xabcd&&px(1,0)==0&&px(2,0)==0&&px(3,0)==0&&px(4,0)==0xabcd,"mono JB quirk makes every nonzero literal black, skips background filled");
+     reset();check(Blt8BPPDataTo16BPPBufferMonoShadowClip(b,pitch,&f.source,0,0,0,&full,0xbeef,0xabcd,0),"mono clipped");
+@@ -136,6 +242,12 @@ void test() {
+     check(Blt8BPPDataTo16BPPBufferTransZNBClipPixelate(b,pitch,z,depth,&f.source,0,0,0,nullptr),"top/left/right clipping and global clip");
+     check(px(1,1)==0x2222&&px(2,1)==0x4006&&px(3,1)==0x2222&&px(0,1)==0x2222,"ordinary clip retains parity without top skip toggle");
+     reset();
++    check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&strip),"shadow explicit top clipping decodes structural runs");
++    check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(5,1)==0x2222&&px(1,0)==0x2222,"explicit shadow clip shades all literals and preserves outside edges");
++    reset();
++    check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,nullptr),"shadow null clip uses global clipping rectangle");
++    check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(5,1)==0x2222&&px(1,0)==0x2222,"global shadow clip matches explicit clip");
++    reset();
+     check(Blt8BPPDataTo16BPPBufferOutlineShadowClip(b,pitch,&f.source,0,0,0,&strip),"outline shadow top clipping decodes structural runs");
+     check(px(1,1)==0x1111&&px(2,1)==0x1111&&px(3,1)==0x1111&&px(0,1)==0x2222&&px(1,0)==0x2222,"top-clipped row includes254 and preserves all outside edges");
+ 
+@@ -146,10 +258,17 @@ void test() {
+     check(px(1,1)==0x4005&&px(2,1)==0x2222&&px(3,1)==0x40fe,"obscured clipped top skip toggles row");
+     reset();const std::vector<BYTE> before(color,color+cv.bytes),beforeZ(zv.data,zv.data+zv.bytes);
+     auto unchanged=[&] {check(!std::memcmp(color,before.data(),cv.bytes)&&!std::memcmp(zv.data,beforeZ.data(),zv.bytes),"invalid input cannot partially write");};
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    const auto callsBeforeRejection=rustShadowCalls;rejectRustShadow=true;
++    check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"Rust shadow rejection is final");
++    rejectRustShadow=false;unchanged();
++    check(rustShadowCalls==callsBeforeRejection+1,"rejected Rust shadow has no C++ retry");
++#endif
+     f.bytes.back()=7;check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"malformed later row");unchanged();f.bytes.back()=0;
+     f.object.uiDataLength--;check(!Blt8BPPDataTo16BPPBufferMonoShadow(b,pitch,&f.source,0,0,0,1,2),"truncation before transparent fill");unchanged();f.object.uiDataLength++;
+     check(!Blt8BPPDataTo16BPPBufferTransZPixelate(b,pitch,b,depth,&f.source,0,0,0),"Z/color alias");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferIntensity(b,pitch,&f.source,8,0,0),"actual width not pitch padding");unchanged();
++    check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,8,0,0),"Rust shadow selection keeps actual width bounds");unchanged();
+     check(!Blt8BPPDataTo16BPPBufferShadowZ(b,pitch+2,z,depth,&f.source,0,0,0),"actual pitch");unchanged();
+     UINT16 foreign[80]{};check(!Blt8BPPDataTo16BPPBufferShadow(foreign,20,&f.source,0,0,0),"foreign destination");unchanged();
+     auto* save=f.source.pPixData;f.source.pPixData=color;f.source.uiSizePixData=cv.bytes;
+@@ -159,18 +278,23 @@ void test() {
+     patch.fill(47);check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),16,0,0,0,&full,TRUE),"invalid bank OR rejected");unchanged();
+     patch.fill(0);patch[0]=1;f.object.sOffsetX=200;SGPRect invalid{0,0,400,4};
+     check(!Blt8BPPDataTo16BPPBufferTransZClipLandGrad(b,pitch,z,depth,&f.source,patch.data(),0,-200,0,0,&invalid,TRUE),"unsafe original gradient corner rejected");unchanged();f.object.sOffsetX=0;
+-    SGPRect off{50,50,60,60};f.bytes.back()=7;
++    SGPRect off{50,50,60,60},inverted{4,2,1,1};f.bytes.back()=7;
+     check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&off),"fully clipped keeps no-decode early success");unchanged();f.bytes.back()=0;
++    f.bytes.back()=7;check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&inverted),"inverted raw clip keeps no-decode early success");unchanged();f.bytes.back()=0;
+     auto* blankData=f.source.pPixData;auto* blankPalette=f.source.pShadeCurrent;
+     f.source.pPixData=nullptr;f.source.pShadeCurrent=nullptr;
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         f.object.usWidth=dimensions[0];f.object.usHeight=dimensions[1];
+         check(Blt8BPPDataTo16BPPBufferShadowClip(b,pitch,&f.source,0,0,0,&full),"blank clipped mask succeeds before payload bind");unchanged();
++        check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"blank unclipped shadow remains rejected");unchanged();
+         check(Blt8BPPDataTo16BPPBufferTransZClipPixelate(b,pitch,z,depth,&f.source,0,0,0,&full),"blank clipped effect succeeds before palette bind");unchanged();
+     }
+     f.object.usWidth=5;f.object.usHeight=2;f.source.pPixData=blankData;f.source.pShadeCurrent=blankPalette;
+ 
+     for(unsigned yy=0;yy<4;++yy)for(unsigned o=20;o<pitch;++o)check(color[yy*pitch+o]==0x22&&zv.data[yy*pitch+o]==0xa5,"row padding unchanged");
++#ifdef P710_TEST_RUST_SHADOW_DISPATCH
++    check(rustShadowCalls==8,"six valid, one malformed and one forced-rejection shadows reached Rust");
++#endif
+     sgp::UnlockBackgroundSurface(FRAME_BUFFER);
+     check(!Blt8BPPDataTo16BPPBufferShadow(b,pitch,&f.source,0,0,0),"retired lock rejected");
+     check(ShutdownZBuffer(z)&&sgp::ReleaseReservedVideoSurfaces()&&ShutdownVideoSurfaceManager(),"real cleanup");
+diff --git a/tests/native-core/native_vobject_bridge_tests.cpp b/tests/native-core/native_vobject_bridge_tests.cpp
+index 26b1c03..d5e5c96 100644
+--- a/tests/native-core/native_vobject_bridge_tests.cpp
++++ b/tests/native-core/native_vobject_bridge_tests.cpp
+@@ -20,6 +20,7 @@ unsigned checks=0;
+ unsigned rustCalls=0;
+ unsigned rustOutlineCalls=0;
+ unsigned rustOutlineShadowCalls=0;
++unsigned rustShadowCalls=0;
+ bool rejectOutlineShadow=false;
+ extern "C" UINT8 __real_ja2_blt_etrle_to_16(UINT8*,Ja2Rgb565Surface,const UINT8*,
+     std::size_t,const UINT16*,Ja2EtrleFrame,Ja2ClipRect);
+@@ -53,6 +54,16 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_outline_shadow_to_16(UINT8* destination,
+     return __real_ja2_blt_etrle_outline_shadow_to_16(destination,surface,
+         encoded,length,table,entries,frame,clip,shadeMarker);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_shadow_to_16(UINT8*,Ja2Rgb565Surface,
++    const UINT8*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,Ja2ClipRect);
++extern "C" UINT8 __wrap_ja2_blt_etrle_shadow_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,const UINT8* encoded,std::size_t length,
++    const UINT16* table,std::size_t entries,Ja2EtrleFrame frame,Ja2ClipRect clip)
++{
++    ++rustShadowCalls;
++    return __real_ja2_blt_etrle_shadow_to_16(destination,surface,encoded,length,
++        table,entries,frame,clip);
++}
+ #endif
+ void check(bool condition,const char* message)
+ { ++checks;if(!condition)throw std::runtime_error(std::to_string(checks)+": "+message); }
+@@ -365,11 +376,20 @@ void test() {
+         exhaustiveOutlineShadowParity();
+ #endif
+         SetClippingRect(&full);before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto effectShadowCallsBefore=rustShadowCalls;
++#endif
+         check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SHADOW,nullptr,4,1),"shadow override production dispatch");
+         c.expect(before,{{0,0,0x1111},{1,0,0x1111},{2,0,0x1111},{3,0,0x1111}});
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustShadowCalls==effectShadowCallsBefore+1,"shadow override reaches the Rust effect path");
++#endif
+         before=c.reset();
+         check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SHADOW|VO_BLT_SRCTRANSPARENCY,nullptr,2,1),"transparency takes precedence over shadow");
+         c.expect(before,{{0,0,0x001f},{1,0,0xf800}});
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustShadowCalls==effectShadowCallsBefore+1,"transparent precedence does not reach the Rust shadow path");
++#endif
+ 
+         before=c.reset();
+         const ETRLEObject savedEmptyFrame=sprite.object->pETRLEObject[0];
+@@ -463,6 +483,14 @@ void test() {
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustOutlineCalls==outlineCallsBeforeMalformed+1,
+               "fully clipped malformed color outline stays before Rust");
++        const auto effectShadowCallsBeforeMalformed=rustShadowCalls;
++#endif
++        check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,100,100,
++              VO_BLT_SHADOW,nullptr,1,1),
++              "fully clipped malformed shadow override keeps bridge validation");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustShadowCalls==effectShadowCallsBeforeMalformed,
++              "malformed shadow override is rejected before the Rust effect path");
+ #endif
+         owned[15]=0;
+         check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,1,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"bad subimage index");c.expect(before);
+@@ -728,6 +756,7 @@ int main()
+         check(rustOutlineCalls==7,"six valid and one malformed color-outline bridge draws reached Rust");
+         check(rustOutlineShadowCalls==9,
+               "five valid, three malformed and one forced-rejection outline shadows reached Rust");
++        check(rustShadowCalls==1,"one shadow override reached the Rust effect path");
+ #endif
+         std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
+     catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
+

@@ -1,0 +1,1176 @@
+diff --git a/Ja2/Loading Screen.cpp b/Ja2/Loading Screen.cpp
+index 5989d9c..184399d 100644
+--- a/Ja2/Loading Screen.cpp	
++++ b/Ja2/Loading Screen.cpp	
+@@ -14,6 +14,16 @@
+ #include "UndergroundInit.h"
+ #include <string>
+ #include "strategicmap.h"
++#if defined(P710_RUST_PLATFORM) && !defined(JA2UB)
++#include "ja2_platform.h"
++#include <stdexcept>
++static_assert(LOADINGSCREEN_NOTHING == 0 && LOADINGSCREEN_NIGHTBALIME == 42 &&
++              DAY == 43 && NIGHT == 44 && HELI == 45 && DAY_ALT == 46 &&
++              NIGHT_ALT == 47 && UNDERGROUND == 48);
++static_assert(TOWN == 0 && SAND_ROAD == 23 && SWAMP_ROAD == 24);
++static_assert(SEC_A1 == 0 && SEC_P16 == 255);
++static_assert(_640x480 == 0 && _2560x1600 == 24 && _CustomRes == 25);
++#endif
+ 
+ 
+ static UINT16 P710SurfaceWidth(HVSURFACE surface)
+@@ -131,6 +141,47 @@ UINT8 GetLoadScreenID(INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ)
+ 
+ 	requestedX = sSectorX; requestedY = sSectorY; requestedZ = bSectorZ;
+ 
++#if defined(P710_RUST_PLATFORM) && !defined(JA2UB)
++    const bool external = gGameExternalOptions.gfUseExternalLoadscreens != 0;
++    if (external)
++        szSector = szSectorMap[sSectorY][sSectorX];
++
++    UINT8 phase = 0;
++    UINT8 value = external;
++    for (int call = 0; call < 3; ++call)
++    {
++        const auto choice =
++            ja2_platform_loading_id(phase, ubSectorID, bSectorZ, fNight != 0, value);
++
++        switch (choice.action)
++        {
++        case 0:
++            return choice.id;
++        case 1:
++        case 2:
++        case 3:
++            value = DidGameJustStart() != 0;
++            break;
++        case 4:
++            value = SectorInfo[ubSectorID].ubTraversability[THROUGH_STRATEGIC_MOVE];
++            break;
++        case 5:
++            value = Random(2) > 0;
++            break;
++        case 6:
++            Assert( 0 );
++            return choice.id;
++        case 7:
++            Assert( FALSE );
++            return choice.id;
++        default:
++            throw std::logic_error("Invalid loading ID phase");
++        }
++
++        phase = choice.action;
++    }
++    throw std::logic_error("Loading ID phase sequence did not terminate");
++#else
+ 	/* User made system - BEGIN */
+ 	if (gGameExternalOptions.gfUseExternalLoadscreens)
+ 	{
+@@ -344,6 +395,7 @@ UINT8 GetLoadScreenID(INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ)
+ 		}
+ 	
+ 	} /* WANNE: Sir-Tech System - END */
++#endif
+ }
+ 
+ static void BuildLoadscreenFilename(std::string& dst, const char* path, int resolution, const char* ext)
+@@ -361,6 +413,39 @@ static void BuildLoadscreenFilename(std::string& dst, const char* path, int reso
+ 		dst.append(".sti");
+ }
+ 
++#if defined(P710_RUST_PLATFORM) && !defined(JA2UB)
++static std::string FindBestFittingLoadscreenFilename(
++    const std::string& baseName, SCREEN_RESOLUTION resolution)
++{
++    const auto res = static_cast<UINT32>(resolution);
++    for (UINT8 attempt = 0; attempt < 52; ++attempt)
++    {
++        const auto candidate = ja2_platform_loading_candidate(res, attempt);
++        const char* ext;
++        switch (candidate.format)
++        {
++        case 1:
++            ext = ".png";
++            break;
++        case 2:
++            ext = ".sti";
++            break;
++        default:
++            throw std::logic_error("Invalid loading candidate format");
++        }
++
++        if (candidate.length > sizeof(candidate.suffix))
++            throw std::logic_error("Invalid loading candidate length");
++
++        std::string fileName = baseName;
++        fileName.append(reinterpret_cast<const char*>(candidate.suffix), candidate.length);
++        fileName += ext;
++        if (!candidate.probe || FileExists(fileName.c_str()))
++            return fileName;
++    }
++    throw std::logic_error("Loading candidate sequence did not terminate");
++}
++#else
+ static std::string GetResolutionSuffix(SCREEN_RESOLUTION resolution)
+ {
+ 	switch (resolution)
+@@ -416,6 +501,7 @@ static std::string FindBestFittingLoadscreenFilename(const std::string& baseName
+ 
+ 	return baseName + ".sti";
+ }
++#endif
+ 
+ //sets up the loadscreen with specified ID, and draws it to the FRAME_BUFFER,
+ //and refreshing the screen with it.
+@@ -428,6 +514,76 @@ void DisplayLoadScreenWithID( UINT8 ubLoadScreenID )
+ 	vs_desc.fCreateFlags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE | VSURFACE_CREATE_FROMPNG_FALLBACK;
+ 
+ 	szSector = szSectorMap [gWorldSectorY][gWorldSectorX];
++#if defined(P710_RUST_PLATFORM) && !defined(JA2UB)
++    const bool named = szSector != NULL && strcmp(szSector, "N") != 0;
++    const auto source = ja2_platform_loading_source(ubLoadScreenID, named);
++
++    if (source.route != 0)
++    {
++        std::string imagePath;
++        std::string imageFormat;
++        switch (source.route)
++        {
++        case 1:
++            imagePath = gSectorLoadscreens[0].szDay;
++            imageFormat = gSectorLoadscreens[0].szImageFormat;
++            break;
++        case 2:
++            g_luaUnderground.GetLoadscreen(
++                requestedX, requestedY, requestedZ, imagePath, imageFormat);
++            break;
++        case 3:
++            for (int i = 1; i < MAX_SECTOR_LOADSCREENS; ++i)
++            {
++                if (strcmp(gSectorLoadscreens[i].szLocation, szSector) != 0)
++                    continue;
++
++                imageFormat = gSectorLoadscreens[i].szImageFormat;
++                const BOOLEAN fAlternate = gSectorLoadscreens[i].RandomAltSector;
++                const bool alternate = fAlternate != 0 && Random(2) > 0;
++                const bool hasFormat =
++                    alternate && strlen(gSectorLoadscreens[i].szImageFormatAlt) > 0;
++
++                const auto field =
++                    ja2_platform_loading_field(ubLoadScreenID, alternate, hasFormat);
++                if (field.use_format != 0)
++                    imageFormat = gSectorLoadscreens[i].szImageFormatAlt;
++
++                ubLoadScreenID = field.id;
++                switch (field.field)
++                {
++                case 1:
++                    imagePath = gSectorLoadscreens[i].szDay;
++                    break;
++                case 2:
++                    imagePath = gSectorLoadscreens[i].szDayAlt;
++                    break;
++                case 3:
++                    imagePath = gSectorLoadscreens[i].szNight;
++                    break;
++                default:
++                    throw std::logic_error("Invalid loading XML field");
++                }
++                break;
++            }
++            break;
++        default:
++            throw std::logic_error("Invalid loading source route");
++        }
++
++        std::string strImage =
++            FindBestFittingLoadscreenFilename(imagePath, (SCREEN_RESOLUTION)iResolution);
++        strImage.copy(vs_desc.ImageFile, sizeof(vs_desc.ImageFile) - 1);
++    }
++    else
++    {
++        if (source.fixed > LOADINGSCREEN_NIGHTBALIME)
++            throw std::logic_error("Invalid loading screen index");
++        std::string strImage("LOADSCREENS\\");
++        BuildLoadscreenFilename(strImage, LoadScreenNames[source.fixed], 0, "sti");
++        strImage.copy(vs_desc.ImageFile, sizeof(vs_desc.ImageFile) - 1);
++    }
++#else
+ 	const BOOLEAN fExternalLS = (szSector != NULL && strcmp(szSector, "N") != 0) && ((DAY <= ubLoadScreenID && ubLoadScreenID <= NIGHT_ALT) || (ubLoadScreenID == UNDERGROUND));
+ 	
+ 	if (fExternalLS)
+@@ -512,6 +668,7 @@ void DisplayLoadScreenWithID( UINT8 ubLoadScreenID )
+ 		}
+ 		strImage.copy(vs_desc.ImageFile, sizeof(vs_desc.ImageFile)-1);
+ 	}
++#endif
+ 
+ 
+ 	if( gfSchedulesHosed )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6640c80..cc550ad 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -149,8 +149,8 @@ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
+ endif()
+ if(P710_RUST_INI)
+@@ -2375,6 +2375,14 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_fade_tests PRIVATE "LINKER:--wrap=ja2_platform_fade_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_loading_tests native_loading_tests.cpp loading ja2_platform_loading_id)
++target_sources(p710_native_loading_tests PRIVATE "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp")
++target_link_libraries(p710_native_loading_tests PRIVATE p710_engine_contract bfVFS)
++if(P710_RUST_PLATFORM)
++  foreach(op source field candidate)
++    target_link_options(p710_native_loading_tests PRIVATE "LINKER:--wrap=ja2_platform_loading_${op}")
++  endforeach()
++endif()
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+diff --git b/tests/native-core/native_loading_tests.cpp b/tests/native-core/native_loading_tests.cpp
+new file mode 100644
+index 0000000..40daf27
+--- /dev/null
++++ b/tests/native-core/native_loading_tests.cpp
+@@ -0,0 +1,930 @@
++#include <cstdio>
++#include <cstring>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include "vsurface.h"
++#include "mapscreen.h"
++#include "Loading Screen.h"
++#include "Campaign Types.h"
++#include "Game Clock.h"
++#include "GameSettings.h"
++#include "random.h"
++#include "DEBUG.H"
++#include "local.h"
++#include "Font Control.h"
++#include "Font.h"
++#include "Render Dirty.h"
++#include "Strategic Movement.h"
++#include "UndergroundInit.h"
++#include "strategicmap.h"
++
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++
++UINT16 SCREEN_WIDTH = 1280, SCREEN_HEIGHT = 720;
++std::vector<SECTORINFO> SectorInfo(256);
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++INT16 gWorldSectorX = 9, gWorldSectorY = 1;
++int iResolution = 4;
++BOOLEAN gfSchedulesHosed = FALSE;
++INT32 gp10PointArial = 10;
++
++struct Assertion : std::runtime_error {
++    using std::runtime_error::runtime_error;
++};
++
++static unsigned checks = 0;
++
++static void check(bool ok)
++{
++    ++checks;
++    if (!ok) {
++        throw std::runtime_error(
++            "Ladebildtest: Prüfung " + std::to_string(checks) + " fehlgeschlagen");
++    }
++}
++
++static std::vector<UINT8> record;
++
++static void byte(unsigned value)
++{
++    record.push_back(static_cast<UINT8>(value & 0xffu));
++}
++
++static void word(unsigned value)
++{
++    static_assert(std::numeric_limits<unsigned>::digits >= 32);
++    const auto v = static_cast<std::uint32_t>(value);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        byte(static_cast<unsigned>(v >> shift));
++    }
++}
++
++static void text(const std::string& value)
++{
++    if (value.size() > (std::numeric_limits<std::uint32_t>::max)()) {
++        throw std::length_error("Ladebildtest: Textlänge passt nicht in 32 Bit");
++    }
++    word(static_cast<unsigned>(value.size()));
++    for (unsigned char c : value) {
++        byte(c);
++    }
++}
++
++struct Trace {
++    unsigned starts = 0;
++    std::string events;
++    std::vector<std::string> files;
++    std::string submitted;
++    UINT32 submittedFlags = 0;
++    INT16 luaX = 0, luaY = 0, luaZ = 0;
++
++    UINT32 fetched = 0;
++    UINT32 deleted = 0;
++    struct {
++        UINT32 dst, src;
++        INT32 x, y;
++        UINT32 flags;
++        SGPRect srcRect, dstRect;
++    } blit{};
++    struct {
++        UINT32 dst;
++        INT32 left, top, right, bottom;
++        UINT16 color;
++    } fill{};
++
++    INT32 font = 0;
++    UINT8 foreground = 0, shadow = 0;
++    INT32 printX = 0, printY = 0;
++    std::basic_string<CHAR16> printFormat;
++    bool refreshWithNull = false;
++};
++
++struct Script : Trace {
++    bool night = false;
++    bool first = false, second = false;
++    unsigned random = 0;
++    unsigned hit = 0;
++    bool add = true;
++    UINT16 width = 1024, height = 768;
++
++    void resetTrace()
++    {
++        static_cast<Trace&>(*this) = Trace{};
++    }
++};
++
++static Script script;
++
++LuaUnderground::LuaUnderground()
++    : m_log("loading-test.log", false, true, vfs::Log::FLUSH_BUFFER)
++{
++}
++
++LuaUnderground::~LuaUnderground()
++{
++}
++
++LuaUnderground g_luaUnderground;
++
++void LuaUnderground::GetLoadscreen(
++    INT16 x, INT16 y, INT16 z, std::string& path, std::string& format)
++{
++    script.events += 'L';
++    script.luaX = x;
++    script.luaY = y;
++    script.luaZ = z;
++    path = "Lua";
++    format = "fmt";
++}
++
++BOOLEAN DidGameJustStart()
++{
++    script.events += 'S';
++    return (script.starts++ == 0 ? script.first : script.second) ? TRUE : FALSE;
++}
++
++BOOLEAN NightTime()
++{
++    script.events += 'N';
++    return script.night ? TRUE : FALSE;
++}
++
++UINT32 NewRandom(UINT32 limit)
++{
++    script.events += 'R';
++    check(limit == 2);
++    check(script.random < limit);
++    return static_cast<UINT32>(script.random);
++}
++
++UINT32 GetRndNum(UINT32 limit)
++{
++    script.events += 'r';
++    check(limit == 2);
++    check(script.random < limit);
++    return static_cast<UINT32>(script.random);
++}
++
++[[noreturn]] void _FailMessage(
++    const char* message, unsigned, const char*, const char*)
++{
++    script.events += '!';
++    throw Assertion(message ? message : "Assertion im Ladebildcode");
++}
++
++BOOLEAN FileExists(const char* path)
++{
++    script.events += 'F';
++    check(path != nullptr);
++    script.files.emplace_back(path);
++
++    const auto n = script.files.size();
++    if (script.hit == 0 || n < script.hit) {
++        return FALSE;
++    }
++    return (n == script.hit || script.files.back() == script.files[script.hit - 1])
++        ? TRUE : FALSE;
++}
++
++struct NativeSurface {};
++static NativeSurface fake;
++static constexpr UINT32 fakeIndex = 0x710u;
++
++BOOLEAN AddStandardVideoSurface(VSURFACE_DESC* desc, UINT32* index)
++{
++    script.events += 'A';
++    check(desc != nullptr && index != nullptr);
++    script.submitted = desc->ImageFile;
++    script.submittedFlags = desc->fCreateFlags;
++    if (!script.add) {
++        return FALSE;
++    }
++    *index = fakeIndex;
++    return TRUE;
++}
++
++BOOLEAN GetVideoSurface(HVSURFACE* surface, UINT32 index)
++{
++    script.events += 'G';
++    script.fetched = index;
++    check(surface != nullptr && index == fakeIndex);
++
++    *surface = &fake;
++    return TRUE;
++}
++
++UINT16 GetVideoSurfaceWidth(HVSURFACE surface)
++{
++    script.events += 'W';
++    check(surface == &fake);
++    return script.width;
++}
++
++UINT16 GetVideoSurfaceHeight(HVSURFACE surface)
++{
++    script.events += 'H';
++    check(surface == &fake);
++    check(script.height != 0);
++    return script.height;
++}
++
++BOOLEAN BltStretchVideoSurface(
++    UINT32 dst, UINT32 src, INT32 x, INT32 y, UINT32 flags,
++    SGPRect* srcRect, SGPRect* dstRect)
++{
++    script.events += 'B';
++    check(srcRect != nullptr && dstRect != nullptr);
++    script.blit = {dst, src, x, y, flags, *srcRect, *dstRect};
++    return TRUE;
++}
++
++BOOLEAN DeleteVideoSurfaceFromIndex(UINT32 index)
++{
++    script.events += 'D';
++    script.deleted = index;
++    return TRUE;
++}
++
++BOOLEAN ColorFillVideoSurfaceArea(
++    UINT32 dst, INT32 left, INT32 top, INT32 right, INT32 bottom, UINT16 color)
++{
++    script.events += 'C';
++    script.fill = {dst, left, top, right, bottom, color};
++    return TRUE;
++}
++
++BOOLEAN ExecuteBaseDirtyRectQueue()
++{
++    script.events += 'Q';
++    return TRUE;
++}
++
++void EndFrameBufferRender()
++{
++    script.events += 'E';
++}
++
++void InvalidateScreen()
++{
++    script.events += 'I';
++}
++
++void RefreshScreen(void* context)
++{
++    script.events += 'P';
++    script.refreshWithNull = context == nullptr;
++}
++
++void SetFontForeground(UINT8 color)
++{
++    script.events += 'f';
++    script.foreground = color;
++}
++
++void SetFontShadow(UINT8 color)
++{
++    script.events += 's';
++    script.shadow = color;
++}
++
++BOOLEAN SetFont(INT32 font)
++{
++    script.events += 'T';
++    script.font = font;
++    return TRUE;
++}
++
++UINT32 mprintf(INT32 x, INT32 y, const CHAR16* format, ...)
++{
++    script.events += 'M';
++    check(format != nullptr);
++    script.printX = x;
++    script.printY = y;
++    script.printFormat = format;
++    return 0;
++}
++
++static void matrixRect(const SGPRect& r)
++{
++    word(r.iLeft); word(r.iTop);
++    word(r.iRight); word(r.iBottom);
++}
++
++static void matrixTrace()
++{
++    const Trace& t = script;
++    word(t.starts);
++    auto events = t.events;
++    // Die Reihenfolge der beiden Operanden des Quotienten ist nicht festgelegt.
++    if (const auto i = events.find("GHWWH"); i != std::string::npos)
++        events.replace(i, 5, "GWHWH");
++    text(events);
++    word(static_cast<UINT32>(t.files.size()));
++    for (const auto& f : t.files) text(f);
++    text(t.submitted);
++    word(t.submittedFlags);
++    word(static_cast<UINT16>(t.luaX));
++    word(static_cast<UINT16>(t.luaY));
++    word(static_cast<UINT16>(t.luaZ));
++    word(t.fetched); word(t.deleted);
++    word(t.blit.dst); word(t.blit.src);
++    word(t.blit.x); word(t.blit.y); word(t.blit.flags);
++    matrixRect(t.blit.srcRect); matrixRect(t.blit.dstRect);
++    word(t.fill.dst);
++    word(t.fill.left); word(t.fill.top);
++    word(t.fill.right); word(t.fill.bottom);
++    word(t.fill.color);
++    word(t.font); byte(t.foreground); byte(t.shadow);
++    word(t.printX); word(t.printY);
++    word(static_cast<UINT32>(t.printFormat.size()));
++    for (CHAR16 c : t.printFormat) word(static_cast<UINT32>(c));
++    byte(t.refreshWithNull);
++    byte(gubLastLoadingScreenID);
++}
++
++static char matrixRandomEvent()
++{
++    return gGameExternalOptions.fNewRandom ? 'R' : 'r';
++}
++
++static int matrixFixedID(int x, int y, int z, int terrain, std::string& events)
++{
++    const bool n = script.night;
++    if (z == 2 || z == 3) return 20;
++    if (z == 1)
++    {
++        const int basement[][2] = {{10,1},{13,9},{9,10},{4,11},{3,15},{3,16}};
++        for (const auto& p : basement)
++            if (x == p[0] && y == p[1]) return 18;
++        return 19;
++    }
++    if (z != 0) return -1;
++
++    if (x == 9 && y == 1)
++    {
++        events += 'S';
++        if (script.first) return 17;
++        return n ? 36 : 35;
++    }
++    const int special[][4] = {
++        {2,1,37,38}, {2,2,37,38}, {10,1,35,36}, {3,16,8,16},
++        {13,8,23,24}, {14,8,23,24}, {13,9,23,24}, {7,14,23,24},
++        {4,11,33,34}, {9,10,27,28}, {2,4,25,26}, {15,4,25,26},
++        {8,9,25,26}, {4,14,25,26}, {8,6,29,30}, {13,2,31,32},
++        {3,14,31,32}, {11,12,41,42}, {12,12,41,42},
++        {3,8,39,40}, {8,8,39,40}, {4,4,39,40}
++    };
++    for (const auto& p : special)
++        if (x == p[0] && y == p[1]) return p[n ? 3 : 2];
++
++    const int ids[][2] = {
++        {2,11},{1,9},{4,10},{7,15},{4,10},{6,13},{6,13},{5,14},
++        {4,10},{-1,-1},{5,14},{5,14},{-1,-1},{5,14},{1,9},
++        {4,10},{4,10},{1,9},{5,14},{6,13},{5,14},{4,10},
++        {5,14},{7,15},{6,13}
++    };
++    if (terrain >= 25) return -1;
++    if (terrain == 0)
++    {
++        events += matrixRandomEvent();
++        if (script.random > 0) return n ? 12 : 3;
++    }
++    return ids[terrain][n];
++}
++
++static void matrixQuery(int x, int y, int z, int terrain)
++{
++    SectorInfo[(y - 1) * 16 + x - 1].ubTraversability[THROUGH_STRATEGIC_MOVE] =
++        static_cast<UINT8>(terrain);
++    std::string events("N");
++    unsigned starts = 0;
++    int expected;
++    if (gGameExternalOptions.gfUseExternalLoadscreens)
++    {
++        starts = script.first ? 2 : 1;
++        events.append(starts, 'S');
++        const int dayNight = script.night ? 44 : 43;
++        expected = script.first ? (script.second ? 45 : dayNight)
++                                : (z == 0 ? dayNight : 48);
++    }
++    else
++    {
++        expected = matrixFixedID(x, y, z, terrain, events);
++        starts = events == "NS" ? 1 : 0;
++    }
++    if (expected < 0) events += '!';
++
++    script.resetTrace();
++    gubLastLoadingScreenID = 255;
++    UINT8 id = 255;
++    bool threw = false;
++    try
++    {
++        id = GetLoadScreenID(static_cast<INT16>(x), static_cast<INT16>(y),
++                             static_cast<INT8>(z));
++    }
++    catch (const Assertion&)
++    {
++        threw = true;
++    }
++    byte(threw); byte(id); byte(gubLastLoadingScreenID);
++    word(script.starts); text(script.events);
++    check(threw == (expected < 0));
++    check(id == (expected < 0 ? 255 : expected));
++    check(script.starts == starts && script.events == events);
++    check(script.files.empty() && script.submitted.empty());
++    check(gubLastLoadingScreenID == 255);
++}
++
++static const char* matrixSuffix(int r)
++{
++    const char* const suffix[] = {
++        "", "_960x540", "_800x600", "_1024x600", "_1280x720",
++        "_1024x768", "_1280x768", "_1360x768", "_1366x768", "_1280x800",
++        "_1440x900", "_1600x900", "_1280x960", "_1440x960", "_1770x1000",
++        "_1280x1024", "_1360x1024", "_1600x1024", "_1440x1050", "_1680x1050",
++        "_1920x1080", "_1600x1200", "_1920x1200", "_2560x1440", "_2560x1600"
++    };
++    return suffix[r];
++}
++
++static std::string matrixDisplay(int id, int chosen, bool external, std::string path,
++                                 bool rng = false, int lx = 0, int ly = 0, int lz = 0)
++{
++    script.resetTrace();
++    gubLastLoadingScreenID = 255;
++    DisplayLoadScreenWithID(static_cast<UINT8>(id));
++    matrixTrace();
++
++    std::string events;
++    if (rng) events += matrixRandomEvent();
++    if (external && id == 48) events += 'L';
++
++    std::vector<std::string> probes;
++    bool found = false;
++    if (external)
++    {
++        const std::string base = path;
++        for (int r = static_cast<int>(iResolution); r < 25; ++r)
++        {
++            const std::string stem = base + matrixSuffix(r);
++            probes.push_back(stem + ".png");
++            probes.push_back(stem + ".sti");
++        }
++        probes.push_back(base + ".png");
++        found = script.hit != 0 && script.hit <= probes.size();
++        if (found)
++        {
++            probes.resize(script.hit);
++            path = probes.back();
++        }
++        else path = base + ".sti";
++    }
++    else if (path.empty())
++    {
++        check(!script.files.empty());
++        if (!script.files.empty()) path = script.files.front();
++        check(path.size() > 16 && path.compare(0, 12, "LOADSCREENS\\") == 0 &&
++              path.compare(path.size() - 4, 4, ".sti") == 0);
++        check(path != "LOADSCREENS\\LS_Heli.sti");
++    }
++
++    events.append(probes.size(), 'F');
++    bool submitted = false;
++    if (!gfSchedulesHosed)
++    {
++        probes.push_back(path);
++        events += 'F';
++        submitted = found || script.hit == probes.size();
++        if (submitted) events += 'A';
++    }
++    const bool success = submitted && script.add;
++    const std::string tail = "IQEP";
++    if (success)
++        check(script.events == events + "GWHWHBD" + tail ||
++              script.events == events + "GHWWHBD" + tail);
++    else
++        check(script.events == events + "TfsCM" + tail);
++
++    check(script.files == probes);
++    check(script.submitted == (submitted ? path : std::string()));
++    const UINT32 flags = VSURFACE_CREATE_FROMFILE | VSURFACE_SYSTEM_MEM_USAGE |
++                         VSURFACE_CREATE_FROMPNG_FALLBACK;
++    check(script.submittedFlags == (submitted ? flags : 0));
++    check(script.starts == 0);
++    check(script.luaX == lx && script.luaY == ly && script.luaZ == lz);
++    check(gubLastLoadingScreenID == chosen);
++    return path;
++}
++
++template<std::size_t N>
++static void matrixCopy(char (&dst)[N], const char* src)
++{
++    const auto size = std::strlen(src);
++    check(size < N);
++    std::memcpy(dst, src, size + 1);
++}
++
++static void matrixRow(SECTOR_LOADSCREENS& row, const char* day, const char* night,
++                      bool alternate, const char* altFormat)
++{
++    row = {};
++    matrixCopy(row.szLocation, "A9");
++    matrixCopy(row.szDay, day);
++    matrixCopy(row.szNight, night);
++    matrixCopy(row.szDayAlt, "AltDay");
++    matrixCopy(row.szNightAlt, "NichtVerwendet");
++    matrixCopy(row.szImageFormat, "tga");
++    matrixCopy(row.szImageFormatAlt, altFormat);
++    row.RandomAltSector = alternate;
++}
++
++static void matrix()
++{
++    script = Script{};
++    gWorldSectorX = 9; gWorldSectorY = 1;
++    gfSchedulesHosed = false;
++    for (bool external : {false, true})
++    {
++        gGameExternalOptions.gfUseExternalLoadscreens = external;
++        for (bool night : {false, true})
++        {
++            script.night = night;
++            script.first = script.second = false;
++            script.random = night ? 1 : 0;
++            gGameExternalOptions.fNewRandom = night;
++            for (int y = 1; y <= 16; ++y)
++                for (int x = 1; x <= 16; ++x)
++                    for (int z = 0; z <= 3; ++z) matrixQuery(x, y, z, 0);
++            for (bool first : {false, true})
++                for (bool second : {false, true})
++                {
++                    script.first = first; script.second = second;
++                    for (int z = -128; z <= 127; ++z) matrixQuery(9, 1, z, 0);
++                }
++            if (!external)
++                for (int terrain = 0; terrain < 256; ++terrain)
++                    matrixQuery(1, 1, 0, terrain);
++        }
++    }
++
++    script = Script{};
++    gGameExternalOptions.gfUseExternalLoadscreens = false;
++    for (bool night : {false, true})
++        for (bool newer : {false, true})
++            for (unsigned roll : {0u, 1u}) {
++                script.night = night;
++                gGameExternalOptions.fNewRandom = newer;
++                script.random = roll;
++                matrixQuery(1, 1, 0, TOWN);
++            }
++    script = Script{};
++    for (auto& row : gSectorLoadscreens) row = {};
++    matrixRow(gSectorLoadscreens[1], "XmlDay", "XmlNight", true, "bmp");
++    matrixRow(gSectorLoadscreens[256], "LastDay", "LastNight", false, "");
++    matrixCopy(gSectorLoadscreens[0].szDay, "XmlHeli");
++    matrixCopy(gSectorLoadscreens[0].szImageFormat, "gif");
++    gGameExternalOptions.gfUseExternalLoadscreens = true;
++    matrixQuery(16, 16, -7, 0);
++    gGameExternalOptions.gfUseExternalLoadscreens = false;
++    iResolution = static_cast<decltype(iResolution)>(25);
++    script.random = 1; script.hit = 1;
++    for (int id = 0; id < 256; ++id)
++    {
++        gWorldSectorX = gWorldSectorY = 0;
++        std::string fixed;
++        if (id == 0 || id == 17 || id > 42) fixed = "LOADSCREENS\\LS_Heli.sti";
++        if (id == 42) fixed = "LOADSCREENS\\LS_NightBalime.sti";
++        fixed = matrixDisplay(id, id, false, fixed);
++        gWorldSectorX = 9; gWorldSectorY = 1;
++        switch (id)
++        {
++            case 43: matrixDisplay(id, 46, true, "AltDay", true); break;
++            case 44: matrixDisplay(id, 47, true, "XmlNight", true); break;
++            case 45: matrixDisplay(id, id, true, "XmlHeli"); break;
++            case 46: matrixDisplay(id, id, true, "AltDay", true); break;
++            case 47: matrixDisplay(id, id, true, "XmlNight", true); break;
++            case 48: matrixDisplay(id, id, true, "Lua", false, 16, 16, -7); break;
++            default: matrixDisplay(id, id, false, fixed); break;
++        }
++    }
++
++    for (bool newer : {false, true})
++    {
++        gGameExternalOptions.fNewRandom = newer;
++        for (const char* fmt : {"", "bmp"})
++        {
++            matrixCopy(gSectorLoadscreens[1].szImageFormatAlt, fmt);
++            for (unsigned roll : {0u, 1u})
++            {
++                script.random = roll;
++                matrixDisplay(43, roll ? 46 : 43, true, roll ? "AltDay" : "XmlDay", true);
++                matrixDisplay(44, roll ? 47 : 44, true, "XmlNight", true);
++                matrixDisplay(46, 46, true, "AltDay", true);
++                matrixDisplay(47, 47, true, "XmlNight", true);
++            }
++        }
++    }
++    gSectorLoadscreens[1] = {};
++    matrixDisplay(43, 43, true, "LastDay");
++    matrixDisplay(44, 44, true, "LastNight");
++    gSectorLoadscreens[256] = {};
++    matrixDisplay(43, 43, true, "");
++    matrixDisplay(47, 47, true, "");
++
++    matrixRow(gSectorLoadscreens[1], "XmlDay", "XmlNight", false, "");
++    for (int r = 0; r <= 25; ++r)
++    {
++        iResolution = static_cast<decltype(iResolution)>(r);
++        for (unsigned hit = 0; hit <= static_cast<unsigned>(2 * (25 - r) + 2); ++hit)
++        {
++            script.hit = hit;
++            matrixDisplay(43, 43, true, "XmlDay");
++        }
++    }
++
++    gGameExternalOptions.gfUseExternalLoadscreens = true;
++    matrixQuery(2, 3, 2, 0);
++    for (bool hosed : {false, true})
++        for (bool add : {false, true})
++            for (unsigned hit : {0u, 1u, 2u})
++            {
++                gfSchedulesHosed = hosed;
++                script.add = add; script.hit = hit;
++                matrixDisplay(48, 48, true, "Lua", false, 2, 3, 2);
++                matrixDisplay(17, 17, false, "LOADSCREENS\\LS_Heli.sti");
++            }
++    gfSchedulesHosed = false;
++    script = Script{};
++}
++
++#ifdef P710_RUST_PLATFORM
++extern "C" {
++Ja2LoadingChoice __real_ja2_platform_loading_id(uint8_t, uint8_t, int8_t, uint8_t, uint8_t);
++Ja2LoadingSource __real_ja2_platform_loading_source(uint8_t, uint8_t);
++Ja2LoadingField __real_ja2_platform_loading_field(uint8_t, uint8_t, uint8_t);
++Ja2LoadingCandidate __real_ja2_platform_loading_candidate(uint32_t, uint8_t);
++}
++
++namespace p710_loading_test {
++enum class Hook { none, id, source, field, candidate };
++struct Call {
++    Hook hook;
++    int64_t a, b = 0, c = 0, d = 0, e = 0;
++    std::size_t files = 0;
++    unsigned starts = 0;
++};
++struct Plan { const Call *next, *end; Hook mutate; };
++static Plan* active = nullptr;
++
++static bool intercept(Call got)
++{
++    if (!active) return false;
++    check(active->next != active->end);
++    const auto& want = *active->next++;
++    check(got.hook == want.hook && got.a == want.a && got.b == want.b &&
++          got.c == want.c && got.d == want.d && got.e == want.e);
++    check(script.files.size() == want.files && script.starts == want.starts);
++    return got.hook == active->mutate;
++}
++
++template<std::size_t N, class F>
++static void run(const Call (&calls)[N], Hook mutate, F body)
++{
++    check(active == nullptr);
++    script.resetTrace();
++    Plan plan{calls, calls + N, mutate};
++    active = &plan;
++    try { body(); } catch (...) { active = nullptr; throw; }
++    active = nullptr;
++    check(plan.next == plan.end);
++}
++}
++
++extern "C" Ja2LoadingChoice __wrap_ja2_platform_loading_id(
++    uint8_t phase, uint8_t sector, int8_t depth, uint8_t night, uint8_t value)
++{
++    using namespace p710_loading_test;
++    const bool mutate = intercept({Hook::id, phase, sector, depth, night, value});
++    auto out = __real_ja2_platform_loading_id(phase, sector, depth, night, value);
++    if (mutate && phase == 5) out.id = 4;
++    return out;
++}
++
++extern "C" Ja2LoadingSource __wrap_ja2_platform_loading_source(uint8_t id, uint8_t named)
++{
++    using namespace p710_loading_test;
++    const bool mutate = intercept({Hook::source, id, named});
++    auto out = __real_ja2_platform_loading_source(id, named);
++    if (mutate) out.fixed = 1;
++    return out;
++}
++
++extern "C" Ja2LoadingField __wrap_ja2_platform_loading_field(
++    uint8_t id, uint8_t alternate, uint8_t has_format)
++{
++    using namespace p710_loading_test;
++    const bool mutate = intercept({Hook::field, id, alternate, has_format});
++    auto out = __real_ja2_platform_loading_field(id, alternate, has_format);
++    if (mutate) out = {46, 2, 0};
++    return out;
++}
++
++extern "C" Ja2LoadingCandidate __wrap_ja2_platform_loading_candidate(
++    uint32_t resolution, uint8_t attempt)
++{
++    using namespace p710_loading_test;
++    const bool mutate = intercept({Hook::candidate, resolution, attempt});
++    auto out = __real_ja2_platform_loading_candidate(resolution, attempt);
++    if (mutate && attempt == 1) {
++        out = {};
++        std::memcpy(out.suffix, "_960x540", 8);
++        out.length = 8;
++        out.format = 1;
++        out.probe = 1;
++    }
++    return out;
++}
++
++static void abi()
++{
++    static_assert(sizeof(Ja2LoadingChoice) == 2 && alignof(Ja2LoadingChoice) == 1);
++    static_assert(offsetof(Ja2LoadingChoice, action) == 0 && offsetof(Ja2LoadingChoice, id) == 1);
++    static_assert(sizeof(Ja2LoadingSource) == 2 && alignof(Ja2LoadingSource) == 1);
++    static_assert(offsetof(Ja2LoadingSource, route) == 0 && offsetof(Ja2LoadingSource, fixed) == 1);
++    static_assert(sizeof(Ja2LoadingField) == 3 && alignof(Ja2LoadingField) == 1);
++    static_assert(offsetof(Ja2LoadingField, id) == 0 && offsetof(Ja2LoadingField, field) == 1 &&
++                  offsetof(Ja2LoadingField, use_format) == 2);
++    static_assert(sizeof(Ja2LoadingCandidate) == 13 && alignof(Ja2LoadingCandidate) == 1);
++    static_assert(offsetof(Ja2LoadingCandidate, suffix) == 0 &&
++                  sizeof(Ja2LoadingCandidate::suffix) == 10 &&
++                  offsetof(Ja2LoadingCandidate, length) == 10 &&
++                  offsetof(Ja2LoadingCandidate, format) == 11 &&
++                  offsetof(Ja2LoadingCandidate, probe) == 12);
++
++    enum class Route : uint8_t { fixed, heli, lua, xml };
++    enum class Field : uint8_t { unchanged, day, day_alt, night };
++    struct Selection { uint8_t id; Field field; };
++    constexpr Selection xml[2][5] = {
++        {{43,Field::day}, {44,Field::night}, {45,Field::unchanged},
++         {46,Field::day_alt}, {47,Field::night}},
++        {{46,Field::day_alt}, {47,Field::night}, {45,Field::unchanged},
++         {46,Field::day_alt}, {47,Field::night}}
++    };
++    for (unsigned i = 0; i != 256; ++i) {
++        const auto id = static_cast<uint8_t>(i);
++        for (unsigned b = 0; b != 256; ++b) {
++            const auto flag = static_cast<uint8_t>(b);
++            Route route = Route::fixed;
++            if (b != 0 && i >= 43 && i <= 48)
++                route = i == 45 ? Route::heli : i == 48 ? Route::lua : Route::xml;
++            const uint8_t fixed = i <= 42 ? id : uint8_t{0};
++            const auto source = ja2_platform_loading_source(id, flag);
++            check(source.route == static_cast<uint8_t>(route) && source.fixed == fixed);
++
++            const bool alternate = b != 0;
++            const Selection want = i >= 43 && i <= 47
++                ? xml[alternate][i - 43] : Selection{id, Field::unchanged};
++            for (unsigned f = 0; f != 256; ++f) {
++                const auto got = ja2_platform_loading_field(id, flag, static_cast<uint8_t>(f));
++                check(got.id == want.id && got.field == static_cast<uint8_t>(want.field) &&
++                      got.use_format == static_cast<uint8_t>(alternate && f != 0));
++            }
++        }
++    }
++
++    for (unsigned r = 0; r <= 26; ++r) {
++        const uint32_t resolution = r == 26 ? UINT32_MAX : r;
++        const unsigned first = r < 25 ? r : 25;
++        for (unsigned a = 0; a != 256; ++a) {
++            const unsigned slot = first + a / 2;
++            const char* text = slot < 25 ? matrixSuffix(static_cast<int>(slot)) : "";
++            const auto length = std::strlen(text);
++            const auto got = ja2_platform_loading_candidate(resolution, static_cast<uint8_t>(a));
++            check(got.length == length && got.format == (slot <= 25 ? 1 + a % 2 : 0) &&
++                  got.probe == static_cast<uint8_t>(slot < 25 || (slot == 25 && a % 2 == 0)));
++            for (std::size_t j = 0; j < 10; ++j)
++                check(got.suffix[j] == (j < length ? static_cast<uint8_t>(text[j]) : 0));
++        }
++    }
++
++    struct Case { uint8_t phase, sector; int8_t depth; uint8_t night, value, action, id; };
++    constexpr Case cases[] = {
++        {0,0,0,0,0,4,0}, {4,0,0,0,0,5,0}, {5,0,0,0,0,0,2}, {5,0,0,0,255,0,3},
++        {5,0,0,255,0,0,11}, {5,0,0,255,1,0,12}, {4,0,0,255,23,0,15},
++        {4,0,0,0,24,0,6}, {4,0,0,0,9,6,1}, {4,0,0,255,255,6,9},
++        {0,0,-128,0,0,7,1}, {0,255,127,255,0,7,9},
++        {0,1,0,255,0,0,38}, {0,8,0,0,0,3,0}, {3,8,0,255,0,0,36},
++        {3,8,0,0,255,0,17}, {0,9,1,0,0,0,18}, {0,255,1,0,0,0,19},
++        {0,255,2,255,0,0,20}, {0,255,3,0,0,0,20},
++        {0,0,1,255,255,1,0}, {1,0,1,255,0,0,48}, {1,0,1,255,255,2,0},
++        {2,0,1,255,0,0,44}, {2,0,1,255,255,0,45}, {1,0,0,0,0,0,43},
++        {6,0,0,0,0,255,0}, {7,8,1,255,255,255,0}, {255,255,-1,255,255,255,0}
++    };
++    for (const auto& c : cases) {
++        const auto got = ja2_platform_loading_id(c.phase, c.sector, c.depth, c.night, c.value);
++        check(got.action == c.action && got.id == c.id);
++    }
++}
++
++static void dispatch()
++{
++    using namespace p710_loading_test;
++    const Script savedScript = script;
++    const auto external = gGameExternalOptions.gfUseExternalLoadscreens;
++    const auto worldX = gWorldSectorX, worldY = gWorldSectorY;
++    const auto resolution = iResolution;
++    const auto last = gubLastLoadingScreenID;
++    auto& terrain = SectorInfo[0].ubTraversability[THROUGH_STRATEGIC_MOVE];
++    const auto savedTerrain = terrain;
++    auto& row = gSectorLoadscreens[1];
++    const auto savedRow = row;
++
++    script = Script{};
++    script.random = 1;
++    terrain = TOWN;
++    gGameExternalOptions.gfUseExternalLoadscreens = false;
++    constexpr Call town[] = {{Hook::id,0,0,0,0,0}, {Hook::id,4,0,0,0,0},
++                             {Hook::id,5,0,0,0,1}};
++    run(town, Hook::none, [] { check(GetLoadScreenID(1,1,0) == 3); });
++    run(town, Hook::id, [] { check(GetLoadScreenID(1,1,0) == 4); });
++
++    gWorldSectorX = 9;
++    gWorldSectorY = 1;
++    iResolution = static_cast<decltype(iResolution)>(5);
++    const auto shown = [](uint8_t id, const char* path, const char* miss = nullptr) {
++        check(script.files == (miss ? std::vector<std::string>{miss, path, path}
++                                    : std::vector<std::string>{path}));
++        check(script.submitted == path && gubLastLoadingScreenID == id);
++    };
++    constexpr Call fixed[] = {{Hook::source,0,1}};
++    script.hit = 1;
++    run(fixed, Hook::none, [&] {
++        DisplayLoadScreenWithID(0);
++        shown(0, "LOADSCREENS\\LS_Heli.sti");
++    });
++    run(fixed, Hook::source, [&] {
++        DisplayLoadScreenWithID(0);
++        shown(0, "LOADSCREENS\\LS_DayGeneric.sti");
++    });
++
++    gGameExternalOptions.gfUseExternalLoadscreens = true;
++    matrixCopy(row.szLocation, "A9");
++    matrixCopy(row.szDay, "AbiDay");
++    matrixCopy(row.szDayAlt, "AbiAlt");
++    matrixCopy(row.szNight, "AbiNight");
++    row.RandomAltSector = 0;
++    script.hit = 2;
++    constexpr Call xml[] = {{Hook::source,43,1}, {Hook::field,43,0,0},
++                            {Hook::candidate,5,0}, {Hook::candidate,5,1,0,0,0,1}};
++    run(xml, Hook::none, [&] {
++        DisplayLoadScreenWithID(43);
++        shown(43, "AbiDay_1024x768.sti", "AbiDay_1024x768.png");
++    });
++    run(xml, Hook::field, [&] {
++        DisplayLoadScreenWithID(43);
++        shown(46, "AbiAlt_1024x768.sti", "AbiAlt_1024x768.png");
++    });
++    run(xml, Hook::candidate, [&] {
++        DisplayLoadScreenWithID(43);
++        shown(43, "AbiDay_960x540.png", "AbiDay_1024x768.png");
++    });
++
++    row = savedRow;
++    terrain = savedTerrain;
++    gubLastLoadingScreenID = last;
++    iResolution = resolution;
++    gWorldSectorX = worldX;
++    gWorldSectorY = worldY;
++    gGameExternalOptions.gfUseExternalLoadscreens = external;
++    script = savedScript;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    try {
++        if (mode == "--matrix" || mode == "--record") matrix();
++#ifdef P710_RUST_PLATFORM
++        else if (mode == "--abi") abi();
++        else if (mode == "--dispatch") dispatch();
++#endif
++        else return 2;
++        vfs::Log::flushDeleteAll();
++        if (mode == "--record")
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++        std::printf("%u native loading checks passed\n", checks);
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "loading fake: %s (%s)\n", e.what(), script.events.c_str());
++        return 1;
++    }
++}

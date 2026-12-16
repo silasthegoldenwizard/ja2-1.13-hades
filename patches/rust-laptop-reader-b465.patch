@@ -1,0 +1,453 @@
+diff --git a/Laptop/files.cpp b/Laptop/files.cpp
+index bc835a9..85ba73a 100644
+--- a/Laptop/files.cpp
++++ b/Laptop/files.cpp
+@@ -18,6 +18,9 @@
+ 	#include "XML.h"
+ 	#include "expat.h"
+ 	#include "Debug Control.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ 
+@@ -1110,6 +1113,21 @@ void FilesBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 		// left button
+ 	iFileId = MSYS_GetRegionUserData(pRegion, 0);
+ 
++#ifdef P710_RUST_LAPTOP
++		if (iFileId != -1)
++		{
++			while (pFilesList)
++			{
++				pFilesList = pFilesList->Next;
++				++iCounter;
++			}
++		}
++		const auto selection = ja2_laptop_reader_select(iFileId, iCounter, giFilesPage);
++		iHighLightFileLine = selection.row;
++		giFilesPage = selection.page;
++		if (selection.redraw)
++			fReDrawScreenFlag = TRUE;
++#else
+ 	// reset iHighLightListLine
+ 	iHighLightFileLine = -1;
+ 
+@@ -1138,6 +1156,7 @@ void FilesBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	}
+ 
+ 	fReDrawScreenFlag=TRUE;
++#endif
+ 
+ 
+ 	return;
+@@ -1980,6 +1999,36 @@ void DeleteButtonsForFilesPage( void )
+ 
+ 
+ // callbacks
++#ifdef P710_RUST_LAPTOP
++static void TurnFilePage(GUI_BUTTON* btn, INT32 reason, BOOLEAN forward)
++{
++	const UINT8 action = ((reason & MSYS_CALLBACK_REASON_LBUTTON_DWN) ? 1 : 0) |
++	                     ((reason & MSYS_CALLBACK_REASON_LBUTTON_UP) ? 2 : 0);
++	const auto next = ja2_laptop_reader_turn(giFilesPage, (btn->uiFlags & BUTTON_CLICKED_ON) != 0,
++		fWaitAFrame, fOnLastFilesPageFlag, (btn->uiFlags & BUTTON_ENABLED) != 0, action, forward);
++	giFilesPage = next.page;
++	fWaitAFrame = next.wait;
++	if (next.clicked)
++		btn->uiFlags |= BUTTON_CLICKED_ON;
++	else
++		btn->uiFlags &= ~BUTTON_CLICKED_ON;
++	if (next.dirty)
++	{
++		fReDrawScreenFlag = TRUE;
++		MarkButtonsDirty();
++	}
++}
++
++void BtnPreviousFilePageCallback(GUI_BUTTON* btn, INT32 reason)
++{
++	TurnFilePage(btn, reason, FALSE);
++}
++
++void BtnNextFilePageCallback(GUI_BUTTON* btn, INT32 reason)
++{
++	TurnFilePage(btn, reason, TRUE);
++}
++#else
+ void BtnPreviousFilePageCallback(GUI_BUTTON *btn,INT32 reason)
+ {
+ 	if (!(btn->uiFlags & BUTTON_ENABLED))
+@@ -2068,11 +2117,34 @@ void BtnNextFilePageCallback(GUI_BUTTON *btn,INT32 reason)
+ 
+ 	return;
+ }
++#endif
+ 
+ void HandleFileViewerButtonStates( void )
+ {
+ 	// handle state of email viewer buttons
+ 
++#ifdef P710_RUST_LAPTOP
++	const auto mask = ja2_laptop_reader_buttons(iHighLightFileLine, giFilesPage, fOnLastFilesPageFlag);
++	if (mask & 4)
++	{
++		DisableButton(giFilesPageButtons[0]);
++		DisableButton(giFilesPageButtons[1]);
++		ButtonList[giFilesPageButtons[0]]->uiFlags &= ~BUTTON_CLICKED_ON;
++		ButtonList[giFilesPageButtons[1]]->uiFlags &= ~BUTTON_CLICKED_ON;
++		return;
++	}
++	for (unsigned i = 0; i < 2; ++i)
++	{
++		const auto id = giFilesPageButtons[i];
++		if (mask & (1u << i))
++			EnableButton(id);
++		else
++		{
++			DisableButton(id);
++			ButtonList[id]->uiFlags &= ~BUTTON_CLICKED_ON;
++		}
++	}
++#else
+ 	if( iHighLightFileLine == -1 )
+ 	{
+ 		// not displaying message, leave
+@@ -2108,6 +2180,7 @@ void HandleFileViewerButtonStates( void )
+ 	{
+ 		EnableButton( giFilesPageButtons[ 1 ] );
+ 	}
++#endif
+ 
+ 	return;
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3ddd2c2..ce6f3b1 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -285,10 +285,12 @@ if(P710_RUST_LAPTOP)
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+     "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/email.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++    "${P710_ENGINE_ROOT}/Laptop/email.cpp" "${P710_ENGINE_ROOT}/Laptop/files.cpp"
++    APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+     "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/email.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++    "${P710_ENGINE_ROOT}/Laptop/email.cpp" "${P710_ENGINE_ROOT}/Laptop/files.cpp"
++    APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
+@@ -828,6 +830,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z16MarkButtonsDirtyv"
+   "LINKER:--wrap=_Z13GetFontHeighti"
+   "LINKER:--wrap=_Z15WFGetFontHeighti"
+   "LINKER:--wrap=_Z17WFStringPixLengthPKwi"
+@@ -857,6 +860,7 @@ add_test(NAME laptop.job COMMAND p710_native_laptop_state_tests --job)
+ add_test(NAME laptop.inbox COMMAND p710_native_laptop_state_tests --inbox)
+ add_test(NAME laptop.mail COMMAND p710_native_laptop_state_tests --mail)
+ add_test(NAME laptop.letter COMMAND p710_native_laptop_state_tests --letter)
++add_test(NAME laptop.reader COMMAND p710_native_laptop_state_tests --reader)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -864,7 +868,8 @@ if(P710_RUST_LAPTOP)
+       visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment
+       inbox_clear inbox_add inbox_page inbox_step
+       mail_swap mail_unread mail_notice mail_begin mail_first
+-      letter_add letter_get letter_clear letter_fits letter_layout letter_buttons)
++      letter_add letter_get letter_clear letter_fits letter_layout letter_buttons
++      reader_select reader_turn reader_buttons)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -884,6 +889,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.inbox_dispatch COMMAND p710_native_laptop_state_tests --inbox-dispatch)
+   add_test(NAME laptop.mail_dispatch COMMAND p710_native_laptop_state_tests --mail-dispatch)
+   add_test(NAME laptop.letter_dispatch COMMAND p710_native_laptop_state_tests --letter-dispatch)
++  add_test(NAME laptop.reader_dispatch COMMAND p710_native_laptop_state_tests --reader-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index fbe5c7b..5918e16 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,9 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "files.h"
++#include <limits>
++#include <vector>
+ extern INT32 giMessageId, giPrevMessageId, giMessagePage, giMailPageButtons[2];
+ void PlaceMessagesinPages();
+ void UpdateStatusOfNextPreviousButtons();
+@@ -4616,8 +4619,261 @@ void letterDispatch() {
+ }
+ #endif
+ 
++extern INT32 giFilesPage, iHighLightFileLine;
++extern BOOLEAN fWaitAFrame, fOnLastFilesPageFlag;
++extern UINT32 giFilesPageButtons[];
++extern void FilesBtnCallBack(MOUSE_REGION*, INT32);
++extern void BtnPreviousFilePageCallback(GUI_BUTTON*, INT32);
++extern void BtnNextFilePageCallback(GUI_BUTTON*, INT32);
++extern void HandleFileViewerButtonStates();
++
++static unsigned readerDirty;
++extern "C" void __wrap__Z16MarkButtonsDirtyv() { ++readerDirty; }
++
++static constexpr UINT32 readerSentinel =
++    0x40000000u & ~(UINT32(BUTTON_ENABLED) | UINT32(BUTTON_CLICKED_ON));
++
++static void readerSeed(INT32 row, INT32 page, BOOLEAN wait, BOOLEAN last,
++                       bool redraw = false)
++{
++    iHighLightFileLine = row;
++    giFilesPage = page;
++    fWaitAFrame = wait;
++    fOnLastFilesPageFlag = last;
++    fReDrawScreenFlag = redraw;
++    navReads = readerDirty = inboxEnabled = inboxDisabled = 0;
++}
++
++static void readerResult(INT32 row, INT32 page, BOOLEAN wait, BOOLEAN last,
++                         bool redraw, unsigned reads, unsigned dirty,
++                         unsigned enabled = 0, unsigned disabled = 0)
++{
++    check(iHighLightFileLine == row, "reader row");
++    check(giFilesPage == page, "reader page");
++    check(fWaitAFrame == wait, "reader wait");
++    check(fOnLastFilesPageFlag == last, "reader last");
++    check(fReDrawScreenFlag == redraw, "reader redraw");
++    check(navReads == reads, "reader user-data reads");
++    check(readerDirty == dirty, "reader dirty calls");
++    check(inboxEnabled == enabled && inboxDisabled == disabled, "reader masks");
++    record32(UINT32(iHighLightFileLine));
++    record32(UINT32(giFilesPage));
++    record32(fWaitAFrame);
++    record32(fOnLastFilesPageFlag);
++    record32(fReDrawScreenFlag);
++    record32(navReads);
++    record32(readerDirty);
++    record32(inboxEnabled);
++    record32(inboxDisabled);
++}
++
++static void readerStates(INT32 row, INT32 page, BOOLEAN last,
++                         unsigned pressed, unsigned enabled)
++{
++    GUI_BUTTON buttons[2]{};
++    auto savedList = ButtonList;
++    if (ButtonList.size() < 73) ButtonList.resize(73);
++    const UINT32 savedIds[] = {giFilesPageButtons[0], giFilesPageButtons[1]};
++    for (unsigned i = 0; i < 2; ++i) {
++        giFilesPageButtons[i] = 71 + i;
++        ButtonList[71 + i] = &buttons[i];
++        buttons[i].uiFlags = readerSentinel | BUTTON_ENABLED |
++            ((pressed & (1u << i)) ? UINT32(BUTTON_CLICKED_ON) : 0u);
++    }
++
++    const bool savedChecking = inboxChecking;
++    const bool redraw = (pressed & 1u) != 0;
++    readerSeed(row, page, 255, last, redraw);
++    inboxChecking = true;
++    HandleFileViewerButtonStates();
++    inboxChecking = savedChecking;
++    readerResult(row, page, 255, last, redraw, 0, 0, enabled, 3u ^ enabled);
++    for (unsigned i = 0; i < 2; ++i) {
++        const UINT32 flags = buttons[i].uiFlags;
++        const UINT32 expected = readerSentinel |
++            ((pressed & enabled & (1u << i)) ? UINT32(BUTTON_CLICKED_ON) : 0u);
++        check((flags & ~UINT32(BUTTON_ENABLED)) == expected, "reader state flags");
++        record32(flags);
++        check(ButtonList[71 + i] == &buttons[i] && giFilesPageButtons[i] == 71 + i,
++              "reader button registration");
++        giFilesPageButtons[i] = savedIds[i];
++    }
++    ButtonList.swap(savedList);
++}
++
++void readerMatrix()
++{
++    constexpr INT32 init = MSYS_CALLBACK_REASON_INIT;
++    constexpr INT32 up = MSYS_CALLBACK_REASON_LBUTTON_UP;
++    constexpr INT32 down = MSYS_CALLBACK_REASON_LBUTTON_DWN;
++    constexpr INT32 right = MSYS_CALLBACK_REASON_RBUTTON_UP;
++    constexpr INT32 high = (std::numeric_limits<INT32>::max)();
++    const INT32 reasons[] = {0, init, up, down, down | up, right};
++    const INT32 selectReasons[] = {0, init, up, down, down | up, right, init | up};
++    const BOOLEAN bytes[] = {0, 1, 2, 255};
++    const INT32 pages[] = {-1, 0, 1, high - 1};
++    const INT32 lengths[] = {0, 1, 33};
++    const auto savedHead = pFilesListHead;
++    for (INT32 n : lengths) {
++        std::array<FilesUnit, 33> files{};
++        for (INT32 i = 0; i < n; ++i)
++            files[i].Next = i + 1 < n ? &files[i + 1] : nullptr;
++        pFilesListHead = n ? files.data() : nullptr;
++        const INT32 rows[] = {
++            (std::numeric_limits<INT32>::min)(), -2, -1, 0, n - 1, n, high
++        };
++        for (INT32 why : selectReasons)
++        for (INT32 row : rows)
++        for (bool wide : {false, true}) {
++            readerSeed(7, 9, 2, 255);
++            navData = wide ? static_cast<NativeUIPayload>((uint64_t{1} << 32) | UINT32(row))
++                           : static_cast<NativeUIPayload>(row);
++            FilesBtnCallBack(&navArea, why);
++            const bool read = !(why & init) && (why & up);
++            const bool valid = read && row >= 0 && row < n;
++            readerResult(read ? (valid ? row : -1) : 7, valid ? 0 : 9,
++                         2, 255, read && row != -1, read, 0);
++            check(pFilesListHead == (n ? files.data() : nullptr), "reader list head");
++        }
++        pFilesListHead = savedHead;
++    }
++
++    for (bool next : {false, true})
++    for (bool enabled : {false, true})
++    for (bool pressed : {false, true})
++    for (BOOLEAN wait : bytes)
++    for (BOOLEAN last : bytes)
++    for (INT32 page : pages)
++    for (INT32 why : reasons) {
++        GUI_BUTTON button{};
++        const UINT32 base = readerSentinel | (enabled ? UINT32(BUTTON_ENABLED) : 0u);
++        button.uiFlags = base | (pressed ? UINT32(BUTTON_CLICKED_ON) : 0u);
++        readerSeed(4, page, wait, last);
++        (next ? BtnNextFilePageCallback : BtnPreviousFilePageCallback)(&button, why);
++
++        const bool active = enabled && wait != 1;
++        const bool press = active && (why & down);
++        const bool release = active && !press && (why & up) && pressed;
++        const bool move = release && (next ? last == 0 : page > 0);
++        const UINT32 flags = base |
++            ((press || (pressed && !release)) ? UINT32(BUTTON_CLICKED_ON) : 0u);
++        check(button.uiFlags == flags, "reader turn flags");
++        readerResult(4, move ? page + (next ? 1 : -1) : page,
++                     move ? BOOLEAN(1) : wait, last, release, 0, release);
++        record32(button.uiFlags);
++    }
++
++    const INT32 highlights[] = {-2, -1, 0, 32};
++    for (INT32 row : highlights)
++    for (INT32 page : pages)
++    for (BOOLEAN last : bytes)
++    for (unsigned pressed = 0; pressed < 4; ++pressed)
++        readerStates(row, page, last, pressed,
++                     row == -1 ? 0u : unsigned(page != 0) | (unsigned(last != 1) << 1));
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2ReaderSelection __real_ja2_laptop_reader_select(int32_t, uint32_t, int32_t);
++extern "C" Ja2ReaderTurn __real_ja2_laptop_reader_turn(
++    int32_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t);
++extern "C" uint8_t __real_ja2_laptop_reader_buttons(int32_t, int32_t, uint8_t);
++
++static bool readerMutate;
++static std::array<unsigned, 3> readerCalls{};
++
++extern "C" Ja2ReaderSelection __wrap_ja2_laptop_reader_select(int32_t a, uint32_t b, int32_t c)
++{
++    auto result = __real_ja2_laptop_reader_select(a, b, c);
++    ++readerCalls[0];
++    if (readerMutate) {
++        result.row = 1;
++        result.page = 13;
++        result.redraw = 0;
++    }
++    return result;
++}
++
++extern "C" Ja2ReaderTurn __wrap_ja2_laptop_reader_turn(
++    int32_t a, uint8_t b, uint8_t c, uint8_t d, uint8_t e, uint8_t f, uint8_t g)
++{
++    auto result = __real_ja2_laptop_reader_turn(a, b, c, d, e, f, g);
++    ++readerCalls[1];
++    if (readerMutate) {
++        result.page = 41;
++        result.clicked = 1;
++        result.wait = 0;
++        result.dirty = 0;
++    }
++    return result;
++}
++
++extern "C" uint8_t __wrap_ja2_laptop_reader_buttons(int32_t a, int32_t b, uint8_t c)
++{
++    auto result = __real_ja2_laptop_reader_buttons(a, b, c);
++    ++readerCalls[2];
++    if (readerMutate) result ^= 3u;
++    return result;
++}
++
++static void readerDispatchCounts(unsigned select, unsigned turn, unsigned buttons)
++{
++    check(readerCalls == std::array<unsigned, 3>{select, turn, buttons},
++          "reader Rust dispatch");
++    for (unsigned count : readerCalls) record32(count);
++}
++
++void readerDispatch()
++{
++    readerCalls.fill(0);
++    readerMutate = true;
++
++    FilesUnit files[2]{};
++    files[0].Next = &files[1];
++    files[1].Next = nullptr;
++    const auto savedHead = pFilesListHead;
++    pFilesListHead = files;
++    readerSeed(-1, 9, 2, 255);
++    navData = 0;
++    FilesBtnCallBack(&navArea, MSYS_CALLBACK_REASON_LBUTTON_UP);
++    check(pFilesListHead == files, "reader dispatch list head");
++    pFilesListHead = savedHead;
++    readerResult(1, 13, 2, 255, false, 1, 0);
++    readerDispatchCounts(1, 0, 0);
++
++    unsigned turns = 0;
++    for (auto turn : {BtnPreviousFilePageCallback, BtnNextFilePageCallback}) {
++        GUI_BUTTON button{};
++        const UINT32 flags = readerSentinel | BUTTON_ENABLED | BUTTON_CLICKED_ON;
++        button.uiFlags = flags;
++        readerSeed(4, 1, 0, 0);
++        turn(&button, MSYS_CALLBACK_REASON_LBUTTON_UP);
++        check(button.uiFlags == flags, "reader dispatched clicked");
++        record32(button.uiFlags);
++        readerResult(4, 41, 0, 0, false, 0, 0);
++        readerDispatchCounts(1, ++turns, 0);
++    }
++
++    readerStates(0, 1, 0, 3, 0);
++    readerDispatchCounts(1, 2, 1);
++    readerMutate = false;
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--reader-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--reader"))) {
++            readerMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " reader checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--reader-dispatch")) {
++            readerDispatch();
++            std::cout << "PASS: " << checks << " reader dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--letter-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--letter"))) {
+             letterMatrix();

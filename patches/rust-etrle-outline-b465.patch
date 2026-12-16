@@ -1,0 +1,549 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f0d6701..5687552 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1477,7 +1477,8 @@ if(P710_RUST_ETRLE_BLIT)
+     P710_TEST_RUST_ETRLE_DISPATCH)
+   target_link_libraries(p710_native_rust_etrle_dispatch_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
+   target_link_options(p710_native_rust_etrle_dispatch_tests PRIVATE
+-    "LINKER:--wrap=ja2_blt_etrle_to_16")
++    "LINKER:--wrap=ja2_blt_etrle_to_16"
++    "LINKER:--wrap=ja2_blt_etrle_outline_to_16")
+   add_test(NAME rendering.etrle_rust_dispatch COMMAND p710_native_rust_etrle_dispatch_tests)
+   add_executable(p710_native_etrle_shade_table_tests
+     "${P710_RUST_WORKSPACE}/ja2-blit-ffi/tests/shade_table.cpp")
+diff --git a/sgp/NativeSurface.cpp b/sgp/NativeSurface.cpp
+index 9e3394f..5c7fefe 100644
+--- a/sgp/NativeSurface.cpp
++++ b/sgp/NativeSurface.cpp
+@@ -525,6 +525,8 @@ struct LiteralAliasProbe
+     std::size_t encodedSize;
+     const UINT16* palette;
+     HVOBJECT source;
++    bool outline;
++    bool drawOutline;
+     bool encodedWriteOverlap=false;
+     bool paletteWriteOverlap=false;
+     bool metadataWriteOverlap=false;
+@@ -533,6 +535,10 @@ struct LiteralAliasProbe
+     std::array<std::uintptr_t,256> aliasedPaletteEntries{};
+     std::size_t aliasedPaletteCount=0;
+ };
++bool writesLiteral(const LiteralAliasProbe& probe,UINT8 index)
++{ return !probe.outline || index!=254 || probe.drawOutline; }
++bool readsPalette(const LiteralAliasProbe& probe,UINT8 index)
++{ return !probe.outline || index!=254; }
+ void probeLiteralAliases(void* context,UINT32 row,UINT32 column,
+                          const UINT8* pixels,UINT32 count)
+ {
+@@ -543,26 +549,24 @@ void probeLiteralAliases(void* context,UINT32 row,UINT32 column,
+     const I first=std::max<I>(runLeft,probe.clip.iLeft);
+     const I last=std::min<I>(runLeft+count,probe.clip.iRight);
+     if (first>=last) return;
+-    auto* destination=probe.surface->bytes.data()+
+-        static_cast<std::size_t>(y)*probe.surface->pitch+
+-        static_cast<std::size_t>(first)*sizeof(UINT16);
+-    probe.encodedWriteOverlap|=memoryOverlaps(destination,
+-        static_cast<std::size_t>(last-first)*sizeof(UINT16),
+-        probe.encoded,probe.encodedSize);
+-    probe.metadataWriteOverlap|=memoryOverlaps(destination,
+-        static_cast<std::size_t>(last-first)*sizeof(UINT16),
+-        probe.source,sizeof(*probe.source));
+-    probe.metadataWriteOverlap|=memoryOverlaps(destination,
+-        static_cast<std::size_t>(last-first)*sizeof(UINT16),
+-        probe.sprite->object,sizeof(*probe.sprite->object));
+     for (I x=first;x<last;++x)
+     {
+         const auto index=pixels[static_cast<std::size_t>(x-runLeft)];
+-        probe.referencedPalette[index]=true;
++        if (readsPalette(probe,index)) probe.referencedPalette[index]=true;
++        if (!writesLiteral(probe,index)) continue;
++        auto* destination=probe.surface->bytes.data()+
++            static_cast<std::size_t>(y)*probe.surface->pitch+
++            static_cast<std::size_t>(x)*sizeof(UINT16);
++        probe.encodedWriteOverlap|=memoryOverlaps(destination,sizeof(UINT16),
++            probe.encoded,probe.encodedSize);
++        probe.metadataWriteOverlap|=memoryOverlaps(destination,sizeof(UINT16),
++            probe.source,sizeof(*probe.source));
++        probe.metadataWriteOverlap|=memoryOverlaps(destination,sizeof(UINT16),
++            probe.sprite->object,sizeof(*probe.sprite->object));
+     }
+ }
+ void probePaletteWrites(void* context,UINT32 row,UINT32 column,
+-                        const UINT8*,UINT32 count)
++                        const UINT8* pixels,UINT32 count)
+ {
+     auto& probe=*static_cast<LiteralAliasProbe*>(context);
+     const I y=probe.sprite->y+row;
+@@ -571,18 +575,23 @@ void probePaletteWrites(void* context,UINT32 row,UINT32 column,
+     const I first=std::max<I>(runLeft,probe.clip.iLeft);
+     const I last=std::min<I>(runLeft+count,probe.clip.iRight);
+     if (first>=last) return;
+-    const auto* destination=probe.surface->bytes.data()+
+-        static_cast<std::size_t>(y)*probe.surface->pitch+
+-        static_cast<std::size_t>(first)*sizeof(UINT16);
+-    const auto bytes=static_cast<std::size_t>(last-first)*sizeof(UINT16);
+-    for (std::size_t i=0;i<probe.aliasedPaletteCount;++i)
++    for (I x=first;x<last;++x)
+     {
+-        const auto* entry=reinterpret_cast<const void*>(probe.aliasedPaletteEntries[i]);
+-        probe.paletteWriteOverlap|=memoryOverlaps(destination,bytes,entry,sizeof(UINT16));
++        const auto index=pixels[static_cast<std::size_t>(x-runLeft)];
++        if (!writesLiteral(probe,index)) continue;
++        const auto* destination=probe.surface->bytes.data()+
++            static_cast<std::size_t>(y)*probe.surface->pitch+
++            static_cast<std::size_t>(x)*sizeof(UINT16);
++        for (std::size_t i=0;i<probe.aliasedPaletteCount;++i)
++        {
++            const auto* entry=reinterpret_cast<const void*>(probe.aliasedPaletteEntries[i]);
++            probe.paletteWriteOverlap|=memoryOverlaps(destination,sizeof(UINT16),entry,sizeof(UINT16));
++        }
+     }
+ }
+-BOOLEAN rustTransparent(NativeSurface* surface, HVOBJECT source, UINT16 index,
+-                        INT32 x, INT32 y, const SGPRect& clip)
++BOOLEAN rustEtrle(NativeSurface* surface, HVOBJECT source, UINT16 index,
++                  INT32 x, INT32 y, const SGPRect& clip, bool outline,
++                  INT16 color, BOOLEAN drawOutline)
+ {
+     sgp::etrle::Sprite sprite{};
+     if (!sgp::etrle::DescribeSprite(source,index,x,y,sprite,true)) return FALSE;
+@@ -610,7 +619,7 @@ BOOLEAN rustTransparent(NativeSurface* surface, HVOBJECT source, UINT16 index,
+         const bool encodedAlias=memoryOverlaps(
+             surface->bytes.data(),surface->bytes.size(),sprite.data,consumed);
+         LiteralAliasProbe probe{surface,&sprite,clip,sprite.data,consumed,
+-                                source->pShadeCurrent,source};
++                                source->pShadeCurrent,source,outline,drawOutline==TRUE};
+         sgp::etrle::ForEachLiteralRun(sprite,probeLiteralAliases,&probe);
+         const auto paletteAddress=reinterpret_cast<std::uintptr_t>(probe.palette);
+         for (std::size_t i=0;i<probe.referencedPalette.size();++i)
+@@ -635,16 +644,24 @@ BOOLEAN rustTransparent(NativeSurface* surface, HVOBJECT source, UINT16 index,
+         if (probe.encodedWriteOverlap || probe.paletteWriteOverlap ||
+             probe.metadataWriteOverlap) return FALSE;
+         if (encodedAlias || probe.paletteInDestination)
+-            return Blt8BPPDataTo16BPPBufferTransparentClip(
++            return outline ? Blt8BPPDataTo16BPPBufferOutlineClip(
+                 reinterpret_cast<UINT16*>(surface->bytes.data()),surface->pitch,
+-                source,x,y,index,const_cast<SGPRect*>(&clip));
++                source,x,y,index,color,drawOutline,const_cast<SGPRect*>(&clip)) :
++                Blt8BPPDataTo16BPPBufferTransparentClip(
++                    reinterpret_cast<UINT16*>(surface->bytes.data()),surface->pitch,
++                    source,x,y,index,const_cast<SGPRect*>(&clip));
+     }
+-    return ja2_blt_etrle_to_16(surface->bytes.data(),
+-        {surface->bytes.size(),surface->pitch,surface->width,surface->height},
+-        sprite.data,sprite.length,source->pShadeCurrent,
+-        {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
+-        {static_cast<INT32>(left),static_cast<INT32>(top),
+-         static_cast<INT32>(right),static_cast<INT32>(bottom)});
++    const Ja2Rgb565Surface target{
++        surface->bytes.size(),surface->pitch,surface->width,surface->height};
++    const Ja2EtrleFrame frame{
++        sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight};
++    const Ja2ClipRect rustClip{static_cast<INT32>(left),static_cast<INT32>(top),
++                              static_cast<INT32>(right),static_cast<INT32>(bottom)};
++    return outline ? ja2_blt_etrle_outline_to_16(surface->bytes.data(),target,
++        sprite.data,sprite.length,source->pShadeCurrent,frame,rustClip,
++        static_cast<UINT16>(color),drawOutline) :
++        ja2_blt_etrle_to_16(surface->bytes.data(),target,sprite.data,sprite.length,
++            source->pShadeCurrent,frame,rustClip);
+ }
+ #endif
+ BOOLEAN objectBlit(UINT32 destination, HVOBJECT source, UINT16 index, INT32 x, INT32 y,
+@@ -662,7 +679,7 @@ BOOLEAN objectBlit(UINT32 destination, HVOBJECT source, UINT16 index, INT32 x, I
+ 
+     auto* pixels=reinterpret_cast<UINT16*>(surface->bytes.data());
+ #ifdef P710_RUST_ETRLE_BLIT
+-    if (!outline) return rustTransparent(surface,source,index,x,y,clip);
++    return rustEtrle(surface,source,index,x,y,clip,outline,color,drawOutline);
+ #endif
+     return outline ? Blt8BPPDataTo16BPPBufferOutlineClip(pixels,surface->pitch,source,
+         x,y,index,color,drawOutline,&clip) :
+diff --git a/tests/native-core/image_tests.cpp b/tests/native-core/image_tests.cpp
+index 902ed28..65be8f2 100644
+--- a/tests/native-core/image_tests.cpp
++++ b/tests/native-core/image_tests.cpp
+@@ -341,8 +341,9 @@ struct Surface
+ };
+ 
+ #ifdef P710_TEST_RUST_ETRLE
+-BOOLEAN rustTransparent(Surface& surface, UINT32 pitch, SGPVObject* source,
+-                        INT32 x, INT32 y, UINT16 index, SGPRect* region, bool clipped)
++BOOLEAN rustEtrle(Surface& surface, UINT32 pitch, SGPVObject* source,
++                  INT32 x, INT32 y, UINT16 index, SGPRect* region, bool clipped,
++                  bool outline, INT16 color, BOOLEAN drawOutline)
+ {
+     const SGPRect* clip=clipped ? (region ? region : &ClippingRect) : nullptr;
+     sgp::etrle::Sprite sprite{};
+@@ -359,12 +360,28 @@ BOOLEAN rustTransparent(Surface& surface, UINT32 pitch, SGPVObject* source,
+     if (!sgp::etrle::ValidDestination(pitch,left,top,right,bottom) ||
+         !sgp::etrle::BindSource(source,sprite)) return FALSE;
+     ++rustDrawScenarios;
+-    return ja2_blt_etrle_to_16(reinterpret_cast<UINT8*>(surface.data()),
+-        {surface.bytes.size()-surface.origin,pitch,surfaceWidth,surfaceHeight},
+-        sprite.data,sprite.length,source->pShadeCurrent,
+-        {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
+-        {static_cast<INT32>(left),static_cast<INT32>(top),
+-         static_cast<INT32>(right),static_cast<INT32>(bottom)});
++    const Ja2Rgb565Surface target{
++        surface.bytes.size()-surface.origin,pitch,surfaceWidth,surfaceHeight};
++    const Ja2EtrleFrame frame{
++        sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight};
++    const Ja2ClipRect rustClip{static_cast<INT32>(left),static_cast<INT32>(top),
++                              static_cast<INT32>(right),static_cast<INT32>(bottom)};
++    return outline ? ja2_blt_etrle_outline_to_16(reinterpret_cast<UINT8*>(surface.data()),
++        target,sprite.data,sprite.length,source->pShadeCurrent,frame,rustClip,
++        static_cast<UINT16>(color),drawOutline) :
++        ja2_blt_etrle_to_16(reinterpret_cast<UINT8*>(surface.data()),target,
++            sprite.data,sprite.length,source->pShadeCurrent,frame,rustClip);
++}
++BOOLEAN rustTransparent(Surface& surface, UINT32 pitch, SGPVObject* source,
++                        INT32 x, INT32 y, UINT16 index, SGPRect* region, bool clipped)
++{
++    return rustEtrle(surface,pitch,source,x,y,index,region,clipped,false,0,FALSE);
++}
++BOOLEAN rustOutline(Surface& surface, UINT32 pitch, SGPVObject* source,
++                    INT32 x, INT32 y, UINT16 index, SGPRect* region, bool clipped,
++                    INT16 color, BOOLEAN drawOutline)
++{
++    return rustEtrle(surface,pitch,source,x,y,index,region,clipped,true,color,drawOutline);
+ }
+ #endif
+ 
+@@ -396,6 +413,8 @@ void blankFrames()
+         check(Blt8BPPDataTo16BPPBufferOutlineClip(surface.data(),surface.pitch,&source,2,2,i,0xffff,TRUE,&clip),
+               "blank outline clipped draw succeeds before palette access");
+         check(surface.bytes==before,"blank outline preserves every destination byte");
++        check(!Blt8BPPDataTo16BPPBufferOutline(surface.data(),surface.pitch,&source,2,2,i,0xffff,TRUE),
++              "blank outline without clipping retains P710 rejection");
+         check(!Blt8BPPDataTo16BPPBufferTransparent(surface.data(),surface.pitch,&source,2,2,i),
+               "unclipped empty admission remains unchanged");
+     }
+@@ -523,6 +542,111 @@ void drawing()
+     check(bool(raw) && bool(ppm), "write actual RGB565/PPM preview");
+ }
+ 
++void outlineDrawing()
++{
++    std::array<UINT8,8> encoded{{3,0,254,1,0x81,1,254,0}};
++    std::array<UINT16,2> palette{{0,0x1357}};
++    ETRLEObject frame{0,UINT32(encoded.size()),0,0,1,5};
++    SGPVObject source{};
++    source.ubBitDepth=8;source.usNumberOfObjects=1;source.pETRLEObject=&frame;
++    source.pPixData=encoded.data();source.uiSizePixData=encoded.size();
++    source.pShadeCurrent=palette.data();
++    const std::array<SGPRect,2> clips{{{0,0,5,1},{1,0,4,1}}};
++    const std::array<BOOLEAN,4> flags{{FALSE,TRUE,BOOLEAN(2),BOOLEAN(0xff)}};
++    for (const auto pitch : {26u,27u})
++        for (const auto alignment : {0u,1u})
++            for (const auto& clip : clips)
++                for (const auto flag : flags)
++                {
++                    Surface surface(pitch,alignment);
++                    auto expected=surface.bytes;
++                    const std::array<UINT16,5> pixels{{0,0xbeef,0x1357,background,0xbeef}};
++                    const std::array<bool,5> writes{{true,flag==TRUE,true,false,flag==TRUE}};
++                    for (std::size_t x=0;x<pixels.size();++x)
++                        if (writes[x] && static_cast<INT32>(x)>=clip.iLeft &&
++                            static_cast<INT32>(x)<clip.iRight)
++                            std::memcpy(expected.data()+surface.origin+std::size_t(x)*2,
++                                        &pixels[x],sizeof(UINT16));
++                    auto region=clip;
++                    check(Blt8BPPDataTo16BPPBufferOutlineClip(surface.data(),pitch,&source,
++                              0,0,0,INT16(0xbeef),flag,&region),
++                          "C++ outline marker draw succeeds");
++                    ++drawScenarios;
++                    check(surface.bytes==expected,
++                          "C++ outline pixels, transparency, padding and guards match");
++#ifdef P710_TEST_RUST_ETRLE
++                    Surface rustSurface(pitch,alignment);
++                    auto rustRegion=clip;
++                    check(rustOutline(rustSurface,pitch,&source,0,0,0,&rustRegion,true,
++                                      INT16(0xbeef),flag),
++                          "Rust outline marker draw succeeds");
++                    check(rustSurface.bytes==expected,
++                          "Rust outline pixels, transparency, padding and guards match C++");
++#endif
++                }
++
++    std::array<UINT8,3> marker{{1,254,0}};
++    std::array<UINT16,1> markerPalette{{0xaaaa}};
++    ETRLEObject markerFrame{0,UINT32(marker.size()),0,0,1,1};
++    SGPVObject markerSource{};
++    markerSource.ubBitDepth=8;markerSource.usNumberOfObjects=1;
++    markerSource.pETRLEObject=&markerFrame;markerSource.pPixData=marker.data();
++    markerSource.uiSizePixData=marker.size();markerSource.pShadeCurrent=markerPalette.data();
++    SGPRect one{0,0,1,1};
++    for (UINT32 color=0;color<=UINT16_MAX;++color)
++    {
++        std::array<UINT8,6> cpp{};cpp.fill(0xa5);
++        auto expected=cpp;
++        const auto pixel=static_cast<UINT16>(color);
++        std::memcpy(expected.data()+2,&pixel,sizeof(pixel));
++        auto region=one;
++        check(Blt8BPPDataTo16BPPBufferOutlineClip(
++                  reinterpret_cast<UINT16*>(cpp.data()+2),2,&markerSource,0,0,0,
++                  static_cast<INT16>(pixel),TRUE,&region),
++              "C++ accepts every RGB565 outline color");
++        ++drawScenarios;
++        check(cpp==expected,"C++ writes the exact RGB565 outline color and preserves guards");
++#ifdef P710_TEST_RUST_ETRLE
++        std::array<UINT8,6> rust{};rust.fill(0xa5);
++        check(ja2_blt_etrle_outline_to_16(rust.data()+2,{2,2,1,1},marker.data(),
++                  marker.size(),markerPalette.data(),{0,0,1,1},{0,0,1,1},pixel,TRUE),
++              "Rust accepts every RGB565 outline color");
++        ++rustDrawScenarios;
++        check(rust==cpp,"Rust and C++ write the same RGB565 outline color and guards");
++#endif
++    }
++
++    std::array<UINT8,4> malformed{{1,254,0,0}};
++    ETRLEObject malformedFrame{0,UINT32(malformed.size()),0,0,2,1};
++    SGPVObject malformedSource=markerSource;
++    malformedSource.pPixData=malformed.data();malformedSource.uiSizePixData=malformed.size();
++    malformedSource.pETRLEObject=&malformedFrame;
++    Surface rejected(27,1);const auto before=rejected.bytes;auto region=one;
++    check(!Blt8BPPDataTo16BPPBufferOutlineClip(rejected.data(),rejected.pitch,
++              &malformedSource,0,0,0,INT16(0xbeef),TRUE,&region),
++          "C++ rejects a malformed later outline row before drawing");
++    ++drawScenarios;
++    check(rejected.bytes==before,"C++ malformed outline rejection is atomic");
++#ifdef P710_TEST_RUST_ETRLE
++    Surface rustRejected(27,1);auto rustRegion=one;
++    check(!rustOutline(rustRejected,rustRejected.pitch,&malformedSource,0,0,0,
++              &rustRegion,true,INT16(0xbeef),TRUE),
++          "Rust rejects the same malformed later outline row");
++    check(rustRejected.bytes==before,"Rust malformed outline rejection is atomic");
++#endif
++    check(Blt8BPPDataTo16BPPBufferOutlineClip(rejected.data(),rejected.pitch,
++              &malformedSource,100,100,0,INT16(0xbeef),TRUE,&region),
++          "fully clipped malformed outline remains an early C++ no-op");
++    ++drawScenarios;
++    check(rejected.bytes==before,"fully clipped malformed C++ outline preserves all bytes");
++#ifdef P710_TEST_RUST_ETRLE
++    check(rustOutline(rustRejected,rustRejected.pitch,&malformedSource,100,100,0,
++              &rustRegion,true,INT16(0xbeef),TRUE),
++          "fully clipped malformed outline remains an early Rust-bridge no-op");
++    check(rustRejected.bytes==before,"fully clipped malformed Rust-bridge outline preserves all bytes");
++#endif
++}
++
+ void invalidDraws()
+ {
+     Object source("sprite.sti");
+@@ -643,6 +767,7 @@ int main(int argc, char** argv)
+         rejectedAndTransactional();
+         paletteHelpers();
+         drawing();
++        outlineDrawing();
+         invalidDraws();
+         shutdown();
+         std::ofstream result(root / "image-result.json");
+diff --git a/tests/native-core/native_vobject_bridge_tests.cpp b/tests/native-core/native_vobject_bridge_tests.cpp
+index b7e1761..55e1335 100644
+--- a/tests/native-core/native_vobject_bridge_tests.cpp
++++ b/tests/native-core/native_vobject_bridge_tests.cpp
+@@ -17,6 +17,7 @@ namespace {
+ unsigned checks=0;
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+ unsigned rustCalls=0;
++unsigned rustOutlineCalls=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_to_16(UINT8*,Ja2Rgb565Surface,const UINT8*,
+     std::size_t,const UINT16*,Ja2EtrleFrame,Ja2ClipRect);
+ extern "C" UINT8 __wrap_ja2_blt_etrle_to_16(UINT8* destination,Ja2Rgb565Surface surface,
+@@ -26,6 +27,16 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_to_16(UINT8* destination,Ja2Rgb565Surface
+     ++rustCalls;
+     return __real_ja2_blt_etrle_to_16(destination,surface,encoded,length,palette,frame,clip);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_outline_to_16(UINT8*,Ja2Rgb565Surface,
++    const UINT8*,std::size_t,const UINT16*,Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_outline_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,const UINT8* encoded,std::size_t length,
++    const UINT16* palette,Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 color,UINT8 draw)
++{
++    ++rustOutlineCalls;
++    return __real_ja2_blt_etrle_outline_to_16(destination,surface,encoded,length,
++        palette,frame,clip,color,draw);
++}
+ #endif
+ void check(bool condition,const char* message)
+ { ++checks;if(!condition)throw std::runtime_error(std::to_string(checks)+": "+message); }
+@@ -86,6 +97,33 @@ void test() {
+         c.expect(before,{{1,1,0x001f},{2,1,0xf800},{3,1,0x07e0},{4,1,0xf81f},{6,1,0xffe0},
+                          {1,2,0xffff},{2,2,0xf800},{3,2,0x07e0},{4,2,0xf81f}});
+ 
++        auto outlineCase=[&](BOOLEAN draw,bool indexed)
++        {
++            auto outlineBefore=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++            const auto callsBefore=rustOutlineCalls;
++#endif
++            const auto result=indexed ? BltVideoObjectOutlineFromIndex(
++                c.id,sprite.id,0,0,0,INT16(0x1357),draw) :
++                BltVideoObjectOutline(c.id,sprite.object,0,0,0,INT16(0x1357),draw);
++            check(result,"production color-outline draw succeeds");
++            if (draw==TRUE)
++                c.expect(outlineBefore,{{0,0,0x001f},{1,0,0xf800},{2,0,0x07e0},{3,0,0x1357},{5,0,0xffe0},
++                                        {0,1,0xffff},{1,1,0xf800},{2,1,0x07e0},{3,1,0x1357}},
++                         "TRUE writes explicit outline color and all ordinary literals");
++            else
++                c.expect(outlineBefore,{{0,0,0x001f},{1,0,0xf800},{2,0,0x07e0},{5,0,0xffe0},
++                                        {0,1,0xffff},{1,1,0xf800},{2,1,0x07e0}},
++                         "non-TRUE outline values skip 254 and retain ordinary literals");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++            check(rustOutlineCalls==callsBefore+1,"bounded color-outline draw reaches Rust once");
++#endif
++        };
++        outlineCase(FALSE,false);
++        outlineCase(TRUE,true);
++        outlineCase(BOOLEAN(2),false);
++        outlineCase(BOOLEAN(0xff),true);
++
+         std::array<UINT8,3> zeroPixel{{1,0,0}};
+         std::array<UINT16,1> shortPalette{{0x5aa5}};
+         ETRLEObject zeroFrame{0,UINT32(zeroPixel.size()),0,0,1,1};
+@@ -126,6 +164,34 @@ void test() {
+         check(rustCalls==callsBeforeUnusedPalette+1,"transparent object reaches Rust without reading its palette");
+ #endif
+ 
++        std::array<UINT8,3> outlineMarker{{1,254,0}};
++        ETRLEObject outlineMarkerFrame{0,UINT32(outlineMarker.size()),0,0,1,1};
++        SGPVObject outlineMarkerObject=shortPaletteObject;
++        outlineMarkerObject.pPixData=outlineMarker.data();
++        outlineMarkerObject.uiSizePixData=outlineMarker.size();
++        outlineMarkerObject.pETRLEObject=&outlineMarkerFrame;
++        before=c.reset();
++        UINT32 outlinePalettePitch=0;
++        BYTE* outlinePaletteStorage=LockVideoSurface(c.id,&outlinePalettePitch);
++        check(outlinePaletteStorage&&outlinePalettePitch==c.pitch,
++              "obtain unused aliased outline palette pointer");
++        UnLockVideoSurface(c.id);
++        outlineMarkerObject.pShadeCurrent=reinterpret_cast<UINT16*>(outlinePaletteStorage+1);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto callsBeforeOutlineMarker=rustOutlineCalls;
++#endif
++        check(BltVideoObjectOutline(c.id,&outlineMarkerObject,0,0,0,INT16(0xbeef),TRUE),
++              "outline marker does not read its aliased misaligned palette");
++        c.expect(before,{{0,0,0xbeef}},"outline marker writes only its explicit RGB565 color");
++        before=c.reset();
++        check(BltVideoObjectOutline(c.id,&outlineMarkerObject,0,0,0,INT16(0xbeef),FALSE),
++              "disabled outline marker remains a successful no-op");
++        c.expect(before,{},"disabled outline marker preserves the complete destination");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineCalls==callsBeforeOutlineMarker+2,
++              "marker-only draws use Rust without touching palette entry 254");
++#endif
++
+         image_type zeroImage=image;
+         zeroImage.pPixData8=zeroPixel.data();
+         zeroImage.uiSizePixData=zeroPixel.size();
+@@ -203,6 +269,14 @@ void test() {
+         c.expect(before,{},"empty frame leaves destination unchanged");
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustCalls==callsBeforeEmpty,"clipped empty frame remains an early no-op");
++        const auto outlineCallsBeforeEmpty=rustOutlineCalls;
++#endif
++        check(BltVideoObjectOutline(c.id,sprite.object,0,0,0,INT16(0xbeef),TRUE),
++              "clipped empty outline frame succeeds before palette access");
++        c.expect(before,{},"empty outline frame leaves destination unchanged");
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineCalls==outlineCallsBeforeEmpty,
++              "clipped empty outline frame remains before the Rust ABI");
+ #endif
+         sprite.object->pETRLEObject[0]=savedEmptyFrame;
+         sprite.object->pShadeCurrent=savedShade;
+@@ -235,6 +309,15 @@ void test() {
+ 
+         before=c.reset();auto* owned=static_cast<UINT8*>(sprite.object->pPixData);owned[15]=7;
+         check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),"malformed later row rejected before writes");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto outlineCallsBeforeMalformed=rustOutlineCalls;
++#endif
++        check(!BltVideoObjectOutline(c.id,sprite.object,0,0,0,INT16(0xbeef),TRUE),
++              "malformed later color-outline row rejected before writes");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineCalls==outlineCallsBeforeMalformed+1,
++              "visible malformed color outline is rejected by Rust");
++#endif
+         check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"crop preflight validates complete encoding");c.expect(before);
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         const auto callsBeforeMalformedClip=rustCalls;
+@@ -243,7 +326,14 @@ void test() {
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustCalls==callsBeforeMalformedClip+1,"fully clipped malformed override is rejected by Rust");
+ #endif
+-        check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,100,100),"fully clipped malformed encoding still rejected");c.expect(before);owned[15]=0;
++        check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,100,100),"fully clipped malformed encoding still rejected");c.expect(before);
++        check(BltVideoObjectOutline(c.id,sprite.object,0,100,100,INT16(0xbeef),TRUE),
++              "fully clipped malformed color outline remains an early no-op");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineCalls==outlineCallsBeforeMalformed+1,
++              "fully clipped malformed color outline stays before Rust");
++#endif
++        owned[15]=0;
+         check(!BltVideoObjectFromIndexWithOverride(c.id,sprite.id,1,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"bad subimage index");c.expect(before);
+         check(!BltVideoObjectFromIndexWithOverride(c.id,0xfffffff0,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr,1,1),"bad manager index releases acquired lock");c.expect(before);
+         check(!BltVideoObjectOutlineShadowFromIndex(c.id,0xfffffff0,0,0,0),"bad outline manager index releases lock");c.expect(before);
+@@ -330,6 +420,54 @@ void test() {
+         c.expect(before,{},"transparent source/destination alias leaves all bytes unchanged");
+         check(rustCalls==callsBeforeTransparentAlias,"transparent alias retains the compatible C++ path");
+ 
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain outline-marker source alias");
++        const std::array<UINT8,3> aliasedMarker{{1,254,0}};
++        std::memcpy(locked,aliasedMarker.data(),aliasedMarker.size());
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        SGPVObject markerAlias=aliasObject;
++        ETRLEObject markerAliasFrame=aliasFrame;
++        markerAlias.pPixData=locked;
++        markerAlias.uiSizePixData=aliasedMarker.size();
++        markerAlias.pETRLEObject=&markerAliasFrame;
++        markerAliasFrame.uiDataLength=aliasedMarker.size();
++        const auto outlineCallsBeforeMarkerAlias=rustOutlineCalls;
++        check(BltVideoObjectOutline(c.id,&markerAlias,0,0,0,INT16(0xbeef),FALSE),
++              "disabled outline-marker alias retains the safe C++ no-op");
++        c.expect(before,{},"disabled outline-marker alias preserves its encoded bytes");
++        check(!BltVideoObjectOutline(c.id,&markerAlias,0,0,0,INT16(0xbeef),TRUE),
++              "active outline-marker source overlap is rejected atomically");
++        c.expect(before,{},"active outline-marker overlap leaves its encoding unchanged");
++        check(rustOutlineCalls==outlineCallsBeforeMarkerAlias,
++              "outline-marker source aliases stay before Rust");
++
++        before=c.reset();
++        locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain outline palette dependency alias");
++        const UINT16 outlinePaletteInput=0x1357;
++        std::memcpy(locked,&outlinePaletteInput,sizeof(outlinePaletteInput));
++        before.assign(locked,locked+pitch*Canvas::height);
++        UnLockVideoSurface(c.id);
++        const std::array<UINT8,4> outlinePaletteEncoding{{2,254,0,0}};
++        SGPVObject outlinePaletteAlias=aliasObject;
++        ETRLEObject outlinePaletteFrame=aliasFrame;
++        outlinePaletteAlias.pPixData=const_cast<UINT8*>(outlinePaletteEncoding.data());
++        outlinePaletteAlias.uiSizePixData=outlinePaletteEncoding.size();
++        outlinePaletteAlias.pETRLEObject=&outlinePaletteFrame;
++        outlinePaletteAlias.pShadeCurrent=reinterpret_cast<UINT16*>(locked);
++        outlinePaletteFrame.uiDataLength=outlinePaletteEncoding.size();
++        outlinePaletteFrame.usWidth=2;
++        const auto outlineCallsBeforePaletteAlias=rustOutlineCalls;
++        check(!BltVideoObjectOutline(c.id,&outlinePaletteAlias,0,0,0,INT16(0xbeef),TRUE),
++              "outline marker cannot replace a later referenced palette entry");
++        c.expect(before,{},"outline palette dependency rejection preserves all bytes");
++        check(BltVideoObjectOutline(c.id,&outlinePaletteAlias,0,0,0,INT16(0xbeef),FALSE),
++              "disabled marker preserves a later referenced palette entry");
++        c.expect(before,{{1,0,outlinePaletteInput}},
++                 "later literal reads the palette value preserved by the disabled marker");
++        check(rustOutlineCalls==outlineCallsBeforePaletteAlias,
++              "active rejection and disabled palette fallback stay before Rust");
++
+         before=c.reset();
+         locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain visible destination alias");
+         std::memcpy(locked,onePixel.data(),onePixel.size());
+@@ -442,6 +576,7 @@ int main()
+     try {test();
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustCalls==14,"twelve valid and two malformed transparent bridge draws reached Rust");
++        check(rustOutlineCalls==7,"six valid and one malformed color-outline bridge draws reached Rust");
+ #endif
+         std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
+     catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}

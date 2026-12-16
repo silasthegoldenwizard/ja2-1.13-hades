@@ -1,0 +1,1702 @@
+diff --git a/Laptop/XML_BriefingRoom.cpp b/Laptop/XML_BriefingRoom.cpp
+index cadffec..2d01ade 100644
+--- a/Laptop/XML_BriefingRoom.cpp
++++ b/Laptop/XML_BriefingRoom.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "LuaInitNPCs.h"
+@@ -468,76 +469,36 @@ static BOOLEAN readBriefing(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM
+ BOOLEAN ReadInBriefingRoom(STR fileName, BOOLEAN localizedVersion, BRIEFINGROOM_M_DATA *Ency, UINT32 FileType2 )
+ #endif
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	encyclopediaLocationParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading BriefingRoom.xml" );
+ 
+ 	EncyclopediaLocation_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+-
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, encyclopediaLocationStartElementHandle, encyclopediaLocationEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, encyclopediaLocationCharacterDataHandle);
+ 
++	return input.load(fileName, localizedVersion, "BriefingRoom.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, encyclopediaLocationStartElementHandle, encyclopediaLocationEndElementHandle);
++		XML_SetCharacterDataHandler(parser, encyclopediaLocationCharacterDataHandle);
+ 
+-	memset(&pData,0,sizeof(pData));
++		memset(&pData,0,sizeof(pData));
+ #ifdef P710_RUST_XML_TEXT
+-	pData.map.schema = JA2_XML_MAP_BRIEFING;
+-	pData.map.capacity = capacity;
+-	pData.map.fileType = FileType2;
+-	pData.map.localized = localizedVersion != FALSE;
++		pData.map.schema = JA2_XML_MAP_BRIEFING;
++		pData.map.capacity = capacity;
++		pData.map.fileType = FileType2;
++		pData.map.localized = localizedVersion != FALSE;
+ #endif
+-	XML_SetUserData(parser, &pData);
+-	
+-	pEncy = Ency;
+-	FileType = FileType2;
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in BriefingRoom.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
++		XML_SetUserData(parser, &pData);
+ 
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++		pEncy = Ency;
++		FileType = FileType2;
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if (pData.map.failed) return FALSE;
++		if (pData.map.failed) return FALSE;
+ #endif
+ 
+-
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+ 
+ #ifdef P710_RUST_XML_TEXT
+diff --git a/Laptop/XML_CampaignStatsEvents.cpp b/Laptop/XML_CampaignStatsEvents.cpp
+index b893b6c..d908146 100644
+--- a/Laptop/XML_CampaignStatsEvents.cpp
++++ b/Laptop/XML_CampaignStatsEvents.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "CampaignStats.h"
+ #ifdef P710_RUST_XML_TEXT
+@@ -206,69 +207,30 @@ CSEEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInCampaignStatsEvents(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	CSEParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading CampaignStatsEvents.xml" );
+ 
+ 	localizedTextOnly_CSE = localizedVersion;
+-		
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( FALSE );
+-
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+ 
+-	XML_SetElementHandler(parser, CSEStartElementHandle, CSEEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, CSECharacterDataHandle);
++	return input.load(fileName, FALSE, "CampaignStatsEvents.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, CSEStartElementHandle, CSEEndElementHandle);
++		XML_SetCharacterDataHandler(parser, CSECharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		pData.curArray = zCampaignStatsEvent;
++		pData.maxArraySize = NUM_CAMPAIGNSTATSEVENTS;
+ 
+-	memset(&pData,0,sizeof(pData));
+-	pData.curArray = zCampaignStatsEvent;
+-	pData.maxArraySize = NUM_CAMPAIGNSTATSEVENTS;
+-
+-	XML_SetUserData(parser, &pData);
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in CampaignStatsEvents.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
+-
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+ 
+ 
+diff --git a/Laptop/XML_Email.cpp b/Laptop/XML_Email.cpp
+index 2c4aaac..e39ef32 100644
+--- a/Laptop/XML_Email.cpp
++++ b/Laptop/XML_Email.cpp
+@@ -1,6 +1,7 @@
+ #include "sgp.h"
+ #include "Debug Control.h"
+ #include "expat.h"
++	#include "NativeXmlInput.h"
+ #include "XML.h"
+ #include "Interface.h"
+ #include "LuaInitNPCs.h"
+@@ -207,11 +208,7 @@ EmailOtherEndElementHandle(void* userData, const XML_Char* name)
+ 
+ BOOLEAN ReadInExternalizedEmails(STR fileName, BOOLEAN localizedVersion)
+ {
+-    HWFILE		hFile;
+-    UINT32		uiBytesRead;
+-    UINT32		uiFSize;
+-    CHAR8* lpcBuffer;
+-    XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+     EmailXMLParseData pData;
+ 
+@@ -219,56 +216,22 @@ BOOLEAN ReadInExternalizedEmails(STR fileName, BOOLEAN localizedVersion)
+ 
+     Emails_TextOnly = localizedVersion;
+ 
+-    // Open file
+-    hFile = FileOpen(fileName, FILE_ACCESS_READ, FALSE);
+-    if (!hFile)
+-        return(localizedVersion);
++	return input.load(fileName, localizedVersion, "Emails.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, EmailOtherStartElementHandle, EmailOtherEndElementHandle);
++		XML_SetCharacterDataHandler(parser, EmailOtherCharacterDataHandle);
+ 
+-    uiFSize = FileGetSize(hFile);
+-    lpcBuffer = (CHAR8*)MemAlloc(uiFSize + 1);
+-
+-    //Read in block
+-    if (!FileRead(hFile, lpcBuffer, uiFSize, &uiBytesRead))
+-    {
+-        MemFree(lpcBuffer);
+-        return(FALSE);
+-    }
+-
+-    lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-    FileClose(hFile);
+-
+-
+-    XML_SetElementHandler(parser, EmailOtherStartElementHandle, EmailOtherEndElementHandle);
+-    XML_SetCharacterDataHandler(parser, EmailOtherCharacterDataHandle);
+-
+-
+-    memset(&pData, 0, sizeof(pData));
++		memset(&pData, 0, sizeof(pData));
+ #ifdef P710_RUST_XML_TEXT
+-    pData.list.schema = localizedVersion ? JA2_XML_LIST_TRANSLATION : JA2_XML_LIST_MAIL;
++		pData.list.schema = localizedVersion ? JA2_XML_LIST_TRANSLATION : JA2_XML_LIST_MAIL;
+ #endif
+-    XML_SetUserData(parser, &pData);
++		XML_SetUserData(parser, &pData);
+ 
+-    gEmails.reserve(XML_JA2UB_SPECK_DISMISSALREFUND);
+-    if (!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-    {
+-        CHAR8 errorBuf[511];
+-
+-        sprintf(errorBuf, "XML Parser Error in Emails.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-        LiveMessage(errorBuf);
+-
+-        MemFree(lpcBuffer);
+-        return FALSE;
+-    }
+-
+-    MemFree(lpcBuffer);
+-
+-
+-    XML_ParserFree(parser);
++		gEmails.reserve(XML_JA2UB_SPECK_DISMISSALREFUND);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-    if (pData.list.failed) return FALSE;
++		if (pData.list.failed) return FALSE;
+ #endif
+ 
+-
+-    return(TRUE);
++		return(TRUE);
++	});
+ }
+diff --git a/Laptop/XML_EmailMercAvailable.cpp b/Laptop/XML_EmailMercAvailable.cpp
+index d8ca643..88e6817 100644
+--- a/Laptop/XML_EmailMercAvailable.cpp
++++ b/Laptop/XML_EmailMercAvailable.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "LuaInitNPCs.h"
+@@ -177,66 +178,25 @@ emailMercAvailableEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInEmailMercAvailable(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	emailMercAvailableParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading EmailMercAvailable.xml" );
+ 
+ 	EmailMercAvailable_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, emailMercAvailableStartElementHandle, emailMercAvailableEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, emailMercAvailableCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in EmailMercAvailable.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "EmailMercAvailable.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, emailMercAvailableStartElementHandle, emailMercAvailableEndElementHandle);
++		XML_SetCharacterDataHandler(parser, emailMercAvailableCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Laptop/XML_EmailMercLevelUp.cpp b/Laptop/XML_EmailMercLevelUp.cpp
+index 28f5593..b243821 100644
+--- a/Laptop/XML_EmailMercLevelUp.cpp
++++ b/Laptop/XML_EmailMercLevelUp.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "LuaInitNPCs.h"
+@@ -177,66 +178,25 @@ emailMercLevelUpEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInEmailMercLevelUp(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	emailMercLevelUpParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading EmailMercLevelUp.xml" );
+ 
+ 	EmailMercLevelUp_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, emailMercLevelUpStartElementHandle, emailMercLevelUpEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, emailMercLevelUpCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in EmailMercLevelUp.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "EmailMercLevelUp.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, emailMercLevelUpStartElementHandle, emailMercLevelUpEndElementHandle);
++		XML_SetCharacterDataHandler(parser, emailMercLevelUpCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Laptop/XML_History.cpp b/Laptop/XML_History.cpp
+index c3e4455..2e102a5 100644
+--- a/Laptop/XML_History.cpp
++++ b/Laptop/XML_History.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "Soldier Profile.h"
+@@ -166,65 +167,25 @@ mercHistoryEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInHistorys(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	mercHistoryParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading History.xml" );
+ 
+ 	MercHistory_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, mercHistoryStartElementHandle, mercHistoryEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, mercHistoryCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in History.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "History.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, mercHistoryStartElementHandle, mercHistoryEndElementHandle);
++		XML_SetCharacterDataHandler(parser, mercHistoryCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Laptop/XML_IMPVoices.cpp b/Laptop/XML_IMPVoices.cpp
+index 254cc92..ffff740 100644
+--- a/Laptop/XML_IMPVoices.cpp
++++ b/Laptop/XML_IMPVoices.cpp
+@@ -1,6 +1,7 @@
+ #include "sgp.h"
+ #include "Debug Control.h"
+ #include "expat.h"
++	#include "NativeXmlInput.h"
+ #include "XML.h"
+ #include "IMP Confirm.h"
+ #ifdef P710_RUST_XML_TEXT
+@@ -156,60 +157,24 @@ impVoicesEndElementHandle( void *userData, const XML_Char *name )
+ 
+ BOOLEAN ReadInIMPVoices( STR fileName )
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate( NULL );
++	NativeXmlInput input;
+ 
+ 	impVoiceParseData pData;
+ 	pData.curIndex = 0;
+ 
+ 	DebugMsg( TOPIC_JA2, DBG_LEVEL_3, "Loading IMPVoices.xml" );
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return(FALSE);
+ 
+-	uiFSize = FileGetSize( hFile );
+-	lpcBuffer = (CHAR8 *)MemAlloc( uiFSize + 1 );
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree( lpcBuffer );
+-		return(FALSE);
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-	XML_SetElementHandler( parser, impVoicesStartElementHandle, impVoicesEndElementHandle );
+-	XML_SetCharacterDataHandler( parser, impVoicesCharacterDataHandle );
+-
+-	memset( &pData, 0, sizeof(pData) );
+-	XML_SetUserData( parser, &pData );
+-
+-	if ( !XML_Parse( parser, lpcBuffer, uiFSize, TRUE ) )
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf( errorBuf, "XML Parser Error in IMPVoices.xml: %s at line %d", XML_ErrorString( XML_GetErrorCode( parser ) ), XML_GetCurrentLineNumber( parser ) );
+-		LiveMessage( errorBuf );
+-
+-		MemFree( lpcBuffer );
+-		return FALSE;
+-	}
+-
+-	MemFree( lpcBuffer );
+-
+-	XML_ParserFree( parser );
++	return input.load(fileName, FALSE, "IMPVoices.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler( parser, impVoicesStartElementHandle, impVoicesEndElementHandle );
++		XML_SetCharacterDataHandler( parser, impVoicesCharacterDataHandle );
+ 
++		memset( &pData, 0, sizeof(pData) );
++		XML_SetUserData( parser, &pData );
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-	return(TRUE);
++		return(TRUE);
++	});
+ }
+diff --git a/Laptop/XML_OldAIMArchive.cpp b/Laptop/XML_OldAIMArchive.cpp
+index 411d5e1..2f38773 100644
+--- a/Laptop/XML_OldAIMArchive.cpp
++++ b/Laptop/XML_OldAIMArchive.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "AimArchives.h"
+@@ -210,66 +211,25 @@ aimOldArchivesEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInAimOldArchive(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	aimOldArchivesParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading OldAIMArchive.xml" );
+ 
+ 	AimOldArchives_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, aimOldArchivesStartElementHandle, aimOldArchivesEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, aimOldArchivesCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in OldAIMArchive.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "OldAIMArchive.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, aimOldArchivesStartElementHandle, aimOldArchivesEndElementHandle);
++		XML_SetCharacterDataHandler(parser, aimOldArchivesCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Laptop/XML_ShippingDestinations.cpp b/Laptop/XML_ShippingDestinations.cpp
+index 1a5ac46..4b40854 100644
+--- a/Laptop/XML_ShippingDestinations.cpp
++++ b/Laptop/XML_ShippingDestinations.cpp
+@@ -4,6 +4,7 @@
+ #include "Text.h"
+ #include "Debug Control.h"
+ #include "expat.h"
++	#include "NativeXmlInput.h"
+ #include "XML.h"
+ #include "PostalService.h"
+ #ifdef P710_RUST_XML_TEXT
+@@ -222,70 +223,32 @@ destinationEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInShippingDestinations(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	destinationParseData pData;
+ 
+ 	ShippingDestinations_TextOnly = localizedVersion;
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading ShippingDestinations.xml" );
+ 
+-	// Open ShippingDestinations.xml
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( FALSE );
+-	
+-	// Get ShippingDestinations.xml file size and alloc buffer
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-	
+-	//Read in ShippingDestinations.xml to the buffer
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; // terminator for buffer array
++	return input.load(fileName, FALSE, "ShippingDestinations.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, destinationStartElementHandle, destinationEndElementHandle);
++		XML_SetCharacterDataHandler(parser, destinationCharacterDataHandle);
+ 
+-	FileClose( hFile ); // done with ShippingDestinations.xml
+-
+-	// setup Interpreter Callback functions
+-	XML_SetElementHandler(parser, destinationStartElementHandle, destinationEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, destinationCharacterDataHandle);
+-
+-	// Initialize Data container
+-	memset(&pData,0,sizeof(pData));
+-	pData.maxArraySize = sizeof(UINT16);
+-	pData.curIndex = -1;
++		// Initialize Data container
++		memset(&pData,0,sizeof(pData));
++		pData.maxArraySize = sizeof(UINT16);
++		pData.curIndex = -1;
+ #ifdef P710_RUST_XML_TEXT
+-	pData.map.schema = JA2_XML_MAP_SHIPPING;
+-	pData.map.localized = localizedVersion != FALSE;
++		pData.map.schema = JA2_XML_MAP_SHIPPING;
++		pData.map.localized = localizedVersion != FALSE;
+ #endif
+ 
+-	XML_SetUserData(parser, &pData); // establish address of data container for Interpreter callbacks
+-
+-	// Parse the buffer, 
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in ShippingDestinations.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-	XML_ParserFree(parser);
++		XML_SetUserData(parser, &pData); // establish address of data container for Interpreter callbacks
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if (pData.map.failed) return FALSE;
++		if (pData.map.failed) return FALSE;
+ #endif
+ 
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Strategic/XML_Minerals.cpp b/Strategic/XML_Minerals.cpp
+index c0ffe8d..f958201 100644
+--- a/Strategic/XML_Minerals.cpp
++++ b/Strategic/XML_Minerals.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Map Screen Interface Map.h"
+ #ifdef P710_RUST_XML_TEXT
+@@ -180,66 +181,25 @@ mineralsEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInMinerals(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	mineralsParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading Minerals.xml" );
+ 
+ 	Minerals_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, mineralsStartElementHandle, mineralsEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, mineralsCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in Minerals.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "Minerals.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, mineralsStartElementHandle, mineralsEndElementHandle);
++		XML_SetCharacterDataHandler(parser, mineralsCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/Strategic/XML_SquadNames.cpp b/Strategic/XML_SquadNames.cpp
+index 288c061..e14b630 100644
+--- a/Strategic/XML_SquadNames.cpp
++++ b/Strategic/XML_SquadNames.cpp
+@@ -2,6 +2,7 @@
+ 	#include <FileMan.h>
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ #ifdef P710_RUST_XML_TEXT
+ 	#include "NativeXmlList.h"
+@@ -134,64 +135,29 @@ squadnamesEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInSquadNamesStats(STR fileName)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	squadnamesParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading SquadNames.xml" );
+ 
+-	// Open squadnames file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( FALSE );
++	return input.load(fileName, FALSE, "SquadNames.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, squadnamesStartElementHandle, squadnamesEndElementHandle);
++		XML_SetCharacterDataHandler(parser, squadnamesCharacterDataHandle);
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-	
+-	XML_SetElementHandler(parser, squadnamesStartElementHandle, squadnamesEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, squadnamesCharacterDataHandle);
+-	
+-	memset(&pData,0,sizeof(pData));
++		memset(&pData,0,sizeof(pData));
+ 
+ #ifdef P710_RUST_XML_TEXT
+-    pData.list.schema = JA2_XML_LIST_SQUAD;
++		pData.list.schema = JA2_XML_LIST_SQUAD;
+ #endif
+-	XML_SetUserData(parser, &pData);
+-	
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in SquadNames.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-	
+-	XML_ParserFree(parser);
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-    if (pData.list.failed) return FALSE;
++		if (pData.list.failed) return FALSE;
+ #endif
+-	
+-	return( TRUE );
++
++		return( TRUE );
++	});
+ }
+ 
+ BOOLEAN WriteSquadNamesStats()
+diff --git a/Tactical/XML_LoadScreenHints.cpp b/Tactical/XML_LoadScreenHints.cpp
+index 4404b7e..194e701 100644
+--- a/Tactical/XML_LoadScreenHints.cpp
++++ b/Tactical/XML_LoadScreenHints.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Animated ProgressBar.h"
+ #ifdef P710_RUST_XML_TEXT
+@@ -239,69 +240,30 @@ loadscreenhintsEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInLoadScreenHints(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	enemyRankParseData pData;
+ 
+ 	localizedTextOnly_LoadScreenHints = localizedVersion;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading LoadScreenHints.xml" );
+-		
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( FALSE );
+-
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+ 
++	return input.load(fileName, FALSE, "LoadScreenHints.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, loadscreenhintsStartElementHandle, loadscreenhintsEndElementHandle);
++		XML_SetCharacterDataHandler(parser, loadscreenhintsCharacterDataHandle);
+ 
+-	XML_SetElementHandler(parser, loadscreenhintsStartElementHandle, loadscreenhintsEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, loadscreenhintsCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	pData.curArray = zLoadScreenHint;
+-	pData.maxArraySize = LOADSCREENHINT_MAX;
+-
+-	XML_SetUserData(parser, &pData);
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in LoadScreenHints.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++		memset(&pData,0,sizeof(pData));
++		pData.curArray = zLoadScreenHint;
++		pData.maxArraySize = LOADSCREENHINT_MAX;
+ 
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+ 
+ 
+diff --git a/Utils/XML_SenderNameList.cpp b/Utils/XML_SenderNameList.cpp
+index fd9e9f2..18a356d 100644
+--- a/Utils/XML_SenderNameList.cpp
++++ b/Utils/XML_SenderNameList.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
++	#include "NativeXmlInput.h"
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "Text.h"
+@@ -152,65 +153,25 @@ senderNameListEndElementHandle(void *userData, const XML_Char *name)
+ 
+ BOOLEAN ReadInSenderNameList(STR fileName, BOOLEAN localizedVersion)
+ {
+-	HWFILE		hFile;
+-	UINT32		uiBytesRead;
+-	UINT32		uiFSize;
+-	CHAR8 *		lpcBuffer;
+-	XML_Parser	parser = XML_ParserCreate(NULL);
++	NativeXmlInput input;
+ 
+ 	senderNameListParseData pData;
+ 
+ 	DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Loading SenderNameList.xml" );
+ 
+ 	SenderNameList_TextOnly = localizedVersion;
+-	
+-	// Open file
+-	hFile = FileOpen( fileName, FILE_ACCESS_READ, FALSE );
+-	if ( !hFile )
+-		return( localizedVersion );
+ 
+-	uiFSize = FileGetSize(hFile);
+-	lpcBuffer = (CHAR8 *) MemAlloc(uiFSize+1);
+-
+-	//Read in block
+-	if ( !FileRead( hFile, lpcBuffer, uiFSize, &uiBytesRead ) )
+-	{
+-		MemFree(lpcBuffer);
+-		return( FALSE );
+-	}
+-
+-	lpcBuffer[uiFSize] = 0; //add a null terminator
+-
+-	FileClose( hFile );
+-
+-
+-	XML_SetElementHandler(parser, senderNameListStartElementHandle, senderNameListEndElementHandle);
+-	XML_SetCharacterDataHandler(parser, senderNameListCharacterDataHandle);
+-
+-
+-	memset(&pData,0,sizeof(pData));
+-	XML_SetUserData(parser, &pData);
+-
+-
+-	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+-	{
+-		CHAR8 errorBuf[511];
+-
+-		sprintf(errorBuf, "XML Parser Error in SenderNameList.xml: %s at line %d", XML_ErrorString(XML_GetErrorCode(parser)), XML_GetCurrentLineNumber(parser));
+-		LiveMessage(errorBuf);
+-
+-		MemFree(lpcBuffer);
+-		return FALSE;
+-	}
+-
+-	MemFree(lpcBuffer);
+-
+-
+-	XML_ParserFree(parser);
++	return input.load(fileName, localizedVersion, "SenderNameList.xml", [&](XML_Parser parser) {
++		XML_SetElementHandler(parser, senderNameListStartElementHandle, senderNameListEndElementHandle);
++		XML_SetCharacterDataHandler(parser, senderNameListCharacterDataHandle);
+ 
++		memset(&pData,0,sizeof(pData));
++		XML_SetUserData(parser, &pData);
++	}, [&]() -> BOOLEAN {
+ #ifdef P710_RUST_XML_TEXT
+-	if(pData.rustFailed) return FALSE;
++		if(pData.rustFailed) return FALSE;
+ #endif
+ 
+-	return( TRUE );
++		return( TRUE );
++	});
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c3b6851..c541147 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -459,6 +459,8 @@ add_executable(p710_native_xml_text_tests
+ target_link_libraries(p710_native_xml_text_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_xml_text_tests PRIVATE
++  "LINKER:--wrap=malloc"
++  "LINKER:--wrap=free"
+   "LINKER:--wrap=XML_ParserCreate"
+   "LINKER:--wrap=XML_ParserFree"
+   "LINKER:--wrap=XML_Parse"
+@@ -479,6 +481,8 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_map_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
++add_test(NAME text.original_xml_resources COMMAND p710_native_xml_text_tests
++  --resources "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/resources")
+ add_test(NAME text.original_xml_file_matrix COMMAND p710_native_xml_text_tests
+   --file-matrix "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/files")
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+diff --git a/sgp/NativeXmlInput.h b/sgp/NativeXmlInput.h
+new file mode 100644
+index 0000000..93189d5
+--- /dev/null
++++ b/sgp/NativeXmlInput.h
+@@ -0,0 +1,83 @@
++#ifndef P710_NATIVE_XML_INPUT_H
++#define P710_NATIVE_XML_INPUT_H
++
++#include "Debug Control.h"
++#include "FileManIO.h"
++#include "MemMan.h"
++#include "expat.h"
++#include <climits>
++#include <cstdio>
++#include <cstdlib>
++#include <utility>
++
++class NativeXmlInput final {
++public:
++    NativeXmlInput() = default;
++    NativeXmlInput(const NativeXmlInput&) = delete;
++    NativeXmlInput& operator=(const NativeXmlInput&) = delete;
++
++    ~NativeXmlInput() {
++        if (file_) {
++            try { close(); } catch (...) {}
++        }
++        release();
++    }
++
++    template<class Setup, class Finish>
++    BOOLEAN load(STR name, BOOLEAN missing, const char* label, Setup setup, Finish finish) {
++        if (std::exchange(used_, true)) return FALSE;
++        file_ = FileOpen(name, FILE_ACCESS_READ, FALSE);
++        if (!file_) return missing;
++        const bool ready = parser_ && read();
++        close();
++        if (!ready) return FALSE;
++        setup(parser_);
++        if (!XML_Parse(parser_, buffer_, static_cast<int>(length_), TRUE)) {
++            report(label);
++            return FALSE;
++        }
++        release();
++        return finish();
++    }
++
++private:
++    bool read() {
++        length_ = FileGetSize(file_);
++        if (length_ > INT_MAX) return false;
++        buffer_ = static_cast<CHAR8*>(MemAlloc(length_ + 1u));
++        if (!buffer_) return false;
++        UINT32 count = 0;
++        if (!FileRead(file_, buffer_, length_, &count)) return false;
++        buffer_[length_] = 0;
++        return true;
++    }
++
++    void close() {
++        FileClose(std::exchange(file_, 0));
++    }
++
++    void report(const char* label) const {
++        CHAR8 error[511];
++#if XML_MAJOR_VERSION > 2 || (XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION >= 9)
++        const auto line = XML_GetCurrentLineNumber64(parser_);
++#else
++        const auto line = XML_GetCurrentLineNumber(parser_);
++#endif
++        std::snprintf(error, sizeof(error), "XML Parser Error in %s: %s at line %d", label,
++                      XML_ErrorString(XML_GetErrorCode(parser_)), static_cast<int>(line));
++        LiveMessage(error);
++    }
++
++    void release() {
++        if (buffer_) MemFree(std::exchange(buffer_, nullptr));
++        if (parser_) XML_ParserFree(std::exchange(parser_, nullptr));
++    }
++
++    XML_Parser parser_ = XML_ParserCreate(nullptr);
++    HWFILE file_ = 0;
++    CHAR8* buffer_ = nullptr;
++    UINT32 length_ = 0;
++    bool used_ = false;
++};
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 7b37d68..7179203 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -30,6 +30,7 @@ BOOLEAN ReadInBriefingRoomSized(STR, BOOLEAN, BRIEFINGROOM_M_DATA*, UINT32, std:
+ #include <cstdlib>
+ #include <cstring>
+ #include <cwchar>
++#include <exception>
+ #include <filesystem>
+ #include <fstream>
+ #include <iomanip>
+@@ -1233,8 +1234,7 @@ void mapParity(const fs::path& root)
+     hash(zLoadScreenHint[3].szName);
+     hash(briefing[3].Name);
+     hash(gPostalService.GetDestination(1).wstrName);
+-    verifyParserTracking(12, 0, 12,
+-        "map loader early returns retain the historical Expat parsers");
++    verifyParserTracking(12, 12, 0, "map loader early returns release all parsers");
+     gPostalService.Clear(false);
+ }
+ 
+@@ -1531,8 +1531,7 @@ void pairParity(const fs::path& root)
+         hashObject(EmailMercLevelUpText[index]);
+     for (const std::size_t index : {1u, 2u, 9u, 32u, 254u})
+         hashObject(MineralsName[index]);
+-    verifyParserTracking(9, 6, 3,
+-        "pair loaders preserve successful frees and historical parse-error leaks");
++    verifyParserTracking(9, 9, 0, "pair loaders release all parsers including parse errors");
+ }
+ 
+ void recordParity(const fs::path& root)
+@@ -1820,7 +1819,7 @@ void errors(const fs::path& root)
+         "missing campaign overlay remains fatal");
+     check(ReadInExternalizedEmails(const_cast<char*>("missing-emails.xml"), TRUE),
+         "missing dynamic email overlay remains optional");
+-    verifyParserTracking(8, 0, 8, "legacy early returns retain exactly eight Expat parsers");
++    verifyParserTracking(8, 8, 0, "early returns release all eight parsers");
+ }
+ 
+ #ifdef P710_TEST_RUST_XML_TEXT
+@@ -3632,11 +3631,26 @@ namespace xml_io_test {
+ enum class Mode : unsigned char { Missing, Normal, Localized, Malformed, Empty, Short };
+ enum Event : unsigned char { Create = 1, Open, Size, Read, Close, Parse, ParserMessage, Free };
+ 
++enum class Fault : unsigned char {
++    None, Pass, Missing, NoParser, AllocFail, AtLimit, OverLimit, MaxSize,
++    ThrowOpen, ThrowSize, ThrowRead, ThrowClose, ThrowParse, ThrowMessage
++};
++
++struct FaultData {
++    Fault id = Fault::None;
++    bool armed = false, live = false;
++    std::size_t expected = 0, bytes = 0;
++    unsigned attempts = 0, acquired = 0, released = 0, allocAt = 0, freeAt = 0;
++    std::uintptr_t address = 0;
++    std::exception_ptr raised;
++};
++
+ struct Trace {
+     Mode mode;
+     const char* path;
+     const std::string& input;
+ 
++    FaultData fault{};
+     std::array<Event, 24> events{};
+     unsigned used = 0;
+     bool sound = true;
+@@ -3682,7 +3696,7 @@ Trace* active = nullptr;
+ void observeCreate(XML_Parser parser) {
+     if (auto* t = active) {
+         t->note(Create);
+-        if (++t->creates != 1 || !parser)
++        if (++t->creates != 1 || (!parser) != (t->fault.id == Fault::NoParser))
+             t->sound = false;
+         t->parser = parser;
+         t->parserLive = parser != nullptr;
+@@ -3703,6 +3717,92 @@ void observeFree(XML_Parser parser) {
+ } // namespace xml_io_test
+ } // namespace
+ 
++namespace {
++namespace xml_io_test {
++bool faultEnabled(const Trace* t) noexcept { return t && t->fault.id != Fault::None; }
++
++void faultThrow(Trace& t, Fault site) {
++    if (t.fault.id != site) return;
++    try { throw site; }
++    catch (...) { t.fault.raised = std::current_exception(); throw; }
++}
++
++UINT32 faultSizeValue(const Trace& t) noexcept {
++    switch (t.fault.id) {
++    case Fault::AtLimit: return 2147483647u;
++    case Fault::OverLimit: return 2147483648u;
++    case Fault::MaxSize: return 4294967295u;
++    default: return static_cast<UINT32>(t.input.size());
++    }
++}
++
++UINT32 faultSize(Trace& t) {
++    faultThrow(t, Fault::ThrowSize);
++    auto& f = t.fault;
++    const UINT32 n = faultSizeValue(t);
++    f.expected = static_cast<std::size_t>(n) + std::size_t{1};
++    f.armed = true;
++    return n;
++}
++
++bool faultBuffer(Trace& t, const void* p) noexcept {
++    if (!t.fault.live || reinterpret_cast<std::uintptr_t>(p) != t.fault.address)
++        t.sound = false;
++    return t.sound;
++}
++
++BOOLEAN faultRead(Trace& t, void* p, UINT32 n, UINT32* count) {
++    if (!faultBuffer(t, p) || n > t.input.size() || n >= t.fault.bytes) {
++        t.sound = false;
++        return FALSE;
++    }
++    faultThrow(t, Fault::ThrowRead);
++    if (n) std::memcpy(p, t.input.data(), n);
++    *count = n;
++    return TRUE;
++}
++}
++}
++
++extern "C" {
++void* __real_malloc(std::size_t) noexcept;
++void __real_free(void*) noexcept;
++
++void* __wrap_malloc(std::size_t n) noexcept {
++    using namespace xml_io_test;
++    auto* t = active;
++    if (!faultEnabled(t) || !t->fault.armed) return __real_malloc(n);
++    auto& f = t->fault;
++    f.armed = false;
++    ++f.attempts;
++    f.allocAt = t->used;
++    f.bytes = n;
++    if (n != f.expected) { t->sound = false; return nullptr; }
++    if (n > 4096 || f.id == Fault::AllocFail) return nullptr;
++    void* p = __real_malloc(n);
++    if (p) {
++        ++f.acquired;
++        f.live = true;
++        f.address = reinterpret_cast<std::uintptr_t>(p);
++    }
++    return p;
++}
++
++void __wrap_free(void* p) noexcept {
++    using namespace xml_io_test;
++    if (auto* t = active; faultEnabled(t) && p && t->fault.live &&
++        reinterpret_cast<std::uintptr_t>(p) == t->fault.address) {
++        auto& f = t->fault;
++        ++f.released;
++        f.freeAt = t->used;
++        f.live = false;
++        f.address = 0;
++    }
++    __real_free(p);
++}
++}
++
++
+ extern "C" {
+ 
+ HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
+@@ -3723,10 +3823,11 @@ HWFILE __wrap__Z8FileOpenPcjhS_(STR path, UINT32 options, BOOLEAN deletion, STR
+         options != 1 || deletion != 0 || profile != nullptr)
+         t->sound = false;
+ 
++    faultThrow(*t, Fault::ThrowOpen);
+     if (t->mode == Mode::Missing)
+         return 0;
+ 
+-    HWFILE file = __real__Z8FileOpenPcjhS_(path, options, deletion, profile);
++    HWFILE file = faultEnabled(t) ? HWFILE{1} : __real__Z8FileOpenPcjhS_(path, options, deletion, profile);
+     if (t->opens == 1)
+         t->opened = file;
+     if (file) {
+@@ -3752,7 +3853,7 @@ UINT32 __wrap__Z11FileGetSizej(HWFILE file) {
+     t->note(Size);
+     if (!t->hasFile(file) || file != t->opened)
+         t->sound = false;
+-    return t->size = __real__Z11FileGetSizej(file);
++    return t->size = faultEnabled(t) ? faultSize(*t) : __real__Z11FileGetSizej(file);
+ }
+ 
+ BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR buffer, UINT32 length, UINT32* count) {
+@@ -3771,7 +3872,8 @@ BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR buffer, UINT32 length, UINT32*
+ 
+     t->requested = length;
+     t->forwarded = shortRead && length != 0 ? length - 1 : length;
+-    t->realRead = __real__Z8FileReadjPvjPj(file, buffer, t->forwarded, count);
++    t->realRead = faultEnabled(t) ? faultRead(*t, buffer, t->forwarded, count)
++                                  : __real__Z8FileReadjPvjPj(file, buffer, t->forwarded, count);
+     t->count = t->realRead && count ? *count : 0;
+     t->readBuffer = buffer;
+     t->readKnown = knownFile && buffer && count && t->realRead == TRUE &&
+@@ -3791,6 +3893,11 @@ void __wrap__Z9FileClosej(HWFILE file) {
+         if (file != t->opened)
+             t->sound = false;
+         *std::find(t->files.begin(), t->files.end(), file) = 0;
++        if (faultEnabled(t)) {
++            t->fault.armed = false;
++            faultThrow(*t, Fault::ThrowClose);
++            return;
++        }
+     }
+     __real__Z9FileClosej(file);
+ }
+@@ -3804,6 +3911,7 @@ enum XML_Status __wrap_XML_Parse(XML_Parser parser, const char* data, int length
+     t->note(Parse);
+     if (!t->parserLive || parser != t->parser || t->liveFiles() != 0)
+         t->sound = false;
++    if (faultEnabled(t) && !faultBuffer(*t, data)) return XML_STATUS_ERROR;
+     t->parseLength = length;
+     t->parseFinal = final;
+     const auto n = t->input.size();
+@@ -3812,6 +3920,7 @@ enum XML_Status __wrap_XML_Parse(XML_Parser parser, const char* data, int length
+                     t->size == n && t->requested == n && t->count == n &&
+                     std::memcmp(data, t->input.c_str(), n + 1) == 0;
+     if (!t->sound || !t->exactInput || final != 1) return XML_STATUS_ERROR;
++    faultThrow(*t, Fault::ThrowParse);
+     return t->parseStatus = __real_XML_Parse(parser, data, length, final);
+ }
+ 
+@@ -3829,6 +3938,7 @@ void __wrap__Z11LiveMessagePc(CHAR8* message) {
+             std::memcpy(t->message.data(), message, t->messageLength);
+         }
+     }
++    if (active) faultThrow(*active, Fault::ThrowMessage);
+     __real__Z11LiveMessagePc(message);
+ }
+ 
+@@ -3837,7 +3947,6 @@ void __wrap__Z11LiveMessagePc(CHAR8* message) {
+ namespace {
+ namespace xml_io_test {
+ 
+-constexpr bool releaseOnFailure = false;
+ constexpr const char* labels[] = {
+     "SenderNameList.xml",
+     "History.xml",
+@@ -3898,19 +4007,19 @@ void sample(unsigned schema, Mode mode, BOOLEAN localized, const std::string& da
+     if (!missing) {
+         want.push_back(Size);
+         want.push_back(Read);
+-        if (!shortRead || releaseOnFailure) want.push_back(Close);
++        want.push_back(Close);
+         if (!shortRead) want.push_back(Parse);
+     }
+     if (error) want.push_back(ParserMessage);
+-    if (success || releaseOnFailure) want.push_back(Free);
++    want.push_back(Free);
+     for (HWFILE f : t.files) if (f) __real__Z9FileClosej(f);
+     check(t.sound && t.used == want.size() && std::equal(want.begin(), want.end(), t.events.begin()),
+           "loader IO and Expat sequence");
+     check(result == (missing && optional ? localized : static_cast<BOOLEAN>(success)), "raw loader result");
+-    check(t.opens == 1 && (t.opened != 0) == !missing && t.liveFiles() == unsigned(shortRead && !releaseOnFailure),
++    check(t.opens == 1 && (t.opened != 0) == !missing && t.liveFiles() == 0,
+           "open handle accounting");
+-    check(t.creates == 1 && t.parserLive == (!success && !releaseOnFailure), "parser lifetime");
+-    verifyParserTracking(1, success || releaseOnFailure, !success && !releaseOnFailure, "tracked parser lifetime");
++    check(t.creates == 1 && t.frees == 1 && !t.parserLive, "parser lifetime");
++    verifyParserTracking(1, 1, 0, "tracked parser lifetime");
+     releaseTrackedParsers();
+     if (!missing) {
+         check(t.size == data.size() && t.requested == data.size() && t.readKnown &&
+@@ -3941,9 +4050,99 @@ void sample(unsigned schema, Mode mode, BOOLEAN localized, const std::string& da
+ }
+ }
+ 
++void resourceMatrix(const fs::path& root, bool record) {
++    using namespace xml_io_test;
++    using F = Fault;
++    using M = Mode;
++    const std::string valid = "<IgnoredRoot/>", broken = "<IgnoredRoot>\n<n>", empty;
++    const struct { F id; M mode; unsigned loc; } cases[] = {
++        {F::Pass,M::Normal,0}, {F::Pass,M::Empty,0}, {F::Pass,M::Malformed,0},
++        {F::Pass,M::Short,0}, {F::NoParser,M::Normal,0},
++        {F::Missing,M::Missing,0x80}, {F::Missing,M::Missing,0xff},
++        {F::NoParser,M::Missing,0x80}, {F::NoParser,M::Missing,0xff},
++        {F::AllocFail,M::Normal,0}, {F::AllocFail,M::Empty,0}, {F::AtLimit,M::Normal,0},
++        {F::OverLimit,M::Normal,0}, {F::MaxSize,M::Normal,0},
++        {F::ThrowOpen,M::Normal,0}, {F::ThrowSize,M::Normal,0}, {F::ThrowRead,M::Normal,0},
++        {F::ThrowClose,M::Normal,0}, {F::ThrowParse,M::Normal,0}, {F::ThrowMessage,M::Malformed,0},
++        {F::NoParser,M::Normal,255}, {F::MaxSize,M::Normal,255}, {F::AllocFail,M::Normal,255}
++    };
++    mount(root);
++    for (unsigned schema = 0; schema < 13; ++schema) for (const auto& c : cases) {
++        const bool opened = c.mode != M::Missing && c.id != F::ThrowOpen, parser = c.id != F::NoParser;
++        const bool sized = opened && parser, sizeReturned = sized && c.id != F::ThrowSize;
++        const bool attempt = sizeReturned && c.id != F::OverLimit && c.id != F::MaxSize;
++        const bool buffer = attempt && c.id != F::AtLimit && c.id != F::AllocFail;
++        const bool read = buffer && c.id != F::ThrowRead;
++        const bool parsed = read && c.mode != M::Short && c.id != F::ThrowClose;
++        const bool diagnostic = parsed && (c.mode == M::Empty || c.mode == M::Malformed);
++        const bool success = parsed && !diagnostic && c.id != F::ThrowParse;
++        const bool throws = c.id == F::ThrowOpen || c.id == F::ThrowSize || c.id == F::ThrowRead ||
++                            c.id == F::ThrowClose || c.id == F::ThrowParse || c.id == F::ThrowMessage;
++        const bool optional = schema <= 4 || schema == 7 || schema == 9 || schema == 11;
++        const auto& data = !opened || c.mode == M::Empty ? empty : c.mode == M::Malformed ? broken : valid;
++        char path[] = "resource.xml";
++        Trace t{c.mode,path,data};
++        auto& f = t.fault;
++        f.id = c.id;
++        resetParserTracking();
++        BOOLEAN result = FALSE;
++        bool caught = false, same = false;
++        active = &t;
++        try { result = invoke(schema,path,static_cast<BOOLEAN>(c.loc)); }
++        catch (...) { caught = true; same = f.raised && std::current_exception() == f.raised; }
++        active = nullptr;
++
++        Event want[8] = {Create,Open};
++        unsigned n = 2;
++        if (sized) want[n++] = Size;
++        if (buffer) want[n++] = Read;
++        if (opened) want[n++] = Close;
++        if (parsed) want[n++] = Parse;
++        if (diagnostic) want[n++] = ParserMessage;
++        if (parser) want[n++] = Free;
++
++        check(t.sound && t.used == n && std::equal(want,want+n,t.events.begin()), "resource event order");
++        check(caught == throws && same == throws && bool(f.raised) == throws, "unchanged exception");
++        check(result == static_cast<BOOLEAN>(!opened && optional ? c.loc : unsigned(success)), "raw result");
++        check(t.opens == 1 && bool(t.opened) == opened && t.closes == unsigned(opened) &&
++              t.liveFiles() == 0, "file ownership");
++        check(t.creates == 1 && t.frees == unsigned(parser) && !t.parserLive, "parser ownership");
++        verifyParserTracking(1,unsigned(parser),0,"resource parser tracking");
++        check(t.size == (sizeReturned ? faultSizeValue(t) : 0), "reported size");
++        check(f.attempts == unsigned(attempt) && f.allocAt == (attempt ? 3u : 0u) &&
++              f.bytes == (attempt ? static_cast<std::size_t>(t.size) + 1 : 0), "malloc request");
++        check(f.acquired == unsigned(buffer) && f.released == unsigned(buffer) && !f.live &&
++              f.freeAt == (buffer ? n-1 : 0), "buffer ownership and release order");
++        check(t.readKnown == read && t.count == (read ? data.size() - unsigned(c.mode == M::Short) : 0),
++              "read result");
++        check(t.exactInput == parsed && (!parsed || (t.parseFinal == 1 &&
++              t.parseLength == static_cast<int>(data.size()))) &&
++              t.parseStatus == (success ? XML_STATUS_OK : XML_STATUS_ERROR), "parse result");
++        const std::string message = diagnostic ? std::string("XML Parser Error in ") + labels[schema] +
++            ": " + XML_ErrorString(XML_ERROR_NO_ELEMENTS) + (c.mode == M::Empty ? " at line 1" : " at line 2") : "";
++        check(std::string_view(t.message.data(),t.messageLength) == message, "parser diagnostic");
++        const std::uint32_t values[] = {schema,static_cast<unsigned>(f.id),static_cast<unsigned>(c.mode),
++            c.loc,static_cast<unsigned>(result),caught,same,static_cast<unsigned>(t.parseStatus),
++            t.creates,t.frees,t.parserLive,t.opens,t.closes,t.liveFiles(),f.attempts,f.acquired,f.released,
++            f.live,t.size,t.count,t.exactInput,static_cast<std::uint32_t>(f.bytes),f.allocAt,
++            f.freeAt,t.parseFinal == 1,static_cast<std::uint32_t>(t.parseLength),t.used};
++        const auto emit = [&](std::uint32_t v) {
++            hashValue(v);
++            if (record) for (unsigned shift=0;shift<32;shift+=8)
++                std::cout.put(static_cast<char>((v>>shift)&0xffu));
++        };
++        for (auto v : values) emit(v);
++        for (unsigned i=0;i<t.used;++i) emit(t.events[i]);
++        emit(static_cast<std::uint32_t>(t.messageLength));
++        for (std::size_t i=0;i<t.messageLength;++i) hashValue(static_cast<unsigned char>(t.message[i]));
++        if (record) std::cout.write(t.message.data(),static_cast<std::streamsize>(t.messageLength));
++        releaseTrackedParsers();
++    }
++}
++
++
+ void fileMatrix(const fs::path& root, bool record) {
+     using namespace xml_io_test;
+-    fs::current_path(root);
+     const std::string valid = "<IgnoredRoot/>", broken = "<IgnoredRoot>\n<n>", empty;
+     write(root/"valid.xml", valid);
+     write(root/"broken.xml", broken);
+@@ -3966,7 +4165,9 @@ void fileMatrix(const fs::path& root, bool record) {
+ 
+ extern "C" XML_Parser __wrap_XML_ParserCreate(const XML_Char* encoding)
+ {
+-    XML_Parser parser = __real_XML_ParserCreate(encoding);
++    const auto* t = xml_io_test::active;
++    XML_Parser parser = t && t->fault.id == xml_io_test::Fault::NoParser
++        ? nullptr : __real_XML_ParserCreate(encoding);
+     xml_io_test::observeCreate(parser);
+     ++parserCreates;
+     if (parser) liveParsers.push_back(parser);
+@@ -4347,8 +4548,10 @@ int main(int argc, char** argv)
+         const std::string_view mode = hasMode ? argv[1] : "--parity";
+         const fs::path root = fs::absolute(hasMode ? argv[2] : argv[1]);
+         fs::create_directories(root);
++        fs::current_path(root);
+ 
+         if (mode == "--file-matrix" || mode == "--file-record") fileMatrix(root,mode == "--file-record");
++        else if (mode == "--resources" || mode == "--resources-record") resourceMatrix(root,mode == "--resources-record");
+         else if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
+         else if (mode == "--list") listParity(root);
+@@ -4375,7 +4578,7 @@ int main(int argc, char** argv)
+ 
+         releaseTrackedParsers();
+         cleanup();
+-        if (mode == "--file-record") return std::cout ? 0 : 1;
++        if (mode == "--file-record" || mode == "--resources-record") return std::cout ? 0 : 1;
+         std::cout << "PASS: " << checks << " XML text loader assertions; digest=0x"
+                   << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
+         return 0;

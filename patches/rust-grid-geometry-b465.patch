@@ -1,0 +1,720 @@
+diff --git a/TileEngine/Isometric Utils.cpp b/TileEngine/Isometric Utils.cpp
+index 5f96861..e36f3d0 100644
+--- a/TileEngine/Isometric Utils.cpp	
++++ b/TileEngine/Isometric Utils.cpp	
+@@ -922,6 +922,9 @@ void GetFromAbsoluteScreenXYWorldXY( INT32 *psWorldCellX, INT32* psWorldCellY, I
+ 
+ INT32 OutOfBounds(INT32 sGridNo, INT32 sProposedGridNo)
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_bounds(sGridNo, sProposedGridNo, WORLD_COLS, WORLD_ROWS);
++#else
+ 	INT32 sMod,sPropMod;
+ 
+  // get modulas of our origin
+@@ -952,10 +955,14 @@ INT32 OutOfBounds(INT32 sGridNo, INT32 sProposedGridNo)
+ 	return(TRUE);
+ 	else
+ 		return(FALSE);
++#endif
+ }
+ 
+ INT32 NewGridNo(INT32 sGridNo, INT16 sDirInc)
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_step(sGridNo, sDirInc, WORLD_COLS, WORLD_ROWS);
++#else
+  INT32 sProposedGridNo = sGridNo + sDirInc;
+ 
+  // now check for out-of-bounds
+@@ -964,11 +971,15 @@ INT32 NewGridNo(INT32 sGridNo, INT16 sDirInc)
+ 		sProposedGridNo = sGridNo;
+ 
+  return(sProposedGridNo);
++#endif
+ }
+ 
+ 
+ INT16 DirectionInc(UINT8 ubDirection)
+ {
++#ifdef P710_RUST_SCROLL
++	return DirIncrementer[ja2_blt_scroll_index(ubDirection)];
++#else
+ 	if ( ubDirection > NORTHWEST )
+ 	{
+ 
+@@ -982,6 +993,7 @@ INT16 DirectionInc(UINT8 ubDirection)
+ 
+ 
+  return(DirIncrementer[ubDirection]);
++#endif
+ }
+ 
+ BOOLEAN CellXYToScreenXY(INT16 sCellX, INT16 sCellY, INT16 *sScreenX, INT16 *sScreenY)
+@@ -1021,30 +1033,51 @@ void ConvertDirectionToVectorInXY( UINT8 ubDirection, INT16* sXDir, INT16* sYDir
+ 
+ void ConvertGridNoToXY( INT32 sGridNo, INT16 *sXPos, INT16 *sYPos )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_grid(sGridNo, WORLD_COLS, 0, sXPos == sYPos);
++	*sYPos = point.y;
++	*sXPos = point.x;
++#else
+ 	*sYPos = sGridNo / WORLD_COLS;
+ 	*sXPos = ( sGridNo - ( *sYPos * WORLD_COLS ) );
++#endif
+ }
+ 
+ void ConvertGridNoToCellXY( INT32 sGridNo, INT16 *sXPos, INT16 *sYPos )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_grid(sGridNo, WORLD_COLS, 1, sXPos == sYPos);
++	*sYPos = point.y;
++	*sXPos = point.x;
++#else
+ 	*sYPos = ( sGridNo / WORLD_COLS );
+ 	*sXPos = sGridNo - ( *sYPos * WORLD_COLS );
+ 
+ 	*sYPos = ( *sYPos * CELL_Y_SIZE );
+ 	*sXPos = ( *sXPos * CELL_X_SIZE );
++#endif
+ }
+ 
+ void ConvertGridNoToCenterCellXY( const INT32 sGridNo, INT16 *sXPos, INT16 *sYPos )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_grid(sGridNo, WORLD_COLS, 2, sXPos == sYPos);
++	*sYPos = point.y;
++	*sXPos = point.x;
++#else
+ 	*sYPos = ( sGridNo / WORLD_COLS );
+ 	*sXPos = ( sGridNo - ( *sYPos * WORLD_COLS ) );
+ 
+ 	*sYPos = ( *sYPos * CELL_Y_SIZE ) + ( CELL_Y_SIZE / 2 );
+ 	*sXPos = ( *sXPos * CELL_X_SIZE ) + ( CELL_X_SIZE / 2 );
++#endif
+ }
+ 
+ INT32 GetRangeInCellCoordsFromGridNoDiff( INT32 sGridNo1, INT32 sGridNo2 )
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_distance(sGridNo1, sGridNo2, WORLD_COLS, WORLD_ROWS, 0);
++#else
+ 	INT16					sXPos, sYPos, sXPos2, sYPos2;
+ 
+ 	// Convert our grid-not into an XY
+@@ -1055,6 +1088,7 @@ INT32 GetRangeInCellCoordsFromGridNoDiff( INT32 sGridNo1, INT32 sGridNo2 )
+ 
+ 	return( (INT32)( sqrt((double) ( sXPos2 - sXPos ) * ( sXPos2 - sXPos ) + ( sYPos2 - sYPos ) * ( sYPos2 - sYPos ) ) ) * CELL_X_SIZE );
+ 
++#endif
+ }
+ 
+ BOOLEAN IsPointInScreenRect( INT16 sXPos, INT16 sYPos, SGPRect *pRect )
+@@ -1087,6 +1121,9 @@ BOOLEAN IsPointInScreenRectWithRelative( INT16 sXPos, INT16 sYPos, SGPRect *pRec
+ 
+ INT16 PythSpacesAway(INT32 sOrigin, INT32 sDest)
+ {
++#ifdef P710_RUST_SCROLL
++	return static_cast<INT16>(ja2_blt_scroll_distance(sOrigin, sDest, WORLD_COLS, WORLD_ROWS, 1));
++#else
+ 	INT16 sRows,sCols,sResult;
+ 
+ 	sRows = (sOrigin / MAXCOL) - (sDest / MAXCOL);
+@@ -1098,11 +1135,15 @@ INT16 PythSpacesAway(INT32 sOrigin, INT32 sDest)
+ 	sResult = (INT16)sqrt((double) (sRows * sRows) + (sCols * sCols));
+ 
+ 	return(sResult);
++#endif
+ }
+ 
+ // Omits square root for faster comparisons. Compare against a squared result.
+ INT16 PythSpacesAwaySquared(INT32 sOrigin, INT32 sDest)
+ {
++#ifdef P710_RUST_SCROLL
++	return static_cast<INT16>(ja2_blt_scroll_distance(sOrigin, sDest, WORLD_COLS, WORLD_ROWS, 2));
++#else
+ 	INT16 sRows, sCols, sResult;
+ 
+ 	sRows = (sOrigin / MAXCOL) - (sDest / MAXCOL);
+@@ -1114,32 +1155,44 @@ INT16 PythSpacesAwaySquared(INT32 sOrigin, INT32 sDest)
+ 	sResult = (INT16)((sRows * sRows) + (sCols * sCols));
+ 
+ 	return(sResult);
++#endif
+ }
+ 
+ 
+ INT16 SpacesAway(INT32 sOrigin, INT32 sDest)
+ {
++#ifdef P710_RUST_SCROLL
++	return static_cast<INT16>(ja2_blt_scroll_distance(sOrigin, sDest, WORLD_COLS, WORLD_ROWS, 3));
++#else
+  INT16 sRows,sCols;
+ 
+  sRows = abs((sOrigin / MAXCOL) - (sDest / MAXCOL));
+  sCols = abs((sOrigin % MAXROW) - (sDest % MAXROW));
+ 
+ 	return( __max( sRows, sCols ) );
++#endif
+ }
+ 
+ INT16 CardinalSpacesAway(INT32 sOrigin, INT32 sDest) 
+ // distance away, ignoring diagonals!
+ {
++#ifdef P710_RUST_SCROLL
++	return static_cast<INT16>(ja2_blt_scroll_distance(sOrigin, sDest, WORLD_COLS, WORLD_ROWS, 4));
++#else
+  INT16 sRows,sCols;
+ 
+  sRows = abs((sOrigin / MAXCOL) - (sDest / MAXCOL));
+  sCols = abs((sOrigin % MAXROW) - (sDest % MAXROW));
+ 
+ 	return( (INT16)( sRows + sCols ) );
++#endif
+ }
+ 
+ INT8 FindNumTurnsBetweenDirs( INT8 sDir1, INT8 sDir2 )
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_turns(sDir1, sDir2);
++#else
+ 	INT16 sDirection;
+ 	INT16 sNumTurns = 0;
+ 
+@@ -1177,6 +1230,7 @@ INT8 FindNumTurnsBetweenDirs( INT8 sDir1, INT8 sDir2 )
+ 	} while( TRUE );
+ 
+ 	return( (INT8)sNumTurns );
++#endif
+ }
+ 
+ 
+@@ -1277,6 +1331,9 @@ BOOLEAN FindLowerLevel( SOLDIERTYPE *pSoldier, INT32 sGridNo, INT8 bStartingDir,
+ 
+ INT16 QuickestDirection(INT16 origin, INT16 dest)
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_turn(origin, dest, 0);
++#else
+  INT16 v1,v2;
+ 
+  if (origin==dest)
+@@ -1303,11 +1360,15 @@ INT16 QuickestDirection(INT16 origin, INT16 dest)
+ 	else
+ 		return(1);
+ 	}
++#endif
+ }
+ 
+ 
+ INT16 ExtQuickestDirection(INT16 origin, INT16 dest)
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_turn(origin, dest, 1);
++#else
+  INT16 v1,v2;
+ 
+  if (origin==dest)
+@@ -1334,28 +1395,37 @@ INT16 ExtQuickestDirection(INT16 origin, INT16 dest)
+ 	else
+ 		return(1);
+ 	}
++#endif
+ }
+ 
+ 
+ INT16 MapX( INT32 sGridNo ) 
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_grid(sGridNo, WORLD_COLS, 0, 0).x;
++#else
+ 	INT32 sYPos, sXPos;
+ 
+ 	sYPos = sGridNo / WORLD_COLS;
+ 	sXPos = ( sGridNo - ( sYPos * WORLD_COLS ) );
+ 
+ 	return( sXPos );
++#endif
+ }
+ 
+ 
+ INT16 MapY( INT32 sGridNo ) 
+ {
++#ifdef P710_RUST_SCROLL
++	return ja2_blt_scroll_grid(sGridNo, WORLD_COLS, 0, 0).y;
++#else
+ 	INT32 sYPos, sXPos;
+ 
+ 	sYPos = sGridNo / WORLD_COLS;
+ 	sXPos = ( sGridNo - ( sYPos * WORLD_COLS ) );
+ 
+ 	return( sYPos );
++#endif
+ }
+ 
+ bool GridNoOnWalkableWorldTile(INT32 sGridNo)
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index a22724b..fae7e39 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -774,6 +774,17 @@ static UINT32 fold(UINT32 ScrollFlags)
+ @iso_position@
+ ]=] @ONLY)
+     add_test(NAME video.isometric_coordinates COMMAND p710_native_scroll_tests --iso)
++    p710_scroll_body(grid_bounds "Isometric Utils.cpp" "INT32 OutOfBounds(" "BOOLEAN CellXYToScreenXY(")
++    p710_scroll_body(grid_coordinates "Isometric Utils.cpp" "void ConvertGridNoToXY(" "BOOLEAN IsPointInScreenRect(")
++    p710_scroll_body(grid_distance "Isometric Utils.cpp" "INT16 PythSpacesAway(" "BOOLEAN FindHeigherLevel(")
++    p710_scroll_body(grid_turns "Isometric Utils.cpp" "INT16 QuickestDirection(" "bool GridNoOnWalkableWorldTile(")
++    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/grid_scroll.inc" CONTENT [=[
++@grid_bounds@
++@grid_coordinates@
++@grid_turns@
++@grid_distance@
++]=] @ONLY)
++    add_test(NAME video.grid_geometry COMMAND p710_native_scroll_tests --grid)
+     add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
+@@ -788,12 +799,15 @@ static UINT32 fold(UINT32 ScrollFlags)
+       add_test(NAME video.camera_limits_dispatch COMMAND p710_native_scroll_tests --camera-dispatch)
+       add_test(NAME video.isometric_coordinates_abi COMMAND p710_native_scroll_tests --iso-abi)
+       add_test(NAME video.isometric_coordinates_dispatch COMMAND p710_native_scroll_tests --iso-dispatch)
++      add_test(NAME video.grid_geometry_abi COMMAND p710_native_scroll_tests --grid-abi)
++      add_test(NAME video.grid_geometry_dispatch COMMAND p710_native_scroll_tests --grid-dispatch)
+       add_test(NAME video.world_scroll_ffi_contract COMMAND p710_native_scroll_tests --world-abi)
+       add_test(NAME video.world_scroll_rust_dispatch COMMAND p710_native_scroll_tests --world-dispatch)
+       foreach(symbol IN ITEMS background_size background_valid background_copy scroll
+           scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions scroll_flow
+           scroll_geometry scroll_dialog scroll_limits scroll_correct scroll_commit
+-          scroll_sample scroll_map scroll_relative scroll_absolute scroll_inverse)
++          scroll_sample scroll_map scroll_relative scroll_absolute scroll_inverse
++          scroll_bounds scroll_step scroll_index scroll_grid scroll_distance scroll_turn scroll_turns)
+         target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
+       endforeach()
+       add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index 5b1d28b..13b3162 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -2352,7 +2352,420 @@ void isoDispatch()
+ }
+ #endif
+ 
++#include <cstddef>
++namespace grid_test {
++#ifndef CELL_X_SIZE
++constexpr int CELL_X_SIZE = 10, CELL_Y_SIZE = 10;
++#endif
++using INT8 = std::int8_t;
++using std::abs;
++using std::sqrt;
++constexpr INT16 NORTH = 0, NORTHWEST = 7;
++INT32 guiWorldCols = 160, guiWorldRows = 160;
++INT16 DirIncrementer[8] = {-160,-159,1,161,160,159,-1,-161};
++#define WORLD_COLS guiWorldCols
++#define WORLD_ROWS guiWorldRows
++#define MAXCOL WORLD_COLS
++#define MAXROW WORLD_ROWS
++#define GRIDSIZE (MAXCOL * MAXROW)
++#define RIGHTMOSTGRID (MAXCOL - 1)
++#define LASTROWSTART (GRIDSIZE - MAXCOL)
++#ifndef __max
++#define __max(a,b) std::max((a),(b))
++#define P710_TEST_UNDEF_MAX
++#endif
++#include "grid_scroll.inc"
++#undef WORLD_COLS
++#undef WORLD_ROWS
++#undef MAXCOL
++#undef MAXROW
++#undef GRIDSIZE
++#undef RIGHTMOSTGRID
++#undef LASTROWSTART
++#ifdef P710_TEST_UNDEF_MAX
++#undef P710_TEST_UNDEF_MAX
++#undef __max
++#endif
++void gridMatrix(bool record)
++{
++    std::vector<UINT8> trace;
++    if (record) trace.reserve(700000);
++    auto put = [&](auto v) {
++        if (!record) return;
++        const UINT32 u = static_cast<UINT32>(v);
++        for (std::size_t i = 0; i < sizeof(v); ++i)
++            trace.push_back(static_cast<UINT8>(u >> (8U * i)));
++    };
++    const INT32 savedCols = guiWorldCols, savedRows = guiWorldRows;
++    std::array<INT16, 8> saved{};
++    std::copy_n(DirIncrementer, saved.size(), saved.begin());
++    auto state = [&] {
++        put(guiWorldCols); put(guiWorldRows);
++        for (INT16 v : DirIncrementer) put(v);
++    };
++    auto map = [&](INT32 c, INT32 r) {
++        guiWorldCols = c; guiWorldRows = r;
++        state();
++    };
++    auto move = [&](INT32 g, INT32 p, INT16 step) {
++        const std::array<INT32, 2> v{{OutOfBounds(g, p), NewGridNo(g, step)}};
++        put(g); put(p); put(step);
++        for (INT32 n : v) put(n);
++        check(v[0] == 0 || v[0] == 1, "bounds flag");
++        return v;
++    };
++    auto coords = [&](INT32 g) {
++        using Convert = void (*)(INT32, INT16*, INT16*);
++        const std::array<Convert, 3> methods{{
++            ConvertGridNoToXY, ConvertGridNoToCellXY, ConvertGridNoToCenterCellXY}};
++        std::array<INT16, 12> v{};
++        put(g);
++        for (std::size_t i = 0; i < methods.size(); ++i) {
++            INT16 x = -123, y = 456;
++            methods[i](g, &x, &y);
++            INT16 ax = x, ay = y;
++            methods[i](g, &ax, &ax);
++            methods[i](g, &ay, &ay);
++            check(ax == ay, "aliased destination");
++            const std::size_t j = 4U * i;
++            v[j] = x; v[j + 1U] = y; v[j + 2U] = ax; v[j + 3U] = ay;
++        }
++        for (INT16 n : v) put(n);
++        const INT16 mx = MapX(g), my = MapY(g);
++        put(mx); put(my);
++        check(mx == g % guiWorldCols && my == v[1], "map coordinates");
++        return v;
++    };
++    auto distance = [&](INT32 a, INT32 b) {
++        const INT32 range = GetRangeInCellCoordsFromGridNoDiff(a, b);
++        const INT16 p = PythSpacesAway(a, b), q = PythSpacesAwaySquared(a, b);
++        const INT16 s = SpacesAway(a, b), c = CardinalSpacesAway(a, b);
++        put(a); put(b); put(range); put(p); put(q); put(s); put(c);
++        check(range >= 0 && range % 10 == 0 && s <= p && p <= c, "distance ranges");
++        return std::array<INT32, 5>{{range, p, q, s, c}};
++    };
++    auto inc = [&](UINT8 d) {
++        put(d);
++        const INT16 v = DirectionInc(d);
++        put(v);
++        return v;
++    };
++    auto dirs = [&](INT16 a, INT16 b) {
++        const INT16 q = QuickestDirection(a, b), e = ExtQuickestDirection(a, b);
++        put(a); put(b); put(q); put(e);
++        check(q >= -1 && q <= 1 && e >= -1 && e <= 1, "direction ranges");
++        return std::array<INT16, 2>{{q, e}};
++    };
++    auto turns = [&](INT8 a, INT8 b) {
++        const INT8 n = FindNumTurnsBetweenDirs(a, b);
++        put(a); put(b); put(n);
++        check(n >= 0 && n <= 7, "turn range");
++        if (b < 0 || b > 7) check(n == 0, "unreachable direction");
++        else if (a >= 0 && a <= 7) {
++            const int delta = std::abs(static_cast<int>(a) - b);
++            check(n == (delta == 0 ? 0 : std::min(delta, 8 - delta) - 1), "ring turns");
++        }
++        return n;
++    };
++
++    const std::array<INT16, 8> normal{{-160, -159, 1, 161, 160, 159, -1, -161}};
++    const std::array<INT16, 8> altered{{-32768, 32767, 0, -17, 23, 42, -99, 12345}};
++    state();
++    check(saved == normal, "initial increments");
++    for (int d = 0; d < 256; ++d)
++        check(inc(static_cast<UINT8>(d)) == normal[static_cast<unsigned>(d < 8 ? d : 0)],
++              "initial direction lookup");
++    std::copy(altered.begin(), altered.end(), DirIncrementer);
++    state();
++    for (int d = 0; d < 256; ++d)
++        check(inc(static_cast<UINT8>(d)) == altered[static_cast<unsigned>(d < 8 ? d : 0)],
++              "mutated direction lookup");
++    check(inc(255) == -32768 && inc(1) == 32767, "mutated fallback and extreme");
++
++    check(dirs(4, 0) == std::array<INT16, 2>{{1, -1}}, "eight-way tie");
++    check(dirs(16, 0) == std::array<INT16, 2>{{1, 1}}, "extended tie");
++    check(dirs(0, 7) == std::array<INT16, 2>{{-1, 1}}, "different rings");
++    check(dirs(-32768, -32768) == std::array<INT16, 2>{{0, 0}}, "equal extremes");
++    check(dirs(-32768, 32767) == std::array<INT16, 2>{{1, 1}}, "narrowed extreme gap");
++    check(dirs(32767, -32768) == std::array<INT16, 2>{{-1, -1}}, "reverse extreme gap");
++    check(dirs(-32768, -1) == std::array<INT16, 2>{{-1, -1}}, "positive short gap limit");
++    check(dirs(-32768, 0) == std::array<INT16, 2>{{1, 1}}, "negative narrowed gap");
++    check(dirs(-32768, 8) == std::array<INT16, 2>{{-1, 1}}, "narrowed complement");
++    check(dirs(8, -32768) == std::array<INT16, 2>{{1, -1}}, "reverse complement");
++    check(dirs(0, 31) == std::array<INT16, 2>{{-1, -1}}, "extended wrap");
++    check(turns(0, 4) == 3 && turns(0, 7) == 0 && turns(0, 6) == 1, "turn counts");
++    check(turns(9, 2) == 2 && turns(-128, 0) == 7 && turns(127, 0) == 0, "invalid starts");
++    check(turns(0, -1) == 0 && turns(127, 127) == 0, "turn safeguard");
++    for (int a = -128; a <= 127; ++a)
++        for (int b = -128; b <= 127; ++b)
++            turns(static_cast<INT8>(a), static_cast<INT8>(b));
++
++    map(7, 3);
++    check(move(7, 6, -1) == std::array<INT32, 2>{{1, 7}}, "left wrap");
++    check(move(6, 7, 1) == std::array<INT32, 2>{{1, 6}}, "right wrap");
++    check(move(8, -1, -9) == std::array<INT32, 2>{{0, -1}}, "interior fast path");
++    check(move(0, -1, -1) == std::array<INT32, 2>{{1, 0}}, "top underflow");
++    check(move(14, 22, 8) == std::array<INT32, 2>{{1, 14}}, "bottom overflow");
++    check(move(1, 21, 20) == std::array<INT32, 2>{{0, 21}}, "top positive proposal");
++    check(move(-1, -2, -1) == std::array<INT32, 2>{{1, -1}}, "negative origin");
++    check(coords(-9) == std::array<INT16, 12>{{
++        -2, -1, -2, -2, -20, -10, -200, -200, -15, -5, -145, -145}}, "negative aliases");
++    check(distance(-1, 10) == std::array<INT32, 5>{{40, 2, 5, 2, 3}}, "rectangular distances");
++    map(1, 1);
++    check(move(0, 0, 0) == std::array<INT32, 2>{{1, 0}}, "single column");
++    check(coords(10000000) == std::array<INT16, 12>{{
++        0, -27008, 0, 0, 0, -7936, 0, 0, 5, -7931, 55, 55}}, "quotient narrowing");
++    map(2000, 2000);
++    check(coords(9999999) == std::array<INT16, 12>{{
++        1999, 4999, 1999, 1999, 19990, -15546, 3292, 3292,
++        19995, -15541, 3347, 3347}}, "scaled narrowing");
++    check(distance(0, 400000) == std::array<INT32, 5>{{2000, 200, -25536, 200, 200}},
++          "squared distance narrowing");
++
++    UINT32 seed = 0x6a09e667U;
++    auto next = [&] {
++        seed ^= seed << 13U;
++        seed ^= seed >> 17U;
++        seed ^= seed << 5U;
++        return seed;
++    };
++    const std::array<std::array<INT32, 2>, 10> maps{{
++        {{1, 1}}, {{1, 2000}}, {{2000, 1}}, {{160, 160}}, {{160, 1999}},
++        {{1999, 160}}, {{1999, 2000}}, {{2000, 1999}}, {{2000, 2000}}, {{7, 3}}}};
++    for (unsigned i = 0; i < 4000U; ++i) {
++        const auto& dims = maps[i % maps.size()];
++        const INT32 c = dims[0], r = dims[1], size = c * r;
++        const std::array<INT16, 8> steps{{
++            static_cast<INT16>(-c), static_cast<INT16>(1 - c), 1, static_cast<INT16>(c + 1),
++            static_cast<INT16>(c), static_cast<INT16>(c - 1), -1, static_cast<INT16>(-c - 1)}};
++        const auto& table = ((i / 10U) % 2U == 0U) ? steps : altered;
++        std::copy(table.begin(), table.end(), DirIncrementer);
++        map(c, r);
++        const INT32 a = static_cast<INT32>(next() % static_cast<UINT32>(size + 1)) - 1;
++        const INT32 b = static_cast<INT32>(next() % static_cast<UINT32>(size + 1)) - 1;
++        const INT32 wide = static_cast<INT32>(next() % 19800001U) - 9900000;
++        const std::array<INT32, 12> grids{{-c, -1, 0, c - 1, c, c + 1,
++            size - c, size - 1, size, wide, a, b}};
++        const INT32 g = grids[next() % grids.size()];
++        const UINT8 d = static_cast<UINT8>(next() & 255U);
++        const INT16 step = inc(d);
++        check(step == table[d < 8 ? d : 0], "case direction lookup");
++        const INT32 p = (i % 2U == 0U) ? g + step : grids[next() % grids.size()];
++        move(g, p, step);
++        coords(g);
++        distance(i % 4U == 0U ? -1 : a, i % 4U == 1U ? size - 1 : b);
++        const INT16 u = static_cast<INT16>(static_cast<INT32>(next() & 65535U) - 32768);
++        const INT16 v = static_cast<INT16>(static_cast<INT32>(next() & 65535U) - 32768);
++        dirs(u, v);
++        const INT8 t = static_cast<INT8>(static_cast<int>(next() & 255U) - 128);
++        const INT8 w = static_cast<INT8>(next() & 7U);
++        turns(t, w);
++    }
++    std::copy(saved.begin(), saved.end(), DirIncrementer);
++    map(savedCols, savedRows);
++    if (record)
++        std::cout.write(reinterpret_cast<const char*>(trace.data()),
++                        static_cast<std::streamsize>(trace.size()));
++}
++}
++
++#ifdef P710_TEST_RUST_SCROLL
++namespace grid_test {
++struct GridProbe {
++    std::array<INT32, 6> args;
++    INT32 x, y;
++    unsigned calls = 0, matches = 0;
++};
++static GridProbe* gridActive = nullptr;
++
++static GridProbe* gridHit(std::array<INT32, 6> args)
++{
++    if (!gridActive) return nullptr;
++    ++gridActive->calls;
++    if (gridActive->args != args) return nullptr;
++    ++gridActive->matches;
++    return gridActive;
++}
++
++extern "C" decltype(ja2_blt_scroll_bounds) __real_ja2_blt_scroll_bounds;
++extern "C" INT32 __wrap_ja2_blt_scroll_bounds(INT32 o, INT32 p, INT32 c, INT32 r)
++{
++    const auto v = __real_ja2_blt_scroll_bounds(o, p, c, r);
++    if (const auto* t = gridHit({0, o, p, c, r})) return t->x;
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_step) __real_ja2_blt_scroll_step;
++extern "C" INT32 __wrap_ja2_blt_scroll_step(INT32 o, INT16 i, INT32 c, INT32 r)
++{
++    const auto v = __real_ja2_blt_scroll_step(o, i, c, r);
++    if (const auto* t = gridHit({1, o, i, c, r})) return t->x;
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_index) __real_ja2_blt_scroll_index;
++extern "C" UINT8 __wrap_ja2_blt_scroll_index(UINT8 d)
++{
++    const auto v = __real_ja2_blt_scroll_index(d);
++    if (const auto* t = gridHit({2, d}); t && t->x >= 0 && t->x < 8)
++        return static_cast<UINT8>(t->x);
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_grid) __real_ja2_blt_scroll_grid;
++extern "C" Ja2ScrollPoint __wrap_ja2_blt_scroll_grid(INT32 p, INT32 c, UINT8 k, UINT8 s)
++{
++    auto v = __real_ja2_blt_scroll_grid(p, c, k, s);
++    if (const auto* t = gridHit({3, p, c, k, s})) {
++        v.x = static_cast<INT16>(t->x);
++        v.y = static_cast<INT16>(t->y);
++    }
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_distance) __real_ja2_blt_scroll_distance;
++extern "C" INT32 __wrap_ja2_blt_scroll_distance(INT32 o, INT32 d, INT32 c, INT32 r, UINT8 k)
++{
++    const auto v = __real_ja2_blt_scroll_distance(o, d, c, r, k);
++    if (const auto* t = gridHit({4, o, d, c, r, k})) return t->x;
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_turn) __real_ja2_blt_scroll_turn;
++extern "C" INT16 __wrap_ja2_blt_scroll_turn(INT16 o, INT16 d, UINT8 e)
++{
++    const auto v = __real_ja2_blt_scroll_turn(o, d, e);
++    if (const auto* t = gridHit({5, o, d, e})) return static_cast<INT16>(t->x);
++    return v;
++}
++
++extern "C" decltype(ja2_blt_scroll_turns) __real_ja2_blt_scroll_turns;
++extern "C" INT8 __wrap_ja2_blt_scroll_turns(INT8 o, INT8 d)
++{
++    const auto v = __real_ja2_blt_scroll_turns(o, d);
++    if (const auto* t = gridHit({6, o, d})) return static_cast<INT8>(t->x);
++    return v;
++}
++
++void gridAbi()
++{
++    check(ja2_blt_scroll_bounds(9, 10, 8, 5) == 0, "bounds interior");
++    check(ja2_blt_scroll_bounds(7, 8, 8, 5) == 1, "bounds east wrap");
++    check(ja2_blt_scroll_bounds(8, 7, 8, 5) == 1, "bounds west wrap");
++    check(ja2_blt_scroll_bounds(39, 40, 8, 5) == 1, "bounds end");
++    check(ja2_blt_scroll_bounds(0, 0, 0, 5) == 1, "bounds zero cols");
++    check(ja2_blt_scroll_step(9, -1, 8, 5) == 8, "step valid");
++    check(ja2_blt_scroll_step(0, -1, 8, 5) == 0, "step underflow");
++    constexpr auto hi = std::numeric_limits<INT32>::max();
++    check(ja2_blt_scroll_step(hi, 1, 8, 5) == hi, "step wrapping add");
++    check(ja2_blt_scroll_index(7) == 7, "index last");
++    check(ja2_blt_scroll_index(8) == 0 && ja2_blt_scroll_index(255) == 0, "index fallback");
++
++    const auto point = [](INT32 p, INT32 c, UINT8 k, UINT8 s, INT16 x, INT16 y) {
++        const auto v = ja2_blt_scroll_grid(p, c, k, s);
++        check(v.x == x && v.y == y, "grid ABI point");
++    };
++    point(-19, 8, 0, 1, -3, -2);
++    point(-19, 8, 1, 0, -30, -20);
++    point(-19, 8, 1, 1, -300, -30);
++    point(-19, 8, 2, 0, -25, -15);
++    point(-19, 8, 2, 1, -245, -25);
++    point(28, 0, 0, 0, 0, 0);
++    point(28, 8, 3, 0, 0, 0);
++
++    constexpr std::array<INT32, 6> distances{40, 3, 13, 3, 5, 0};
++    for (UINT8 k = 0; k < distances.size(); ++k)
++        check(ja2_blt_scroll_distance(28, 1, 8, 5, k) == distances[k], "distance ABI kind");
++    check(ja2_blt_scroll_distance(28, 1, 8, 0, 0) == 40, "range ignores rows");
++    check(ja2_blt_scroll_distance(28, 1, 8, 0, 2) == 0, "distance zero rows");
++    check(ja2_blt_scroll_distance(32768, 0, 1, 1, 1) == -32768, "Pyth narrowing");
++    check(ja2_blt_scroll_turn(7, 0, 0) == 1, "turn forward wrap");
++    check(ja2_blt_scroll_turn(0, 7, 0) == -1, "turn backward wrap");
++    check(ja2_blt_scroll_turn(2, 1, 1) == -1, "extended turn");
++    check(ja2_blt_scroll_turns(7, 1) == 1, "turns across wrap");
++    check(ja2_blt_scroll_turns(3, 3) == 0, "turns equal");
++}
++
++template<class F>
++static void gridCase(std::array<INT32, 6> args, INT32 x, INT32 y, F use, const char* name)
++{
++    check(!use(), name);
++    GridProbe probe{args, x, y};
++    bool used;
++    {
++        struct Reset { ~Reset() { gridActive = nullptr; } } reset;
++        gridActive = &probe;
++        used = use();
++    }
++    check(used && probe.calls == 1 && probe.matches == 1, name);
++}
++
++void gridDispatch()
++{
++    struct Restore {
++        INT32 cols = guiWorldCols, rows = guiWorldRows;
++        INT16 inc = DirIncrementer[5];
++        ~Restore() { guiWorldCols = cols; guiWorldRows = rows; DirIncrementer[5] = inc; }
++    } restore;
++    guiWorldCols = 8;
++    guiWorldRows = 5;
++    DirIncrementer[5] = -2345;
++
++    gridCase({0, 9, 10, 8, 5}, 1, 0, [] { return OutOfBounds(9, 10) == 1; }, "OutOfBounds");
++    gridCase({1, 7, 1, 8, 5}, 701, 0, [] { return NewGridNo(7, 1) == 701; }, "NewGridNo east wrap");
++    gridCase({1, 8, -1, 8, 5}, 802, 0, [] { return NewGridNo(8, -1) == 802; }, "NewGridNo west wrap");
++    gridCase({2, 255}, 5, 0, [] { return DirectionInc(255) == -2345; }, "DirectionInc custom table");
++
++    const auto xy = [](auto f, UINT8 k, UINT8 shared, INT16 a, INT16 b, const char* name) {
++        gridCase({3, 28, 8, k, shared}, a, b, [=] {
++            INT16 x = 0, y = 0;
++            f(28, &x, shared ? &x : &y);
++            return x == a && (shared || y == b);
++        }, name);
++    };
++    xy(ConvertGridNoToXY, 0, 0, 101, -102, "ConvertGridNoToXY");
++    xy(ConvertGridNoToCellXY, 1, 0, 103, -104, "ConvertGridNoToCellXY");
++    xy(ConvertGridNoToCenterCellXY, 2, 0, 105, -106, "ConvertGridNoToCenterCellXY");
++    xy(ConvertGridNoToXY, 0, 1, 107, -108, "ConvertGridNoToXY shared");
++    xy(ConvertGridNoToCellXY, 1, 1, 109, -110, "ConvertGridNoToCellXY shared");
++    xy(ConvertGridNoToCenterCellXY, 2, 1, 111, -112, "ConvertGridNoToCenterCellXY shared");
++    gridCase({3, 28, 8, 0, 0}, 113, -114, [] { return MapX(28) == 113; }, "MapX");
++    gridCase({3, 28, 8, 0, 0}, 115, -116, [] { return MapY(28) == -116; }, "MapY");
++
++    const auto dist = [](auto f, UINT8 k, INT32 v, const char* name) {
++        gridCase({4, 28, 1, 8, 5, k}, v, 0, [=] { return f(28, 1) == v; }, name);
++    };
++    dist(GetRangeInCellCoordsFromGridNoDiff, 0, 70001, "GetRangeInCellCoordsFromGridNoDiff");
++    dist(PythSpacesAway, 1, -201, "PythSpacesAway");
++    dist(PythSpacesAwaySquared, 2, -202, "PythSpacesAwaySquared");
++    dist(SpacesAway, 3, -203, "SpacesAway max");
++    dist(CardinalSpacesAway, 4, -204, "CardinalSpacesAway sum");
++    gridCase({5, 0, 4, 0}, 301, 0, [] { return QuickestDirection(0, 4) == 301; }, "QuickestDirection tie");
++    gridCase({5, 7, 0, 0}, 302, 0, [] { return QuickestDirection(7, 0) == 302; }, "QuickestDirection forward wrap");
++    gridCase({5, 0, 7, 0}, 303, 0, [] { return QuickestDirection(0, 7) == 303; }, "QuickestDirection backward wrap");
++    gridCase({5, 2, 1, 1}, 304, 0, [] { return ExtQuickestDirection(2, 1) == 304; }, "ExtQuickestDirection");
++    gridCase({6, 7, 1}, -73, 0, [] { return FindNumTurnsBetweenDirs(7, 1) == -73; }, "FindNumTurnsBetweenDirs");
++}
++}
++#endif
++
+ int main(int argc, char** argv) {
++    if (argc==2 && std::string(argv[1]).rfind("--grid",0)==0) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode=="--grid" || mode=="--grid-record") {
++                grid_test::gridMatrix(mode=="--grid-record");
++                if (mode=="--grid-record") return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_SCROLL
++            else if (mode=="--grid-abi") grid_test::gridAbi();
++            else if (mode=="--grid-dispatch") grid_test::gridDispatch();
++#endif
++            else return 2;
++            std::cout<<"PASS: "<<checks<<" grid "<<mode<<" checks\n";
++            return 0;
++        } catch (const std::exception& e) {std::cerr<<"after "<<checks<<": "<<e.what()<<'\n';return 1;}
++    }
+     if (argc==2 && std::string(argv[1]).rfind("--iso",0)==0) {
+         try {
+             const std::string mode(argv[1]);

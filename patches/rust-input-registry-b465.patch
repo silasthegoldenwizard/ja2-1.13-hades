@@ -1,0 +1,534 @@
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index 877b677..02520e5 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -298,6 +298,33 @@ void relink() {
+     MSYS_RegList=regions.empty()?nullptr:regions.front().region;
+     for (std::size_t i=0;i<regions.size();++i) { auto* r=regions[i].region; r->prev=i?regions[i-1].region:nullptr; r->next=i+1<regions.size()?regions[i+1].region:nullptr; }
+ }
++#ifdef P710_RUST_INPUT
++static_assert(MSYS_REGION_EXISTS==16 && MSYS_BUTTON_CALLBACK==8 && MSYS_PRIORITY_AUTO==-1);
++static_assert(MSYS_PRIORITY_BASE==31 && MSYS_PRIORITY_NORMAL==31);
++extern "C" Ja2InputMember readNativeRegionMember(std::size_t index) noexcept {
++    if (index>=regions.size()) return {};
++    const auto* r=regions[index].region;
++    return {r->IDNumber,r->PriorityLevel};
++}
++enum class RegionOp : UINT8 { enable, disable, allow, priority, moveTo, moveBy };
++void mutateRegion(MOUSE_REGION* r,RegionOp op,INT8 requested=0,INT16 x=0,INT16 y=0) {
++    if (!MSYS_RegionInList(r)) return;
++    const auto result=ja2_input_mutate({x,y,r->RegionTopLeftX,r->RegionTopLeftY,
++        r->RegionBottomRightX,r->RegionBottomRightY},r->uiFlags,r->PriorityLevel,
++        static_cast<UINT8>(op),requested,r==MSYS_CurrRegion);
++    if (!result.changed) return;
++    r->uiFlags=result.flags;
++    r->PriorityLevel=result.priority;
++    if (result.reset) resetHelp(r);
++    if (op==RegionOp::moveTo || op==RegionOp::moveBy) {
++        r->RegionTopLeftX=result.left;
++        r->RegionTopLeftY=result.top;
++        r->RegionBottomRightX=result.right;
++        r->RegionBottomRightY=result.bottom;
++    }
++    changed();
++}
++#else
+ UINT16 allocateId() {
+     for (unsigned attempt=0;attempt<65535;++attempt) {
+         const UINT16 id=nextId; nextId=nextId==65535?1:static_cast<UINT16>(nextId+1);
+@@ -305,6 +332,7 @@ UINT16 allocateId() {
+     }
+     return 0;
+ }
++#endif
+ #ifdef P710_RUST_INPUT
+ static_assert(MSYS_SET_CURSOR==2 && MSYS_MOVE_CALLBACK==4 && MSYS_REGION_ENABLED==64);
+ static_assert(MSYS_ALLOW_DISABLED_FASTHELP==2048 && MSYS_NO_CURSOR==65534);
+@@ -612,16 +640,30 @@ void MSYS_Shutdown() {
+ }
+ void MSYS_DefineRegion(MOUSE_REGION* r,UINT16 l,UINT16 t,UINT16 right,UINT16 bottom,INT8 priority,UINT16 cursor,MOUSE_CALLBACK move,MOUSE_CALLBACK click) {
+     if (!initialized || !r || find(r)!=regions.end() || serial==std::numeric_limits<std::uint64_t>::max()) return;
++#ifdef P710_RUST_INPUT
++    const auto registration=ja2_input_register(nextId,priority,cursor,move!=nullptr,click!=nullptr,
++        regions.size(),readNativeRegionMember);
++    if (!registration.id || registration.index>regions.size()) return;
++    nextId=registration.next_id;
++    *r={}; r->IDNumber=registration.id; r->PriorityLevel=static_cast<INT8>(registration.priority);
++#else
+     const UINT16 id=allocateId(); if (!id) return;
+     *r={}; r->IDNumber=id; r->PriorityLevel=priority==MSYS_PRIORITY_AUTO?MSYS_PRIORITY_BASE:std::clamp<INT8>(priority,0,127);
++#endif
+     r->RegionTopLeftX=static_cast<INT16>(l); r->RegionTopLeftY=static_cast<INT16>(t); r->RegionBottomRightX=static_cast<INT16>(right); r->RegionBottomRightY=static_cast<INT16>(bottom);
+     r->Cursor=cursor; r->MovementCallback=move; r->ButtonCallback=click;
++#ifdef P710_RUST_INPUT
++    r->FastHelpRect=registration.rect;
++    r->uiFlags=registration.flags;
++    const auto at=regions.begin()+static_cast<std::ptrdiff_t>(registration.index);
++#else
+     r->FastHelpRect=-1;
+     r->uiFlags=MSYS_REGION_ENABLED|MSYS_REGION_EXISTS;
+     if (move) r->uiFlags |= MSYS_MOVE_CALLBACK;
+     if (click) r->uiFlags |= MSYS_BUTTON_CALLBACK;
+     if (cursor!=MSYS_NO_CURSOR) r->uiFlags |= MSYS_SET_CURSOR;
+     const auto at=std::find_if(regions.begin(),regions.end(),[r](const Entry& e){return e.region->PriorityLevel<=r->PriorityLevel;});
++#endif
+     regions.insert(at,{r,++serial,{}}); relink(); changed();
+ }
+ INT32 MSYS_AddRegion(MOUSE_REGION*) { return 1; }
+@@ -635,6 +677,11 @@ void MSYS_RemoveRegion(MOUSE_REGION* r) {
+     regions.erase(it); relink(); std::memset(r,0,sizeof(MOUSE_REGION)); changed();
+ }
+ INT32 MSYS_RegionInList(MOUSE_REGION* r) { return find(r)!=regions.end()?1:0; }
++#ifdef P710_RUST_INPUT
++void MSYS_EnableRegion(MOUSE_REGION* r) { mutateRegion(r,RegionOp::enable); }
++void MSYS_DisableRegion(MOUSE_REGION* r) { mutateRegion(r,RegionOp::disable); }
++void MSYS_ChangeRegionPriority(MOUSE_REGION* r,INT8 priority) { mutateRegion(r,RegionOp::priority,priority); }
++#else
+ void MSYS_EnableRegion(MOUSE_REGION* r) { if (MSYS_RegionInList(r) && !enabled(r)) { r->uiFlags|=MSYS_REGION_ENABLED; changed(); } }
+ void MSYS_DisableRegion(MOUSE_REGION* r) { if (MSYS_RegionInList(r) && enabled(r)) { r->uiFlags&=~static_cast<UINT32>(MSYS_REGION_ENABLED); if (r==MSYS_CurrRegion) resetHelp(r); changed(); } }
+ void MSYS_ChangeRegionPriority(MOUSE_REGION* r,INT8 priority) {
+@@ -642,6 +689,7 @@ void MSYS_ChangeRegionPriority(MOUSE_REGION* r,INT8 priority) {
+     const INT8 normalized=priority==MSYS_PRIORITY_AUTO?MSYS_PRIORITY_NORMAL:priority;
+     if (r->PriorityLevel!=normalized) { r->PriorityLevel=normalized; changed(); }
+ }
++#endif
+ void MSYS_ChangeRegionCursor(MOUSE_REGION* r,UINT16 cursor) {
+     if (!MSYS_RegionInList(r)) return;
+ #ifdef P710_RUST_INPUT
+@@ -745,6 +793,11 @@ void MSYS_SetRegionUserData(MOUSE_REGION* r,INT32 i,NativeUIPayload value) { if
+ NativeUIPayload MSYS_GetRegionUserData(MOUSE_REGION* r,INT32 i) { return MSYS_RegionInList(r) && i>=0 && i<4?r->UserData[i]:0; }
+ INT32 MSYS_GrabMouse(MOUSE_REGION* r) { if (!MSYS_RegionInList(r)) return MSYS_REGION_NOT_IN_LIST; if (grabbed) return MSYS_ALREADY_GRABBED; grabbed=r; changed(); return MSYS_GRABBED_OK; }
+ void MSYS_ReleaseMouse(MOUSE_REGION* r) { if (r && grabbed==r) { grabbed=nullptr; changed(); RefreshMouseRegions(); } }
++#ifdef P710_RUST_INPUT
++void MSYS_MoveMouseRegionTo(MOUSE_REGION* r,INT16 x,INT16 y) { mutateRegion(r,RegionOp::moveTo,0,x,y); }
++void MSYS_MoveMouseRegionBy(MOUSE_REGION* r,INT16 dx,INT16 dy) { mutateRegion(r,RegionOp::moveBy,0,dx,dy); }
++void MSYS_AllowDisabledRegionFastHelp(MOUSE_REGION* r,BOOLEAN allow) { mutateRegion(r,RegionOp::allow,allow!=FALSE); }
++#else
+ void MSYS_MoveMouseRegionTo(MOUSE_REGION* r,INT16 x,INT16 y) {
+     if (!MSYS_RegionInList(r) || (r->RegionTopLeftX==x && r->RegionTopLeftY==y)) return;
+     const int right=static_cast<int>(x)+r->RegionBottomRightX-r->RegionTopLeftX, bottom=static_cast<int>(y)+r->RegionBottomRightY-r->RegionTopLeftY;
+@@ -764,6 +817,7 @@ void MSYS_AllowDisabledRegionFastHelp(MOUSE_REGION* r,BOOLEAN allow) {
+     if (r==MSYS_CurrRegion) resetHelp(r);
+     changed();
+ }
++#endif
+ void RefreshMouseRegions() { refresh=true; if (!initialized || dispatching) return; DispatchScope scope; refresh=false; update(true,MOUSE_POS); }
+ void MSYS_UpdateMouseRegion() { RefreshMouseRegions(); }
+ void ResetClickedMode() { clicked=false; }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 757a0a7..ad5d37b 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1038,6 +1038,7 @@ if(P710_IMAGES)
+       p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_native_game_mouse_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_mouse_tests)
++    add_test(NAME input.registry_matrix COMMAND p710_native_game_mouse_tests --registry)
+     add_test(NAME input.pick_matrix COMMAND p710_native_game_mouse_tests --pick)
+     add_test(NAME input.region_matrix COMMAND p710_native_game_mouse_tests --region)
+     add_test(NAME input.pointer_matrix COMMAND p710_native_game_mouse_tests --pointer)
+@@ -1046,9 +1047,11 @@ if(P710_IMAGES)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_game_mouse_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_game_mouse_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS action replay motion region region_button pick notice cursor gui_press gui_sound gui_cancel gui_leave gui_anchor)
++      foreach(symbol IN ITEMS action replay motion region region_button pick notice cursor register mutate gui_press gui_sound gui_cancel gui_leave gui_anchor)
+         target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
++      add_test(NAME input.registry_abi COMMAND p710_native_game_mouse_tests --registry-abi)
++      add_test(NAME input.registry_dispatch COMMAND p710_native_game_mouse_tests --registry-dispatch)
+       add_test(NAME input.pick_abi COMMAND p710_native_game_mouse_tests --pick-abi)
+       add_test(NAME input.pick_dispatch COMMAND p710_native_game_mouse_tests --pick-dispatch)
+       add_test(NAME input.region_abi COMMAND p710_native_game_mouse_tests --region-abi)
+diff --git a/tests/native-core/native_game_mouse_tests.cpp b/tests/native-core/native_game_mouse_tests.cpp
+index 5ffd8af..565109f 100644
+--- a/tests/native-core/native_game_mouse_tests.cpp
++++ b/tests/native-core/native_game_mouse_tests.cpp
+@@ -774,6 +774,359 @@ void pickMatrix(bool binary) {
+     if (!binary) std::cout << "PASS: " << checks << " pick checks digest=0x" << std::hex << digest << "\n";
+ }
+ 
++#ifdef P710_RUST_INPUT
++struct RegistryHistory {
++    const Ja2InputMember* rows;
++    std::size_t length;
++    std::size_t calls;
++    bool ordered;
++    unsigned mode;
++};
++
++thread_local RegistryHistory registryHistory{};
++
++extern "C" Ja2InputMember registryRead(std::size_t index) noexcept {
++    auto& h = registryHistory;
++    if (index != h.calls || index >= h.length) h.ordered = false;
++    ++h.calls;
++    if (index >= h.length) return {};
++    if (h.mode == 1) return {static_cast<std::uint16_t>(index + 1), 0};
++    if (h.mode == 2) {
++        if (index == 65535) return {0, -128};
++        if (index == 65534) return {1, 127};
++        return {static_cast<std::uint16_t>(index + 1 + (index >= 32767)), 127};
++    }
++    return h.rows ? h.rows[index] : Ja2InputMember{};
++}
++
++Ja2InputMutation registryExpectedMutation(Ja2InputArea a, std::uint32_t flags,
++                                         std::int8_t priority, std::uint8_t op,
++                                         std::int8_t requested, std::uint8_t current) {
++    Ja2InputMutation r{flags, a.left, a.top, a.right, a.bottom, priority, 0, 0};
++    bool resetsHelp = false;
++    switch (op) {
++    case 0:
++        r.flags |= 0x40u;
++        break;
++    case 1:
++        r.flags &= ~std::uint32_t{0x40};
++        resetsHelp = true;
++        break;
++    case 2:
++        if (requested) r.flags |= 0x800u;
++        else r.flags &= ~std::uint32_t{0x800};
++        resetsHelp = true;
++        break;
++    case 3:
++        r.priority = requested == -1 ? 31 : requested;
++        break;
++    case 4:
++    case 5: {
++        const auto dx = std::int64_t{a.x} - (op == 4 ? a.left : 0);
++        const auto dy = std::int64_t{a.y} - (op == 4 ? a.top : 0);
++        const std::int64_t moved[] = {a.left + dx, a.top + dy, a.right + dx, a.bottom + dy};
++        for (auto v : moved) {
++            if (v < std::numeric_limits<std::int16_t>::min() ||
++                v > std::numeric_limits<std::int16_t>::max()) return r;
++        }
++        r.left = static_cast<std::int16_t>(moved[0]);
++        r.top = static_cast<std::int16_t>(moved[1]);
++        r.right = static_cast<std::int16_t>(moved[2]);
++        r.bottom = static_cast<std::int16_t>(moved[3]);
++        resetsHelp = true;
++        break;
++    }
++    default:
++        break;
++    }
++    r.changed = r.flags != flags || r.priority != priority ||
++                r.left != a.left || r.top != a.top || r.right != a.right || r.bottom != a.bottom;
++    r.reset = r.changed && resetsHelp && current != 0;
++    return r;
++}
++
++void registryAbi() {
++    check(sizeof(Ja2InputMember) == 4 && alignof(Ja2InputMember) == 2 &&
++          offsetof(Ja2InputMember, id) == 0 && offsetof(Ja2InputMember, priority) == 2,
++          "registry member layout");
++    check(sizeof(Ja2InputRegistration) == 24 && alignof(Ja2InputRegistration) == 8 &&
++          offsetof(Ja2InputRegistration, index) == 0 &&
++          offsetof(Ja2InputRegistration, flags) == 8 &&
++          offsetof(Ja2InputRegistration, priority) == 12 &&
++          offsetof(Ja2InputRegistration, id) == 16 &&
++          offsetof(Ja2InputRegistration, next_id) == 18 &&
++          offsetof(Ja2InputRegistration, rect) == 20, "registry registration layout");
++    check(sizeof(Ja2InputArea) == 12 && alignof(Ja2InputArea) == 2 &&
++          offsetof(Ja2InputArea, x) == 0 && offsetof(Ja2InputArea, y) == 2 &&
++          offsetof(Ja2InputArea, left) == 4 && offsetof(Ja2InputArea, top) == 6 &&
++          offsetof(Ja2InputArea, right) == 8 && offsetof(Ja2InputArea, bottom) == 10,
++          "registry area layout");
++    check(sizeof(Ja2InputMutation) == 16 && alignof(Ja2InputMutation) == 4 &&
++          offsetof(Ja2InputMutation, flags) == 0 &&
++          offsetof(Ja2InputMutation, left) == 4 && offsetof(Ja2InputMutation, top) == 6 &&
++          offsetof(Ja2InputMutation, right) == 8 && offsetof(Ja2InputMutation, bottom) == 10 &&
++          offsetof(Ja2InputMutation, priority) == 12 &&
++          offsetof(Ja2InputMutation, changed) == 13 && offsetof(Ja2InputMutation, reset) == 14,
++          "registry mutation layout");
++
++    constexpr Ja2InputMember rows[] = {
++        {0, 100}, {65535, 90}, {1, 31}, {1, -128}, {3, 127}, {9, 0}, {65534, 126}
++    };
++    const struct {
++        std::uint16_t next;
++        std::int8_t priority;
++        std::uint16_t cursor;
++        std::uint8_t movement, button;
++        std::size_t count;
++        Ja2MemberReader reader;
++        std::size_t reads;
++        unsigned mode;
++        Ja2InputRegistration expected;
++    } cases[] = {
++        {1, -128, 65534, 0, 0, 0, nullptr, 0, 0, {0, 0x50, 0, 1, 2, -1}},
++        {65535, -1, 65535, 2, 255, 0, registryRead, 0, 0, {0, 0x5e, 31, 65535, 1, -1}},
++        {0, -1, 0, 2, 3, 7, registryRead, 0, 0, {7, 0, 0, 0, 0, -1}},
++        {0, 127, 0, 2, 3, 0, nullptr, 0, 0, {0, 0, 0, 0, 0, -1}},
++        {23, -1, 0, 2, 3, 7, nullptr, 0, 0, {7, 0, 0, 0, 23, -1}},
++        {65534, -1, 65534, 0, 7, 7, registryRead, 7, 0, {2, 0x58, 31, 2, 3, -1}},
++        {65535, 0, 0, 128, 0, 7, registryRead, 7, 0, {3, 0x56, 0, 2, 3, -1}},
++        {1, -2, 65534, 255, 255, 7, registryRead, 7, 0, {3, 0x5c, 0, 2, 3, -1}},
++        {2, 127, 65535, 0, 0, 7, registryRead, 7, 0, {0, 0x52, 127, 2, 3, -1}},
++        {3, 30, 65534, 0, 0, 7, registryRead, 7, 0, {3, 0x50, 30, 4, 5, -1}},
++        {65535, 0, 65534, 0, 0, 2, registryRead, 2, 0, {2, 0x50, 0, 1, 2, -1}},
++        {45678, -1, 0, 2, 3, 65535, registryRead, 65535, 1, {65535, 0, 0, 0, 45678, -1}},
++        {32769, 0, 0, 0, 255, 65536, registryRead, 65536, 2, {65535, 0x5a, 0, 32768, 32769, -1}},
++    };
++    for (const auto& c : cases) {
++        registryHistory = {rows, c.reads, 0, true, c.mode};
++        const auto got = ja2_input_register(c.next, c.priority, c.cursor, c.movement,
++                                            c.button, c.count, c.reader);
++        const auto history = registryHistory;
++        registryHistory = {};
++        check(history.calls == c.reads, "registry reader count");
++        check(history.ordered, "registry reader index order");
++        check(got.index == c.expected.index, "registry insertion index");
++        check(got.flags == c.expected.flags, "registry registration flags");
++        check(got.priority == c.expected.priority, "registry registration priority");
++        check(got.id == c.expected.id, "registry assigned ID");
++        check(got.next_id == c.expected.next_id, "registry next ID");
++        check(got.rect == c.expected.rect, "registry help rect");
++    }
++
++    constexpr Ja2InputArea areas[] = {
++        {0, 0, 0, 0, 0, 0},
++        {0, 0, 7, -8, -5, 6},
++        {7, -8, 7, -8, 12, -14},
++        {-32768, 32767, 0, 0, 0, 0},
++        {32767, -32768, 0, 0, 0, 0},
++        {1, 0, 32767, 0, 32766, 1},
++        {-1, 0, -32768, 0, -32767, 1},
++        {0, 1, 0, 32767, 1, 32766},
++        {0, -1, 0, -32768, 1, -32767},
++        {1, 1, 0, 0, 32767, 1},
++        {-1, 1, 0, 0, -32768, 2},
++        {1, 1, 0, 0, 2, 32767},
++        {1, -1, 0, 0, 2, -32768},
++        {1, -1, -32768, 32767, 32766, -32767},
++        {-32768, 32767, -32768, 32767, 32767, -32768},
++    };
++    constexpr std::uint32_t flags[] = {0, 0x80000040u, 0x40000810u, 0xa000085fu};
++    constexpr std::int8_t priorities[] = {-128, -1, 0, 31, 127};
++    constexpr std::uint8_t ops[] = {0, 1, 2, 3, 4, 5, 6, 255};
++    constexpr std::uint8_t currents[] = {0, 1, 255};
++    for (const auto& a : areas) {
++        for (auto f : flags) {
++            for (auto p : priorities) {
++                for (auto requested : priorities) {
++                    for (auto op : ops) {
++                        for (auto current : currents) {
++                            const auto want = registryExpectedMutation(a, f, p, op, requested, current);
++                            const auto got = ja2_input_mutate(a, f, p, op, requested, current);
++                            check(got.flags == want.flags, "registry mutation flags");
++                            check(got.left == want.left, "registry mutation left");
++                            check(got.top == want.top, "registry mutation top");
++                            check(got.right == want.right, "registry mutation right");
++                            check(got.bottom == want.bottom, "registry mutation bottom");
++                            check(got.priority == want.priority, "registry mutation priority");
++                            check(got.changed == want.changed, "registry mutation changed");
++                            check(got.reset == want.reset, "registry mutation reset");
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
++enum class RegistryProbe { normal, assign, block, alter };
++RegistryProbe registryProbe=RegistryProbe::normal;
++unsigned registryCalls=0, mutationCalls=0;
++Ja2InputRegistration actualRegistration{};
++Ja2InputMutation actualMutation{};
++}
++extern "C" Ja2InputRegistration __real_ja2_input_register(UINT16,INT8,UINT16,UINT8,UINT8,std::size_t,Ja2MemberReader);
++extern "C" Ja2InputMutation __real_ja2_input_mutate(Ja2InputArea,UINT32,INT8,UINT8,INT8,UINT8);
++extern "C" Ja2InputRegistration __wrap_ja2_input_register(UINT16 next,INT8 priority,UINT16 cursor,UINT8 move,UINT8 click,
++                                                         std::size_t count,Ja2MemberReader read) {
++    auto result=__real_ja2_input_register(next,priority,cursor,move,click,count,read);
++    ++registryCalls;
++    actualRegistration=result;
++    if (registryProbe==RegistryProbe::assign) {
++        result.index=1; result.id=611; result.next_id=224;
++        result.priority=29; result.rect=-7; result.flags&=~static_cast<UINT32>(MSYS_BUTTON_CALLBACK);
++    }
++    if (registryProbe==RegistryProbe::block) result.id=0;
++    return result;
++}
++extern "C" Ja2InputMutation __wrap_ja2_input_mutate(Ja2InputArea area,UINT32 flags,INT8 priority,UINT8 op,INT8 value,UINT8 current) {
++    auto result=__real_ja2_input_mutate(area,flags,priority,op,value,current);
++    ++mutationCalls;
++    actualMutation=result;
++    if (registryProbe==RegistryProbe::block) result.changed=0;
++    if (registryProbe==RegistryProbe::alter) {
++        result.flags|=0x80000000u;
++        result.priority=61;
++        result.left=4; result.top=5; result.right=6; result.bottom=7;
++        result.reset=0;
++    }
++    return result;
++}
++
++namespace {
++void registryDispatch() {
++    Region a,b,c;
++    define(a,1);
++    check(registryCalls==1 && a.IDNumber==1,"one registration");
++    registryProbe=RegistryProbe::assign;
++    define(b,2,7,18,40);
++    check(registryCalls==2 && actualRegistration.id==2 && actualRegistration.index==0 &&
++          actualRegistration.next_id==3 && actualRegistration.priority==40 && actualRegistration.rect==-1 &&
++          (actualRegistration.flags&MSYS_BUTTON_CALLBACK),"registration before override");
++    check(MSYS_RegList==&a && a.next==&b && b.prev==&a && b.IDNumber==611 &&
++          b.PriorityLevel==29 && b.FastHelpRect==-7 && !(b.uiFlags&MSYS_BUTTON_CALLBACK),
++          "registration fields changed through ABI");
++    registryProbe=RegistryProbe::block;
++    c.IDNumber=217;
++    MSYS_DefineRegion(&c,0,0,9,9,31,MSYS_NO_CURSOR,nullptr,nullptr);
++    check(registryCalls==3 && actualRegistration.id==224 && !MSYS_RegionInList(&c) &&
++          c.IDNumber==217 && !sgp::NativeMouseRegionGeneration(&c),"blocked registration does not publish");
++    registryProbe=RegistryProbe::normal;
++    define(c,3,40,47);
++    check(registryCalls==4 && c.IDNumber==224,"blocked ID was not consumed");
++    MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS,2,3,FALSE,FALSE);
++    check(MSYS_CurrRegion==&a,"hover before mutation");
++    a.FastHelpTimer=13; a.uiFlags|=MSYS_FASTHELP;
++    registryProbe=RegistryProbe::block;
++    MSYS_DisableRegion(&a);
++    check(mutationCalls==1 && actualMutation.changed && actualMutation.reset &&
++          (a.uiFlags&MSYS_REGION_ENABLED) && (a.uiFlags&MSYS_FASTHELP),"mutation veto");
++    registryProbe=RegistryProbe::alter;
++    MSYS_MoveMouseRegionBy(&a,1,1);
++    check(mutationCalls==2 && actualMutation.left==1 && actualMutation.top==1 &&
++          actualMutation.reset && actualMutation.priority==31,"movement before override");
++    check((a.uiFlags&0x80000000u) && a.PriorityLevel==61 && a.RegionTopLeftX==4 && a.RegionTopLeftY==5 &&
++          a.RegionBottomRightX==6 && a.RegionBottomRightY==7 && a.FastHelpTimer==13 &&
++          (a.uiFlags&MSYS_FASTHELP),"movement and retained help through ABI");
++    registryProbe=RegistryProbe::normal;
++}
++#endif
++
++void registryMatrix(bool binary) {
++    std::uint64_t digest=14695981039346656037ULL;
++    const auto word=[&](auto v) {
++        const auto value=static_cast<std::uint32_t>(v);
++        digest=(digest ^ value)*1099511628211ULL;
++        if (binary) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++    };
++    Region a,b,c;
++    for (unsigned id=1; id<=65535; ++id) {
++        define(a,1);
++        check(a.IDNumber==id && a.next==&MSYS_SystemBaseRegion && !a.prev,"complete ID range");
++        word(a.IDNumber);
++        MSYS_RemoveRegion(&a);
++    }
++    define(a,1,0,9,MSYS_PRIORITY_AUTO);
++    check(a.IDNumber==1 && a.PriorityLevel==31,"wrap to first numeric ID");
++    a.IDNumber=2;
++    define(b,2,10,19,-128);
++    check(b.IDNumber==3 && b.PriorityLevel==0 && a.next==&b,"skip externally occupied ID");
++    b.IDNumber=4;
++    MSYS_ChangeRegionPriority(&a,-128);
++    MSYS_ChangeRegionPriority(&b,127);
++    check(a.PriorityLevel==-128 && MSYS_RegList==&a && a.next==&b,"priority edit preserves links");
++    define(c,3,20,29,31);
++    check(c.IDNumber==5 && MSYS_RegList==&c && c.next==&a && a.next==&b,"first unsorted insertion");
++    const auto generation=sgp::NativeMouseRegionGeneration(&c);
++    define(c,3,15,28,5);
++    check(sgp::NativeMouseRegionGeneration(&c)==generation && c.RegionTopLeftX==20,"duplicate ignored");
++    MSYS_ChangeRegionPriority(&c,-1);
++    check(c.PriorityLevel==31,"automatic priority in setter");
++    MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS,25,5,FALSE,FALSE);
++    c.uiFlags|=MSYS_FASTHELP; c.FastHelpTimer=1;
++    MSYS_MoveMouseRegionTo(&c,32767,0);
++    MSYS_MoveMouseRegionBy(&c,32767,0);
++    check(c.RegionTopLeftX==20 && c.FastHelpTimer==1 && (c.uiFlags&MSYS_FASTHELP),
++          "overflow keeps help state");
++    MSYS_MoveMouseRegionBy(&c,-5,1);
++    check(c.RegionTopLeftX==15 && c.RegionBottomRightX==24 && c.RegionTopLeftY==1 &&
++          c.RegionBottomRightY==20 && !(c.uiFlags&MSYS_FASTHELP) && c.FastHelpTimer==600,
++          "accepted move resets current help");
++    MSYS_RemoveRegion(&c); MSYS_RemoveRegion(&b); MSYS_RemoveRegion(&a);
++    sgp::CancelNativeMouseInput();
++    trace.clear();
++    std::array<Region,12> slots;
++    const auto snapshot=[&]() {
++        auto* prev=static_cast<MOUSE_REGION*>(nullptr);
++        unsigned length=0;
++        for (auto* p=MSYS_RegList;p;p=p->next) {
++            check(p->prev==prev && ++length<=slots.size()+1,"linked regions and no cycles");
++            prev=p;
++            word(p->UserData[0]); word(p->IDNumber); word(p->PriorityLevel); word(p->uiFlags);
++            word(p->RegionTopLeftX); word(p->RegionTopLeftY);
++            word(p->RegionBottomRightX); word(p->RegionBottomRightY);
++            word(p->FastHelpRect); word(p->FastHelpTimer); word(p->Cursor);
++            word(p==MSYS_CurrRegion); word(p==MSYS_PrevRegion);
++            word(p->MovementCallback!=nullptr); word(p->ButtonCallback!=nullptr);
++            word(sgp::NativeMouseRegionGeneration(p));
++        }
++        word(length); word(trace.size());
++        for (const auto& event:trace) { word(event.tag); word(event.reason); }
++        trace.clear();
++    };
++    std::uint32_t seed=0x5192ba10u;
++    for (unsigned i=0;i<1024;++i) {
++        seed=1664525u*seed+1013904223u;
++        const auto index=(seed>>16)%slots.size();
++        auto& r=slots[index];
++        const auto x=static_cast<INT16>(seed>>8), y=static_cast<INT16>(seed>>16);
++        const auto priority=static_cast<INT8>(seed>>21);
++        if (!MSYS_RegionInList(&r)) {
++            MSYS_MoveMouseRegionBy(&r,3,5);
++            MSYS_DefineRegion(&r,static_cast<UINT16>(index),0,static_cast<UINT16>(20+index),
++                              (seed&256)?19:65535,priority,(seed&512)?17:MSYS_NO_CURSOR,
++                              (seed&1024)?record:nullptr,(seed&2048)?record:nullptr);
++            MSYS_SetRegionUserData(&r,0,index+1);
++        } else switch ((seed>>4)%10) {
++        case 0: MSYS_EnableRegion(&r); break;
++        case 1: MSYS_DisableRegion(&r); break;
++        case 2: MSYS_AllowDisabledRegionFastHelp(&r,static_cast<BOOLEAN>(seed&255)); break;
++        case 3: MSYS_ChangeRegionPriority(&r,priority); break;
++        case 4: MSYS_MoveMouseRegionTo(&r,x,y); break;
++        case 5: MSYS_MoveMouseRegionBy(&r,x,y); break;
++        case 6: MSYS_MoveMouseRegionBy(&r,-1,1); break;
++        case 7: r.IDNumber=static_cast<UINT16>(seed%23u); break;
++        default: MSYS_RemoveRegion(&r); break;
++        }
++        if (i%7==0) MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS,seed%32u,6,FALSE,FALSE);
++        snapshot();
++    }
++#ifdef P710_RUST_INPUT
++    if (registryCalls!=65714 || mutationCalls!=615)
++        throw std::runtime_error("registration and mutation dispatch counts");
++#endif
++    if (!binary) std::cout<<"PASS: "<<checks<<" registry checks digest=0x"<<std::hex<<digest<<"\n";
++}
++
+ enum class RegionEdit { none, disable, clearFlag, removeCallback, swap, changeId, reuse, reenter };
+ RegionEdit regionEdit = RegionEdit::none;
+ unsigned swapped = 0;
+@@ -1579,6 +1932,27 @@ void cleanup() {
+ int main(int argc,char** argv) {
+     try {
+         if (argc==2) {
++            const bool registryRecord=!std::strcmp(argv[1],"--registry-record");
++            if (registryRecord || !std::strcmp(argv[1],"--registry")) {
++                check(MSYS_Init()!=0,"init registry");
++                registryMatrix(registryRecord);
++                MSYS_Shutdown();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_INPUT
++            if (!std::strcmp(argv[1],"--registry-abi")) {
++                registryAbi();
++                std::cout<<"PASS: "<<checks<<" registry ABI checks\n";
++                return 0;
++            }
++            if (!std::strcmp(argv[1],"--registry-dispatch")) {
++                check(MSYS_Init()!=0,"init registry dispatch");
++                registryDispatch();
++                MSYS_Shutdown();
++                std::cout<<"PASS: "<<checks<<" registry dispatch checks\n";
++                return 0;
++            }
++#endif
+             const bool pickRecord=!std::strcmp(argv[1],"--pick-record");
+             if (pickRecord || !std::strcmp(argv[1],"--pick")) {
+                 check(MSYS_Init()!=0,"init picking");

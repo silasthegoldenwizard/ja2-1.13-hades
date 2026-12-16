@@ -1,0 +1,459 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index 599271c..06a15fc 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -313,10 +313,33 @@ INT32 addImage(HVOBJECT object, bool takeOwnership, INT32 gray, INT32 off,
+ 
+ 
+ 
++#ifdef P710_RUST_INPUT
++Ja2InputArea guiArea(const GUI_BUTTON& b) {
++    return {b.XLoc,b.YLoc,b.Area.RegionTopLeftX,b.Area.RegionTopLeftY,
++            b.Area.RegionBottomRightX,b.Area.RegionBottomRightY};
++}
++SGPRect guiClip(Ja2InputArea area, SGPRect outer, UINT16 width, UINT16 height, bool icon) {
++    const auto r=ja2_input_gui_clip(area,{outer.iLeft,outer.iTop,outer.iRight,outer.iBottom},width,height,icon);
++    return {r.left,r.top,r.right,r.bottom};
++}
++#endif
+ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+     if (!b->string) return TRUE;
+     if (!IsFontLoaded(b->usFont) || b->sWrappedWidth==0 || b->sWrappedWidth < -1) return FALSE;
+     SGPRect outer{}; GetClippingRect(&outer);
++#ifdef P710_RUST_INPUT
++    const auto area=guiArea(*b);
++    const auto clip=guiClip(area,outer,width,height,false);
++    if (clip.iRight<=clip.iLeft || clip.iBottom<=clip.iTop) return TRUE;
++    const UINT16 fontHeight=b->bTextYOffset==-1 ? GetFontHeight(b->usFont) : 0;
++    const INT16 pixelsWide=b->bTextXOffset==-1 && b->bJustification!=BUTTON_TEXT_LEFT ?
++        StringPixLength(b->string,b->usFont) : 0;
++    const auto origin=ja2_input_gui_label(area,{b->sWrappedWidth,pixelsWide,fontHeight,
++        static_cast<UINT16>(clip.iRight),b->bTextXOffset,b->bTextYOffset,b->bTextXSubOffSet,b->bTextYSubOffSet,
++        b->bJustification,static_cast<UINT8>((b->uiFlags&BUTTON_CLICKED_ON) && b->fShiftText)});
++    const INT32 x=origin.x;
++    INT32 y=origin.y;
++#else
+     const INT32 bw=b->Area.RegionBottomRightX-b->Area.RegionTopLeftX;
+     const INT32 bh=b->Area.RegionBottomRightY-b->Area.RegionTopLeftY;
+     const INT32 tx=b->XLoc+3, ty=b->YLoc+2;
+@@ -333,6 +356,7 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+         default: x=(bw-6-StringPixLength(b->string,b->usFont))/2+tx; break;
+         }
+     }
++#endif
+     const auto before=sgp::CaptureNativeFontState();
+     struct Restore { sgp::NativeFontState s; ~Restore(){sgp::RestoreNativeFontState(s);} } restore{before};
+     if (!SetFont(b->usFont) || !SetFontDestBuffer(ButtonDestBuffer,clip.iLeft,clip.iTop,clip.iRight,clip.iBottom,FALSE)) return FALSE;
+@@ -350,10 +374,13 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+         SetRGBFontForeground(static_cast<UINT16>(fore));
+         if (b->sShadowColor<1) SetRGBFontShadow(UINT16(1));
+     }
++#ifndef P710_RUST_INPUT
+     if ((b->uiFlags & BUTTON_CLICKED_ON) && b->fShiftText) { ++x; ++y; }
++#endif
+     if (b->sWrappedWidth!=-1) {
+ 
+ 
++#ifndef P710_RUST_INPUT
+         if (b->bTextXOffset==-1) {
+             y=b->YLoc+2;
+             if (b->bJustification==BUTTON_TEXT_RIGHT) x=b->Area.RegionBottomRightX-3-b->sWrappedWidth;
+@@ -361,6 +388,7 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+             if (b->bJustification!=BUTTON_TEXT_LEFT && (b->uiFlags&BUTTON_CLICKED_ON) && b->fShiftText) {++x;++y;}
+         }
+         x+=b->bTextXSubOffSet; y+=b->bTextYSubOffSet;
++#endif
+ 
+ 
+         SetFontForeground(static_cast<UINT8>(fore)); SetFontBackground(0);
+@@ -383,9 +411,14 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+                 else if (end<text.size() && lastSpace!=std::wstring::npos && lastSpace>begin) {end=lastSpace; next=lastSpace+1;}
+                 if (end==begin && next==begin) {++end;next=end;}
+                 const std::wstring line=text.substr(begin,end-begin);
++#ifdef P710_RUST_INPUT
++                const INT32 lineX=x+ja2_input_gui_line(b->sWrappedWidth,StringPixLength(line.c_str(),b->usFont),
++                                                        b->bJustification);
++#else
+                 INT32 lineX=x, pixels=StringPixLength(line.c_str(),b->usFont);
+                 if (b->bJustification==BUTTON_TEXT_RIGHT) lineX+=b->sWrappedWidth-pixels;
+                 else if (b->bJustification==BUTTON_TEXT_CENTER) lineX+=(b->sWrappedWidth-pixels+1)/2;
++#endif
+                 if (sgp::DrawNativeFontText(lineX,y,line.c_str(),false)!=0) return FALSE;
+                 y+=GetFontHeight(b->usFont)+1;
+                 begin=next;
+@@ -393,7 +426,9 @@ BOOLEAN drawText(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+             return TRUE;
+         } catch (const std::bad_alloc&) {return FALSE;}
+     }
++#ifndef P710_RUST_INPUT
+     x+=b->bTextXSubOffSet; y+=b->bTextYSubOffSet;
++#endif
+ 
+ 
+     return sgp::DrawNativeFontText(x,y,b->string,false)==0 ? TRUE : FALSE;
+@@ -408,6 +443,15 @@ BOOLEAN drawIcon(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+     } else if (!GetVideoObject(&object,static_cast<UINT32>(b->iIconID))) return FALSE;
+     if (!validIndexed(object,static_cast<UINT16>(b->usIconIndex))) return FALSE;
+     const auto& frame=object->pETRLEObject[b->usIconIndex];
++#ifdef P710_RUST_INPUT
++    const auto area=guiArea(*b);
++    SGPRect outer{}; GetClippingRect(&outer);
++    auto clip=guiClip(area,outer,width,height,true);
++    if (clip.iRight<=clip.iLeft || clip.iBottom<=clip.iTop) return TRUE;
++    const auto origin=ja2_input_gui_icon(area,{frame.usWidth,frame.usHeight,frame.sOffsetX,frame.sOffsetY,
++        b->bIconXOffset,b->bIconYOffset,static_cast<UINT8>((b->uiFlags&BUTTON_CLICKED_ON) && b->fShiftImage)});
++    const INT32 x=origin.x,y=origin.y;
++#else
+     const INT32 bw=b->Area.RegionBottomRightX-b->XLoc, bh=b->Area.RegionBottomRightY-b->YLoc;
+     SGPRect outer{}; GetClippingRect(&outer);
+     SGPRect clip{std::max({INT32(b->XLoc)+3,outer.iLeft,0}),std::max({INT32(b->YLoc)+2,outer.iTop,0}),
+@@ -416,6 +460,7 @@ BOOLEAN drawIcon(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+     INT32 x=b->bIconXOffset==-1 ? b->XLoc+3+(bw-6-frame.usWidth-frame.sOffsetX)/2 : b->XLoc+b->bIconXOffset;
+     INT32 y=b->bIconYOffset==-1 ? b->YLoc+2+(bh-4-frame.usHeight-frame.sOffsetY)/2 : b->YLoc+b->bIconYOffset;
+     if ((b->uiFlags&BUTTON_CLICKED_ON) && b->fShiftImage) {++x;++y;}
++#endif
+     UINT32 pitch=0; BYTE* buffer=LockVideoSurface(ButtonDestBuffer,&pitch);
+     if (!buffer) return FALSE;
+     const BOOLEAN result=Blt8BPPDataTo16BPPBufferTransparentClip(reinterpret_cast<UINT16*>(buffer),pitch,object,x,y,static_cast<UINT16>(b->usIconIndex),&clip);
+@@ -423,11 +468,19 @@ BOOLEAN drawIcon(GUI_BUTTON* b, UINT16 width, UINT16 height) {
+ }
+ BOOLEAN drawGeneric(GUI_BUTTON* b, SGPRect clip) {
+     const auto& skin=genericSkins[b->ImageNum];
++#ifdef P710_RUST_INPUT
++    const bool hover=(b->Area.uiFlags&MSYS_MOUSE_IN_AREA) && gfRenderHilights;
++    const auto available=static_cast<UINT8>((skin.images[0]?1:0)|(skin.images[2]?4:0)|(skin.images[4]?16:0));
++    const auto index=ja2_input_gui_skin(b->uiFlags,hover,available);
++    if (index>4 || !skin.images[index]) return FALSE;
++    HVOBJECT object=skin.images[index];
++#else
+     HVOBJECT object=skin.images[1];
+     const bool hover=(b->Area.uiFlags&MSYS_MOUSE_IN_AREA) && gfRenderHilights;
+     if (!(b->uiFlags&BUTTON_ENABLED)) {if (skin.images[0]) object=skin.images[0];}
+     else if (b->uiFlags&BUTTON_CLICKED_ON) object=hover && skin.images[4] ? skin.images[4] : skin.images[3];
+     else if (hover && skin.images[2]) object=skin.images[2];
++#endif
+     const INT32 bw=b->Area.RegionBottomRightX-b->XLoc, bh=b->Area.RegionBottomRightY-b->YLoc;
+     UINT32 pitch=0; BYTE* buffer=LockVideoSurface(ButtonDestBuffer,&pitch);
+     if (!buffer) return FALSE;
+@@ -863,6 +916,11 @@ BOOLEAN DrawButton(INT32 id) {
+         return result;
+     }
+     const BUTTON_PICS& image = ButtonPictures[b->ImageNum];
++#ifdef P710_RUST_INPUT
++    const bool hover=(b->Area.uiFlags & MSYS_MOUSE_IN_AREA) && gfRenderHilights;
++    const INT32 frame=ja2_input_gui_frame(b->uiFlags,hover,(b->Area.ButtonState&MSYS_LEFT_BUTTON)!=0,
++        {image.Grayed,image.OffNormal,image.OffHilite,image.OnNormal,image.OnHilite});
++#else
+     INT32 frame = 0;
+     if (b->uiFlags & BUTTON_ENABLED) {
+         bool hilite = (b->Area.uiFlags & MSYS_MOUSE_IN_AREA) && gfRenderHilights;
+@@ -877,6 +935,7 @@ BOOLEAN DrawButton(INT32 id) {
+     } else if (image.Grayed != -1) frame = image.Grayed;
+     else if (b->uiFlags & BUTTON_CHECKBOX) frame = (b->uiFlags & BUTTON_CLICKED_ON) ? image.OnHilite : image.OffHilite;
+     else frame = image.OffNormal;
++#endif
+     if (frame < 0 || frame >= image.vobj->usNumberOfObjects) return FALSE;
+ 
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index f27df4e..52495b8 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -925,6 +925,19 @@ if(P710_IMAGES)
+     add_test(NAME ui.original_generic_buttons COMMAND p710_native_generic_button_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/generic-buttons")
+     set_tests_properties(ui.original_generic_buttons PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    set(layout_inputs "${CMAKE_CURRENT_BINARY_DIR}/artifacts/generic-buttons")
++    add_test(NAME input.layout_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout)
++    set_tests_properties(input.layout_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    if(P710_RUST_INPUT)
++      add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
++      target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
++      foreach(symbol IN ITEMS clip label line icon frame skin)
++        target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
++      endforeach()
++      add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
++      add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
++      set_tests_properties(input.layout_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+       p710_presentation p710_render p710_resources p710_images
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index b37c085..a320dac 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -15,6 +15,11 @@
+ #include <stdexcept>
+ #include <string>
+ #include <vector>
++#include <cstddef>
++#include <cstdint>
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++#endif
+ namespace {
+ unsigned checks=0;
+ void check(bool ok,const char* why){++checks;if(!ok)throw std::runtime_error(why);}
+@@ -185,6 +190,220 @@ void textIcons(INT32 font){
+     check(UnloadGenericButtonIcon(icon),"unbound icon frees actual object");
+     RemoveButton(id);check(UnloadGenericButtonImage(image),"text ownership release");
+ }
++std::uint64_t layoutDigest=14695981039346656037ULL;
++bool layoutRecord=false;
++void recordLayout(INT32 id) {
++    clear();
++    check(DrawButton(id),"draw layout matrix");
++    const auto p=pixels();
++    for (auto v:p) layoutDigest=(layoutDigest^v)*1099511628211ULL;
++    if (layoutRecord) std::cout.write(reinterpret_cast<const char*>(p.data()),32*24*2);
++}
++
++void layoutMatrix(INT32 font) {
++    const auto image=skin(true);
++    const auto icon=LoadGenericButtonIcon("generic_icon.sti");
++    wchar_t text[]=L"A B";
++    const auto id=CreateTextButton(text,static_cast<UINT32>(font),2,0,image,2,2,24,18,0,31,nullptr,nullptr);
++    auto* b=GetButtonPtr(id);
++    check(icon>=0 && b && SpecifyButtonIcon(id,icon,0,5,5,TRUE),"layout resources");
++    const auto flags=b->uiFlags;
++    SGPRect all{0,0,32,24}, partial{7,6,20,16}, empty{0,0,3,3};
++    gfRenderHilights=TRUE;
++    for (auto align:std::array<INT8,4>{-1,0,1,7}) {
++        for (auto wrap:std::array<INT16,3>{-1,4,9}) {
++            for (unsigned mode=0;mode<16;++mode) {
++                b->uiFlags=flags|(mode&1 ? BUTTON_CLICKED_ON : 0u);
++                if (mode&2) b->Area.uiFlags|=MSYS_MOUSE_IN_AREA;
++                else b->Area.uiFlags&=~static_cast<UINT32>(MSYS_MOUSE_IN_AREA);
++                b->sWrappedWidth=wrap;
++                b->bJustification=align;
++                b->bTextXOffset=mode&4 ? 6 : -1;
++                b->bTextYOffset=mode&8 ? 4 : -1;
++                b->bTextXSubOffSet=-1; b->bTextYSubOffSet=1;
++                b->bIconXOffset=mode&8 ? 5 : -1;
++                b->bIconYOffset=mode&4 ? 3 : -1;
++                b->fShiftText=TRUE; b->fShiftImage=TRUE;
++                for (auto clip:{all,partial,empty}) {
++                    SetClippingRect(&clip);
++                    recordLayout(id);
++                }
++            }
++        }
++    }
++    SetClippingRect(&all);
++    b->uiFlags=flags&~static_cast<UINT32>(BUTTON_ENABLED);
++    recordLayout(id);
++    RemoveButton(id);
++    check(UnloadGenericButtonIcon(icon) && UnloadGenericButtonImage(image),"release layout resources");
++
++    const auto frames=LoadButtonImage("generic_off.sti",0,1,2,3,4);
++    check(frames>=0,"quick frames");
++    const auto quick=QuickCreateButton(static_cast<UINT32>(frames),4,5,0,31,nullptr,nullptr);
++    auto* q=GetButtonPtr(quick);
++    check(q!=nullptr,"quick layout button");
++    for (unsigned mode=0;mode<64;++mode) {
++        q->uiFlags=BUTTON_DIRTY|(mode&1 ? BUTTON_ENABLED : 0u)|(mode&2 ? BUTTON_CLICKED_ON : 0u)|
++                   (mode&4 ? BUTTON_CHECKBOX : 0u);
++        if (mode&8) q->Area.uiFlags|=MSYS_MOUSE_IN_AREA;
++        else q->Area.uiFlags&=~static_cast<UINT32>(MSYS_MOUSE_IN_AREA);
++        q->Area.ButtonState=mode&16 ? MSYS_LEFT_BUTTON : 0;
++        gfRenderHilights=static_cast<BOOLEAN>((mode&32)!=0);
++        recordLayout(quick);
++    }
++    RemoveButton(quick);
++    UnloadButtonImage(frames);
++}
++#ifdef P710_RUST_INPUT
++unsigned layoutChange=0;
++std::array<unsigned,6> layoutCalls{};
++extern "C" Ja2InputClip __real_ja2_input_gui_clip(Ja2InputArea a,Ja2InputClip outer,UINT16 width,UINT16 height,UINT8 icon);
++extern "C" Ja2InputClip __wrap_ja2_input_gui_clip(Ja2InputArea a,Ja2InputClip outer,UINT16 width,UINT16 height,UINT8 icon) {
++    auto r=__real_ja2_input_gui_clip(a,outer,width,height,icon);
++    ++layoutCalls[0];
++    if (layoutChange==1) r.right=r.left;
++    return r;
++}
++extern "C" Ja2InputPoint __real_ja2_input_gui_label(Ja2InputArea a,Ja2InputLabel label);
++extern "C" Ja2InputPoint __wrap_ja2_input_gui_label(Ja2InputArea a,Ja2InputLabel label) {
++    auto r=__real_ja2_input_gui_label(a,label);
++    ++layoutCalls[1];
++    if (layoutChange==2) r.x+=2;
++    return r;
++}
++extern "C" INT32 __real_ja2_input_gui_line(INT16 wrap,INT16 pixels,INT8 align);
++extern "C" INT32 __wrap_ja2_input_gui_line(INT16 wrap,INT16 pixels,INT8 align) {
++    auto r=__real_ja2_input_gui_line(wrap,pixels,align);
++    ++layoutCalls[2];
++    if (layoutChange==3) r+=2;
++    return r;
++}
++extern "C" Ja2InputPoint __real_ja2_input_gui_icon(Ja2InputArea a,Ja2InputIcon icon);
++extern "C" Ja2InputPoint __wrap_ja2_input_gui_icon(Ja2InputArea a,Ja2InputIcon icon) {
++    auto r=__real_ja2_input_gui_icon(a,icon);
++    ++layoutCalls[3];
++    if (layoutChange==4) r.y+=2;
++    return r;
++}
++extern "C" INT32 __real_ja2_input_gui_frame(UINT32 flags,UINT8 hover,UINT8 left,Ja2InputFrames frames);
++extern "C" INT32 __wrap_ja2_input_gui_frame(UINT32 flags,UINT8 hover,UINT8 left,Ja2InputFrames frames) {
++    auto r=__real_ja2_input_gui_frame(flags,hover,left,frames);
++    ++layoutCalls[4];
++    if (layoutChange==5) r=4;
++    return r;
++}
++extern "C" UINT32 __real_ja2_input_gui_skin(UINT32 flags,UINT8 hover,UINT8 available);
++extern "C" UINT32 __wrap_ja2_input_gui_skin(UINT32 flags,UINT8 hover,UINT8 available) {
++    auto r=__real_ja2_input_gui_skin(flags,hover,available);
++    ++layoutCalls[5];
++    if (layoutChange==6) r=3;
++    return r;
++}
++void layoutAbi() {
++    static_assert(sizeof(Ja2InputArea)==12 && alignof(Ja2InputArea)==2);
++    static_assert(offsetof(Ja2InputArea,x)==0 && offsetof(Ja2InputArea,y)==2 && offsetof(Ja2InputArea,left)==4 && offsetof(Ja2InputArea,top)==6 && offsetof(Ja2InputArea,right)==8 && offsetof(Ja2InputArea,bottom)==10);
++    static_assert(sizeof(Ja2InputClip)==16 && alignof(Ja2InputClip)==4);
++    static_assert(offsetof(Ja2InputClip,left)==0 && offsetof(Ja2InputClip,top)==4 && offsetof(Ja2InputClip,right)==8 && offsetof(Ja2InputClip,bottom)==12);
++    static_assert(sizeof(Ja2InputPoint)==8 && alignof(Ja2InputPoint)==4 && offsetof(Ja2InputPoint,x)==0 && offsetof(Ja2InputPoint,y)==4);
++    static_assert(sizeof(Ja2InputLabel)==14 && alignof(Ja2InputLabel)==2);
++    static_assert(offsetof(Ja2InputLabel,wrap)==0 && offsetof(Ja2InputLabel,pixels)==2 && offsetof(Ja2InputLabel,height)==4 && offsetof(Ja2InputLabel,clip_right)==6);
++    static_assert(offsetof(Ja2InputLabel,dx)==8 && offsetof(Ja2InputLabel,dy)==9 && offsetof(Ja2InputLabel,sub_x)==10 && offsetof(Ja2InputLabel,sub_y)==11 && offsetof(Ja2InputLabel,align)==12 && offsetof(Ja2InputLabel,shift)==13);
++    static_assert(sizeof(Ja2InputIcon)==12 && alignof(Ja2InputIcon)==2);
++    static_assert(offsetof(Ja2InputIcon,width)==0 && offsetof(Ja2InputIcon,height)==2 && offsetof(Ja2InputIcon,offset_x)==4 && offsetof(Ja2InputIcon,offset_y)==6 && offsetof(Ja2InputIcon,dx)==8 && offsetof(Ja2InputIcon,dy)==9 && offsetof(Ja2InputIcon,shift)==10);
++    static_assert(sizeof(Ja2InputFrames)==20 && alignof(Ja2InputFrames)==4);
++    static_assert(offsetof(Ja2InputFrames,gray)==0 && offsetof(Ja2InputFrames,off)==4 && offsetof(Ja2InputFrames,off_hover)==8 && offsetof(Ja2InputFrames,on)==12 && offsetof(Ja2InputFrames,on_hover)==16);
++    const auto point = [](Ja2InputPoint p, Ja2InputPoint e, const char* msg) {
++        check(p.x==e.x && p.y==e.y,msg);
++    };
++    const auto clip = [](Ja2InputClip p, Ja2InputClip e, const char* msg) {
++        check(p.left==e.left && p.top==e.top && p.right==e.right && p.bottom==e.bottom,msg);
++    };
++    const Ja2InputArea a{100,-20,70,-30,151,13}, rev{-32768,32767,32767,32767,-32768,-32768};
++    const Ja2InputClip outer{105,-10,190,40}, wide{-2147483647,-2147483647,2147483647,2147483647};
++    clip(__real_ja2_input_gui_clip(a,outer,175,18,0),{105,0,175,18},"text clip");
++    clip(__real_ja2_input_gui_clip(a,outer,175,18,255),{105,0,148,11},"icon clip");
++    clip(__real_ja2_input_gui_clip(a,{0,4,103,9},65535,65535,0),{103,4,103,9},"empty clip");
++    clip(__real_ja2_input_gui_clip(rev,wide,65535,65535,0),{0,32769,-98306,-32770},"reversed text clip");
++    clip(__real_ja2_input_gui_clip(rev,wide,65535,65535,255),{0,32769,-32771,-32770},"reversed icon clip");
++    const std::int8_t align[]{-1,0,1,-128};
++    const Ja2InputPoint unwrapped[]{{103,0},{126,0},{120,0},{126,0}};
++    const Ja2InputPoint wrapped[]{{103,-13},{117,-12},{110,-12},{127,-12}};
++    for (int i=0;i<4;++i) {
++        point(__real_ja2_input_gui_label(a,{-1,22,16,148,-1,-1,-4,5,align[i],255}),unwrapped[i],"unwrapped auto label");
++        point(__real_ja2_input_gui_label(a,{35,22,16,148,-1,-1,-4,5,align[i],255}),wrapped[i],"wrapped auto label");
++    }
++    point(__real_ja2_input_gui_label(a,{35,22,16,148,-2,7,-4,5,0,255}),{95,-7},"wrapped explicit label");
++    point(__real_ja2_input_gui_label(a,{-3,22,16,148,-1,7,-4,5,0,255}),{99,-12},"wrapped negative width");
++    point(__real_ja2_input_gui_label(rev,{-1,32766,65534,65535,-1,-1,0,0,0,0}),{-81918,-32766},"label signed division");
++    point(__real_ja2_input_gui_label(rev,{-1,-32768,0,65535,-1,0,0,0,1,0}),{98300,32767},"label unsigned clip edge");
++    struct LineCase { std::int16_t wrap,pixels; std::int8_t align; std::int32_t expected; };
++    const LineCase lines[]{{-32768,32767,0,-32767},{32767,-32768,0,32768},{1,5,0,-1},
++        {1,3,0,0},{-32768,32767,1,-65535},{32767,-32768,1,65535},{35,22,-1,0},{35,22,127,0}};
++    for (const auto& c:lines)
++        check(__real_ja2_input_gui_line(c.wrap,c.pixels,c.align)==c.expected,"line alignment");
++    point(__real_ja2_input_gui_icon(a,{52,32,-2,2,-1,-1,255}),{102,-19},"shifted auto icon");
++    point(__real_ja2_input_gui_icon(a,{52,32,-2,2,-128,127,255}),{-27,108},"shifted explicit icon");
++    point(__real_ja2_input_gui_icon(rev,{65535,65534,32766,32766,-1,-1,0}),{-81918,-49150},"icon signed division");
++    const int frameValues[]{-9,11,-7,23,29};
++    const int normal[]{1,3}, highlight[]{2,4};
++    const unsigned idleSkin[]{1,3}, hoverSkin[]{2,4};
++    for (unsigned state=0;state<8;++state) {
++        const bool enabled=(state&1)!=0, clicked=(state&2)!=0, box=(state&4)!=0;
++        const std::uint32_t flags=0x80000000u|(state&3u)|(box?4096u:0u);
++        for (int h=0;h<2;++h) {
++            const auto hover=static_cast<std::uint8_t>(h?255:0);
++            for (unsigned mask=0;mask<32;++mask) {
++                const auto value=[&](int i) { return (mask&(1u<<i))?frameValues[i]:-1; };
++                const Ja2InputFrames f{value(0),value(1),value(2),value(3),value(4)};
++                for (int l=0;l<2;++l) {
++                    const int hi=value(highlight[clicked]), base=value(normal[clicked]);
++                    const int expected=!enabled ? (f.gray!=-1?f.gray:box?hi:f.off)
++                        : (h&&(!box||l)&&hi!=-1?hi:base!=-1?base:0);
++                    check(__real_ja2_input_gui_frame(flags,hover,static_cast<std::uint8_t>(l?255:0),f)==expected,"frame selection");
++                }
++            }
++            for (unsigned mask=0;mask<256;++mask) {
++                const unsigned alt=enabled?hoverSkin[clicked]:0;
++                const unsigned expected=((!enabled||h)&&(mask&(1u<<alt)))?alt:enabled?idleSkin[clicked]:1;
++                check(__real_ja2_input_gui_skin(flags,hover,static_cast<std::uint8_t>(mask))==expected,"skin selection");
++            }
++        }
++    }
++}
++void layoutDispatch(INT32 font) {
++    const auto image=skin();
++    const auto icon=LoadGenericButtonIcon("generic_icon.sti");
++    wchar_t text[]=L"A B";
++    const auto id=CreateTextButton(text,static_cast<UINT32>(font),2,0,image,2,2,24,18,0,31,nullptr,nullptr);
++    check(id>=0 && icon>=0 && SpecifyButtonIcon(id,icon,0,5,5,TRUE),"dispatch setup");
++    SpecifyButtonTextOffsets(id,5,3,FALSE);
++    SpecifyButtonTextJustification(id,BUTTON_TEXT_LEFT);
++    SpecifyButtonTextWrappedWidth(id,4);
++    auto draw=[](INT32 button,unsigned change) {
++        layoutCalls.fill(0);
++        layoutChange=change;
++        clear();
++        check(DrawButton(button),"dispatch draw");
++        return pixels();
++    };
++    const auto original=draw(id,0);
++    check(layoutCalls==std::array<unsigned,6>{2,1,2,1,0,1},"text and icon calls");
++    for (unsigned change:{1u,2u,3u,4u,6u}) {
++        check(draw(id,change)!=original && layoutCalls[change-1]>0,"changed layout reaches pixels");
++    }
++    RemoveButton(id);
++    check(UnloadGenericButtonIcon(icon) && UnloadGenericButtonImage(image),"release dispatch resources");
++    const auto frames=LoadButtonImage("generic_off.sti",0,1,2,3,4);
++    check(frames>=0,"quick button frames");
++    const auto quick=QuickCreateButton(static_cast<UINT32>(frames),4,5,0,31,nullptr,nullptr);
++    check(quick>=0,"quick button setup");
++    const auto normal=draw(quick,0);
++    check(draw(quick,5)!=normal && layoutCalls[4]==1,"changed frame reaches pixels");
++    RemoveButton(quick);
++    UnloadButtonImage(frames);
++    layoutChange=0;
++}
++#endif
+ void invalid(){
+     check(LoadGenericButtonImages(nullptr,nullptr,nullptr,"generic_on.sti",nullptr,nullptr,0,0,0)==-1,"missing mandatory skin filename");
+     check(LoadGenericButtonImages(nullptr,"generic_short.sti",nullptr,"generic_on.sti",nullptr,nullptr,0,0,0)==-1,"reject missing ninth fill frame");
+@@ -199,7 +418,14 @@ void invalid(){
+ void cleanup(){ShutdownButtonSystem();MSYS_Shutdown();ShutdownFontManager();ShutdownVideoSurfaceManager();ShutdownVideoObjectManager();fileman::CloseAll();vfs::Log::flushDeleteAll();vfs::CVirtualFileSystem::shutdownVFS();vfs::ObjectAllocator::clear();}
+ }
+ int main(int argc,char** argv){try{
+-    if(argc!=2)throw std::runtime_error("expected authored generic fixture root");
++#ifdef P710_RUST_INPUT
++    if(argc==2 && !std::strcmp(argv[1],"--layout-abi")) {
++        layoutAbi();
++        std::cout<<"PASS: "<<checks<<" layout ABI checks\n";
++        return 0;
++    }
++#endif
++    if(argc!=2 && argc!=3)throw std::runtime_error("expected authored generic fixture root");
+     const auto root=std::filesystem::canonical(argv[1]);auto directory=std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(),vfs::Path(root.u8string()));
+     check(directory->init(),"fixture directory");auto profile=std::make_unique<vfs::CVirtualProfile>("generic-buttons",vfs::Path(root.u8string()),false);
+     profile->addLocation(directory.get());auto* location=directory.release();auto* mounted=profile.get();getVFS()->getProfileStack()->pushProfile(profile.release());
+@@ -208,6 +434,24 @@ int main(int argc,char** argv){try{
+     const auto font=LoadFontFile("generic_font.sti");check(font>=0,"authored font load");MSYS_Init();check(InitButtonSystem(),"buttons init");
+     VSURFACE_DESC d{};d.fCreateFlags=VSURFACE_CREATE_DEFAULT;d.usWidth=32;d.usHeight=24;d.ubBitDepth=16;
+     check(AddVideoSurface(&d,&target)&&SetButtonDestBuffer(target),"real offscreen RGB565 destination");SGPRect all{0,0,32,24};SetClippingRect(&all);
++    if(argc==3) {
++        layoutRecord=!std::strcmp(argv[2],"--layout-record");
++        if(layoutRecord || !std::strcmp(argv[2],"--layout")) {
++            layoutMatrix(font);
++            cleanup();
++            if(!layoutRecord) std::cout<<"PASS: "<<checks<<" layout checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if(!std::strcmp(argv[2],"--layout-dispatch")) {
++            layoutDispatch(font);
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" layout dispatch checks\n";
++            return 0;
++        }
++#endif
++        throw std::runtime_error("unknown layout test");
++    }
+     borderStates();remainderAndBackground();textIcons(font);invalid();eventLifetime();anchorSounds();
+     cleanup();std::cout<<"PASS: "<<checks<<" generic nine-piece/icon/wrapped-font assertions; authored data only\n";return 0;
+ }catch(const std::exception& e){cleanup();std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

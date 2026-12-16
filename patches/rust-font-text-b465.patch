@@ -1,0 +1,296 @@
+diff --git a/sgp/NativeFont.cpp b/sgp/NativeFont.cpp
+index 9712c64..09b850c 100644
+--- a/sgp/NativeFont.cpp
++++ b/sgp/NativeFont.cpp
+@@ -494,6 +494,18 @@ static UINT32 codedPrint(UINT8* buffer, UINT32 pitch, INT32 x, INT32 y,
+ 
+ 
+ 
++#ifdef P710_RUST_FONT
++    const auto plan=ja2_text_font_codes(reinterpret_cast<const std::int32_t*>(formatted),static_cast<std::size_t>(count));
++    if (!plan.ok || plan.count>511) return failure;
++    const auto resolve=[&](UINT16 id){return id==JA2_FONT_ORIGINAL?original:indexed(static_cast<UINT8>(id));};
++    for (std::size_t i=0;i<plan.count;++i) {
++        if (plan.positions[i]>=count) return failure;
++        text[i]=formatted[plan.positions[i]];
++        colors[i]=resolve(plan.colors[i]);
++    }
++    written=plan.count;
++    current=resolve(plan.current);
++#else
+     for (int i=0;i<count;++i) {
+         if (formatted[i]==180) {
+             if (++i==count) return failure;
+@@ -501,6 +513,7 @@ static UINT32 codedPrint(UINT8* buffer, UINT32 pitch, INT32 x, INT32 y,
+         } else if (formatted[i]==181) current=original;
+         else { text[written]=formatted[i]; colors[written++]=current; }
+     }
++#endif
+     text[written]=0;
+     const auto result=literal(buffer,pitch,FontDefault,x,y,text,true,surface,colors);
+     if (result==0) foreground=current;
+diff --git a/sgp/NativeTooltipText.cpp b/sgp/NativeTooltipText.cpp
+index 51f8f2a..42c772d 100644
+--- a/sgp/NativeTooltipText.cpp
++++ b/sgp/NativeTooltipText.cpp
+@@ -8,6 +8,12 @@
+ #include <cstring>
+ #include <limits>
+ #include <utility>
++#ifdef P710_RUST_FONT
++#include "ja2_text.h"
++#include <cstdint>
++#include <type_traits>
++static_assert(sizeof(wchar_t)==4 && std::is_signed_v<wchar_t> && alignof(wchar_t)==alignof(std::int32_t));
++#endif
+ namespace {
+ struct Binding {
+     INT32 regular=-1,bold=-1,scalableRegular=-1,scalableBold=-1;
+@@ -79,6 +85,29 @@ bool LayoutNativeTooltipText(const wchar_t* input,UINT32 screen,NativeTooltipLay
+     if (length==4096) return false;
+     try {
+         NativeTooltipLayout result;result.lineHeight=fh;
++#ifdef P710_RUST_FONT
++        std::vector<Ja2FontRun> spans(length);
++        const auto plan=ja2_text_font_help(reinterpret_cast<const std::int32_t*>(input),length,fh,screen,
++            spans.data(),spans.size());
++        if (!plan.ok || plan.count>length) return false;
++        result.lines=plan.lines;
++        INT32 x=0,y=0;
++        for (std::size_t i=0;i<plan.count;++i) {
++            const auto& span=spans[i];
++            if (span.begin>span.end || span.end>length) return false;
++            if (span.ellipsis || span.y!=y) x=0;
++            y=span.y;
++            std::wstring run;
++            if (span.ellipsis) run=L"...";
++            else for (std::size_t j=span.begin;j<span.end;++j) if (input[j]!=L'|') run.push_back(input[j]);
++            INT32 width=0;
++            if (!measure(run,span.bold!=0,width)) return false;
++            if (!span.ellipsis && (width<0 || x>std::numeric_limits<INT32>::max()-width)) return false;
++            result.runs.push_back({std::move(run),x,y,span.bold!=0});
++            x+=width;
++            result.width=std::max(result.width,x);
++        }
++#else
+         std::wstring run;INT32 x=0,line=0;bool bold=false;
+         const auto flush=[&]() {
+             if (run.empty()) return true;
+@@ -104,6 +133,7 @@ bool LayoutNativeTooltipText(const wchar_t* input,UINT32 screen,NativeTooltipLay
+             }
+         }
+         if (!flush()) return false;
++#endif
+         output=std::move(result);return true;
+     } catch (...) { return false; }
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 0512533..b660095 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -782,6 +782,11 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/NativeButtons.cpp"
+       "${P710_SOURCE_ROOT}/sgp/NativeButtonSounds.cpp")
+     target_link_libraries(p710_ui PUBLIC p710_input p710_video p710_render bfVFS)
++    if(P710_RUST_FONT)
++      add_dependencies(p710_ui p710_rust_text_header)
++      target_compile_definitions(p710_ui PRIVATE P710_RUST_FONT)
++      target_link_libraries(p710_ui PUBLIC ja2_text_ffi)
++    endif()
+     foreach(kind tests viewer)
+       add_executable(p710_native_mouse_button_${kind} native_mouse_button_${kind}.cpp)
+       target_link_libraries(p710_native_mouse_button_${kind} PRIVATE p710_ui p710_input
+@@ -867,7 +872,21 @@ if(P710_IMAGES)
+     set_tests_properties(ui.checkbox_contracts PROPERTIES FIXTURES_REQUIRED button_inputs)
+     add_test(NAME ui.fast_help_contracts COMMAND p710_native_fast_help_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" "${P710_PACKAGED_REGULAR_FONT}" "${P710_PACKAGED_BOLD_FONT}")
+-    set_tests_properties(ui.fast_help_contracts PROPERTIES FIXTURES_REQUIRED render_inputs)
++    add_test(NAME ui.font_markup_matrix COMMAND p710_native_fast_help_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --markup)
++    set_tests_properties(ui.fast_help_contracts ui.font_markup_matrix PROPERTIES FIXTURES_REQUIRED render_inputs)
++    if(P710_RUST_FONT)
++      add_dependencies(p710_native_fast_help_tests p710_rust_text_header)
++      target_compile_definitions(p710_native_fast_help_tests PRIVATE P710_TEST_RUST_FONT)
++      target_link_libraries(p710_native_fast_help_tests PRIVATE ja2_text_ffi)
++      target_link_options(p710_native_fast_help_tests PRIVATE
++        "LINKER:--wrap=ja2_text_font_codes" "LINKER:--wrap=ja2_text_font_help")
++      foreach(mode abi dispatch)
++        add_test(NAME ui.font_markup_rust_${mode} COMMAND p710_native_fast_help_tests
++          "${CMAKE_CURRENT_BINARY_DIR}/artifacts/rendering" --${mode})
++        set_tests_properties(ui.font_markup_rust_${mode} PROPERTIES FIXTURES_REQUIRED render_inputs)
++      endforeach()
++    endif()
+     add_test(NAME ui.original_menu_apis COMMAND p710_native_menu_api_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/buttons")
+     set_tests_properties(ui.original_menu_apis PROPERTIES FIXTURES_REQUIRED button_inputs)
+diff --git a/tests/native-core/native_fast_help_tests.cpp b/tests/native-core/native_fast_help_tests.cpp
+index 4237010..62c3c4e 100644
+--- a/tests/native-core/native_fast_help_tests.cpp
++++ b/tests/native-core/native_fast_help_tests.cpp
+@@ -3,6 +3,9 @@
+ #include "native_font.h"
+ #include "NativeScalableFont.h"
+ #include "NativeTooltipText.h"
++#ifdef P710_TEST_RUST_FONT
++#include "ja2_text.h"
++#endif
+ #include "native_buttons.h"
+ #include "clip_state.h"
+ #include "shading.h"
+@@ -50,6 +53,123 @@ bool same(const sgp::NativeFontState& a,const sgp::NativeFontState& b) {
+         a.region.iLeft==b.region.iLeft && a.region.iTop==b.region.iTop && a.region.iRight==b.region.iRight && a.region.iBottom==b.region.iBottom &&
+         a.scalable==b.scalable && a.scalableColor==b.scalableColor;
+ }
++std::uint64_t digest=14695981039346656037ull;
++void record(std::uint32_t n) {
++    for (unsigned i=0;i<4;i++) { digest^=n&255; digest*=1099511628211ull; n>>=8; }
++}
++void prepareMarkup(UINT32 target,INT32 regular,INT32 bold) {
++    check(SetFont(regular) && SetFontDestBuffer(target,0,0,64,48,FALSE),"markup destination");
++    check(sgp::ConfigureNativeTooltipText(regular,bold,target),"markup font binding");
++    auto* f=GetFontObject(regular);
++    for (unsigned i=0;i<256;i++) {
++        auto& e=f->pPaletteEntry[i];
++        e.peRed=static_cast<UINT8>(i); e.peGreen=static_cast<UINT8>(255-i); e.peBlue=127;
++    }
++    SetRGBFontForeground(static_cast<UINT16>(0x1234)); SetRGBFontBackground(0,0,0); SetRGBFontShadow(static_cast<UINT16>(0));
++}
++void markupMatrix(UINT32 target) {
++    for (unsigned n=0,num=1;n<=7;n++,num*=4) for (unsigned k=0;k<num;k++) {
++        std::wstring input(n,L'A');
++        auto digits=k;
++        for (auto& ch:input) {ch=L"AB|\n"[digits%4]; digits/=4;}
++        for (unsigned h : {11u,17u,18u,22u,48u}) {
++            sgp::NativeTooltipLayout out;
++            check(sgp::LayoutNativeTooltipText(input.c_str(),h,out),"tooltip matrix");
++            record(out.width); record(out.lines); record(out.lineHeight); record(out.runs.size());
++            for (const auto& run:out.runs) {
++                record(run.x); record(run.y); record(run.bold); record(run.text.size());
++                for (auto ch:run.text) record(ch);
++            }
++        }
++    }
++    std::wstring limit(4095,L'A'); sgp::NativeTooltipLayout out;
++    check(sgp::LayoutNativeTooltipText(limit.c_str(),48,out) && out.runs.size()==1 &&
++          out.runs.front().text==limit,"4095 input units");
++    limit.push_back(L'B');
++    check(!sgp::LayoutNativeTooltipText(limit.c_str(),48,out) && out.runs.front().text.size()==4095,
++          "rejection retains layout");
++    static constexpr wchar_t alphabet[]={L'A',L'B',180,181,511};
++    for (unsigned n=0,num=1;n<=5;n++,num*=5) for (unsigned k=0;k<num;k++) {
++        std::wstring input(n,L'A');
++        auto digits=k;
++        for (auto& ch:input) {ch=alphabet[digits%5];digits/=5;}
++        SetRGBFontForeground(static_cast<UINT16>(0x1234));
++        UINT32 pitch=0; auto* p=LockVideoSurface(target,&pitch);
++        check(p!=nullptr,"reset coded destination");
++        std::memset(p,0x6a,48*pitch); UnLockVideoSurface(target);
++        auto status=mprintf_coded(0,0,input.data());
++        auto after=read(target); auto state=sgp::CaptureNativeFontState();
++        record(status); record(state.foreground);
++        for (auto v:after.bytes) { digest^=v; digest*=1099511628211ull; }
++        if (status==UINT32_MAX)
++            check(state.foreground==0x1234 && std::all_of(after.bytes.begin(),after.bytes.end(),
++                  [](BYTE v){return v==0x6a;}),"invalid control has no side effects");
++    }
++}
++#ifdef P710_TEST_RUST_FONT
++unsigned codeCalls=0,helpCalls=0;
++int forceMarkup=0;
++extern "C" Ja2FontCodes __real_ja2_text_font_codes(const int32_t*,size_t);
++extern "C" Ja2FontCodes __wrap_ja2_text_font_codes(const int32_t* p,size_t n) {
++    ++codeCalls;
++    auto result=__real_ja2_text_font_codes(p,n);
++    if (forceMarkup==1) result.ok=0;
++    if (forceMarkup==2 && result.count) result.colors[0]=result.current=255;
++    return result;
++}
++extern "C" Ja2FontHelp __real_ja2_text_font_help(const int32_t*,size_t,int32_t,uint32_t,Ja2FontRun*,size_t);
++extern "C" Ja2FontHelp __wrap_ja2_text_font_help(const int32_t* p,size_t n,int32_t h,uint32_t screen,
++                                               Ja2FontRun* out,size_t cap) {
++    ++helpCalls;
++    auto result=__real_ja2_text_font_help(p,n,h,screen,out,cap);
++    if (forceMarkup==1) result.ok=0;
++    if (forceMarkup==2 && result.count) {out[0].y=19;out[0].bold=1;}
++    return result;
++}
++void markupDispatch(UINT32 target) {
++    sgp::NativeTooltipLayout out; out.width=12345;
++    forceMarkup=1;
++    check(!sgp::LayoutNativeTooltipText(L"A",48,out) && out.width==12345 && helpCalls==1,
++          "no fallback on rejected layout");
++    auto before=read(target); auto state=sgp::CaptureNativeFontState(); wchar_t text[]=L"A";
++    check(mprintf_coded(0,0,text)==UINT32_MAX && codeCalls==1 && read(target).bytes==before.bytes &&
++          same(state,sgp::CaptureNativeFontState()),"rejected colors leave state and pixels");
++    forceMarkup=2;
++    check(sgp::LayoutNativeTooltipText(L"A",48,out) && out.runs.size()==1 && out.runs[0].bold &&
++          out.runs[0].y==19 && helpCalls==2,"layout result used");
++    check(mprintf_coded(0,0,text)==0 && codeCalls==2 && sgp::CaptureNativeFontState().foreground==0xf80f &&
++          pixel(read(target),2,0)==0xf80f,"foreground and painted color used");
++}
++void markupAbi() {
++    int32_t text[]={124,65,124,66,67,10,124,65};
++    Ja2FontRun runs[4]{}; runs[0].y=77; runs[3].y=99;
++    auto plan=ja2_text_font_help(text,8,3,18,runs,2);
++    check(!plan.ok && runs[0].y==77,"short output untouched");
++    check(!ja2_text_font_help(text,8,0,18,runs,4).ok &&
++          !ja2_text_font_help(text,8,3,10,runs,4).ok &&
++          !ja2_text_font_help(text,4096,3,18,runs,4).ok,"invalid layout bounds");
++    check(!ja2_text_font_help(text,8,3,18,nullptr,4).ok &&
++          !ja2_text_font_help(nullptr,8,3,18,runs,4).ok &&
++          !ja2_text_font_help(text,8,3,18,reinterpret_cast<Ja2FontRun*>(text),2).ok && text[0]==124,
++          "null and alias");
++    plan=ja2_text_font_help(text,8,3,18,runs,3);
++    check(plan.ok && plan.lines==2 && plan.count==3 && runs[0].begin==1 && runs[0].end==4 &&
++          runs[0].bold && !runs[1].bold && runs[2].bold && runs[2].y==4 && runs[3].y==99,"runs and guard");
++    plan=ja2_text_font_help(text,8,3,17,runs,3);
++    check(plan.ok && plan.lines==1 && runs[2].ellipsis && runs[2].y==0,"ellipsis");
++    check(ja2_text_font_help(nullptr,0,1,11,nullptr,0).ok,"empty help");
++    int32_t codes[]={65,180,-1,66,181,0,180,256};
++    auto result=ja2_text_font_codes(codes,8);
++    check(result.ok && result.count==3 && result.positions[2]==5 && result.current==0 &&
++          result.colors[0]==256 && result.colors[1]==255 && result.colors[2]==256,"controls and low byte");
++    result=ja2_text_font_codes(codes,7);
++    check(!result.ok && !result.count && result.positions[1]==0 && result.colors[0]==0,"no partial plan");
++    check(ja2_text_font_codes(nullptr,0).ok && !ja2_text_font_codes(nullptr,1).ok &&
++          !ja2_text_font_codes(codes,512).ok,"code lengths");
++    int32_t bound[511]{}; result=ja2_text_font_codes(bound,511);
++    check(result.ok && result.count==511 && result.positions[510]==510,"maximum length");
++}
++#endif
+ void run(UINT32 target,INT32 regular,INT32 bold) {
+     BuildShadeTable(); check(ShadeTable[0xffff]==0x7bcf && ShadeTable[0x7bcf]==0x39c7,"literal source shade tables");
+     for (INT32 f:{regular,bold}) {
+@@ -277,7 +397,7 @@ void cleanup() {
+ }
+ int main(int argc,char** argv) {
+     try {
+-        check(argc==4,"render fixture directory and public regular/bold TTF arguments"); const auto root=std::filesystem::canonical(argv[1]);
++        check(argc==4 || argc==3,"render fixture directory and public regular/bold TTF arguments"); const auto root=std::filesystem::canonical(argv[1]);
+         auto dir=std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(),vfs::Path(root.u8string())); check(dir->init(),"authored fixture directory");
+         auto profile=std::make_unique<vfs::CVirtualProfile>("help",vfs::Path(root.u8string()),false); profile->addLocation(dir.get());
+         auto* location=dir.release(); auto* mounted=profile.get(); getVFS()->getProfileStack()->pushProfile(profile.release());
+@@ -286,7 +406,22 @@ int main(int argc,char** argv) {
+         UINT16 values[]={65,66,32}; FontTranslationTable translation{3,values}; check(InitializeFontManager(16,&translation),"real bitmap-font manager");
+         const auto normal=LoadFontFile(const_cast<char*>("font.sti")), bold=LoadFontFile(const_cast<char*>("font_alt.sti")); check(normal>=0&&bold>=0,"authored ETRLE fonts");
+         VSURFACE_DESC desc{}; desc.fCreateFlags=VSURFACE_CREATE_DEFAULT; desc.usWidth=64; desc.usHeight=48; desc.ubBitDepth=16;
+-        UINT32 target=0; check(AddVideoSurface(&desc,&target),"real padded RGB565 surface"); run(target,normal,bold);
++        UINT32 target=0; check(AddVideoSurface(&desc,&target),"real padded RGB565 surface");
++        if (argc==3) {
++            const std::string mode=argv[2];
++            prepareMarkup(target,normal,bold);
++            if (mode=="--markup") markupMatrix(target);
++#ifdef P710_TEST_RUST_FONT
++            else if (mode=="--abi") markupAbi();
++            else if (mode=="--dispatch") markupDispatch(target);
++#endif
++            else throw std::runtime_error("unknown markup mode");
++            sgp::ClearNativeTooltipText(); DeleteVideoSurfaceFromIndex(target); cleanup();
++            std::cout<<"PASS: "<<checks<<" font markup "<<mode<<" checks";
++            if (mode=="--markup") std::cout<<"; digest=0x"<<std::hex<<digest;
++            std::cout<<'\n'; return 0;
++        }
++        run(target,normal,bold);
+         scaled(target,normal,bold,std::filesystem::canonical(argv[2]),std::filesystem::canonical(argv[3]));cleanup();
+         std::cout<<"PASS: "<<checks<<" actual native fast-help assertions\n"; return 0;
+     } catch (const std::exception& e) { std::cerr<<"FAIL after "<<checks<<" assertions: "<<e.what()<<'\n'; cleanup(); return 1; }

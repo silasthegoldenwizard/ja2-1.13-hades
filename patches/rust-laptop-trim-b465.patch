@@ -1,0 +1,372 @@
+diff --git a/Utils/WordWrap.cpp b/Utils/WordWrap.cpp
+index b3f33d2..8c446e0 100644
+--- a/Utils/WordWrap.cpp
++++ b/Utils/WordWrap.cpp
+@@ -589,7 +589,7 @@ UINT16 WrapOutput(void* context, Ja2WrapEvent event, const int32_t* units, size_
+ 		{
+ 			case 1: return WFGetFontHeight(event.font);
+ 			case 3: SetFontShadow(event.color); return 0;
+-			case 2: case 4: break;
++			case 2: case 4: case 5: break;
+ 			default: throw std::logic_error("Invalid line wrap event");
+ 		}
+ 		if (count >= out.capacity || (count && !units))
+@@ -598,6 +598,8 @@ UINT16 WrapOutput(void* context, Ja2WrapEvent event, const int32_t* units, size_
+ 		out.text[count] = 0;
+ 		if (event.kind == 2)
+ 			return static_cast<UINT16>(WFStringPixLength(out.text, event.font));
++		if (event.kind == 5)
++			return static_cast<UINT16>(StringPixLength(out.text, event.font));
+ 		DrawTextToScreen(out.text, event.x, event.y, event.width, event.font, event.color,
+ 			out.background, out.dirty, event.centered ? CENTER_JUSTIFIED : LEFT_JUSTIFIED);
+ 	}
+@@ -1119,6 +1121,25 @@ if(g_lang != i18n::Lang::zh) {
+ 
+ void CleanOutControlCodesFromString(STR16 pSourceString, STR16 pDestString)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!pSourceString || !pDestString) return;
++	const auto end = reinterpret_cast<uintptr_t>(pSourceString + std::wcslen(pSourceString));
++	while (*pSourceString)
++	{
++		const auto dest = reinterpret_cast<uintptr_t>(pDestString);
++		const UINT8 budget = dest > reinterpret_cast<uintptr_t>(pSourceString) && dest < end ? 1 : 64;
++		Ja2StripInput input{};
++		for (unsigned i = 0; i <= budget && pSourceString[i]; ++i)
++			input.units[i] = pSourceString[i];
++		const auto block = ja2_laptop_trim_strip(input, budget);
++		if (!block.consumed || block.consumed > budget + 1 || block.written > budget)
++			throw std::logic_error("Invalid control code block");
++		std::copy_n(block.units, block.written, pDestString);
++		pDestString += block.written;
++		pSourceString += block.consumed;
++	}
++	*pDestString = 0;
++#else
+ 	INT32		iSourceCounter=0;
+ 	INT32		iDestCounter=0;
+ 
+@@ -1198,6 +1219,7 @@ void CleanOutControlCodesFromString(STR16 pSourceString, STR16 pDestString)
+ 	pDestString[ iDestCounter ] = L'\0';
+ 
+ 	return;
++#endif
+ }
+ 
+ 
+@@ -2203,6 +2225,21 @@ BOOLEAN ReduceStringLength(STR16 text,UINT32 width,INT32 font)
+ 
+     std::size_t length=0;while (length<1024 && text[length]) ++length;
+     if (length==1024) return FALSE;
++#ifdef P710_RUST_LAPTOP
++    int32_t units[1024];
++    std::copy_n(text, length, units);
++    CHAR16 scratch[4];
++    WrappedTextOutput out{scratch, 4, 0, FALSE, {}};
++    const auto count = ja2_laptop_trim_prefix(units, length, width, WFStringPixLength(text, font),
++        font, {&out, WrapOutput});
++    if (out.failure) std::rethrow_exception(out.failure);
++    if (count == -1) return TRUE;
++    if (count < 0 || static_cast<size_t>(count) + 3 > length) return FALSE;
++    CHAR16 prefix[1024];
++    std::copy_n(text, count, prefix);
++    prefix[count] = 0;
++    return ja2::native::FormatWide(text, length + 1, L"%s%s", prefix, L"...") >= 0 ? TRUE : FALSE;
++#else
+     if (static_cast<UINT32>(WFStringPixLength(text,font))<=width) return TRUE;
+     CHAR16 dots[]=L"...";
+     UINT32 used=static_cast<UINT32>(StringPixLength(dots,font));
+@@ -2218,6 +2255,7 @@ BOOLEAN ReduceStringLength(STR16 text,UINT32 width,INT32 font)
+     }
+     prefix[count]=0;
+     return ja2::native::FormatWide(text,length+1,L"%s%s",prefix,dots)>=0?TRUE:FALSE;
++#endif
+ }
+ #else
+ BOOLEAN ReduceStringLength( STR16 pString, UINT32 uiWidthToFitIn, INT32 iFont )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b5e20b7..db69542 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z12IsFontLoadedi"
+   "LINKER:--wrap=_Z12gprintfdirtyssPKwz"
+   "LINKER:--wrap=_Z28VarFindFontCenterCoordinatesssssiPsS_PKwz"
+   "LINKER:--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
+@@ -888,6 +889,7 @@ add_test(NAME laptop.envelope COMMAND p710_native_laptop_state_tests --envelope)
+ add_test(NAME laptop.folio COMMAND p710_native_laptop_state_tests --folio)
+ add_test(NAME laptop.origin COMMAND p710_native_laptop_state_tests --origin)
+ add_test(NAME laptop.wrap COMMAND p710_native_laptop_state_tests --wrap)
++add_test(NAME laptop.trim COMMAND p710_native_laptop_state_tests --trim)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -907,7 +909,8 @@ if(P710_RUST_LAPTOP)
+       envelope_row envelope_reduce
+       folio_append folio_get
+       origin_plan origin_row
+-      wrap_run)
++      wrap_run
++      trim_strip trim_prefix)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -939,6 +942,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.folio_dispatch COMMAND p710_native_laptop_state_tests --folio-dispatch)
+   add_test(NAME laptop.origin_dispatch COMMAND p710_native_laptop_state_tests --origin-dispatch)
+   add_test(NAME laptop.wrap_dispatch COMMAND p710_native_laptop_state_tests --wrap-dispatch)
++  add_test(NAME laptop.trim_dispatch COMMAND p710_native_laptop_state_tests --trim-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 003fe46..d9ff069 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -490,6 +490,14 @@ void rosterClick(UINT8 choice, INT32 reason)
+     callbacks.at(choice)(nullptr, reason);
+ }
+ 
++static bool trimActive;
++static INT16 trimTotal, trimDots;
++static std::vector<std::wstring> trimQueries;
++extern "C" BOOLEAN __real__Z12IsFontLoadedi(INT32);
++extern "C" BOOLEAN __wrap__Z12IsFontLoadedi(INT32 font) {
++    return trimActive ? font == 17 : __real__Z12IsFontLoadedi(font);
++}
++
+ static bool wrapTracing;
+ static bool wrapThrow, wrapDrawError;
+ static UINT8 wrapShade;
+@@ -550,7 +558,12 @@ extern "C" BOOLEAN __wrap__Z17SetFontDestBufferjiiiih(UINT32 buffer, INT32 x, IN
+     }
+     return TRUE;
+ }
+-extern "C" INT16 __wrap__Z15StringPixLengthPKwi(const wchar_t*, INT32 font) {
++extern "C" INT16 __wrap__Z15StringPixLengthPKwi(const wchar_t* text, INT32 font) {
++    if (trimActive) {
++        trimQueries.emplace_back(text);
++        if (trimQueries.back() == L"...") return trimDots;
++        return text[0] == L'!' ? -1 : text[0] == L'_' ? 0 : 2;
++    }
+     if (envelopeActive) record32(font);
+     return envelopePixels;
+ }
+@@ -4467,6 +4480,7 @@ extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32 font) {
+     return letterFont;
+ }
+ extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32 font) {
++    if (trimActive) return trimTotal;
+     if (wrapThrow) throw std::runtime_error("test wrapping callback");
+     if (wrapTracing) {
+         wrapLog(5, font, 0, s);
+@@ -7029,8 +7043,206 @@ void wrapDispatch() {
+ }
+ #endif
+ 
++extern "C" BOOLEAN __real__Z18ReduceStringLengthPwji(STR16, UINT32, INT32);
++
++void trimMatrix()
++{
++    trimActive = false;
++    const wchar_t guard = L'\x5A5A';
++    using Block = std::array<wchar_t, 644>;
++
++    auto clean = [&](const std::wstring& input) {
++        std::wstring expected;
++        const auto end = input.empty() ? 0 : input.size() - 1;
++        for (std::wstring::size_type i = 0; i < end; ++i) {
++            const wchar_t c = input[i];
++            if (c < 177 || c > 181) expected += c;
++            else if (c != 177 && i + 1 < end && input[i + 1] == L' ') ++i;
++        }
++        Block original;
++        original.fill(guard);
++        for (std::wstring::size_type i = 0; i < input.size(); ++i)
++            original[2 + i] = input[i];
++        original[2 + input.size()] = L'\0';
++
++        for (int mode = 0; mode < 3; ++mode) {
++            Block source = original, separate;
++            separate.fill(guard);
++            Block& output = mode == 0 ? separate : source;
++            const int offset = mode == 2 ? 1 : 2;
++            Block want = output;
++            for (std::wstring::size_type i = 0; i < expected.size(); ++i)
++                want[offset + i] = expected[i];
++            want[offset + expected.size()] = L'\0';
++            CleanOutControlCodesFromString(source.data() + 2, output.data() + offset);
++            check(output == want, "clean output, tail, or canary");
++            if (mode == 0) check(source == original, "clean changed separate source");
++            for (std::wstring::size_type i = 0; i <= expected.size(); ++i)
++                record32(static_cast<UINT32>(output[offset + i]));
++        }
++    };
++
++    for (const wchar_t* s : {L"", L"a", L"\x00B1", L"\x00B5", L"abcd",
++                            L"a\x00B1 z", L"a\x00B2  z", L"a\x00B3z!",
++                            L"\x00B4 \x00B5 z!", L"\x00B2\x00B2 \x00B1 z!",
++                            L"a ", L"a\x00B2 ", L"a\x00B5", L"\u03A9\u4E2D!"})
++        clean(s);
++    for (int n : {63, 64, 65, 127, 128, 639}) {
++        std::wstring s(n, L'a');
++        for (int i = 0; i < n; ++i) s[i] = L'a' + i % 26;
++        clean(s);
++    }
++    std::wstring crossing(128, L'q');
++    crossing[63] = 178;
++    crossing[64] = L' ';
++    clean(crossing);
++    for (unsigned i = 0; i < 256; ++i) {
++        std::wstring source(60 + i % 76, L'.');
++        const wchar_t alphabet[] = {177, 178, 179, 180, 181, L' ', L'x', L'y', 0x4e2d};
++        for (size_t j = 0; j < source.size(); ++j)
++            source[j] = alphabet[(j * (i % 7 + 1) + i) % std::size(alphabet)];
++        clean(source);
++    }
++
++    std::array<wchar_t, 7> forward{guard, L'a', L'b', L'c', L'd', L'\0', guard};
++    const std::array<wchar_t, 7> forwardWant{guard, L'a', L'a', L'a', L'a', L'\0', guard};
++    CleanOutControlCodesFromString(forward.data() + 1, forward.data() + 2);
++    check(forward == forwardWant, "clean forward overlap");
++    for (int i = 1; i <= 5; ++i) record32(static_cast<UINT32>(forward[i]));
++
++    trimActive = true;
++    trimTotal = 12;
++    trimDots = 3;
++    trimQueries.clear();
++    const BOOLEAN nullResult = __real__Z18ReduceStringLengthPwji(nullptr, 7, 17);
++    check(nullResult == 0 && trimQueries.empty(), "reduce null input");
++    record32(nullResult);
++
++    auto reduce = [&](const std::wstring& input, UINT32 width, INT16 total,
++                      INT16 dots, INT32 font, BOOLEAN success,
++                      const std::wstring& expected,
++                      const std::vector<std::wstring>& queries) {
++        std::array<wchar_t, 1027> text;
++        text.fill(guard);
++        for (std::wstring::size_type i = 0; i < input.size(); ++i)
++            text[1 + i] = input[i];
++        text[1 + input.size()] = L'\0';
++        auto want = text;
++        for (std::wstring::size_type i = 0; i < expected.size(); ++i)
++            want[1 + i] = expected[i];
++        want[1 + expected.size()] = L'\0';
++
++        trimTotal = total;
++        trimDots = dots;
++        trimQueries.clear();
++        const BOOLEAN result = __real__Z18ReduceStringLengthPwji(text.data() + 1, width, font);
++        check(result == success, "reduce return");
++        check(text == want, "reduce output, tail, or canary");
++        check(trimQueries == queries, "reduce query sequence");
++        record32(result);
++        for (std::wstring::size_type i = 0; i <= expected.size(); ++i)
++            record32(static_cast<UINT32>(text[1 + i]));
++    };
++
++    const UINT32 huge = static_cast<UINT32>(-1);
++    reduce(L"abcdef", 7, 12, 3, 0, 0, L"abcdef", {});
++    reduce(L"abcdef", 12, 12, 3, 17, 1, L"abcdef", {});
++    reduce(L"", 0, 0, 3, 17, 1, L"", {});
++    reduce(L"", 3, 4, 3, 17, 0, L"", {L"..."});
++    reduce(L"a", 3, 4, 3, 17, 0, L"a", {L"..."});
++    reduce(L"ab", 3, 4, 3, 17, 0, L"ab", {L"..."});
++    reduce(L"abc", 3, 6, 3, 17, 1, L"...", {L"..."});
++    reduce(L"abcdef", 2, 12, 3, 17, 0, L"abcdef", {L"..."});
++    reduce(L"abcdef", 7, 12, -1, 17, 0, L"abcdef", {L"..."});
++    reduce(L"abcdef", 5, 12, 3, 17, 1, L"a...", {L"...", L"a", L"b"});
++    reduce(L"abcdef", 7, 12, 3, 17, 1, L"ab...", {L"...", L"a", L"b", L"c"});
++    reduce(L"abcdef", 9, 12, 3, 17, 1, L"abc...", {L"...", L"a", L"b", L"c"});
++    reduce(L"__abcd", 0, 8, 0, 17, 1, L"__...", {L"...", L"_", L"_", L"a"});
++    reduce(L"_!axyz", 7, 12, 3, 17, 1, L"_...", {L"...", L"_", L"!"});
++    reduce(L"abcdef", huge, -1, -1, 17, 1, L"abcdef", {});
++    reduce(L"_a_bc", huge - 1, -1, -2, 17, 1, L"_...", {L"...", L"_", L"a"});
++    reduce(std::wstring(1023, L'a'), 3, 2046, 3, 17, 1, L"...", {L"...", L"a"});
++    std::vector<std::wstring> many(1021, L"a");
++    many.front() = L"...";
++    reduce(std::wstring(1023, L'a'), 2043, 2046, 3, 17, 1, std::wstring(1020, L'a') + L"...", many);
++    const std::wstring tooLong(1024, L'a');
++    reduce(tooLong, huge, 2048, 3, 17, 0, tooLong, {});
++
++    trimActive = false;
++    trimTotal = trimDots = 0;
++    trimQueries.clear();
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2StripBlock __real_ja2_laptop_trim_strip(Ja2StripInput, UINT8);
++extern "C" INT32 __real_ja2_laptop_trim_prefix(const int32_t*, size_t, UINT32, INT16, INT32, Ja2WrapHost);
++static bool trimDispatchMutate;
++static UINT32 trimStripCalls, trimPrefixCalls;
++static INT32 trimForwardedPrefix;
++
++extern "C" Ja2StripBlock __wrap_ja2_laptop_trim_strip(Ja2StripInput input, UINT8 flag)
++{
++    ++trimStripCalls;
++    auto result = __real_ja2_laptop_trim_strip(input, flag);
++    if (trimDispatchMutate && trimStripCalls == 1) result.units[0] = L'X';
++    return result;
++}
++
++extern "C" INT32 __wrap_ja2_laptop_trim_prefix(const int32_t* units, size_t length,
++                                               UINT32 width, INT16 total, INT32 font, Ja2WrapHost host)
++{
++    ++trimPrefixCalls;
++    trimForwardedPrefix = __real_ja2_laptop_trim_prefix(units, length, width, total, font, host);
++    return trimDispatchMutate ? 1 : trimForwardedPrefix;
++}
++
++void trimDispatch()
++{
++    trimStripCalls = trimPrefixCalls = 0;
++    trimForwardedPrefix = 0;
++    trimDispatchMutate = true;
++    trimActive = true;
++    trimTotal = 12;
++    trimDots = 3;
++    trimQueries.clear();
++
++    wchar_t source[] = L"abc";
++    std::array<wchar_t, 6> clean{L'#', L'#', L'#', L'#', L'#', L'#'};
++    CleanOutControlCodesFromString(source, clean.data() + 1);
++    const std::array<wchar_t, 6> cleanWant{L'#', L'X', L'b', L'\0', L'#', L'#'};
++    check(clean == cleanWant && trimStripCalls == 1 && trimPrefixCalls == 0, "strip dispatch");
++    for (int i = 1; i <= 3; ++i) record32(static_cast<UINT32>(clean[i]));
++
++    std::array<wchar_t, 9> text{L'#', L'a', L'b', L'c', L'd', L'e', L'f', L'\0', L'#'};
++    const BOOLEAN result = __real__Z18ReduceStringLengthPwji(text.data() + 1, 7, 17);
++    const std::array<wchar_t, 9> want{L'#', L'a', L'.', L'.', L'.', L'\0', L'f', L'\0', L'#'};
++    check(result == 1 && text == want, "prefix dispatch output");
++    check(trimStripCalls == 1 && trimPrefixCalls == 1 && trimForwardedPrefix == 2, "dispatch calls and forwarded prefix");
++    check(trimQueries == std::vector<std::wstring>{L"...", L"a", L"b", L"c"}, "dispatch queries");
++    record32(result);
++    for (int i = 1; i <= 5; ++i) record32(static_cast<UINT32>(text[i]));
++    trimDispatchMutate = trimActive = false;
++    trimStripCalls = trimPrefixCalls = 0;
++    trimForwardedPrefix = trimTotal = trimDots = 0;
++    trimQueries.clear();
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--trim-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--trim"))) {
++            trimMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " trim checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--trim-dispatch")) {
++            trimDispatch();
++            std::cout << "PASS: " << checks << " trim dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--wrap-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--wrap"))) {
+             wrapMatrix();

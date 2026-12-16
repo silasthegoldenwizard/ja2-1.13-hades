@@ -1,0 +1,853 @@
+diff --git a/TileEngine/Isometric Utils.cpp b/TileEngine/Isometric Utils.cpp
+index 20e3719..5f96861 100644
+--- a/TileEngine/Isometric Utils.cpp	
++++ b/TileEngine/Isometric Utils.cpp	
+@@ -578,8 +578,33 @@ void FloatFromScreenToCellCoordinates( FLOAT dScreenX, FLOAT dScreenY, FLOAT *pd
+ }
+ 
+ 
++#ifdef P710_RUST_SCROLL
++static Ja2IsoView isoView()
++{
++	return {{gsVIEWPORT_START_X, gsVIEWPORT_START_Y}, {gsVIEWPORT_END_X, gsVIEWPORT_END_Y},
++	        {gsRenderCenterX, gsRenderCenterY}, WORLD_ROWS, WORLD_COLS};
++}
++
++static Ja2IsoSample isoMouse( UINT8 aliases = 0 )
++{
++	return ja2_blt_scroll_sample(isoView(), {gViewportRegion.MouseXPos, gViewportRegion.MouseYPos},
++	                             (gViewportRegion.uiFlags & MSYS_MOUSE_IN_AREA) ? 1 : 2, aliases);
++}
++
++static Ja2IsoSample isoScreen( INT16 x, INT16 y )
++{
++	return ja2_blt_scroll_sample(isoView(), {x, y}, 0, 0);
++}
++#endif
++
+ BOOLEAN GetMouseXY( INT16 *psMouseX, INT16 *psMouseY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoMouse();
++	*psMouseX = sample.cell.x;
++	*psMouseY = sample.cell.y;
++	return sample.valid;
++#else
+ 	INT16 sWorldX, sWorldY;
+ 
+ 	if ( !GetMouseWorldCoords( &sWorldX, &sWorldY ) )
+@@ -594,11 +619,21 @@ BOOLEAN GetMouseXY( INT16 *psMouseX, INT16 *psMouseY )
+ 	(*psMouseY) = ( sWorldY / CELL_Y_SIZE );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN GetMouseXYWithRemainder( INT16 *psMouseX, INT16 *psMouseY, INT16 *psCellX, INT16 *psCellY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoMouse((psMouseX == psMouseY ? 1 : 0) | (psCellX == psMouseY ? 2 : 0));
++	if (!sample.valid) return FALSE;
++	*psMouseX = sample.cell.x;
++	*psMouseY = sample.cell.y;
++	*psCellX = sample.rest.x;
++	*psCellY = sample.rest.y;
++	return TRUE;
++#else
+ 	INT16 sWorldX, sWorldY;
+ 
+ 	if ( !GetMouseWorldCoords( &sWorldX, &sWorldY ) )
+@@ -615,11 +650,18 @@ BOOLEAN GetMouseXYWithRemainder( INT16 *psMouseX, INT16 *psMouseY, INT16 *psCell
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN GetMouseWorldCoords( INT16 *psMouseX, INT16 *psMouseY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoMouse();
++	*psMouseX = sample.world.x;
++	*psMouseY = sample.world.y;
++	return sample.valid;
++#else
+ 	INT16 sOffsetX, sOffsetY;
+ 	INT16	sTempPosX_W, sTempPosY_W;
+ 	INT16 sStartPointX_W, sStartPointY_W;
+@@ -664,11 +706,19 @@ BOOLEAN GetMouseWorldCoords( INT16 *psMouseX, INT16 *psMouseY )
+ 	(*psMouseY) = sStartPointY_W;
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN GetMouseWorldCoordsInCenter( INT16 *psMouseX, INT16 *psMouseY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoMouse();
++	if (!sample.valid) return FALSE;
++	*psMouseX = sample.center.x;
++	*psMouseY = sample.center.y;
++	return TRUE;
++#else
+ 	INT16 sMouseX, sMouseY;
+ 
+ 	// Get grid position
+@@ -683,11 +733,28 @@ BOOLEAN GetMouseWorldCoordsInCenter( INT16 *psMouseX, INT16 *psMouseY )
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN GetMouseMapPos( INT32	*psMapPos )
+ {
++#ifdef P710_RUST_SCROLL
++	static INT32 sSameCursorPos;
++	static UINT32 uiOldFrameNumber = 99999;
++	const auto cache = ja2_blt_scroll_map(isoView(), {gViewportRegion.MouseXPos, gViewportRegion.MouseYPos},
++	                                     (gViewportRegion.uiFlags & MSYS_MOUSE_IN_AREA) != 0,
++	                                     guiGameCycleCounter, uiOldFrameNumber, sSameCursorPos,
++	                                     guiForceRefreshMousePositionCalculation);
++	if (!cache.hit)
++	{
++		uiOldFrameNumber = cache.frame;
++		guiForceRefreshMousePositionCalculation = FALSE;
++		sSameCursorPos = cache.position;
++	}
++	*psMapPos = cache.position;
++	return cache.valid;
++#else
+ 	INT16				sWorldX, sWorldY;
+ 	static				INT32	sSameCursorPos;
+ 	static				UINT32	uiOldFrameNumber = 99999;
+@@ -721,11 +788,17 @@ BOOLEAN GetMouseMapPos( INT32	*psMapPos )
+ 			return( FALSE );
+ 	}
+ 
++#endif
+ }
+ 
+ 
+ void GetScreenXYWorldCoords( INT16 sScreenX, INT16 sScreenY, INT16 *psWorldX, INT16 *psWorldY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoScreen(sScreenX, sScreenY);
++	*psWorldX = sample.world.x;
++	*psWorldY = sample.world.y;
++#else
+ 	INT16 sOffsetX, sOffsetY;
+ 	INT16	sTempPosX_W, sTempPosY_W;
+ 	INT16 sStartPointX_W, sStartPointY_W;
+@@ -746,11 +819,17 @@ void GetScreenXYWorldCoords( INT16 sScreenX, INT16 sScreenY, INT16 *psWorldX, IN
+ 	(*psWorldX) = sStartPointX_W;
+ 	(*psWorldY) = sStartPointY_W;
+ 
++#endif
+ }
+ 
+ 
+ void GetScreenXYWorldCell( INT16 sScreenX, INT16 sScreenY, INT16 *psWorldCellX, INT16 *psWorldCellY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto sample = isoScreen(sScreenX, sScreenY);
++	*psWorldCellX = sample.cell.x;
++	*psWorldCellY = sample.cell.y;
++#else
+ 	INT16 sWorldX, sWorldY;
+ 
+ 	GetScreenXYWorldCoords( sScreenX, sScreenY, &sWorldX, &sWorldY );
+@@ -759,21 +838,33 @@ void GetScreenXYWorldCell( INT16 sScreenX, INT16 sScreenY, INT16 *psWorldCellX,
+ 	(*psWorldCellX) = ( sWorldX / CELL_X_SIZE );
+ 	(*psWorldCellY) = ( sWorldY / CELL_Y_SIZE );
+ 
++#endif
+ }
+ 
+ 
+ void GetScreenXYGridNo( INT16 sScreenX, INT16 sScreenY, INT32	*psMapPos )
+ {
++#ifdef P710_RUST_SCROLL
++	*psMapPos = isoScreen(sScreenX, sScreenY).grid;
++#else
+ 	INT16				sWorldX, sWorldY;
+ 
+ 	GetScreenXYWorldCell( sScreenX, sScreenY, &sWorldX, &sWorldY );
+ 
+ 	*psMapPos = MAPROWCOLTOPOS( sWorldY, sWorldX );
+ 
++#endif
+ }
+ 
+ void GetWorldXYAbsoluteScreenXY( INT32 sWorldCellX, INT32 sWorldCellY, INT16 *psWorldScreenX, INT16 *psWorldScreenY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_absolute(sWorldCellX, sWorldCellY, {gCenterWorldX, gCenterWorldY},
++	                                           {gsCX, gsCY}, {gsTLX, gsTLY},
++	                                           psWorldScreenX == &gsCY ? 1 : psWorldScreenX == &gsTLY ? 2 : 0);
++	*psWorldScreenX = point.x;
++	*psWorldScreenY = point.y;
++#else
+ 	INT16 sScreenCenterX, sScreenCenterY;
+ 	INT16 sDistToCenterY, sDistToCenterX;
+ 
+@@ -793,11 +884,18 @@ void GetWorldXYAbsoluteScreenXY( INT32 sWorldCellX, INT32 sWorldCellY, INT16 *ps
+ 	*psWorldScreenX = sScreenCenterX + gsCX - gsTLX;
+ 	*psWorldScreenY = sScreenCenterY + gsCY - gsTLY;
+ 
++#endif
+ }
+ 
+ 
+ void GetFromAbsoluteScreenXYWorldXY( INT32 *psWorldCellX, INT32* psWorldCellY, INT16 sWorldScreenX, INT16 sWorldScreenY )
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_inverse({sWorldScreenX, sWorldScreenY}, {gCenterWorldX, gCenterWorldY},
++	                                          {gsCX, gsCY}, {gsTLX, gsTLY});
++	*psWorldCellX = point.x;
++	*psWorldCellY = point.y;
++#else
+ 	INT16 sWorldCenterX, sWorldCenterY;
+ 	INT16 sDistToCenterY, sDistToCenterX;
+ 
+@@ -816,6 +914,7 @@ void GetFromAbsoluteScreenXYWorldXY( INT32 *psWorldCellX, INT32* psWorldCellY, I
+ 	*psWorldCellX = sWorldCenterX + gCenterWorldX;
+ 	*psWorldCellY = sWorldCenterY + gCenterWorldY;
+ 
++#endif
+ }
+ 
+ 
+@@ -887,6 +986,14 @@ INT16 DirectionInc(UINT8 ubDirection)
+ 
+ BOOLEAN CellXYToScreenXY(INT16 sCellX, INT16 sCellY, INT16 *sScreenX, INT16 *sScreenY)
+ {
++#ifdef P710_RUST_SCROLL
++	const auto point = ja2_blt_scroll_relative({sCellX, sCellY}, {gsVIEWPORT_START_X, gsVIEWPORT_START_Y},
++	                                           {gsVIEWPORT_END_X, gsVIEWPORT_END_Y}, {gsRenderCenterX, gsRenderCenterY},
++	                                           sScreenX == &gsVIEWPORT_START_Y ? 1 : sScreenX == &gsVIEWPORT_END_Y ? 2 : 0);
++	*sScreenX = point.x;
++	*sScreenY = point.y;
++	return TRUE;
++#else
+ INT16 sDeltaCellX, sDeltaCellY;
+ INT16 sDeltaScreenX, sDeltaScreenY;
+ 
+@@ -900,6 +1007,7 @@ INT16 sDeltaScreenX, sDeltaScreenY;
+ 
+ 	return(TRUE);
+ 
++#endif
+ }
+ 
+ INT16 DirectionToVectorX[NUM_WORLD_DIRECTIONS] = {0, 1, 1, 1, 0, -1, -1, -1};
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 6ea65b9..a22724b 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -766,6 +766,14 @@ static UINT32 fold(UINT32 ScrollFlags)
+ @camera_apply@
+ ]=] @ONLY)
+     add_test(NAME video.camera_limits COMMAND p710_native_scroll_tests --camera)
++    p710_scroll_body(iso_mouse "Isometric Utils.cpp" "#ifdef P710_RUST_SCROLL\nstatic Ja2IsoView isoView(" "// UTILITY FUNTIONS")
++    p710_scroll_body(iso_position "Isometric Utils.cpp" "BOOLEAN CellXYToScreenXY(" "INT16 DirectionToVectorX[")
++    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/iso_scroll.inc" CONTENT [=[
++@world_points@
++@iso_mouse@
++@iso_position@
++]=] @ONLY)
++    add_test(NAME video.isometric_coordinates COMMAND p710_native_scroll_tests --iso)
+     add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)
+@@ -778,11 +786,14 @@ static UINT32 fold(UINT32 ScrollFlags)
+       add_test(NAME video.scroll_world_flow_dispatch COMMAND p710_native_scroll_tests --motion-dispatch)
+       add_test(NAME video.camera_limits_abi COMMAND p710_native_scroll_tests --camera-abi)
+       add_test(NAME video.camera_limits_dispatch COMMAND p710_native_scroll_tests --camera-dispatch)
++      add_test(NAME video.isometric_coordinates_abi COMMAND p710_native_scroll_tests --iso-abi)
++      add_test(NAME video.isometric_coordinates_dispatch COMMAND p710_native_scroll_tests --iso-dispatch)
+       add_test(NAME video.world_scroll_ffi_contract COMMAND p710_native_scroll_tests --world-abi)
+       add_test(NAME video.world_scroll_rust_dispatch COMMAND p710_native_scroll_tests --world-dispatch)
+       foreach(symbol IN ITEMS background_size background_valid background_copy scroll
+           scroll_flags scroll_queue scroll_to_cell scroll_to_screen scroll_directions scroll_flow
+-          scroll_geometry scroll_dialog scroll_limits scroll_correct scroll_commit)
++          scroll_geometry scroll_dialog scroll_limits scroll_correct scroll_commit
++          scroll_sample scroll_map scroll_relative scroll_absolute scroll_inverse)
+         target_link_options(p710_native_scroll_tests PRIVATE "LINKER:--wrap=ja2_blt_${symbol}")
+       endforeach()
+       add_test(NAME video.scroll_ffi_contract COMMAND p710_native_scroll_tests --abi)
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+index 18dc3bf..5b1d28b 100644
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -1810,7 +1810,565 @@ void cameraDispatch()
+ }
+ #endif
+ 
++#include <cstddef>
++namespace iso_test {
++#ifndef CELL_X_SIZE
++constexpr int CELL_X_SIZE = 10, CELL_Y_SIZE = 10;
++#endif
++INT16 gsVIEWPORT_START_X{}, gsVIEWPORT_START_Y{};
++INT16 gsVIEWPORT_END_X{}, gsVIEWPORT_END_Y{};
++INT16 gsRenderCenterX{}, gsRenderCenterY{}, gsInterfaceLevel{};
++INT16 gCenterWorldX{}, gCenterWorldY{}, gsCX{}, gsCY{}, gsTLX{}, gsTLY{};
++INT32 guiWorldRows{}, guiWorldCols{};
++UINT32 guiGameCycleCounter{}, guiForceRefreshMousePositionCalculation{};
++constexpr UINT32 MSYS_MOUSE_IN_AREA = 1;
++struct {
++    INT16 MouseXPos{}, MouseYPos{};
++    UINT32 uiFlags{};
++} gViewportRegion;
++
++#define WORLD_ROWS (::iso_test::guiWorldRows)
++#define WORLD_COLS (::iso_test::guiWorldCols)
++#define WORLD_COORD_ROWS (WORLD_ROWS * CELL_Y_SIZE)
++#define WORLD_COORD_COLS (WORLD_COLS * CELL_X_SIZE)
++#define MAPROWCOLTOPOS(r,c) \
++    (((r) < 0 || (r) >= WORLD_ROWS || (c) < 0 || (c) >= WORLD_COLS) \
++        ? -1 : (r) * WORLD_COLS + (c))
++
++BOOLEAN GetMouseWorldCoords(INT16*, INT16*);
++
++#include "iso_scroll.inc"
++void isoMatrix(bool record)
++{
++    using P = std::array<INT16, 2>;
++    constexpr INT16 lo = std::numeric_limits<INT16>::min();
++    constexpr INT16 hi = std::numeric_limits<INT16>::max();
++    constexpr INT16 sx0 = 12345, sy0 = -23456;
++    constexpr INT32 grid0 = -123456789;
++    constexpr UINT32 top = std::numeric_limits<UINT32>::max();
++    auto& m = gViewportRegion;
++    std::string trace;
++    if (record) trace.reserve(1200000);
++    auto put = [&](auto v) {
++        if (!record) return;
++        using T = decltype(v);
++        using U = std::make_unsigned_t<T>;
++        UINT32 bits = static_cast<UINT32>(static_cast<U>(v));
++        for (decltype(sizeof(T)) j = 0; j < sizeof(T); ++j) {
++            trace.push_back(static_cast<char>(bits & 255u));
++            bits >>= 8;
++        }
++    };
++    auto state = [&] {
++        for (INT16 v : {gsVIEWPORT_START_X, gsVIEWPORT_START_Y,
++                        gsVIEWPORT_END_X, gsVIEWPORT_END_Y, gsRenderCenterX,
++                        gsRenderCenterY, gsInterfaceLevel, gCenterWorldX,
++                        gCenterWorldY, gsCX, gsCY, gsTLX, gsTLY, m.MouseXPos,
++                        m.MouseYPos}) put(v);
++        put(guiWorldRows); put(guiWorldCols); put(m.uiFlags);
++        put(guiGameCycleCounter); put(guiForceRefreshMousePositionCalculation);
++    };
++    auto pair = [&](auto call, INT16* shared = nullptr, bool writes = true) {
++        INT16 x = sx0, y = sy0;
++        put(x); put(y);
++        const BOOLEAN b = call(&x, &y);
++        put(b); put(x); put(y);
++        put(static_cast<UINT8>(shared != nullptr));
++        if (shared) {
++            const INT16 saved = *shared;
++            put(saved);
++            const BOOLEAN a = call(shared, shared);
++            put(a); put(*shared);
++            check(a == b && *shared == (writes ? y : saved), "shared XY");
++            *shared = saved;
++        }
++        return std::array<INT16, 3>{x, y, static_cast<INT16>(b)};
++    };
++    auto cache = [&](UINT32 frame, UINT32 refresh, BOOLEAN ok, INT32 grid) {
++        guiGameCycleCounter = frame;
++        guiForceRefreshMousePositionCalculation = refresh;
++        INT32 out = grid0;
++        put(frame); put(refresh); put(m.uiFlags); put(out);
++        const BOOLEAN b = GetMouseMapPos(&out);
++        put(b); put(out); put(guiForceRefreshMousePositionCalculation);
++        check(b == ok && out == grid && guiForceRefreshMousePositionCalculation == 0,
++              "mouse map cache");
++    };
++    auto aim = [&](INT16 x, INT16 y) {
++        INT16 dx{}, dy{};
++        FromScreenToCellCoordinates(0, 10, &dx, &dy);
++        gsVIEWPORT_START_X = gsVIEWPORT_START_Y = 0;
++        gsVIEWPORT_END_X = gsVIEWPORT_END_Y = 0;
++        m.MouseXPos = m.MouseYPos = 0;
++        gsRenderCenterX = static_cast<INT16>(x - dx);
++        gsRenderCenterY = static_cast<INT16>(y - dy);
++    };
++    auto remainder = [&](const std::array<INT16*, 4>& p) {
++        for (auto v : p) put(*v);
++        const BOOLEAN b = GetMouseXYWithRemainder(p[0], p[1], p[2], p[3]);
++        put(b);
++        for (auto v : p) put(*v);
++        return b;
++    };
++    auto mouse = [&](P w, bool ok) {
++        const INT16 status = ok ? TRUE : FALSE;
++        const auto a = pair(GetMouseWorldCoords, &gsRenderCenterX);
++        check(a == std::array<INT16, 3>{ok ? w[0] : INT16{0},
++                                       ok ? w[1] : INT16{0}, status}, "mouse world");
++        const auto b = pair(GetMouseXY, &m.MouseYPos);
++        const auto c = pair(GetMouseWorldCoordsInCenter, &gsVIEWPORT_END_Y, ok);
++        std::array<INT16, 4> r{sx0, sy0, -123, 456};
++        const BOOLEAN valid = remainder({&r[0], &r[1], &r[2], &r[3]});
++        check(valid == status && b[2] == status && c[2] == status, "mouse status");
++        if (ok) {
++            for (unsigned j = 0; j < 2; ++j) {
++                check(r[j] == b[j] && r[j + 2] >= 0 && r[j + 2] < 10 &&
++                      10 * b[j] + r[j + 2] == w[j] &&
++                      c[j] - 5 == w[j] - r[j + 2], "mouse cell, rest, center");
++            }
++        } else {
++            check(b[0] == 0 && b[1] == 0, "rejected mouse cell");
++            check(c[0] == sx0 && c[1] == sy0, "rejected mouse center");
++            check(r == std::array<INT16, 4>{sx0, sy0, -123, 456}, "rejected remainder");
++        }
++        return P{b[0], b[1]};
++    };
++    auto gridMatches = [&](INT32 g, P cell) {
++        const bool inside = cell[0] >= 0 && cell[0] < guiWorldCols &&
++                            cell[1] >= 0 && cell[1] < guiWorldRows;
++        return inside ? g >= 0 && g / guiWorldCols == cell[1] &&
++                                  g % guiWorldCols == cell[0] : g == -1;
++    };
++    auto plain = [&](INT16 x, INT16 y) {
++        put(x); put(y);
++        const auto w = pair([&](INT16* a, INT16* b) {
++            GetScreenXYWorldCoords(x, y, a, b);
++            return BOOLEAN{TRUE};
++        }, &gsRenderCenterY);
++        const auto c = pair([&](INT16* a, INT16* b) {
++            GetScreenXYWorldCell(x, y, a, b);
++            return BOOLEAN{TRUE};
++        }, &gsVIEWPORT_START_X);
++        INT32 g = grid0;
++        put(g);
++        GetScreenXYGridNo(x, y, &g);
++        put(g);
++        for (unsigned j = 0; j < 2; ++j) {
++            const int d = w[j] - 10 * c[j];
++            check(d > -10 && d < 10 && (d == 0 || (d < 0) == (w[j] < 0)) &&
++                  (c[j] == 0 || (c[j] < 0) == (w[j] < 0)), "plain cell truncation");
++        }
++        check(gridMatches(g, {c[0], c[1]}), "plain grid");
++        return P{w[0], w[1]};
++    };
++
++    guiWorldRows = 8; guiWorldCols = 12;
++    gsInterfaceLevel = -7;
++    m.uiFlags = 0x80000001u;
++    aim(37, 64);
++    guiGameCycleCounter = 99999;
++    guiForceRefreshMousePositionCalculation = 0;
++    state();
++    cache(99999, 0, FALSE, 0);
++    cache(99999, 0x80000000u, TRUE, 75);
++    m.uiFlags = 0x80000000u;
++    cache(99999, 0, TRUE, 75);
++    mouse({37, 64}, false);
++    check(!GetMouseWorldCoordsInCenter(nullptr, nullptr) &&
++          !GetMouseXYWithRemainder(nullptr, nullptr, nullptr, nullptr), "no stores outside region");
++    check(plain(0, 10) == P{37, 64}, "plain ignores region and interface");
++    m.uiFlags |= 1u;
++    put(m.uiFlags);
++    check(mouse({37, 64}, true) == P{3, 6}, "literal mouse cell");
++
++    constexpr unsigned partitions[15][4] = {
++        {0,0,0,0}, {0,0,0,1}, {0,0,1,0}, {0,0,1,1}, {0,0,1,2},
++        {0,1,0,0}, {0,1,0,1}, {0,1,0,2}, {0,1,1,0}, {0,1,1,1},
++        {0,1,1,2}, {0,1,2,0}, {0,1,2,1}, {0,1,2,2}, {0,1,2,3}
++    };
++    constexpr std::array<INT16, 4> expected[15] = {
++        {294,22,33,44}, {-23,294,33,44}, {4,-23,33,44}, {6,4,33,44},
++        {6,-23,4,44}, {4,6,33,44}, {7,4,33,44}, {7,6,4,44},
++        {-6,7,33,44}, {3,-6,33,44}, {3,7,-6,44}, {4,6,7,44},
++        {3,4,7,44}, {3,6,4,44}, {3,6,7,4}
++    };
++    for (unsigned i = 0; i < 15; ++i) {
++        std::array<INT16, 4> local{};
++        const std::array<INT16*, 4> slots = (i & 1u) == 0
++            ? std::array<INT16*, 4>{&gsCX, &gsCY, &gsTLX, &gsTLY}
++            : std::array<INT16*, 4>{&local[0], &local[1], &local[2], &local[3]};
++        std::array<INT16*, 4> p{};
++        put(static_cast<UINT8>(i));
++        for (unsigned j = 0; j < 4; ++j) {
++            *slots[j] = static_cast<INT16>(11u * (j + 1u));
++            p[j] = slots[partitions[i][j]];
++            put(static_cast<UINT8>(partitions[i][j]));
++        }
++        check(remainder(p) == TRUE, "remainder partition status");
++        for (unsigned j = 0; j < 4; ++j) {
++            put(*slots[j]);
++            check(*slots[j] == expected[i][j], "remainder partition stores");
++        }
++    }
++
++    aim(0, 0);
++    state();
++    cache(top, 0, TRUE, 0);
++    cache(top, 0, FALSE, 0);
++    check(mouse({0, 0}, true) == P{0, 0}, "fresh cell zero");
++    guiWorldRows = 12; guiWorldCols = 4;
++    aim(67, 23);
++    state();
++    cache(0, 0, TRUE, -1);
++    m.uiFlags = 2;
++    cache(0, 0, TRUE, -1);
++    cache(0, top, FALSE, 0);
++    m.uiFlags = 3;
++    for (P p : {P{-1,23}, P{120,23}, P{67,-1}, P{67,40}, P{119,39}}) {
++        aim(p[0], p[1]);
++        state();
++        mouse(p, p == P{119,39});
++    }
++
++    guiWorldRows = 2000; guiWorldCols = 1999;
++    aim(19997, 3);
++    state();
++    INT16 ax = sx0, ay = sy0, ry = 456;
++    check(remainder({&ay, &ay, &ay, &ry}) == TRUE &&
++          ay == 19997 && ry == -3359, "narrowed aliased remainder");
++
++    INT16 dx{}, dy{};
++    FromScreenToCellCoordinates(1, -2, &dx, &dy);
++    gsRenderCenterX = static_cast<INT16>(-19 - dx);
++    gsRenderCenterY = static_cast<INT16>(27 - dy);
++    gsVIEWPORT_START_X = gsVIEWPORT_END_Y = lo;
++    gsVIEWPORT_END_X = gsVIEWPORT_START_Y = hi;
++    state();
++    check(plain(lo, hi) == P{-19, 27}, "wide viewport difference and narrow offset");
++
++    gsVIEWPORT_START_X = -4; gsVIEWPORT_END_X = 13;
++    gsVIEWPORT_START_Y = 11; gsVIEWPORT_END_Y = 30;
++    gsRenderCenterX = 20; gsRenderCenterY = -30;
++    gCenterWorldX = 7; gCenterWorldY = -3;
++    gsCX = 101; gsCY = 31; gsTLX = 13; gsTLY = -20;
++    state();
++    auto project = [&](auto call, INT16& first, INT16& second, INT16 ex, INT16 ey) {
++        const INT16 a = first, b = second;
++        put(a); put(b);
++        const BOOLEAN ok = call(&first, &second);
++        put(ok); put(first); put(second);
++        check(ok == TRUE && first == (&first == &second ? ey : ex) && second == ey,
++              "projection destination overlap");
++        first = a;
++        second = b;
++    };
++    auto rel = [&](INT16* x, INT16* y) { return CellXYToScreenXY(23, -25, x, y); };
++    put(INT16{23}); put(INT16{-25});
++    project(rel, ax, ay, 4, 17);
++    project(rel, gsVIEWPORT_START_Y, ay, 4, 21);
++    project(rel, gsVIEWPORT_END_Y, gsRenderCenterY, 4, 5);
++    project(rel, gsVIEWPORT_START_Y, gsVIEWPORT_START_Y, 4, 21);
++    project(rel, gsVIEWPORT_END_Y, gsVIEWPORT_START_Y, 4, 5);
++    project(rel, ax, gsVIEWPORT_END_Y, 4, 17);
++    auto abs = [&](INT16* x, INT16* y) {
++        GetWorldXYAbsoluteScreenXY(2, -1, x, y);
++        return BOOLEAN{TRUE};
++    };
++    put(INT32{2}); put(INT32{-1});
++    project(abs, ax, ay, 128, 57);
++    project(abs, gsCY, ay, 128, 154);
++    project(abs, gsTLY, gCenterWorldY, 128, -91);
++    project(abs, gsCY, gsCY, 128, 154);
++    project(abs, gsTLY, gsCY, 128, -91);
++    project(abs, ax, gsTLY, 128, 57);
++
++    auto inverse = [&](INT16 sx, INT16 sy, INT32* x, INT32* y) {
++        put(sx); put(sy); put(*x); put(*y);
++        GetFromAbsoluteScreenXYWorldXY(x, y, sx, sy);
++        put(*x); put(*y);
++    };
++    INT32 wx = grid0, wy = -grid0;
++    inverse(128, 57, &wx, &wy);
++    check(wx == 20 && wy == -10, "absolute inverse literal");
++    inverse(128, 57, &guiWorldRows, &guiWorldRows);
++    check(guiWorldRows == -10, "wide shared destination");
++    guiWorldRows = 2000;
++    gCenterWorldX = hi; gCenterWorldY = lo;
++    gsCX = gsCY = gsTLX = gsTLY = 0;
++    state();
++    inverse(hi, hi, &wx, &wy);
++    check(wx == 57342 && wy == -24577, "wide inverse extremes");
++
++    UINT32 seed = 0x7d39eac1u;
++    auto next = [&] {
++        seed ^= seed << 13;
++        seed ^= seed >> 17;
++        seed ^= seed << 5;
++        return seed;
++    };
++    auto shortRand = [&]() -> INT16 {
++        const UINT32 v = next();
++        if ((v & 31u) == 0) return lo;
++        if ((v & 31u) == 1) return hi;
++        return static_cast<INT16>(static_cast<INT32>(v >> 16) - 32768);
++    };
++    for (unsigned i = 0; i < 3200; ++i) {
++        guiWorldRows = static_cast<INT32>(next() % 2000u + 1u);
++        guiWorldCols = static_cast<INT32>(next() % 2000u + 1u);
++        if (guiWorldCols == guiWorldRows)
++            guiWorldCols = guiWorldCols % 2000 + 1;
++        gsVIEWPORT_START_X = shortRand(); gsVIEWPORT_START_Y = shortRand();
++        gsVIEWPORT_END_X = shortRand(); gsVIEWPORT_END_Y = shortRand();
++        gsRenderCenterX = shortRand(); gsRenderCenterY = shortRand();
++        gsInterfaceLevel = shortRand();
++        gCenterWorldX = shortRand(); gCenterWorldY = shortRand();
++        gsCX = shortRand(); gsCY = shortRand(); gsTLX = shortRand(); gsTLY = shortRand();
++        m.MouseXPos = shortRand(); m.MouseYPos = shortRand();
++        m.uiFlags = next();
++        if ((i & 3u) == 0) {
++            const auto mx = static_cast<INT16>(next() % static_cast<UINT32>(WORLD_COORD_ROWS));
++            const auto my = static_cast<INT16>(next() % static_cast<UINT32>(WORLD_COORD_COLS));
++            aim(mx, my);
++            m.uiFlags |= 1u;
++        }
++        state();
++        const P w = plain(m.MouseXPos, static_cast<INT16>(m.MouseYPos + 10));
++        const bool ok = (m.uiFlags & 1u) != 0 &&
++                        static_cast<UINT32>(w[0]) < static_cast<UINT32>(WORLD_COORD_ROWS) &&
++                        static_cast<UINT32>(w[1]) < static_cast<UINT32>(WORLD_COORD_COLS);
++        const P cell = mouse(w, ok);
++        const INT32 grid = ok ? MAPROWCOLTOPOS(cell[1], cell[0]) : 0;
++        const UINT32 frame = next(), refresh = next() | 1u;
++        cache(frame, refresh, ok ? TRUE : FALSE, grid);
++        m.uiFlags ^= 1u;
++        cache(frame, 0, grid != 0 ? TRUE : FALSE, grid);
++
++        const INT32 x = static_cast<INT32>(next() % 200001u) - 100000;
++        const INT32 y = static_cast<INT32>(next() % 200001u) - 100000;
++        put(x); put(y);
++        const auto absolute = pair([&](INT16* a, INT16* b) {
++            GetWorldXYAbsoluteScreenXY(x, y, a, b);
++            return BOOLEAN{TRUE};
++        }, &gCenterWorldX);
++        inverse(absolute[0], absolute[1], &wx, &wy);
++        INT32 shared = grid0;
++        inverse(absolute[0], absolute[1], &shared, &shared);
++        check(shared == wy, "inverse write order");
++        const auto cx = shortRand();
++        const auto cy = shortRand();
++        put(cx); put(cy);
++        const auto relative = pair([&](INT16* a, INT16* b) {
++            return CellXYToScreenXY(cx, cy, a, b);
++        }, &gsRenderCenterX);
++        check(relative[2] == TRUE, "relative status");
++    }
++    if (record) std::cout.write(trace.data(), static_cast<std::streamsize>(trace.size()));
++}
++#undef WORLD_ROWS
++#undef WORLD_COLS
++#undef WORLD_COORD_ROWS
++#undef WORLD_COORD_COLS
++#undef MAPROWCOLTOPOS
++}
++
++#ifdef P710_TEST_RUST_SCROLL
++namespace iso_test {
++static bool isoActive = false;
++static unsigned isoPatch = 0;
++static std::array<unsigned, 5> isoCalls{};
++
++extern "C" decltype(ja2_blt_scroll_sample) __real_ja2_blt_scroll_sample;
++extern "C" decltype(ja2_blt_scroll_map) __real_ja2_blt_scroll_map;
++extern "C" decltype(ja2_blt_scroll_relative) __real_ja2_blt_scroll_relative;
++extern "C" decltype(ja2_blt_scroll_absolute) __real_ja2_blt_scroll_absolute;
++extern "C" decltype(ja2_blt_scroll_inverse) __real_ja2_blt_scroll_inverse;
++
++extern "C" Ja2IsoSample __wrap_ja2_blt_scroll_sample(Ja2IsoView v, Ja2ScrollPoint p, uint8_t m, uint8_t a)
++{
++    auto r = __real_ja2_blt_scroll_sample(v, p, m, a);
++    if (isoActive) {
++        ++isoCalls[0];
++        if (isoPatch) {
++            r.world = {101, 102}; r.cell = {103, 104}; r.rest = {105, 106};
++            r.center = {107, 108}; r.grid = 109; r.valid = isoPatch == 1;
++        }
++    }
++    return r;
++}
++
++extern "C" Ja2IsoCache __wrap_ja2_blt_scroll_map(Ja2IsoView v, Ja2ScrollPoint p, uint8_t in,
++                                                uint32_t f, uint32_t old, int32_t cached, uint32_t refresh)
++{
++    auto r = __real_ja2_blt_scroll_map(v, p, in, f, old, cached, refresh);
++    if (isoActive) {
++        ++isoCalls[1];
++        if (isoPatch == 1) { r.position = 71; r.frame = 41; r.valid = 0; }
++        if (isoPatch == 2) r.hit = 1;
++    }
++    return r;
++}
++
++extern "C" Ja2ScrollPoint __wrap_ja2_blt_scroll_relative(Ja2ScrollPoint p, Ja2ScrollPoint s,
++                                                        Ja2ScrollPoint e, Ja2ScrollPoint c, uint8_t a)
++{
++    auto r = __real_ja2_blt_scroll_relative(p, s, e, c, a);
++    if (isoActive) { ++isoCalls[2]; if (isoPatch) r = {110, 111}; }
++    return r;
++}
++
++extern "C" Ja2ScrollPoint __wrap_ja2_blt_scroll_absolute(int32_t x, int32_t y, Ja2ScrollPoint w,
++                                                        Ja2ScrollPoint o, Ja2ScrollPoint t, uint8_t a)
++{
++    auto r = __real_ja2_blt_scroll_absolute(x, y, w, o, t, a);
++    if (isoActive) { ++isoCalls[3]; if (isoPatch) r = {112, 113}; }
++    return r;
++}
++
++extern "C" Ja2IsoWide __wrap_ja2_blt_scroll_inverse(Ja2ScrollPoint p, Ja2ScrollPoint w,
++                                                  Ja2ScrollPoint o, Ja2ScrollPoint t)
++{
++    auto r = __real_ja2_blt_scroll_inverse(p, w, o, t);
++    if (isoActive) { ++isoCalls[4]; if (isoPatch) r = {70001, -80002}; }
++    return r;
++}
++
++template<class... T>
++constexpr bool isoLayouts = ((std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>) && ...);
++
++static bool isoEq(Ja2ScrollPoint p, int x, int y) { return p.x == x && p.y == y; }
++
++void isoAbi()
++{
++    static_assert(isoLayouts<Ja2ScrollPoint, Ja2IsoView, Ja2IsoSample, Ja2IsoCache, Ja2IsoWide>);
++    static_assert(sizeof(Ja2ScrollPoint) == 4 && alignof(Ja2ScrollPoint) == 2 &&
++                  offsetof(Ja2ScrollPoint, x) == 0 && offsetof(Ja2ScrollPoint, y) == 2);
++    static_assert(sizeof(Ja2IsoView) == 20 && alignof(Ja2IsoView) == 4 &&
++                  offsetof(Ja2IsoView, start) == 0 && offsetof(Ja2IsoView, end) == 4 &&
++                  offsetof(Ja2IsoView, center) == 8 && offsetof(Ja2IsoView, rows) == 12 && offsetof(Ja2IsoView, cols) == 16);
++    static_assert(sizeof(Ja2IsoSample) == 24 && alignof(Ja2IsoSample) == 4 &&
++                  offsetof(Ja2IsoSample, world) == 0 && offsetof(Ja2IsoSample, cell) == 4 &&
++                  offsetof(Ja2IsoSample, rest) == 8 && offsetof(Ja2IsoSample, center) == 12 &&
++                  offsetof(Ja2IsoSample, grid) == 16 && offsetof(Ja2IsoSample, valid) == 20 &&
++                  offsetof(Ja2IsoSample, reserved0) == 21 && offsetof(Ja2IsoSample, reserved1) == 22);
++    static_assert(sizeof(Ja2IsoCache) == 12 && alignof(Ja2IsoCache) == 4 &&
++                  offsetof(Ja2IsoCache, frame) == 0 && offsetof(Ja2IsoCache, position) == 4 &&
++                  offsetof(Ja2IsoCache, valid) == 8 && offsetof(Ja2IsoCache, hit) == 9 && offsetof(Ja2IsoCache, reserved) == 10);
++    static_assert(sizeof(Ja2IsoWide) == 8 && alignof(Ja2IsoWide) == 4 &&
++                  offsetof(Ja2IsoWide, x) == 0 && offsetof(Ja2IsoWide, y) == 4);
++    auto zero = [](Ja2IsoSample r) {
++        return isoEq(r.world, 0, 0) && isoEq(r.cell, 0, 0) && isoEq(r.rest, 0, 0) &&
++               isoEq(r.center, 0, 0) && !r.grid && !r.valid && !r.reserved0 && !r.reserved1;
++    };
++    const Ja2IsoView v{{}, {}, {12, 46}, 4, 6}, z{{}, {}, {}, 4, 6};
++    for (uint8_t m : {2, 3, 255})
++        check(zero(ja2_blt_scroll_sample(v, {}, m, 255)), "bad sample mode");
++    check(zero(ja2_blt_scroll_sample({{}, {}, {35, 0}, 4, 6}, {}, 1, 0)), "mouse x at rows limit");
++    auto r = ja2_blt_scroll_sample({{}, {}, {-11, -24}, 4, 6}, {}, 0, 0);
++    check(r.valid == 1 && r.grid == -1 && isoEq(r.cell, -1, -2) && isoEq(r.rest, -1, -4), "plain outside");
++    r = ja2_blt_scroll_sample(z, {2, 0}, 0, 0);
++    auto w = ja2_blt_scroll_inverse({2, 0}, {}, {}, {});
++    check(isoEq(r.world, 1, 0) && w.x == 0 && w.y == 0, "sample bias only");
++    r = ja2_blt_scroll_sample({{-32768, -32768}, {32767, 32767}, {}, 4, 6}, {32767, 32767}, 0, 0);
++    check(isoEq(r.world, 0, 0), "wide viewport half");
++    const int rx[]{7, -33, 7, -33}, ry[]{1, 1, -19, 381};
++    for (unsigned a = 0; a < 4; ++a) {
++        r = ja2_blt_scroll_sample(v, {}, 1, static_cast<uint8_t>(252 + a));
++        check(r.valid == 1 && r.grid == -1 && !r.reserved0 && !r.reserved1 &&
++              isoEq(r.world, 17, 51) && isoEq(r.cell, 1, 5) && isoEq(r.center, 15, 55) &&
++              isoEq(r.rest, rx[a], ry[a]), "rectangular mouse and remainder aliases");
++    }
++    auto cache = [](Ja2IsoCache r, uint32_t f, int32_t p, int valid, int hit) {
++        check(r.frame == f && r.position == p && r.valid == valid && r.hit == hit && !r.reserved, "ABI cache");
++    };
++    cache(ja2_blt_scroll_map(z, {}, 1, 7, 6, -1, 0), 7, 0, 1, 0);
++    cache(ja2_blt_scroll_map(z, {}, 1, 7, 7, 0, 0), 7, 0, 0, 1);
++    cache(ja2_blt_scroll_map(v, {}, 2, 7, 7, 0, 1), 7, -1, 1, 0);
++    cache(ja2_blt_scroll_map(v, {}, 0, 7, 7, -1, 0), 7, -1, 1, 1);
++    cache(ja2_blt_scroll_map(v, {}, 0, 7, 7, -1, 1), 7, 0, 0, 0);
++    const int relY[]{29, 11, 37, 29}, absY[]{6, -5, 5, 6};
++    for (uint8_t a = 0; a < 4; ++a) {
++        check(isoEq(ja2_blt_scroll_relative({17, 9}, {-11, -13}, {10, 8}, {4, 3}, a), 24, relY[a]), "relative overlap");
++        check(isoEq(ja2_blt_scroll_absolute(-2147483647 - 1, 2147483647, {3, -7}, {17, 23}, {5, 11}, a),
++                    12, absY[a]), "absolute extremes and overlap");
++    }
++    w = ja2_blt_scroll_inverse({32767, -32768}, {32767, -32768}, {-1, 1}, {});
++    check(w.x == 40958 && w.y == -8193, "inverse wrapped distance and wide result");
++}
++
++void isoDispatch()
++{
++    isoActive = true;
++    isoCalls = {};
++    gsVIEWPORT_START_X = gsVIEWPORT_START_Y = gsVIEWPORT_END_X = gsVIEWPORT_END_Y = 0;
++    gsRenderCenterX = 12; gsRenderCenterY = 23; gsInterfaceLevel = 1;
++    guiWorldRows = 4; guiWorldCols = 6;
++    gViewportRegion = {0, 0, MSYS_MOUSE_IN_AREA};
++    gCenterWorldX = 3; gCenterWorldY = -7; gsCX = 17; gsCY = 23; gsTLX = 5; gsTLY = 11;
++    INT16 x, y, rx, ry;
++    INT32 p, wx, wy;
++    auto call = [&](unsigned i, const char* name, auto test) {
++        auto expected = isoCalls;
++        ++expected[i];
++        x = y = rx = ry = -999; p = wx = wy = -999;
++        check(test(), name);
++        check(isoCalls == expected, name);
++    };
++    for (isoPatch = 0; isoPatch < 3; ++isoPatch) {
++        const bool patched = isoPatch != 0, valid = isoPatch != 2;
++        call(0, "GetMouseXY", [&] { return GetMouseXY(&x, &y) == valid && x == (patched ? 103 : 1) && y == (patched ? 104 : 2); });
++        call(0, "GetMouseXYWithRemainder", [&] {
++            return GetMouseXYWithRemainder(&x, &y, &rx, &ry) == valid &&
++                   (valid ? x == (patched ? 103 : 1) && y == (patched ? 104 : 2) &&
++                            rx == (patched ? 105 : 7) && ry == (patched ? 106 : 8)
++                          : x == -999 && y == -999 && rx == -999 && ry == -999);
++        });
++        call(0, "GetMouseWorldCoords", [&] { return GetMouseWorldCoords(&x, &y) == valid && x == (patched ? 101 : 17) && y == (patched ? 102 : 28); });
++        call(0, "GetMouseWorldCoordsInCenter", [&] {
++            return GetMouseWorldCoordsInCenter(&x, &y) == valid &&
++                   (valid ? x == (patched ? 107 : 15) && y == (patched ? 108 : 25) : x == -999 && y == -999);
++        });
++        if (!valid) continue;
++        call(0, "GetScreenXYWorldCoords", [&] { GetScreenXYWorldCoords(0, 0, &x, &y); return x == (patched ? 101 : 12) && y == (patched ? 102 : 23); });
++        call(0, "GetScreenXYWorldCell", [&] { GetScreenXYWorldCell(0, 0, &x, &y); return x == (patched ? 103 : 1) && y == (patched ? 104 : 2); });
++        call(0, "GetScreenXYGridNo", [&] { GetScreenXYGridNo(0, 0, &p); return p == (patched ? 109 : 13); });
++        call(2, "CellXYToScreenXY", [&] { return CellXYToScreenXY(17, 31, &x, &y) == 1 && x == (patched ? 110 : -6) && y == (patched ? 111 : 13); });
++        call(3, "GetWorldXYAbsoluteScreenXY", [&] { GetWorldXYAbsoluteScreenXY(1, 2, &x, &y); return x == (patched ? 112 : -28) && y == (patched ? 113 : 46); });
++        call(4, "GetFromAbsoluteScreenXYWorldXY", [&] { GetFromAbsoluteScreenXYWorldXY(&wx, &wy, -28, 46); return wx == (patched ? 70001 : 10) && wy == (patched ? -80002 : 20); });
++    }
++    auto map = [&](unsigned patch, uint32_t frame, uint32_t refresh, int pos, bool valid, uint32_t remaining, const char* name) {
++        isoPatch = patch; guiGameCycleCounter = frame; guiForceRefreshMousePositionCalculation = refresh;
++        call(1, name, [&] { return GetMouseMapPos(&p) == valid && p == pos && guiForceRefreshMousePositionCalculation == remaining; });
++    };
++    map(0, 99999, 0, 0, false, 0, "map initial zero hit");
++    map(0, 40, 0, 13, true, 0, "map real miss");
++    map(1, 40, 9, 71, false, 0, "map returned position and valid");
++    gViewportRegion.uiFlags = 0;
++    map(0, 41, 0, 71, true, 0, "returned frame and position cause next hit");
++    map(2, 41, 7, 0, false, 7, "returned hit prevents refresh commit");
++    map(0, 41, 0, 71, true, 0, "forced hit preserved cached position");
++    map(0, 41, 7, 0, false, 0, "real refresh commits");
++    isoActive = false;
++}
++}
++#endif
++
+ int main(int argc, char** argv) {
++    if (argc==2 && std::string(argv[1]).rfind("--iso",0)==0) {
++        try {
++            const std::string mode(argv[1]);
++            if (mode=="--iso" || mode=="--iso-record") {
++                iso_test::isoMatrix(mode=="--iso-record");
++                if (mode=="--iso-record") return std::cout ? 0 : 1;
++            }
++#ifdef P710_TEST_RUST_SCROLL
++            else if (mode=="--iso-abi") iso_test::isoAbi();
++            else if (mode=="--iso-dispatch") iso_test::isoDispatch();
++#endif
++            else return 2;
++            std::cout<<"PASS: "<<checks<<" iso "<<mode<<" checks\n";
++            return 0;
++        } catch (const std::exception& e) {std::cerr<<"after "<<checks<<": "<<e.what()<<'\n';return 1;}
++    }
+     if (argc==2 && std::string(argv[1]).rfind("--camera",0)==0) {
+         try {
+             const std::string mode(argv[1]);

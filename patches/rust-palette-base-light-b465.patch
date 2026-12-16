@@ -1,0 +1,716 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 71682f9..6eb6d10 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -1263,7 +1263,14 @@ UINT8 LightTrueLevel( INT32 sGridNo, INT16 bLevel )
+ 	}
+ 	else
+ 	{
++#ifdef P710_RUST_PALETTE
++        const UINT8 natural = pNode->ubNaturalShadeLevel;
++        const UINT8 sum = pNode->ubSumLights;
++        const UINT8 fake = pNode->ubFakeShadeLevel;
++        iSum = 0;
++#else
+ 		iSum=pNode->ubNaturalShadeLevel - (pNode->ubSumLights - pNode->ubFakeShadeLevel );
++#endif
+ 
+ 		if(gGameExternalOptions.fStaticShadowsDecreaseBrightness && ( gRenderFlags & RENDER_FLAG_SHADOWS ))
+ 		{
+@@ -1285,9 +1292,13 @@ UINT8 LightTrueLevel( INT32 sGridNo, INT16 bLevel )
+ 				}
+ 			}
+ 		}
++#ifdef P710_RUST_PALETTE
++        return ja2_palette_true_light(natural, sum, fake, iSum);
++#else
+ 		iSum=__min(SHADE_MIN, iSum);
+ 		iSum=__max(SHADE_MAX, iSum);
+ 		return( (UINT8) iSum );
++#endif
+ 	}
+ }
+ 
+@@ -1299,6 +1310,21 @@ UINT8 LightTrueLevel( INT32 sGridNo, INT16 bLevel )
+ // but skip the others
+ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    const UINT8 improved = !!gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING];
++    if (gpWorldLevelData != NULL)
++    {
++        const auto bounds = ja2_palette_light_bounds(iX, iY, WORLD_COLS, WORLD_ROWS, improved);
++        for (INT16 dx = bounds.x_lo; dx <= bounds.x_hi; ++dx)
++        {
++            for (INT16 dy = bounds.y_lo; dy <= bounds.y_hi; ++dy)
++            {
++                const UINT32 pos = MAPROWCOLTOPOS(iY + dy, iX + dx);
++                if (pos == 0xffffffffu) std::abort();
++                gpWorldLevelData[pos].uiFlags |= MAPELEMENT_REDRAW;
++            }
++        }
++#else
+ 	INT16 iDX, iDY;
+ 	INT16 iLo = 0;
+ 	INT16 iHi = 0;
+@@ -1319,6 +1345,7 @@ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ 					gpWorldLevelData[MAPROWCOLTOPOS(iY+iDY, iX+iDX)].uiFlags |= MAPELEMENT_REDRAW;
+ 			}
+ 		}
++#endif
+ 
+ 		if (!gfEditMode)
+ 		{
+@@ -1328,6 +1355,8 @@ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ }
+ 
+ #ifdef P710_RUST_PALETTE
++static_assert(LIGHT_DUSK_CUTOFF == 8);
++static_assert(sizeof(Ja2BaseLight) == 3 && sizeof(Ja2LightBounds) == 4);
+ static_assert(SHADE_MAX == 1 && SHADE_MIN == 15);
+ static_assert(sizeof(Ja2TileLightInput) == 8 && sizeof(Ja2TileLightResult) == 8);
+ 
+@@ -1798,8 +1827,10 @@ UINT32 uiIndex;
+ 
+ 	Assert(uiIndex!=0xffffffff);
+ 
++#ifndef P710_RUST_PALETTE
+ 	ubShade=__max(SHADE_MAX, ubShade);
+ 	ubShade=__min(SHADE_MIN, ubShade);
++#endif
+ 
+ 	// land gradient: neighbouring grids corner-sample this one, so flag all four
+ 	LightMarkGradDirty(iX, iY);
+@@ -2652,7 +2683,15 @@ BOOLEAN LightSetBaseLevel(UINT8 iIntensity)
+ 	UINT32	cnt;
+ 	SOLDIERTYPE *pSoldier;
+ 
++#ifdef P710_RUST_PALETTE
++    const UINT8 original = iIntensity;
++    const auto plan = ja2_palette_base_light(0, 0, iIntensity);
++    if (!plan.ok) std::abort();
++    ubAmbientLightLevel = plan.ambient;
++    iIntensity = plan.tile;
++#else
+ 	ubAmbientLightLevel=iIntensity;
++#endif
+ 
+ 	if( !gfEditMode )
+ 	{
+@@ -2678,10 +2717,14 @@ BOOLEAN LightSetBaseLevel(UINT8 iIntensity)
+ 
+ 	LightSpriteRenderAll();
+ 
++#ifdef P710_RUST_PALETTE
++    RenderSetShadows(ja2_palette_shadows(original));
++#else
+ 	if(iIntensity >= LIGHT_DUSK_CUTOFF)
+ 		RenderSetShadows(FALSE);
+ 	else
+ 		RenderSetShadows(TRUE);
++#endif
+ 
+ 
+ 	return(TRUE);
+@@ -2697,16 +2740,27 @@ BOOLEAN LightAddBaseLevel(UINT32 uiLightType, UINT8 iIntensity)
+ {
+ INT16 iCountY, iCountX;
+ 
++#ifdef P710_RUST_PALETTE
++    const auto plan = ja2_palette_base_light(1, ubAmbientLightLevel, iIntensity);
++    if (!plan.ok) std::abort();
++    ubAmbientLightLevel = plan.ambient;
++    iIntensity = plan.tile;
++#else
+ 	ubAmbientLightLevel=__max(SHADE_MAX, ubAmbientLightLevel-iIntensity);
++#endif
+ 
+ 	for(iCountY=0; iCountY < WORLD_ROWS; iCountY++)
+ 		for(iCountX=0; iCountX < WORLD_COLS; iCountX++)
+ 			LightAddTile(uiLightType, iCountX, iCountY, iCountX, iCountY, iIntensity, LIGHT_IGNORE_WALLS|LIGHT_EVERYTHING, FALSE, iCountX, iCountY );
+ 
++#ifdef P710_RUST_PALETTE
++    RenderSetShadows(ja2_palette_shadows(ubAmbientLightLevel));
++#else
+ 	if(ubAmbientLightLevel >= LIGHT_DUSK_CUTOFF)
+ 		RenderSetShadows(FALSE);
+ 	else
+ 		RenderSetShadows(TRUE);
++#endif
+ 
+ 	return(TRUE);
+ }
+@@ -2721,16 +2775,27 @@ BOOLEAN LightSubtractBaseLevel(UINT32 uiLightType, UINT8 iIntensity)
+ {
+ INT16 iCountY, iCountX;
+ 
++#ifdef P710_RUST_PALETTE
++    const auto plan = ja2_palette_base_light(2, ubAmbientLightLevel, iIntensity);
++    if (!plan.ok) std::abort();
++    ubAmbientLightLevel = plan.ambient;
++    iIntensity = plan.tile;
++#else
+ 	ubAmbientLightLevel=__min(SHADE_MIN, ubAmbientLightLevel+iIntensity);
++#endif
+ 
+ 	for(iCountY=0; iCountY < WORLD_ROWS; iCountY++)
+ 		for(iCountX=0; iCountX < WORLD_COLS; iCountX++)
+ 			LightSubtractTile(uiLightType, iCountX, iCountY, iCountX, iCountY, iIntensity, LIGHT_IGNORE_WALLS|LIGHT_EVERYTHING, FALSE, iCountX, iCountY );
+ 
++#ifdef P710_RUST_PALETTE
++    RenderSetShadows(ja2_palette_shadows(ubAmbientLightLevel));
++#else
+ 	if(ubAmbientLightLevel >= LIGHT_DUSK_CUTOFF)
+ 		RenderSetShadows(FALSE);
+ 	else
+ 		RenderSetShadows(TRUE);
++#endif
+ 
+ 	return(TRUE);
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 29785c9..5f65862 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2629,6 +2629,30 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.tile_light_dispatch COMMAND p710_native_tile_light_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_base_light_tests "${P710_ENGINE_ROOT}/tests/native-core/native_base_light_tests.cpp")
++target_link_libraries(p710_native_base_light_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_base_light_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_base_light_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_base_light_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_base_light_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.base_light COMMAND p710_native_base_light_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_base_light_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_base_light_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_base_light_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_base_light_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_base_light"
++    "LINKER:--wrap=ja2_palette_shadows"
++    "LINKER:--wrap=ja2_palette_true_light"
++    "LINKER:--wrap=ja2_palette_light_bounds")
++  add_test(NAME images.base_light_abi COMMAND p710_native_base_light_tests --abi)
++  add_test(NAME images.base_light_dispatch COMMAND p710_native_base_light_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_base_light_tests.cpp b/tests/native-core/native_base_light_tests.cpp
+new file mode 100644
+index 0000000..6412485
+--- /dev/null
++++ b/tests/native-core/native_base_light_tests.cpp
+@@ -0,0 +1,505 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "lighting.cpp"
++
++BOOLEAN gfEditMode = 0, gfCaves = 0;
++GAME_SETTINGS gGameSettings;
++GAME_EXTERNAL_OPTIONS gGameExternalOptions;
++UINT32 gRenderFlags;
++MAP_ELEMENT* gpWorldLevelData;
++INT32 guiWorldCols, guiWorldRows, giNumberOfTiles = NUMBEROFTILES;
++UINT8 gbPlayerNum;
++SOLDIERTYPE* MercSlots[TOTAL_SOLDIERS];
++UINT32 guiNumMercSlots = 0;
++TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
++BOOLEAN SOLDIERTYPE::ReCreateSoldierLight() { std::abort(); }
++
++namespace {
++using B = std::uint8_t;
++using W = std::uint32_t;
++using I = std::int32_t;
++using Q = std::uint64_t;
++
++enum { Set, Add, Sub };
++enum { Step = 1, Render, Shadow, Map, Node, End, Sprites, Query, Abi };
++enum { Direct, Save, Compare } sink;
++enum { Idle, Base, Mark, True } probe;
++struct Plan { B ambient, tile, ok; };
++struct Bounds { int xl, xh, yl, yh; };
++struct Values { B natural, sum, fake; };
++struct Row { W words[6]; };
++
++Row saved[512];
++unsigned size, pos, step;
++enum class Intervention { None, Ambient, Tile, Shadow, Footprint, Brightness };
++Intervention change;
++bool record, renderHook;
++Q digest = 14695981039346656037ull;
++MAP_ELEMENT map[17]{};
++LEVELNODE land[12]{}, roof{}, shadow{};
++STRUCTURE structure{}, baseStructure{};
++B op, old, amount;
++int baseCalls, shadowCalls, boundsCalls, trueCalls, renders;
++#ifdef P710_TEST_RUST_PALETTE
++int mx, my;
++#endif
++int directionCalls, gridCalls, findCalls, heightCalls, scenario, h1, h2, bonus;
++int wantDir, wantFind, wantHeight;
++LEVELNODE* sampled;
++Values original;
++
++[[noreturn]] void fail(const char* why)
++{
++    std::fprintf(stderr, "FAIL base light: step %u: %s\n", step, why);
++    std::exit(1);
++}
++void need(bool ok, const char* why) { if (!ok) fail(why); }
++
++void row(W tag, W a = 0, W b = 0, W c = 0, W d = 0, W e = 0)
++{
++    const Row r{{tag, a, b, c, d, e}};
++    if (sink == Save) {
++        need(size < sizeof saved / sizeof *saved, "trace overflow");
++        saved[size++] = r;
++        return;
++    }
++    if (sink == Compare) {
++        need(pos < size, "unexpected effect");
++        for (unsigned j = 0; j < 6; ++j)
++            need(r.words[j] == saved[pos].words[j], "different effect");
++        ++pos;
++    }
++    B bytes[24];
++    unsigned n = 0;
++    for (W word : r.words)
++        for (unsigned shift = 0; shift < 32; shift += 8) {
++            const B byte = static_cast<B>(word >> shift);
++            bytes[n++] = byte;
++            digest = (digest ^ byte) * 1099511628211ull;
++        }
++    if (record) need(std::fwrite(bytes, 1, n, stdout) == n, "record write failed");
++}
++
++B shade(std::int64_t v) { return v < SHADE_MAX ? SHADE_MAX : v > SHADE_MIN ? SHADE_MIN : B(v); }
++B shadows(B a) { return a < LIGHT_DUSK_CUTOFF; }
++Plan plan(B action, B a, B n)
++{
++    switch (action) {
++    case Set: return {n, shade(n), 1};
++    case Add: return {B(int(a) - n < SHADE_MAX ? SHADE_MAX : int(a) - n), n, 1};
++    case Sub: return {B(int(a) + n > SHADE_MIN ? SHADE_MIN : int(a) + n), n, 1};
++    default:  return {};
++    }
++}
++Plan changed(Plan p)
++{
++    if (change == Intervention::Ambient) p.ambient = shadows(p.ambient) ? 255 : 0;
++    if (change == Intervention::Tile) p.tile = 8;
++    return p;
++}
++B level(Values v, I b) { return shade(std::int64_t(v.natural) - v.sum + v.fake + b); }
++B otherLevel(B v) { return v == SHADE_MAX ? SHADE_MIN : SHADE_MAX; }
++Bounds bounds(int x, int y, I c, I r, B improved)
++{
++    const auto axis = [improved](int origin, I limit, int& lo, int& hi) {
++        lo = 0; hi = -1;
++        for (int d = improved ? -2 : 0; d <= (improved ? 1 : 0); ++d) {
++            const auto p = std::int64_t(origin) + d;
++            if (p < 0 || p >= limit) continue;
++            if (lo > hi) lo = d;
++            hi = d;
++        }
++    };
++    if (c <= 0 || r <= 0 || std::int64_t(c) * r > INT32_MAX)
++        return {0,-1,0,-1};
++    Bounds b{};
++    axis(x, c, b.xl, b.xh);
++    axis(y, r, b.yl, b.yh);
++    if (b.xl > b.xh || b.yl > b.yh) return {0,-1,0,-1};
++    return b;
++}
++Bounds smaller(Bounds b) { ++b.xl; --b.yh; return b; }
++
++void init(int c, int r, bool editor, bool improved)
++{
++    for (auto& m : map) m = {};
++    for (auto& n : land) n = {};
++    roof = {}; shadow = {}; structure = {}; baseStructure = {};
++    gpWorldLevelData = map + 1;
++    guiWorldCols = c; guiWorldRows = r;
++    gfEditMode = editor;
++    gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = improved;
++    gGameExternalOptions.fStaticShadowsDecreaseBrightness = false;
++    gRenderFlags = 0;
++    map[0].uiFlags = 0x4000u;
++    map[16].uiFlags = 0x2000u;
++    renders = baseCalls = shadowCalls = boundsCalls = trueCalls = 0;
++    renderHook = false;
++}
++void node(const LEVELNODE& n)
++{
++    row(Node, n.ubNaturalShadeLevel, n.ubSumLights, n.ubFakeShadeLevel,
++        n.ubMaxLights, n.ubShadeLevel);
++}
++void touch()
++{
++    sampled->ubNaturalShadeLevel = 14;
++    sampled->ubSumLights = B(directionCalls + gridCalls + findCalls + heightCalls);
++    sampled->ubFakeShadeLevel = 2;
++}
++} // namespace
++
++[[noreturn]] void _FailMessage(const char*, unsigned line, const char*, const char*)
++{
++    std::fprintf(stderr, "Engine assertion at line %u\n", line);
++    fail("engine assertion");
++}
++void SetRenderFlags(UINT32 flags)
++{
++#ifdef P710_TEST_RUST_PALETTE
++    if (probe == Base) need(baseCalls == 1 && shadowCalls == 0, "base/render order");
++#endif
++    ++renders;
++    row(Render, flags, ubAmbientLightLevel, gRenderFlags, map[1].uiFlags, land[0].ubShadeLevel);
++    gRenderFlags |= flags;
++    if (renderHook) ubAmbientLightLevel = shadows(plan(op, old, amount).ambient) ? 255 : 0;
++}
++void RenderSetShadows(BOOLEAN on)
++{
++#ifdef P710_TEST_RUST_PALETTE
++    if (probe == Base) need(shadowCalls == 1, "shadow setter bypassed ABI");
++#endif
++    row(Shadow, on, ubAmbientLightLevel, gRenderFlags);
++    if (on) gRenderFlags |= RENDER_FLAG_SHADOWS;
++    else gRenderFlags &= ~RENDER_FLAG_SHADOWS;
++}
++INT16 DirectionInc(UINT8 dir)
++{
++    need(probe == True && dir == NORTH && ++directionCalls == 1, "unexpected direction");
++    touch(); row(Query, 1, dir); return -3;
++}
++INT32 NewGridNo(INT32 grid, INT16 inc)
++{
++    need(probe == True && directionCalls == 1 && ++gridCalls == 1 &&
++         grid == 4 && inc == -3, "unexpected neighbor lookup");
++    touch(); row(Query, 2, grid, W(inc)); return 1;
++}
++STRUCTURE* FindBaseStructure(STRUCTURE* s)
++{
++    need(probe == True && gridCalls == 1 && s == &structure &&
++         ++findCalls == 1 && heightCalls == 0, "unexpected base lookup");
++    touch(); row(Query, 3); return scenario == 4 ? nullptr : &baseStructure;
++}
++INT8 StructureHeight(STRUCTURE* s)
++{
++    need(probe == True && gridCalls == 1 && findCalls == wantFind &&
++         s == &structure && ++heightCalls <= wantHeight, "unexpected height lookup");
++    touch();
++    const int h = heightCalls == 1 ? h1 : h2;
++    row(Query, 4, heightCalls, W(h)); return INT8(h);
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++extern "C" {
++Ja2BaseLight __real_ja2_palette_base_light(B, B, B);
++B __real_ja2_palette_shadows(B);
++B __real_ja2_palette_true_light(B, B, B, I);
++Ja2LightBounds __real_ja2_palette_light_bounds(INT16, INT16, I, I, B);
++
++Ja2BaseLight __wrap_ja2_palette_base_light(B action, B ambient, B n)
++{
++    need(probe == Base && ++baseCalls == 1 && renders == 0 &&
++         ubAmbientLightLevel == old && action == op && n == amount &&
++         ambient == (op == Set ? 0 : old), "base ABI arguments or timing");
++    auto p = __real_ja2_palette_base_light(action, ambient, n);
++    const auto q = changed({p.ambient, p.tile, p.ok});
++    return {q.ambient, q.tile, q.ok};
++}
++B __wrap_ja2_palette_shadows(B a)
++{
++    need(probe == Base && baseCalls == 1 && ++shadowCalls == 1 &&
++         pos < size && saved[pos].words[0] == Shadow &&
++         a == (op == Set ? amount : ubAmbientLightLevel), "shadow ABI arguments or timing");
++    const B v = __real_ja2_palette_shadows(a);
++    return change == Intervention::Shadow ? B(v ^ 1u) : v;
++}
++B __wrap_ja2_palette_true_light(B n, B s, B f, I b)
++{
++    need(probe == True && sampled && ++trueCalls == 1 &&
++         directionCalls == wantDir && gridCalls == wantDir && findCalls == wantFind &&
++         heightCalls == wantHeight && n == original.natural && s == original.sum &&
++         f == original.fake && b == bonus, "true ABI arguments or timing");
++    const B v = __real_ja2_palette_true_light(n, s, f, b);
++    return change == Intervention::Brightness ? otherLevel(v) : v;
++}
++Ja2LightBounds __wrap_ja2_palette_light_bounds(INT16 x, INT16 y, I c, I r, B improved)
++{
++    need(gpWorldLevelData && c == guiWorldCols && r == guiWorldRows &&
++         improved == B(gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING]), "bounds ABI world");
++    auto b = __real_ja2_palette_light_bounds(x, y, c, r, improved);
++    if (probe == Mark) {
++        need(++boundsCalls == 1 && x == mx && y == my && renders == 0, "bounds ABI arguments or timing");
++        if (change == Intervention::Footprint) { ++b.x_lo; --b.y_hi; }
++    }
++    return b;
++}
++}
++static_assert(sizeof(Ja2BaseLight) == 3 && alignof(Ja2BaseLight) == 1);
++static_assert(sizeof(Ja2LightBounds) == 4 && alignof(Ja2LightBounds) == 1);
++#endif
++
++namespace {
++void markCase(int c, int r, int x, int y, bool improved, bool editor, bool nullWorld = false)
++{
++    row(Step, ++step, 0, W(x), W(y), W(c * 256 + r) | (W(improved) << 16) |
++        (W(editor) << 17) | (W(nullWorld) << 18));
++    init(c, r, editor, improved);
++    ubAmbientLightLevel = 12;
++    for (int j = 1; j <= 15; ++j) map[j].uiFlags = 0x1000u | (j % 5 == 0 ? MAPELEMENT_REDRAW : 0);
++    if (nullWorld) gpWorldLevelData = nullptr;
++#ifdef P710_TEST_RUST_PALETTE
++    mx = x; my = y;
++#endif
++    probe = Mark;
++    LightMarkGradDirty(INT16(x), INT16(y));
++    probe = Idle;
++    const auto b = smaller(bounds(x, y, c, r, improved));
++    for (int j = 0; j < 17; ++j) {
++        W expected = j == 0 ? 0x4000u : j == 16 ? 0x2000u :
++                     0x1000u | (j % 5 == 0 ? MAPELEMENT_REDRAW : 0);
++        if (!nullWorld && j >= 1 && j <= c * r) {
++            const int dx = (j - 1) % c - x, dy = (j - 1) / c - y;
++            const bool hit = change == Intervention::Footprint ? dx >= b.xl && dx <= b.xh && dy >= b.yl && dy <= b.yh :
++                dx >= (improved ? -2 : 0) && dx <= (improved ? 1 : 0) &&
++                dy >= (improved ? -2 : 0) && dy <= (improved ? 1 : 0);
++            if (hit) expected |= MAPELEMENT_REDRAW;
++        }
++        need(map[j].uiFlags == expected, "dirty footprint");
++        row(Map, j, map[j].uiFlags);
++    }
++    need(renders == (!nullWorld && !editor) &&
++         gRenderFlags == (renders ? RENDER_FLAG_MARKED : 0), "dirty render notification");
++#ifdef P710_TEST_RUST_PALETTE
++    need(boundsCalls == !nullWorld, "bounds ABI call count");
++#endif
++    row(End, gRenderFlags);
++}
++
++void baseInit(bool editor, bool improved, bool hook)
++{
++    init(3, 2, editor, improved);
++    ubAmbientLightLevel = old;
++    renderHook = hook;
++    for (unsigned j = 0; j < 12; ++j) {
++        auto& n = land[j];
++        n.ubNaturalShadeLevel = B(6 + j % 3); n.ubSumLights = B(2 + j % 5);
++        n.ubFakeShadeLevel = B(j % 2); n.ubMaxLights = B(2 + j % 4);
++        n.ubShadeLevel = shade(n.ubNaturalShadeLevel - n.ubSumLights);
++        if (!(j & 1)) n.pNext = &land[j + 1];
++    }
++    for (int j = 0; j < 6; ++j) if (j != 2) map[j + 1].pLandHead = &land[2 * j];
++    unsigned j = 0;
++    for (auto& s : LightSprites) {
++        s.uiFlags = (++j == 1 || j == MAX_LIGHT_SPRITES) ? LIGHT_SPR_ERASE : 0;
++        s.iX = 2; s.iY = 1; s.iOldX = 0; s.iOldY = 0;
++    }
++}
++void baseEnd(BOOLEAN ok)
++{
++    row(End, ok, ubAmbientLightLevel, gRenderFlags, renders, guiNumMercSlots);
++    for (int j = 0; j < 17; ++j) {
++        need(map[j].pLandHead == (j >= 1 && j <= 6 && j != 3 ? &land[2 * (j - 1)] : nullptr),
++             "land head changed");
++        row(Map, j, map[j].uiFlags);
++    }
++    for (unsigned j = 0; j < 12; ++j) {
++        need(land[j].pNext == ((j & 1) ? nullptr : &land[j + 1]), "land chain changed");
++        node(land[j]);
++    }
++    Q hash = 14695981039346656037ull;
++    for (const auto& s : LightSprites)
++        for (W v : {W(s.uiFlags), W(s.iX), W(s.iY), W(s.iOldX), W(s.iOldY)})
++            hash = (hash ^ v) * 1099511628211ull;
++    row(Sprites, W(hash), W(hash >> 32));
++}
++void baseCase(B action, B ambient, B n, bool editor, bool improved, bool hook)
++{
++    op = action; old = ambient; amount = n;
++    row(Step, ++step, 1 + op, old, amount, W(editor) | W(improved) << 1 | W(hook) << 2);
++    baseInit(editor, improved, hook);
++    size = pos = 0; sink = Save;
++    const auto p = changed(plan(op, old, amount));
++    ubAmbientLightLevel = p.ambient;
++    constexpr W flags = LIGHT_IGNORE_WALLS | LIGHT_EVERYTHING;
++    for (INT16 y = 0; y < 2; ++y)
++        for (INT16 x = 0; x < 3; ++x) {
++            if (op == Set) LightSetNaturalTile(x, y, p.tile);
++            else if (op == Add) LightAddTile(0, x, y, x, y, p.tile, flags, FALSE, x, y);
++            else LightSubtractTile(0, x, y, x, y, p.tile, flags, FALSE, x, y);
++        }
++    if (op == Set) LightSpriteRenderAll();
++    if (hook) need(renders != 0, "ambient intervention did not run");
++    RenderSetShadows(BOOLEAN(shadows(op == Set ? amount : ubAmbientLightLevel) ^ (change == Intervention::Shadow)));
++    baseEnd(TRUE);
++
++    baseInit(editor, improved, hook);
++    sink = Compare; probe = Base;
++    const BOOLEAN ok = op == Set ? LightSetBaseLevel(amount) :
++                       op == Add ? LightAddBaseLevel(0, amount) : LightSubtractBaseLevel(0, amount);
++    probe = Idle;
++    baseEnd(ok);
++    need(pos == size && ok == TRUE, "incomplete base effects");
++#ifdef P710_TEST_RUST_PALETTE
++    need(baseCalls == 1 && shadowCalls == 1, "base ABI call count");
++#endif
++    sink = Direct;
++}
++
++void trueCase(int mode, INT16 layer, int first, int second)
++{
++    row(Step, ++step, 4, mode, W(layer), W(B(first)) | (W(B(second)) << 8));
++    init(3, 5, false, false);
++    scenario = mode; h1 = first; h2 = second;
++    directionCalls = gridCalls = findCalls = heightCalls = 0;
++    ubAmbientLightLevel = 203;
++    land[0].ubNaturalShadeLevel = 7; land[0].ubSumLights = 5; land[0].ubFakeShadeLevel = 3;
++    roof.ubNaturalShadeLevel = 10; roof.ubSumLights = 6; roof.ubFakeShadeLevel = 4;
++    map[5].pLandHead = mode || layer ? &land[0] : nullptr;
++    map[5].pRoofHead = mode || !layer ? &roof : nullptr;
++    sampled = layer ? map[5].pRoofHead : map[5].pLandHead;
++    if (sampled) original = {sampled->ubNaturalShadeLevel, sampled->ubSumLights, sampled->ubFakeShadeLevel};
++    gGameExternalOptions.fStaticShadowsDecreaseBrightness = mode != 1;
++    gRenderFlags = mode == 2 ? 0 : RENDER_FLAG_SHADOWS;
++    if (mode >= 4) map[2].pStructureHead = &structure;
++    if (mode == 6 || mode == 8) structure.fFlags = STRUCTURE_BASE_TILE;
++    baseStructure.sGridNo = 2;
++    if (mode == 4 || mode == 5 || mode == 8) map[2].pShadowHead = &shadow;
++    if (mode == 6 || mode == 7) map[3].pShadowHead = &shadow;
++    wantDir = mode >= 3;
++    wantFind = mode == 4 || mode == 5 || mode == 7;
++    // __max wertet bei erster Höhe ab 1 den zweiten Operanden erneut aus.
++    wantHeight = mode >= 7 ? (first < 1 ? 1 : 2) : 0;
++    bonus = wantHeight == 2 ? second - 1 : 0;
++    probe = True;
++    const B got = LightTrueLevel(4, layer);
++    probe = Idle;
++    const B v = level(original, bonus);
++    need(got == (sampled ? (change == Intervention::Brightness ? otherLevel(v) : v) : 203), "true level result");
++    need(directionCalls == wantDir && gridCalls == wantDir &&
++         findCalls == wantFind && heightCalls == wantHeight, "shadow lookup sequence");
++#ifdef P710_TEST_RUST_PALETTE
++    need(trueCalls == !!sampled, "true ABI call count");
++#endif
++    node(land[0]); node(roof); row(End, got, ubAmbientLightLevel, gRenderFlags);
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++unsigned abiChecks;
++void abi()
++{
++    for (unsigned a = 0; a < 256; ++a) {
++        for (unsigned n = 0; n < 256; ++n)
++            for (B action : {B(Set), B(Add), B(Sub), B(3)}) {
++                const auto p = plan(action, B(a), B(n));
++                ++abiChecks;
++                const auto q = __real_ja2_palette_base_light(action, B(a), B(n));
++                need(q.ambient == p.ambient && q.tile == p.tile && q.ok == p.ok, "base ABI result");
++                row(Abi, action, a, n, W(p.ambient) | W(p.tile) << 8 | W(p.ok) << 16);
++            }
++        ++abiChecks;
++        need(__real_ja2_palette_shadows(B(a)) == shadows(B(a)), "shadows ABI result");
++        ++abiChecks;
++        const auto invalid = __real_ja2_palette_base_light(255, B(a), 255);
++        need(!invalid.ambient && !invalid.tile && !invalid.ok, "invalid base opcode");
++        row(Abi, 4, a, shadows(B(a)));
++    }
++    for (B n : {B(0), B(1), B(7), B(15), B(255)})
++        for (B s : {B(0), B(1), B(15), B(255)})
++            for (B f : {B(0), B(1), B(15), B(255)})
++                for (I b : {INT32_MIN, -256, -2, -1, 0, 1, 2, 256, INT32_MAX}) {
++                    const B v = level({n, s, f}, b);
++                    ++abiChecks;
++                    need(__real_ja2_palette_true_light(n, s, f, b) == v, "true ABI result");
++                    row(Abi, 5, W(n) | W(s) << 8 | W(f) << 16, W(b), v);
++                }
++    for (INT16 x : {-32768, -2, -1, 0, 1, 2, 3, 5, 32767})
++        for (INT16 y : {-32768, -2, -1, 0, 1, 2, 4, 6, 32767})
++            for (I c : {INT32_MIN, -1, 0, 1, 3, INT32_MAX})
++                for (I r : {-1, 0, 1, 5, INT32_MAX})
++                    for (B i : {B(0), B(1), B(2), B(255)}) {
++                        const auto b = bounds(x, y, c, r, i);
++                        ++abiChecks;
++                        const auto q = __real_ja2_palette_light_bounds(x, y, c, r, i);
++                        need(q.x_lo == b.xl && q.x_hi == b.xh && q.y_lo == b.yl && q.y_hi == b.yh,
++                             "bounds ABI result");
++                        row(Abi, 6 | W(i) << 8, W(UINT16(x)) | W(UINT16(y)) << 16, W(c), W(r),
++                            W(B(b.xl)) | W(B(b.xh)) << 8 | W(B(b.yl)) << 16 | W(B(b.yh)) << 24);
++                    }
++}
++
++#endif
++
++void matrix()
++{
++    for (int c : {3, 1, 5})
++        for (bool i : {false, true})
++            for (bool e : {false, true}) {
++                const int r = c == 1 ? 1 : 15 / c;
++                markCase(c, r, 0, 0, i, e, true);
++                for (int x = -3; x <= c + 2; ++x)
++                    for (int y = -3; y <= r + 2; ++y) markCase(c, r, x, y, i, e);
++                markCase(c, r, -32768, 32767, i, e);
++            }
++    markCase(3, 5, 2, 4, true, false);
++    for (B action : {B(Set), B(Add), B(Sub)}) {
++        for (B a : {B(0), B(SHADE_MAX), B(LIGHT_DUSK_CUTOFF - 1), B(LIGHT_DUSK_CUTOFF), B(SHADE_MIN), B(255)})
++            for (B n : {B(0), B(1), B(LIGHT_DUSK_CUTOFF - 1), B(LIGHT_DUSK_CUTOFF), B(SHADE_MIN), B(255)})
++                for (bool e : {false, true})
++                    for (bool i : {false, true}) baseCase(action, a, n, e, i, false);
++        baseCase(action, 10, LIGHT_DUSK_CUTOFF - 1, false, true, true);
++    }
++    for (int m = 0; m <= 8; ++m)
++        for (INT16 l : {-1, 0, 1})
++            for (int h : {-1, 0, 1, 4})
++                for (int hNext : {-2, 5}) trueCase(m, l, h, hNext);
++}
++} // namespace
++
++int main(int argc, char** argv)
++{
++    need(argc <= 2, "expected at most one mode");
++    const char* mode = argc == 2 ? argv[1] : "--matrix";
++    record = std::strcmp(mode, "--record") == 0;
++    if (record || std::strcmp(mode, "--matrix") == 0) matrix();
++#ifdef P710_TEST_RUST_PALETTE
++    else if (std::strcmp(mode, "--abi") == 0) abi();
++#endif
++    else if (std::strcmp(mode, "--dispatch") == 0) {
++#ifdef P710_TEST_RUST_PALETTE
++        change = Intervention::Footprint;
++        markCase(3, 5, 1, 2, true, false);
++        for (auto intervention : {Intervention::Ambient, Intervention::Tile, Intervention::Shadow}) {
++            change = intervention;
++            for (B action : {B(Set), B(Add), B(Sub)}) baseCase(action, 10, 4, false, true, false);
++        }
++        change = Intervention::Brightness;
++        trueCase(7, -1, 3, -2);
++#else
++        fail("dispatch requires the Rust build");
++#endif
++    } else fail("unknown mode");
++    if (record) need(std::fflush(stdout) == 0, "record flush failed");
++#ifdef P710_TEST_RUST_PALETTE
++    else if (change != Intervention::None) std::printf("PASS: %u base light dispatch checks\n", step);
++    else if (abiChecks) std::printf("PASS: %u base light ABI checks\n", abiChecks);
++#endif
++    else std::printf("PASS: %u base light checks digest=0x%016llx\n",
++                     step, static_cast<unsigned long long>(digest));
++}

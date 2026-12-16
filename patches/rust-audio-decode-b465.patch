@@ -1,0 +1,1303 @@
+diff --git b/sgp/NativeAudioConvert.inc b/sgp/NativeAudioConvert.inc
+new file mode 100644
+index 0000000..16ac087
+--- /dev/null
++++ b/sgp/NativeAudioConvert.inc
+@@ -0,0 +1,55 @@
++    void reserveStage(int frames) {
++        const auto count=static_cast<std::size_t>(frames)*2;
++
++        if(staging.capacity()<count) { std::vector<float> replacement(count); staging.swap(replacement); }
++        else staging.resize(count);
++    }
++    bool convertFrame() {
++#ifdef P710_RUST_AUDIO
++        const auto framePlan = ja2_audio_decode_frame(
++            frame->nb_samples, frame->sample_rate, frame->ch_layout.nb_channels, frame->format,
++            (frame->decode_error_flags ? 1u : 0u) | (resampler ? 2u : 0u), inputRate, inputFormat);
++        if (!framePlan)
++            return fail("Invalid audio frame or frame exceeds bounded native decoder limits");
++        if (framePlan == 1) {
++#else
++        if(frame->nb_samples<=0 || frame->nb_samples>MaxInputSamples || frame->sample_rate<8000 || frame->sample_rate>192000 ||
++           frame->ch_layout.nb_channels<1 || frame->ch_layout.nb_channels>8 || frame->decode_error_flags)
++            return fail("Invalid audio frame or frame exceeds bounded native decoder limits");
++        if(!resampler) {
++#endif
++            AVChannelLayout stereo=AV_CHANNEL_LAYOUT_STEREO;
++            int result=swr_alloc_set_opts2(&resampler,&stereo,AV_SAMPLE_FMT_FLT,OutputRate,
++                                          &frame->ch_layout,static_cast<AVSampleFormat>(frame->format),frame->sample_rate,0,nullptr);
++            if(result<0 || !resampler) return fail("Cannot allocate audio resampler",result);
++            result=swr_init(resampler);
++            if(result<0) return fail("Cannot initialize audio resampler",result);
++            if(av_channel_layout_copy(&inputLayout,&frame->ch_layout)<0) return fail("Cannot retain audio channel layout");
++            inputRate=frame->sample_rate; inputFormat=static_cast<AVSampleFormat>(frame->format);
++#ifdef P710_RUST_AUDIO
++        } else if (framePlan != 2 || av_channel_layout_compare(&inputLayout, &frame->ch_layout) != 0)
++            return fail("Audio changes format midstream; refusing an unverified conversion");
++        const int required = static_cast<int>(ja2_audio_decode_limit(swr_get_out_samples(resampler, frame->nb_samples), 0));
++        if (!required) return fail("Audio resampling frame exceeds bounded output staging");
++#else
++        } else if(inputRate!=frame->sample_rate || inputFormat!=frame->format || av_channel_layout_compare(&inputLayout,&frame->ch_layout)!=0)
++            return fail("Audio changes format midstream; refusing an unverified conversion");
++        const int required=swr_get_out_samples(resampler,frame->nb_samples);
++        if(required<=0 || required>MaxOutputSamples) return fail("Audio resampling frame exceeds bounded output staging");
++#endif
++        reserveStage(required);
++        UINT8* destination=reinterpret_cast<UINT8*>(staging.data());
++        const UINT8* inputs[8]{};
++        const int planes=av_sample_fmt_is_planar(static_cast<AVSampleFormat>(frame->format))?frame->ch_layout.nb_channels:1;
++        for(int i=0;i<planes;++i) inputs[i]=frame->extended_data[i];
++        const int produced=swr_convert(resampler,&destination,required,inputs,frame->nb_samples);
++        if(produced<0) return fail("Audio resampling failed",produced);
++        stagePosition=0; stageFrames=static_cast<std::size_t>(produced);
++#ifdef P710_RUST_AUDIO
++        if (!ja2_audio_decode_pcm(staging.data(), staging.size(), stageFrames))
++            return fail("Audio decoder produced nonfinite PCM");
++#else
++        for(std::size_t i=0;i<stageFrames*2;++i) if(!std::isfinite(staging[i])) return fail("Audio decoder produced nonfinite PCM");
++#endif
++        return true;
++    }
+diff --git a/sgp/NativeAudioDecoder.cpp b/sgp/NativeAudioDecoder.cpp
+index 23163f1..05346ec 100644
+--- a/sgp/NativeAudioDecoder.cpp
++++ b/sgp/NativeAudioDecoder.cpp
+@@ -32,6 +32,12 @@ constexpr int IOBytes=32768;
+ constexpr int MaxInputSamples=32768;
+ constexpr int MaxOutputSamples=65536;
+ constexpr int MaxPacketBytes=2*1024*1024;
++#ifdef P710_RUST_AUDIO
++static_assert(MaxInputSamples == 32768 && MaxOutputSamples == 65536 && MaxPacketBytes == 2 * 1024 * 1024);
++static_assert(sgp::NativeCodecContainerPacketLimit == 32 * 1024 * 1024);
++static_assert(NativeAudioDecoder::MaxReadFrames == 16384 && NativeAudioDecoder::OutputChannels == 2);
++static_assert(sizeof(Ja2AudioDecodeStep) == 8 && sizeof(Ja2AudioReadStep) == 8);
++#endif
+ std::atomic<UINT32> liveInstances{0};
+ 
+ 
+@@ -126,92 +132,8 @@ struct NativeAudioDecoder::Impl {
+         if(!packet || !frame) return fail("Cannot allocate audio packet/frame");
+         return true;
+     }
+-    void reserveStage(int frames) {
+-        const auto count=static_cast<std::size_t>(frames)*2;
+-
+-        if(staging.capacity()<count) { std::vector<float> replacement(count); staging.swap(replacement); }
+-        else staging.resize(count);
+-    }
+-    bool convertFrame() {
+-        if(frame->nb_samples<=0 || frame->nb_samples>MaxInputSamples || frame->sample_rate<8000 || frame->sample_rate>192000 ||
+-           frame->ch_layout.nb_channels<1 || frame->ch_layout.nb_channels>8 || frame->decode_error_flags)
+-            return fail("Invalid audio frame or frame exceeds bounded native decoder limits");
+-        if(!resampler) {
+-            AVChannelLayout stereo=AV_CHANNEL_LAYOUT_STEREO;
+-            int result=swr_alloc_set_opts2(&resampler,&stereo,AV_SAMPLE_FMT_FLT,OutputRate,
+-                                          &frame->ch_layout,static_cast<AVSampleFormat>(frame->format),frame->sample_rate,0,nullptr);
+-            if(result<0 || !resampler) return fail("Cannot allocate audio resampler",result);
+-            result=swr_init(resampler);
+-            if(result<0) return fail("Cannot initialize audio resampler",result);
+-            if(av_channel_layout_copy(&inputLayout,&frame->ch_layout)<0) return fail("Cannot retain audio channel layout");
+-            inputRate=frame->sample_rate; inputFormat=static_cast<AVSampleFormat>(frame->format);
+-        } else if(inputRate!=frame->sample_rate || inputFormat!=frame->format || av_channel_layout_compare(&inputLayout,&frame->ch_layout)!=0)
+-            return fail("Audio changes format midstream; refusing an unverified conversion");
+-        const int required=swr_get_out_samples(resampler,frame->nb_samples);
+-        if(required<=0 || required>MaxOutputSamples) return fail("Audio resampling frame exceeds bounded output staging");
+-        reserveStage(required);
+-        UINT8* destination=reinterpret_cast<UINT8*>(staging.data());
+-        const UINT8* inputs[8]{};
+-        const int planes=av_sample_fmt_is_planar(static_cast<AVSampleFormat>(frame->format))?frame->ch_layout.nb_channels:1;
+-        for(int i=0;i<planes;++i) inputs[i]=frame->extended_data[i];
+-        const int produced=swr_convert(resampler,&destination,required,inputs,frame->nb_samples);
+-        if(produced<0) return fail("Audio resampling failed",produced);
+-        stagePosition=0; stageFrames=static_cast<std::size_t>(produced);
+-        for(std::size_t i=0;i<stageFrames*2;++i) if(!std::isfinite(staging[i])) return fail("Audio decoder produced nonfinite PCM");
+-        return true;
+-    }
+-    bool nextStage() {
+-        stagePosition=stageFrames=0;
+-
+-
+-        for(unsigned work=0;work<65536;++work) {
+-            if(codecEof) {
+-                if(!resampler) { finished=true; return true; }
+-                const int required=std::max(swr_get_out_samples(resampler,0),128);
+-                if(required>MaxOutputSamples) return fail("Audio resampler drain exceeds bound");
+-                reserveStage(required);
+-                UINT8* destination=reinterpret_cast<UINT8*>(staging.data());
+-                const int count=swr_convert(resampler,&destination,required,nullptr,0);
+-                if(count<0) return fail("Cannot drain audio resampler",count);
+-                stageFrames=static_cast<std::size_t>(count);
+-                for(std::size_t i=0;i<stageFrames*2;++i) if(!std::isfinite(staging[i])) return fail("Audio resampler drain produced nonfinite PCM");
+-                if(!count) finished=true;
+-                return true;
+-            }
+-            int result=avcodec_receive_frame(codec,frame);
+-            if(result>=0) {
+-                const bool valid=convertFrame(); av_frame_unref(frame);
+-                if(!valid) return false;
+-                if(stageFrames) return true;
+-                continue;
+-            }
+-            if(result==AVERROR_EOF) { codecEof=true; continue; }
+-            if(result!=AVERROR(EAGAIN)) return fail("Audio codec decode failed",result);
+-            if(packetPending) {
+-                result=avcodec_send_packet(codec,packet);
+-                if(result<0) return fail("Audio codec rejected packet",result);
+-                av_packet_unref(packet); packetPending=false; continue;
+-            }
+-            if(inputEof) {
+-                if(flushSent) return fail("Audio codec stalled while draining");
+-                result=avcodec_send_packet(codec,nullptr);
+-                if(result<0 && result!=AVERROR_EOF) return fail("Cannot drain audio codec",result);
+-                flushSent=true; continue;
+-            }
+-            result=av_read_frame(format,packet);
+-            if(result==AVERROR_EOF) { av_packet_unref(packet); inputEof=true; continue; }
+-            if(result<0) { av_packet_unref(packet); return fail("Audio demux/read failed",result); }
+-
+-
+-            const int packetLimit=packet->stream_index==audioIndex?MaxPacketBytes:sgp::NativeCodecContainerPacketLimit;
+-            if(packet->size<0 || packet->size>packetLimit || (packet->flags&AV_PKT_FLAG_CORRUPT)) {
+-                av_packet_unref(packet); return fail("Audio packet corrupt or exceeds bounded decoder limit");
+-            }
+-            if(packet->stream_index!=audioIndex) { av_packet_unref(packet); continue; }
+-            packetPending=true;
+-        }
+-        return fail("Audio demux/decoder made no bounded progress");
+-    }
++#include "NativeAudioConvert.inc"
++#include "NativeAudioStage.inc"
+ };
+ 
+ NativeAudioDecoder::NativeAudioDecoder(std::unique_ptr<Impl> impl):impl_(std::move(impl)) { ++liveInstances; }
+@@ -240,23 +162,7 @@ std::unique_ptr<NativeAudioDecoder> NativeAudioDecoder::OpenMemory(const void* b
+     if(!impl->open()) { error=impl->error; return {}; }
+     return std::unique_ptr<NativeAudioDecoder>(new NativeAudioDecoder(std::move(impl)));
+ }
+-NativeAudioDecoder::ReadResult NativeAudioDecoder::ReadFrames(float* stereo,UINT32 capacity) {
+-    auto& state=*impl_; ReadResult result;
+-    if(!state.error.empty()) { result.error=true; return result; }
+-    if(!stereo || !capacity || capacity>MaxReadFrames) { state.fail("Invalid bounded audio read buffer/capacity"); result.error=true; return result; }
+-    while(result.frames<capacity) {
+-        if(state.stagePosition==state.stageFrames) {
+-            if(state.finished) break;
+-            if(!state.nextStage()) { result.error=true; break; }
+-            if(state.finished && !state.stageFrames) break;
+-        }
+-        const auto count=std::min<std::size_t>(capacity-result.frames,state.stageFrames-state.stagePosition);
+-        std::memcpy(stereo+result.frames*2,state.staging.data()+state.stagePosition*2,count*2*sizeof(float));
+-        state.stagePosition+=count; result.frames+=static_cast<UINT32>(count);
+-    }
+-    result.eof=state.finished && state.stagePosition==state.stageFrames;
+-    return result;
+-}
++#include "NativeAudioRead.inc"
+ bool NativeAudioDecoder::Rewind() { return impl_->open(); }
+ const std::string& NativeAudioDecoder::Error() const { return impl_->error; }
+ std::uint64_t NativeAudioDecoder::SourceBytesRead() const { return impl_->bytesRead; }
+diff --git b/sgp/NativeAudioRead.inc b/sgp/NativeAudioRead.inc
+new file mode 100644
+index 0000000..861ddfc
+--- /dev/null
++++ b/sgp/NativeAudioRead.inc
+@@ -0,0 +1,61 @@
++#ifdef P710_RUST_AUDIO
++NativeAudioDecoder::ReadResult NativeAudioDecoder::ReadFrames(float* stereo, UINT32 capacity) {
++    enum : std::uint32_t {
++        ExistingError, InvalidBuffer, Stage, Copy, Done, EndOfStream, StageError, StageErrorEof
++    };
++    auto& state = *impl_;
++    ReadResult result;
++    bool stageFailed = false;
++    for (;;) {
++        const auto flags = (state.error.empty() ? 0u : 1u) | (stereo ? 2u : 0u) |
++                           (state.finished ? 4u : 0u) | (stageFailed ? 8u : 0u);
++        const auto step = ja2_audio_decode_read(capacity, result.frames, state.stagePosition,
++                                                state.stageFrames, flags);
++        switch (step.action) {
++        case Stage:
++            stageFailed = !state.nextStage();
++            break;
++        case Copy:
++            std::memcpy(stereo + result.frames * 2, state.staging.data() + state.stagePosition * 2,
++                        step.count * 2 * sizeof(float));
++            state.stagePosition += step.count;
++            result.frames += step.count;
++            break;
++        case EndOfStream:
++            result.eof = true;
++            return result;
++        case Done:
++            return result;
++        case ExistingError:
++        case StageError:
++        case StageErrorEof:
++            result.error = true;
++            result.eof = step.action == StageErrorEof;
++            return result;
++        case InvalidBuffer:
++        default:
++            state.fail("Invalid bounded audio read buffer/capacity");
++            result.error = true;
++            return result;
++        }
++    }
++}
++#else
++NativeAudioDecoder::ReadResult NativeAudioDecoder::ReadFrames(float* stereo,UINT32 capacity) {
++    auto& state=*impl_; ReadResult result;
++    if(!state.error.empty()) { result.error=true; return result; }
++    if(!stereo || !capacity || capacity>MaxReadFrames) { state.fail("Invalid bounded audio read buffer/capacity"); result.error=true; return result; }
++    while(result.frames<capacity) {
++        if(state.stagePosition==state.stageFrames) {
++            if(state.finished) break;
++            if(!state.nextStage()) { result.error=true; break; }
++            if(state.finished && !state.stageFrames) break;
++        }
++        const auto count=std::min<std::size_t>(capacity-result.frames,state.stageFrames-state.stagePosition);
++        std::memcpy(stereo+result.frames*2,state.staging.data()+state.stagePosition*2,count*2*sizeof(float));
++        state.stagePosition+=count; result.frames+=static_cast<UINT32>(count);
++    }
++    result.eof=state.finished && state.stagePosition==state.stageFrames;
++    return result;
++}
++#endif
+diff --git b/sgp/NativeAudioStage.inc b/sgp/NativeAudioStage.inc
+new file mode 100644
+index 0000000..ae8a7c0
+--- /dev/null
++++ b/sgp/NativeAudioStage.inc
+@@ -0,0 +1,153 @@
++#ifdef P710_RUST_AUDIO
++    bool nextStage() {
++        enum : std::uint32_t {
++            Begin, Receive, Convert, EndCodec, Send, DropSent, Flush, DidFlush, Read,
++            EndInput, Skip, Hold, Done, ConvertError, Finish, Drain, ReceiveError,
++            SendError, Stalled, FlushError, ReadError, InvalidPacket, Exhausted
++        };
++        stagePosition = stageFrames = 0;
++        std::uint32_t previous = Begin, work = 0;
++        int result = 0;
++        for (;;) {
++            const std::uint32_t status = result >= 0 ? 0u : result == AVERROR_EOF ? 1u :
++                                         result == AVERROR(EAGAIN) ? 2u : 3u;
++            const bool got = previous == Read && status == 0;
++            const auto flags = (packetPending ? 1u : 0u) | (inputEof ? 2u : 0u) |
++                               (flushSent ? 4u : 0u) | (codecEof ? 8u : 0u) |
++                               (resampler ? 16u : 0u) | (stageFrames ? 32u : 0u) |
++                               (got && (packet->flags & AV_PKT_FLAG_CORRUPT) ? 64u : 0u);
++            const auto step = ja2_audio_decode_step(previous, status, flags, work,
++                got ? packet->size : 0, got ? packet->stream_index : 0, audioIndex);
++            previous = step.action;
++            work = step.work;
++            switch (step.action) {
++            case Receive:
++                result = avcodec_receive_frame(codec, frame);
++                break;
++            case Convert:
++                result = convertFrame() ? 0 : -1;
++                av_frame_unref(frame);
++                break;
++            case EndCodec:
++                codecEof = true;
++                break;
++            case Send:
++                result = avcodec_send_packet(codec, packet);
++                break;
++            case DropSent:
++                av_packet_unref(packet);
++                packetPending = false;
++                break;
++            case Flush:
++                result = avcodec_send_packet(codec, nullptr);
++                break;
++            case DidFlush:
++                flushSent = true;
++                break;
++            case Read:
++                result = av_read_frame(format, packet);
++                break;
++            case EndInput:
++                av_packet_unref(packet);
++                inputEof = true;
++                break;
++            case Skip:
++                av_packet_unref(packet);
++                break;
++            case Hold:
++                packetPending = true;
++                break;
++            case Done:
++                return true;
++            case ConvertError:
++                return false;
++            case Finish:
++                finished = true;
++                return true;
++            case Drain: {
++                const int required = static_cast<int>(ja2_audio_decode_limit(swr_get_out_samples(resampler, 0), 1));
++                if (!required) return fail("Audio resampler drain exceeds bound");
++                reserveStage(required);
++                UINT8* destination = reinterpret_cast<UINT8*>(staging.data());
++                const int count = swr_convert(resampler, &destination, required, nullptr, 0);
++                if (count < 0) return fail("Cannot drain audio resampler", count);
++                stageFrames = static_cast<std::size_t>(count);
++                const auto pcm = ja2_audio_decode_pcm(staging.data(), staging.size(), stageFrames);
++                if (!pcm) return fail("Audio resampler drain produced nonfinite PCM");
++                if (pcm == 2) finished = true;
++                return true;
++            }
++            case ReceiveError:
++                return fail("Audio codec decode failed", result);
++            case SendError:
++                return fail("Audio codec rejected packet", result);
++            case Stalled:
++                return fail("Audio codec stalled while draining");
++            case FlushError:
++                return fail("Cannot drain audio codec", result);
++            case ReadError:
++                av_packet_unref(packet);
++                return fail("Audio demux/read failed", result);
++            case InvalidPacket:
++                av_packet_unref(packet);
++                return fail("Audio packet corrupt or exceeds bounded decoder limit");
++            case Exhausted:
++            default:
++                return fail("Audio demux/decoder made no bounded progress");
++            }
++        }
++    }
++#else
++    bool nextStage() {
++        stagePosition=stageFrames=0;
++
++
++        for(unsigned work=0;work<65536;++work) {
++            if(codecEof) {
++                if(!resampler) { finished=true; return true; }
++                const int required=std::max(swr_get_out_samples(resampler,0),128);
++                if(required>MaxOutputSamples) return fail("Audio resampler drain exceeds bound");
++                reserveStage(required);
++                UINT8* destination=reinterpret_cast<UINT8*>(staging.data());
++                const int count=swr_convert(resampler,&destination,required,nullptr,0);
++                if(count<0) return fail("Cannot drain audio resampler",count);
++                stageFrames=static_cast<std::size_t>(count);
++                for(std::size_t i=0;i<stageFrames*2;++i) if(!std::isfinite(staging[i])) return fail("Audio resampler drain produced nonfinite PCM");
++                if(!count) finished=true;
++                return true;
++            }
++            int result=avcodec_receive_frame(codec,frame);
++            if(result>=0) {
++                const bool valid=convertFrame(); av_frame_unref(frame);
++                if(!valid) return false;
++                if(stageFrames) return true;
++                continue;
++            }
++            if(result==AVERROR_EOF) { codecEof=true; continue; }
++            if(result!=AVERROR(EAGAIN)) return fail("Audio codec decode failed",result);
++            if(packetPending) {
++                result=avcodec_send_packet(codec,packet);
++                if(result<0) return fail("Audio codec rejected packet",result);
++                av_packet_unref(packet); packetPending=false; continue;
++            }
++            if(inputEof) {
++                if(flushSent) return fail("Audio codec stalled while draining");
++                result=avcodec_send_packet(codec,nullptr);
++                if(result<0 && result!=AVERROR_EOF) return fail("Cannot drain audio codec",result);
++                flushSent=true; continue;
++            }
++            result=av_read_frame(format,packet);
++            if(result==AVERROR_EOF) { av_packet_unref(packet); inputEof=true; continue; }
++            if(result<0) { av_packet_unref(packet); return fail("Audio demux/read failed",result); }
++
++
++            const int packetLimit=packet->stream_index==audioIndex?MaxPacketBytes:sgp::NativeCodecContainerPacketLimit;
++            if(packet->size<0 || packet->size>packetLimit || (packet->flags&AV_PKT_FLAG_CORRUPT)) {
++                av_packet_unref(packet); return fail("Audio packet corrupt or exceeds bounded decoder limit");
++            }
++            if(packet->stream_index!=audioIndex) { av_packet_unref(packet); continue; }
++            packetPending=true;
++        }
++        return fail("Audio demux/decoder made no bounded progress");
++    }
++#endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 0b5feed..5800139 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -924,6 +924,22 @@ static UINT32 fold(UINT32 ScrollFlags)
+       add_test(NAME audio.movie_abi COMMAND p710_native_movie_decisions_tests --abi)
+       add_test(NAME audio.movie_dispatch COMMAND p710_native_movie_decisions_tests --dispatch)
+     endif()
++    add_executable(p710_native_decode_tests native_decode_tests.cpp)
++    target_include_directories(p710_native_decode_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
++    list(APPEND P710_NATIVE_TARGETS p710_native_decode_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_decode_tests)
++    add_test(NAME audio.decode_matrix COMMAND p710_native_decode_tests --matrix)
++    if(P710_RUST_AUDIO)
++      add_dependencies(p710_native_decode_tests p710_rust_audio_header)
++      target_compile_definitions(p710_native_decode_tests PRIVATE P710_RUST_AUDIO P710_TEST_DECODE_CHECK)
++      target_link_libraries(p710_native_decode_tests PRIVATE ja2_audio_ffi)
++      target_include_directories(p710_native_decode_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++      target_link_options(p710_native_decode_tests PRIVATE "LINKER:--wrap=ja2_audio_decode_frame"
++        "LINKER:--wrap=ja2_audio_decode_limit" "LINKER:--wrap=ja2_audio_decode_pcm"
++        "LINKER:--wrap=ja2_audio_decode_step" "LINKER:--wrap=ja2_audio_decode_read")
++      add_test(NAME audio.decode_abi COMMAND p710_native_decode_tests --abi)
++      add_test(NAME audio.decode_dispatch COMMAND p710_native_decode_tests --dispatch)
++    endif()
+     add_executable(p710_native_audio_decoder_tests native_audio_decoder_tests.cpp)
+     target_link_libraries(p710_native_audio_decoder_tests PRIVATE p710_sound p710_audio_decoder
+       p710_fileman p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
+diff --git b/tests/native-core/native_decode_tests.cpp b/tests/native-core/native_decode_tests.cpp
+new file mode 100644
+index 0000000..e977da1
+--- /dev/null
++++ b/tests/native-core/native_decode_tests.cpp
+@@ -0,0 +1,846 @@
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <deque>
++#include <iostream>
++#include <limits>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
++
++using UINT8 = std::uint8_t;
++using UINT32 = std::uint32_t;
++constexpr int MaxInputSamples = 32768;
++constexpr int MaxOutputSamples = 65536;
++constexpr int MaxPacketBytes = 2 * 1024 * 1024;
++namespace sgp { constexpr int NativeCodecContainerPacketLimit = 32 * 1024 * 1024; }
++constexpr int AVERROR(int n) { return -n; }
++constexpr int AVERROR_EOF = -541478725;
++constexpr int AV_PKT_FLAG_CORRUPT = 2;
++constexpr int Again = AVERROR(EAGAIN);
++
++void check(bool ok, const char* why) {
++    if (!ok) throw std::runtime_error(why);
++}
++
++enum AVSampleFormat { AV_SAMPLE_FMT_NONE = -1, AV_SAMPLE_FMT_FLT = 3,
++                      AV_SAMPLE_FMT_FLTP = 8 };
++struct AVChannelLayout { int nb_channels = 0, order = 0; };
++constexpr AVChannelLayout AV_CHANNEL_LAYOUT_STEREO{2, 1};
++struct AVIOContext {};
++struct AVFormatContext {};
++struct AVCodecContext {};
++struct AVPacket {
++    int stream_index = -1, size = 0, flags = 0;
++    bool live = false;
++};
++struct AVFrame {
++    int nb_samples = 0, sample_rate = 0, format = AV_SAMPLE_FMT_NONE;
++    int decode_error_flags = 0;
++    AVChannelLayout ch_layout{};
++    UINT8** extended_data = nullptr;
++    bool live = false;
++};
++struct SwrContext {
++    AVChannelLayout layout{};
++    AVSampleFormat format = AV_SAMPLE_FMT_NONE;
++    int rate = 0;
++    bool initialized = false;
++};
++
++static_assert(sizeof(float) == sizeof(UINT32) && std::numeric_limits<float>::is_iec559,
++              "IEEE-754 binary32 erforderlich");
++UINT32 bits(float f) {
++    UINT32 u = 0;
++    std::memcpy(&u, &f, sizeof(u));
++    return u;
++}
++
++enum class Tone { A, B, Inf, Nan };
++UINT32 sample(Tone tone, std::size_t i, std::size_t size) {
++    constexpr UINT32 a[]{0x80000000u, 0x3f800000u, 0xbf800000u, 0x3f000000u};
++    constexpr UINT32 b[]{0x40000000u, 0xc0000000u, 0x00800000u, 0x7f7fffffu};
++    if (i + 1 == size && tone == Tone::Inf) return 0x7f800000u;
++    if (i + 1 == size && tone == Tone::Nan) return 0x7fc01234u;
++    return (tone == Tone::B ? b : a)[std::min<std::size_t>(i, 3)];
++}
++
++template<class T> struct Steps {
++    struct Run { T value; unsigned left; };
++    std::deque<Run> runs;
++    void add(T v, unsigned n = 1) {
++        check(n != 0, "leerer Skriptlauf");
++        runs.push_back({v, n});
++    }
++    T take(const char* why) {
++        check(!runs.empty(), why);
++        T v = runs.front().value;
++        if (--runs.front().left == 0) runs.pop_front();
++        return v;
++    }
++    bool empty() const { return runs.empty(); }
++};
++
++struct Shape {
++    int n = 4, rate = 48000, channels = 2, format = AV_SAMPLE_FMT_FLT;
++    int flags = 0, order = 1;
++};
++struct Receive { int rc; Shape shape; };
++struct Demux { int rc; AVPacket meta; };
++struct Send { bool flush; int rc; };
++struct Allocation { int rc; bool give; };
++struct Bound { int in, out; };
++struct Mix { int in, bound, count; Tone tone; };
++
++struct Script {
++    enum Call {
++        ReceiveCall, ReadCall, SendCall, FlushCall, FrameUnref, PacketUnref,
++        Allocate, Init, Copy, Compare, Planar, OutSamples, Convert, Drain, CallCount
++    };
++    std::array<UINT32, CallCount> calls{};
++    Steps<Receive> receives;
++    Steps<Demux> reads;
++    Steps<Send> sends;
++    Steps<Allocation> allocations;
++    Steps<int> inits, copies;
++    Steps<Bound> bounds;
++    Steps<Mix> mixes;
++    UINT32 comparisons = 0, planarChecks = 0;
++    AVCodecContext codec{};
++    AVFormatContext format{};
++    AVIOContext io{};
++    AVPacket packet{};
++    AVFrame frame{};
++    SwrContext swr{};
++    // Nur Adressmarken für die Ebenen; kein Fake liest PCM aus dem Eingang.
++    UINT8 markers[8]{};
++    UINT8* planes[8]{};
++
++    Script() {
++        for (std::size_t i = 0; i < 8; ++i) planes[i] = &markers[i];
++    }
++    void rx(int rc, unsigned n = 1) { receives.add({rc, {}}, n); }
++    void decoded(Shape shape = {}) { receives.add({0, shape}); }
++    void demux(int stream, int bytes, int flags = 0, unsigned n = 1) {
++        reads.add({0, {stream, bytes, flags, true}}, n);
++    }
++    void readError(int rc) { reads.add({rc, {0, 17, 0, true}}); }
++    void setup(int rc = 0, bool give = true, int init = 0, int copy = 0) {
++        allocations.add({rc, give});
++        if (rc >= 0 && give) {
++            inits.add(init);
++            if (init >= 0) copies.add(copy);
++        }
++    }
++    void pcm(int in, int bound, int count, Tone tone = Tone::A) {
++        bounds.add({in, bound});
++        const int space = in == 0 ? std::max(bound, 128) : bound;
++        if (space > 0 && space <= MaxOutputSamples) {
++            mixes.add({in, space, count, tone});
++            if (in) ++planarChecks;
++        }
++    }
++    void done(UINT32 frames, UINT32 packets) const {
++        check(receives.empty() && reads.empty() && sends.empty() &&
++              allocations.empty() && inits.empty() && copies.empty() &&
++              bounds.empty() && mixes.empty(), "Skript nicht ausgeschöpft");
++        check(calls[Compare] == comparisons && calls[Planar] == planarChecks,
++              "Layout-/Planar-Aufrufzahl");
++        check(calls[FrameUnref] == frames && calls[PacketUnref] == packets,
++              "Unref-Aufrufzahl");
++    }
++};
++
++thread_local Script* active = nullptr;
++Script& script() {
++    check(active != nullptr, "Fake ohne Fixture");
++    return *active;
++}
++
++int avcodec_receive_frame(AVCodecContext* c, AVFrame* f) {
++    auto& s = script();
++    ++s.calls[Script::ReceiveCall];
++    check(c == &s.codec && f == &s.frame && !f->live, "Receive-Argumente");
++    const auto step = s.receives.take("unerwartetes Receive");
++    if (step.rc >= 0) {
++        const auto& h = step.shape;
++        *f = {h.n, h.rate, h.format, h.flags, {h.channels, h.order}, s.planes, true};
++    }
++    return step.rc;
++}
++void av_frame_unref(AVFrame* f) {
++    auto& s = script();
++    ++s.calls[Script::FrameUnref];
++    check(f == &s.frame && f->live, "Frame-Unref ohne Referenz");
++    *f = {};
++}
++int av_read_frame(AVFormatContext* c, AVPacket* p) {
++    auto& s = script();
++    ++s.calls[Script::ReadCall];
++    check(c == &s.format && p == &s.packet && !p->live, "Demux-Argumente");
++    const auto step = s.reads.take("unerwartetes Demux");
++    // Auch ein Fehler kann hier eine aufzuräumende Teilreferenz hinterlassen.
++    *p = step.meta;
++    return step.rc;
++}
++void av_packet_unref(AVPacket* p) {
++    auto& s = script();
++    ++s.calls[Script::PacketUnref];
++    check(p == &s.packet && p->live, "Packet-Unref ohne Referenz");
++    *p = {};
++}
++int avcodec_send_packet(AVCodecContext* c, const AVPacket* p) {
++    auto& s = script();
++    ++s.calls[p ? Script::SendCall : Script::FlushCall];
++    check(c == &s.codec && (!p || (p == &s.packet && p->live && p->stream_index == 0)),
++          "Send-Argumente");
++    const auto step = s.sends.take("unerwartetes Send");
++    check(step.flush == (p == nullptr), "Paket/Flush-Reihenfolge");
++    return step.rc;
++}
++int swr_alloc_set_opts2(SwrContext** p, const AVChannelLayout* out, AVSampleFormat fmt,
++                       int rate, const AVChannelLayout* in, AVSampleFormat src,
++                       int hz, int logOffset, void* logContext) {
++    auto& s = script();
++    ++s.calls[Script::Allocate];
++    check(p && !*p && out && out->nb_channels == 2 && out->order == 1 &&
++          fmt == AV_SAMPLE_FMT_FLT && rate == 48000 && s.frame.live &&
++          in == &s.frame.ch_layout && src == s.frame.format &&
++          hz == s.frame.sample_rate && logOffset == 0 && !logContext, "Alloc-Argumente");
++    const auto step = s.allocations.take("unerwartetes Alloc");
++    if (step.rc >= 0 && step.give) {
++        s.swr = {*in, src, hz, false};
++        *p = &s.swr;
++    } else {
++        *p = nullptr;
++    }
++    return step.rc;
++}
++int swr_init(SwrContext* p) {
++    auto& s = script();
++    ++s.calls[Script::Init];
++    check(p == &s.swr && !p->initialized, "Init-Argumente");
++    const int rc = s.inits.take("unerwartetes Init");
++    p->initialized = rc >= 0;
++    return rc;
++}
++int av_channel_layout_copy(AVChannelLayout* to, const AVChannelLayout* from) {
++    auto& s = script();
++    ++s.calls[Script::Copy];
++    check(to && to != from && from == &s.frame.ch_layout && s.frame.live &&
++          s.swr.initialized, "Layout-Copy-Argumente");
++    const int rc = s.copies.take("unerwartetes Layout-Copy");
++    if (rc >= 0) *to = *from;
++    return rc;
++}
++int av_channel_layout_compare(const AVChannelLayout* a, const AVChannelLayout* b) {
++    auto& s = script();
++    ++s.calls[Script::Compare];
++    check(s.calls[Script::Compare] <= s.comparisons && a && b == &s.frame.ch_layout &&
++          s.frame.live && a != b && a->nb_channels == s.swr.layout.nb_channels &&
++          a->order == s.swr.layout.order, "Layout-Compare/Short-Circuit");
++    return a->nb_channels != b->nb_channels || a->order != b->order;
++}
++int av_sample_fmt_is_planar(AVSampleFormat f) {
++    auto& s = script();
++    ++s.calls[Script::Planar];
++    check(s.calls[Script::Planar] <= s.planarChecks &&
++          s.frame.live && f == s.frame.format, "Planar-Argument");
++    return f == AV_SAMPLE_FMT_FLTP;
++}
++int swr_get_out_samples(SwrContext* p, int in) {
++    auto& s = script();
++    ++s.calls[Script::OutSamples];
++    check(p == &s.swr && p->initialized &&
++          (in ? s.frame.live && in == s.frame.nb_samples : !s.frame.live),
++          "Out-Samples-Argumente");
++    const auto step = s.bounds.take("unerwartetes Out-Samples");
++    check(in == step.in, "Out-Samples-Eingangszahl");
++    return step.out;
++}
++int swr_convert(SwrContext* p, UINT8** out, int space, const UINT8** inputs, int in) {
++    auto& s = script();
++    ++s.calls[in ? Script::Convert : Script::Drain];
++    const auto step = s.mixes.take("unerwartetes Convert");
++    check(p == &s.swr && p->initialized && out && *out && in == step.in &&
++          space == step.bound && step.count <= space, "Convert-Argumente/Grenze");
++    if (in) {
++        check(inputs && s.frame.live && in == s.frame.nb_samples, "Convert-Eingang");
++        const int used = s.frame.format == AV_SAMPLE_FMT_FLTP ? s.frame.ch_layout.nb_channels : 1;
++        for (int i = 0; i < 8; ++i)
++            check(inputs[i] == (i < used ? s.planes[i] : nullptr), "falsche PCM-Ebenen");
++    } else {
++        check(!inputs && !s.frame.live, "Drain mit Eingangsframe");
++    }
++    if (step.count > 0) {
++        const auto size = static_cast<std::size_t>(step.count) * 2;
++        for (std::size_t i = 0; i < size; ++i) {
++            const auto u = sample(step.tone, i, size);
++            std::memcpy(reinterpret_cast<float*>(*out) + i, &u, sizeof(u));
++        }
++    }
++    return step.count;
++}
++
++struct NativeAudioDecoder {
++    static constexpr UINT32 OutputRate = 48000, OutputChannels = 2, MaxReadFrames = 16384;
++    struct ReadResult { UINT32 frames = 0; bool eof = false; bool error = false; };
++    struct Impl {
++        AVFormatContext* format = nullptr;
++        AVIOContext* io = nullptr;
++        AVCodecContext* codec = nullptr;
++        AVPacket* packet = nullptr;
++        AVFrame* frame = nullptr;
++        SwrContext* resampler = nullptr;
++        AVChannelLayout inputLayout{};
++        AVSampleFormat inputFormat = AV_SAMPLE_FMT_NONE;
++        int inputRate = 0, audioIndex = -1;
++        bool packetPending = false, inputEof = false, flushSent = false;
++        bool codecEof = false, finished = false;
++        std::vector<float> staging;
++        std::size_t stagePosition = 0, stageFrames = 0;
++        std::string error;
++        int errorCode = 0;
++
++        bool fail(const char* text, int code = 0) {
++            if (error.empty()) {
++                error = text;
++                errorCode = code;
++            }
++            return false;
++        }
++
++        // Beide Builds benutzen denselben Testpfad; die Produktions-Includes
++        // sind die Austauschstelle für die Rust-Anbindung.
++#include "NativeAudioConvert.inc"
++#include "NativeAudioStage.inc"
++    };
++    explicit NativeAudioDecoder(Impl* state) : impl_(state) {}
++    ReadResult ReadFrames(float* stereo, UINT32 capacity);
++private:
++    Impl* impl_;
++};
++#include "NativeAudioRead.inc"
++
++constexpr char InvalidFrame[] = "Invalid audio frame or frame exceeds bounded native decoder limits";
++constexpr char AllocError[] = "Cannot allocate audio resampler";
++constexpr char InitError[] = "Cannot initialize audio resampler";
++constexpr char LayoutError[] = "Cannot retain audio channel layout";
++constexpr char FormatError[] = "Audio changes format midstream; refusing an unverified conversion";
++constexpr char BoundError[] = "Audio resampling frame exceeds bounded output staging";
++constexpr char ConvertError[] = "Audio resampling failed";
++constexpr char PcmError[] = "Audio decoder produced nonfinite PCM";
++constexpr char DrainBound[] = "Audio resampler drain exceeds bound";
++constexpr char DrainError[] = "Cannot drain audio resampler";
++constexpr char DrainPcm[] = "Audio resampler drain produced nonfinite PCM";
++constexpr char DecodeError[] = "Audio codec decode failed";
++constexpr char SendError[] = "Audio codec rejected packet";
++constexpr char StallError[] = "Audio codec stalled while draining";
++constexpr char FlushError[] = "Cannot drain audio codec";
++constexpr char DemuxError[] = "Audio demux/read failed";
++constexpr char PacketError[] = "Audio packet corrupt or exceeds bounded decoder limit";
++constexpr char WorkError[] = "Audio demux/decoder made no bounded progress";
++constexpr char BufferError[] = "Invalid bounded audio read buffer/capacity";
++constexpr float Guard = -123.25f;
++
++// P710AUD1 enthält benannte Fälle mit Read-, Next- und Endereignissen.
++// Zustände sind LE-u32. Floatvektoren speichern je Lauf Länge und IEEE-Bits.
++// Ein leerer Fallname beendet den Strom.
++struct Record {
++    std::ostream& out;
++    void u(UINT32 n) {
++        unsigned char bytes[4]{};
++        for (unsigned i = 0; i < 4; ++i)
++            bytes[i] = static_cast<unsigned char>(n >> (i * 8));
++        out.write(reinterpret_cast<const char*>(bytes), 4);
++    }
++    template<class... T> void fields(T... values) { (u(static_cast<UINT32>(values)), ...); }
++    void text(const std::string& str) {
++        u(static_cast<UINT32>(str.size()));
++        out.write(str.data(), static_cast<std::streamsize>(str.size()));
++    }
++    void floats(const std::vector<float>& values) {
++        fields(values.size());
++        for (std::size_t i = 0; i < values.size();) {
++            const auto word = bits(values[i]);
++            auto end = i + 1;
++            while (end < values.size() && bits(values[end]) == word) ++end;
++            fields(end - i, word);
++            i = end;
++        }
++    }
++};
++struct Slice { Tone tone; UINT32 total, start, count; };
++
++struct Fixture {
++    Script script;
++    NativeAudioDecoder::Impl d;
++    NativeAudioDecoder player{&d};
++    Record* record;
++
++    explicit Fixture(Record* log) : record(log) {
++        check(!active, "verschachtelte Fixture");
++        d.format = &script.format;
++        d.io = &script.io;
++        d.codec = &script.codec;
++        d.packet = &script.packet;
++        d.frame = &script.frame;
++        d.audioIndex = 0;
++        active = &script;
++    }
++    ~Fixture() { active = nullptr; }
++    Fixture(const Fixture&) = delete;
++    Fixture& operator=(const Fixture&) = delete;
++
++    void state() const {
++        if (!record) return;
++        auto& r = *record;
++        for (const auto n : script.calls) r.u(n);
++        r.fields(d.format != nullptr, d.io != nullptr, d.codec != nullptr,
++                 d.packet != nullptr, d.frame != nullptr, d.resampler != nullptr,
++                 d.inputLayout.nb_channels, d.inputLayout.order, d.inputFormat,
++                 d.inputRate, d.audioIndex, d.packetPending, d.inputEof, d.flushSent,
++                 d.codecEof, d.finished, d.stagePosition, d.stageFrames, d.errorCode);
++        r.text(d.error);
++        const auto& p = script.packet;
++        const auto& f = script.frame;
++        const auto& sw = script.swr;
++        r.fields(p.stream_index, p.size, p.flags, p.live, f.nb_samples, f.sample_rate,
++                 f.format, f.decode_error_flags, f.ch_layout.nb_channels, f.ch_layout.order,
++                 f.extended_data != nullptr, f.live, sw.layout.nb_channels, sw.layout.order,
++                 sw.rate, sw.format, sw.initialized);
++        r.floats(d.staging);
++    }
++    void error(const char* text, int code = 0) const {
++        check(d.error == text && d.errorCode == code, "falscher Fehlertext oder Code");
++    }
++    void stage(std::size_t pos, std::size_t frames, bool end = false) const {
++        check(d.stagePosition == pos && d.stageFrames == frames && d.finished == end,
++              "falscher Staging-Zustand");
++    }
++    void cached(Shape h = {}) const {
++        check(d.resampler == &script.swr && script.swr.initialized &&
++              d.inputRate == h.rate && d.inputFormat == h.format &&
++              d.inputLayout.nb_channels == h.channels && d.inputLayout.order == h.order,
++              "falsches gecachtes Eingangsformat");
++    }
++    void next(bool ok, const char* text = "", int code = 0) {
++        const bool got = d.nextStage();
++        check(got == ok, "nextStage-Rückgabe");
++        error(text, code);
++        if (record) { record->fields(2, got); state(); }
++    }
++    void read(UINT32 capacity, std::initializer_list<Slice> slices = {},
++              bool eof = false, const char* why = "", int code = 0, bool null = false) {
++        const bool validSize = capacity && capacity <= NativeAudioDecoder::MaxReadFrames;
++        // Auch beim Test MaxReadFrames+1 ist der übergebene Bereich gültig.
++        const auto allocated = std::min<UINT32>(capacity, NativeAudioDecoder::MaxReadFrames + 1);
++        std::vector<float> buffer(static_cast<std::size_t>(allocated) * 2 + 4, Guard);
++        const auto result = player.ReadFrames(null ? nullptr : buffer.data() + 2, capacity);
++        UINT32 frames = 0;
++        for (const auto& part : slices) frames += part.count;
++        check((!frames || (validSize && !null && frames <= capacity)) &&
++              result.frames == frames && result.eof == eof &&
++              result.error == (*why != '\0'), "ReadResult (Frames/EOF/Fehler)");
++        error(why, code);
++        std::size_t at = 2;
++        for (const auto& part : slices) {
++            check(part.start + part.count <= part.total, "ungültige Soll-PCM-Scheibe");
++            for (std::size_t i = part.start * 2; i < (part.start + part.count) * 2; ++i)
++                check(bits(buffer[at++]) == sample(part.tone, i, part.total * 2), "falsches Ziel-PCM");
++        }
++        check(buffer[0] == Guard && buffer[1] == Guard, "Ziel-Präfix überschrieben");
++        for (; at < buffer.size(); ++at)
++            check(buffer[at] == Guard, "ungeschriebener Zielbereich verändert");
++        if (record) {
++            record->fields(1, capacity, null, result.frames, result.eof, result.error);
++            record->floats(buffer);
++            state();
++        }
++    }
++    void done(UINT32 frames = 0, UINT32 packets = 0) const {
++        script.done(frames, packets);
++        check(!script.frame.live && script.packet.live == d.packetPending,
++              "Referenzzustand am Fallende");
++        if (record) { record->u(3); state(); }
++    }
++};
++
++#ifdef P710_TEST_DECODE_CHECK
++#include "decode_check.h"
++#endif
++
++void matrix(Record* log, unsigned& count, std::string& current) {
++    const auto run = [&](const char* name, const auto& test) {
++        current = name;
++        Fixture f(log);
++        if (log) log->text(current);
++        test(f);
++        ++count;
++    };
++    run("Staging-Wiederverwendung", [](Fixture& f) {
++        f.d.reserveStage(128);
++        check(f.d.staging.size() == 256, "Reserve-Größe");
++        f.d.staging[0] = -2.0f;
++        const auto cap = f.d.staging.capacity();
++        f.d.reserveStage(1);
++        check(f.d.staging.capacity() == cap && f.d.staging.size() == 2 &&
++              f.d.staging[0] == -2.0f, "kleine Reserve muss Inhalt behalten");
++        f.d.reserveStage(MaxOutputSamples);
++        check(f.d.staging.size() == std::size_t{MaxOutputSamples} * 2 &&
++              f.d.staging.back() == 0.0f, "große Reserve");
++        f.done();
++    });
++    run("Inaktive Werte im Ausgabepuffer", [](Fixture& f) {
++        f.d.reserveStage(5);
++        std::fill(f.d.staging.begin(), f.d.staging.end(), std::numeric_limits<float>::infinity());
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 5, 2);
++        f.read(2, {{Tone::A, 2, 0, 2}});
++        check(std::isinf(f.d.staging.at(4)), "inaktiver Bereich verloren");
++        f.done(1);
++    });
++    run("Stereo-Rest-und-Teilblöcke", [](Fixture& f) {
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 7, 3);
++        f.read(1, {{Tone::A, 3, 0, 1}});
++        f.stage(1, 3);
++        f.cached();
++        f.script.decoded();
++        ++f.script.comparisons;
++        f.script.pcm(4, 4, 2, Tone::B);
++        f.read(4, {{Tone::A, 3, 1, 2}, {Tone::B, 2, 0, 2}});
++        f.stage(2, 2);
++        f.done(2);
++    });
++    run("Planar-acht-Maximalblock", [](Fixture& f) {
++        const Shape h{MaxInputSamples, 192000, 8, AV_SAMPLE_FMT_FLTP, 0, 1};
++        f.script.setup();
++        f.script.decoded(h);
++        f.script.pcm(h.n, MaxOutputSamples, MaxOutputSamples, Tone::B);
++        const auto n = NativeAudioDecoder::MaxReadFrames;
++        f.read(n, {{Tone::B, MaxOutputSamples, 0, n}});
++        f.stage(n, MaxOutputSamples);
++        f.cached(h);
++        f.done(1);
++    });
++    run("Mono-Minimalwerte", [](Fixture& f) {
++        const Shape h{1, 8000, 1, AV_SAMPLE_FMT_FLT, 0, 1};
++        f.script.setup();
++        f.script.decoded(h);
++        f.script.pcm(1, 1, 1);
++        f.read(1, {{Tone::A, 1, 0, 1}});
++        f.cached(h);
++        f.done(1);
++    });
++
++    const auto invalid = [&](const char* name, Shape h) {
++        run(name, [&](Fixture& f) {
++            f.script.decoded(h);
++            f.read(1, {}, false, InvalidFrame);
++            f.stage(0, 0);
++            check(!f.d.resampler && !f.d.inputRate, "Setup trotz ungültigem Frame");
++            f.done(1);
++        });
++    };
++    Shape h{};
++    h.n = 0; invalid("Samples-null", h);
++    h.n = -1; invalid("Samples-negativ", h);
++    h.n = MaxInputSamples + 1; invalid("Samples-zu-viele", h);
++    h = {}; h.rate = 7999; invalid("Rate-zu-niedrig", h);
++    h.rate = 192001; invalid("Rate-zu-hoch", h);
++    h = {}; h.channels = 0; invalid("Kanäle-null", h);
++    h.channels = 9; invalid("Kanäle-zu-viele", h);
++    h = {}; h.flags = 1; invalid("Frame-beschädigt", h);
++
++    const auto setupError = [&](const char* name, int alloc, bool give, int init,
++                                int copy, const char* text, int code) {
++        run(name, [&](Fixture& f) {
++            f.script.setup(alloc, give, init, copy);
++            f.script.decoded();
++            f.read(1, {}, false, text, code);
++            check((f.d.resampler != nullptr) == (alloc >= 0 && give) &&
++                  f.script.swr.initialized == (alloc >= 0 && give && init >= 0) &&
++                  f.d.inputRate == 0 && f.d.inputFormat == AV_SAMPLE_FMT_NONE &&
++                  f.d.inputLayout.nb_channels == 0, "Teilzustand nach Setup-Fehler");
++            f.done(1);
++        });
++    };
++    setupError("Alloc-Fehler", -12, true, 0, 0, AllocError, -12);
++    setupError("Alloc-ohne-Kontext", 0, false, 0, 0, AllocError, 0);
++    setupError("Init-Fehler", 0, true, -22, 0, InitError, -22);
++    setupError("Layout-Kopie-Fehler", 0, true, 0, -12, LayoutError, 0);
++
++    const auto change = [&](const char* name, Shape other, UINT32 comparisons) {
++        run(name, [&](Fixture& f) {
++            f.script.setup();
++            f.script.decoded();
++            f.script.pcm(4, 1, 1);
++            f.read(1, {{Tone::A, 1, 0, 1}});
++            f.script.comparisons = comparisons;
++            f.script.decoded(other);
++            f.read(1, {}, false, FormatError);
++            f.cached();
++            f.stage(0, 0);
++            f.done(2);
++        });
++    };
++    h = {}; h.rate = 44100; h.format = AV_SAMPLE_FMT_FLTP;
++    change("Wechsel-Rate-ohne-Vergleich", h, 0);
++    h = {}; h.format = AV_SAMPLE_FMT_FLTP;
++    change("Wechsel-Format-ohne-Vergleich", h, 0);
++    h = {}; h.order = 2;
++    change("Wechsel-Layout-mit-Vergleich", h, 1);
++
++    const auto conversion = [&](const char* name, int bound, int countOut, Tone tone,
++                                 const char* text, int code, std::size_t staged) {
++        run(name, [&](Fixture& f) {
++            f.script.setup();
++            f.script.decoded();
++            f.script.pcm(4, bound, countOut, tone);
++            f.read(1, {}, false, text, code);
++            f.stage(0, staged);
++            f.cached();
++            f.done(1);
++        });
++    };
++    conversion("Out-Samples-null", 0, 0, Tone::A, BoundError, 0, 0);
++    conversion("Out-Samples-negativ", -8, 0, Tone::A, BoundError, 0, 0);
++    conversion("Out-Samples-über-Grenze", MaxOutputSamples + 1, 0, Tone::A, BoundError, 0, 0);
++    conversion("Convert-Fehler", 8, -71, Tone::A, ConvertError, -71, 0);
++    conversion("Inf-im-ungelesenen-Frameende", 8, 4, Tone::Inf, PcmError, 0, 4);
++    run("Leere-Konvertierung-dann-PCM", [](Fixture& f) {
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 9, 0);
++        f.script.decoded();
++        f.script.comparisons = 1;
++        f.script.pcm(4, 1, 1, Tone::B);
++        f.read(1, {{Tone::B, 1, 0, 1}});
++        f.done(2);
++    });
++
++    const auto badRead = [&](const char* name, UINT32 capacity, bool null) {
++        run(name, [&](Fixture& f) {
++            f.read(capacity, {}, false, BufferError, 0, null);
++            f.stage(0, 0);
++            f.done();
++        });
++    };
++    badRead("Read-Nullzeiger", 1, true);
++    badRead("Read-Nullkapazität", 0, false);
++    badRead("Read-über-Maximum", NativeAudioDecoder::MaxReadFrames + 1, false);
++    run("Erstfehler-vor-Puffer-und-EOF", [](Fixture& f) {
++        f.d.finished = true;
++        f.read(0, {}, false, BufferError, 0, true);
++        f.d.fail("Nicht übernehmen", -777);
++        f.read(1, {}, false, BufferError);
++        f.stage(0, 0, true);
++        f.done();
++    });
++    run("Kopierte-Frames-bei-Teilfehler", [](Fixture& f) {
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 3, 3);
++        f.read(1, {{Tone::A, 3, 0, 1}});
++        f.script.rx(-72);
++        f.read(5, {{Tone::A, 3, 1, 2}}, false, DecodeError, -72);
++        f.stage(0, 0);
++        f.read(0, {}, false, DecodeError, -72, true);
++        f.done(1);
++    });
++
++    run("Codec-EOF-ohne-Resampler", [](Fixture& f) {
++        f.script.rx(AVERROR_EOF);
++        f.read(1, {}, true);
++        f.stage(0, 0, true);
++        check(f.d.codecEof && !f.d.inputEof && !f.d.flushSent, "Codec-EOF-Flags");
++        f.read(1, {}, true);
++        f.done();
++    });
++    run("Eingabe-EOF-Flush-und-Nachlauf", [](Fixture& f) {
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 2, 1);
++        f.read(1, {{Tone::A, 1, 0, 1}});
++        f.script.rx(Again, 2);
++        f.script.readError(AVERROR_EOF);
++        f.script.sends.add({true, 0});
++        f.script.rx(AVERROR_EOF);
++        f.script.pcm(0, -19, 3, Tone::B);
++        f.read(1, {{Tone::B, 3, 0, 1}});
++        f.stage(1, 3);
++        check(f.d.inputEof && f.d.flushSent && f.d.codecEof, "Nachlauf-Flags");
++        f.script.pcm(0, 129, 1);
++        f.script.pcm(0, 0, 0);
++        f.read(8, {{Tone::B, 3, 1, 2}, {Tone::A, 1, 0, 1}}, true);
++        f.stage(0, 0, true);
++        f.done(1, 1);
++    });
++    run("Flush-akzeptiert-EOF", [](Fixture& f) {
++        f.d.inputEof = true;
++        f.script.rx(Again);
++        f.script.sends.add({true, AVERROR_EOF});
++        f.script.rx(AVERROR_EOF);
++        f.read(1, {}, true);
++        check(f.d.flushSent && f.d.codecEof && f.d.finished, "Flush-EOF-Flags");
++        f.done();
++    });
++    run("Flush-EAGAIN-ist-Fehler", [](Fixture& f) {
++        f.d.inputEof = true;
++        f.script.rx(Again);
++        f.script.sends.add({true, Again});
++        f.read(1, {}, false, FlushError, Again);
++        check(!f.d.flushSent, "Flush-Flag trotz Sendefehler");
++        f.done();
++    });
++    run("Receive-EAGAIN-nach-Flush", [](Fixture& f) {
++        f.d.inputEof = true;
++        f.script.rx(Again, 2);
++        f.script.sends.add({true, 0});
++        f.read(1, {}, false, StallError);
++        check(f.d.flushSent && !f.d.codecEof, "Stall-Flags");
++        f.done();
++    });
++
++    const auto drain = [&](const char* name, int bound, int n, Tone tone,
++                           const char* text, int code, std::size_t staged) {
++        run(name, [&](Fixture& f) {
++            f.script.setup();
++            f.script.decoded();
++            f.script.pcm(4, 1, 1);
++            f.read(1, {{Tone::A, 1, 0, 1}});
++            f.script.rx(AVERROR_EOF);
++            f.script.pcm(0, bound, n, tone);
++            f.read(1, {}, false, text, code);
++            check(f.d.codecEof && !f.d.inputEof, "Drain-Flags");
++            f.stage(0, staged);
++            f.done(1);
++        });
++    };
++    drain("Nachlauf-über-Grenze", MaxOutputSamples + 1, 0, Tone::A, DrainBound, 0, 0);
++    drain("Nachlauf-Convert-Fehler", MaxOutputSamples, -73, Tone::A, DrainError, -73, 0);
++    drain("NaN-im-ungelesenen-Nachlaufende", 128, 3, Tone::Nan, DrainPcm, 0, 3);
++
++    run("Demux-Fehler-mit-Unref", [](Fixture& f) {
++        f.script.rx(Again);
++        f.script.readError(-74);
++        f.next(false, DemuxError, -74);
++        check(!f.d.inputEof && !f.d.packetPending, "Demux-Fehler-Flags");
++        f.done(0, 1);
++    });
++    run("Empfangsfehler", [](Fixture& f) {
++        f.script.rx(-81);
++        f.next(false, DecodeError, -81);
++        f.done();
++    });
++    run("Paket bleibt nach Sendefehler vorgemerkt", [](Fixture& f) {
++        f.script.rx(Again, 2);
++        f.script.demux(0, MaxPacketBytes);
++        f.script.sends.add({false, Again});
++        f.next(false, SendError, Again);
++        check(f.d.packetPending && f.script.packet.live, "Paket zu früh freigegeben");
++        f.done();
++    });
++    run("Vorgemerktes Paket vor Eingabeende", [](Fixture& f) {
++        f.d.packetPending = f.d.inputEof = true;
++        f.script.packet = {0, 0, 0, true};
++        f.script.rx(Again);
++        f.script.sends.add({false, 0});
++        f.script.rx(AVERROR_EOF);
++        f.next(true);
++        check(!f.d.packetPending && !f.d.flushSent && f.d.finished, "Paketfolge");
++        f.done(0, 1);
++    });
++    run("Beide zulässigen Paketgrenzen", [](Fixture& f) {
++        f.script.rx(Again, 3);
++        f.script.demux(1, sgp::NativeCodecContainerPacketLimit);
++        f.script.demux(0, MaxPacketBytes);
++        f.script.sends.add({false, 0});
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 4, 4);
++        f.read(4, {{Tone::A, 4, 0, 4}});
++        f.stage(4, 4);
++        f.done(1, 2);
++    });
++    const auto badPacket = [&](const char* name, int stream, int size, int flags) {
++        run(name, [&](Fixture& f) {
++            f.script.rx(Again);
++            f.script.demux(stream, size, flags);
++            f.next(false, PacketError);
++            f.done(0, 1);
++        });
++    };
++    badPacket("Audio zu groß", 0, MaxPacketBytes + 1, 0);
++    badPacket("Fremdpaket zu groß", 1, sgp::NativeCodecContainerPacketLimit + 1, 0);
++    badPacket("Audio negativ", 0, -1, 0);
++    badPacket("Fremdpaket negativ", 1, -1, 0);
++    badPacket("Audio defekt", 0, 0, AV_PKT_FLAG_CORRUPT);
++    badPacket("Fremdpaket defekt", 1, 0, AV_PKT_FLAG_CORRUPT);
++    run("Letzte erfolgreiche Runde", [](Fixture& f) {
++        f.script.rx(Again, 65535);
++        f.script.demux(1, 0, 0, 65535);
++        f.script.setup();
++        f.script.decoded();
++        f.script.pcm(4, 1, 1);
++        f.next(true);
++        f.stage(0, 1);
++        f.done(1, 65535);
++    });
++    run("65536 fremde Pakete", [](Fixture& f) {
++        f.script.rx(Again, 65536);
++        f.script.demux(1, 0, 0, 65536);
++        f.next(false, WorkError);
++        f.done(0, 65536);
++    });
++    run("Dateiende in letzter Runde", [](Fixture& f) {
++        f.script.rx(Again, 65535);
++        f.script.demux(1, 0, 0, 65535);
++        f.script.rx(AVERROR_EOF);
++        f.next(false, WorkError);
++        check(f.d.codecEof && !f.d.finished, "Ablauf nach Codec-Ende");
++        f.done(0, 65535);
++    });
++    run("Vorgemerktes Paket in letzter Runde", [](Fixture& f) {
++        f.script.rx(Again, 65536);
++        f.script.demux(1, 0, 0, 65535);
++        f.script.demux(0, 8);
++        f.next(false, WorkError);
++        check(f.d.packetPending, "fehlende Vormerkung");
++        f.done(0, 65535);
++    });
++}
++
++int main(int argc, char** argv) {
++    std::string current = "Argumente";
++    try {
++        check(argc == 2, "ein Modus erforderlich");
++        const std::string mode(argv[1]);
++#ifdef P710_TEST_DECODE_CHECK
++        if (mode == "--abi" || mode == "--dispatch") return run_decode_check(mode);
++#endif
++        check(mode == "--matrix" || mode == "--record", "unerwarteter Modus");
++        unsigned count = 0;
++        Record out{std::cout};
++        if (mode == "--record") std::cout.write("P710AUD1", 8);
++        matrix(mode == "--record" ? &out : nullptr, count, current);
++        if (mode == "--record") out.u(0);
++        else std::cout << "PASS: " << count << " audio decode matrix checks\n";
++        std::cout.flush();
++        check(bool(std::cout), "Ausgabe fehlgeschlagen");
++        return 0;
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL: " << current << ": " << e.what() << '\n';
++        return 1;
++    }
++}

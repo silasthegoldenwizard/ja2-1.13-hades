@@ -1,0 +1,613 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index c13c841..1b3a29f 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -1316,12 +1316,20 @@ void CreateMouseRegionForPauseOfClock( INT16 sX, INT16 sY )
+ 	if( fClockMouseRegionCreated == FALSE )
+ 	{
+ 		// create a mouse region for pausing of game clock
++#ifdef P710_RUST_EVENTS
++		static_assert(CLOCK_REGION_OFFSET_X == 1 && CLOCK_REGION_OFFSET_Y == 1 &&
++			              CLOCK_AREA_WIDTH == 66 && CLOCK_AREA_HEIGHT == 14);
++		const auto rect = ja2_event_clock_rect(sX, sY);
++		MSYS_DefineRegion(&gClockMouseRegion, rect.left, rect.top, rect.right, rect.bottom,
++		                  MSYS_PRIORITY_HIGHEST, MSYS_NO_CURSOR, MSYS_NO_CALLBACK, PauseOfClockBtnCallback);
++#else
+ 		MSYS_DefineRegion( &gClockMouseRegion,
+ 							(UINT16)( sX - CLOCK_REGION_OFFSET_X ),
+ 							(UINT16)( sY - CLOCK_REGION_OFFSET_Y ),
+ 							(UINT16)( sX + CLOCK_AREA_WIDTH + CLOCK_REGION_OFFSET_X),
+ 							(UINT16)( sY + CLOCK_AREA_HEIGHT + CLOCK_REGION_OFFSET_Y),
+ 							MSYS_PRIORITY_HIGHEST, MSYS_NO_CURSOR, MSYS_NO_CALLBACK, PauseOfClockBtnCallback );
++#endif
+ 
+ 		fClockMouseRegionCreated = TRUE;
+ 
+@@ -1360,6 +1368,24 @@ void PauseOfClockBtnCallback( MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ void HandlePlayerPauseUnPauseOfGame( void )
+ {
++#ifdef P710_RUST_EVENTS
++	static_assert(TIME_COMPRESS_X0 == 0 && TIME_COMPRESS_X1 == 1);
++	const auto change = ja2_event_player_pause((gTacticalStatus.uiFlags & ENGAGED_IN_CONV) != 0,
++	                                          gfGamePaused, gfPauseDueToPlayerGamePause,
++	                                          guiCurrentScreen == GAME_SCREEN, giTimeCompressMode);
++	if (!change.action) return;
++	if (change.redraw)
++	{
++		giTimeCompressMode = change.mode;
++		SetRenderFlags(RENDER_FLAG_FULL);
++	}
++	const BOOLEAN pause = change.action == 1;
++	if (pause) PauseGame();
++	else UnPauseGame();
++	PauseTime(pause);
++	gfIgnoreScrolling = pause;
++	gfPauseDueToPlayerGamePause = pause;
++#else
+ 	if ( gTacticalStatus.uiFlags & ENGAGED_IN_CONV )
+ 	{
+ 		return;
+@@ -1395,6 +1421,7 @@ void HandlePlayerPauseUnPauseOfGame( void )
+ 	}
+ 
+ 	return;
++#endif
+ }
+ 
+ 
+@@ -1403,7 +1430,13 @@ void CreateDestroyScreenMaskForPauseGame( void )
+ 	static BOOLEAN fCreated = FALSE;
+ 	INT16 sX = 0, sY = 0;
+ 
++#ifdef P710_RUST_EVENTS
++	const UINT8 action = ja2_event_pause_mask(fClockMouseRegionCreated, gfGamePaused,
++	                                         gfPauseDueToPlayerGamePause, fCreated);
++	if (action == 2)
++#else
+ 	if( ( ( fClockMouseRegionCreated == FALSE ) || ( gfGamePaused == FALSE ) || ( gfPauseDueToPlayerGamePause == FALSE ) ) && ( fCreated == TRUE ) )
++#endif
+ 	{
+ 		fCreated = FALSE;
+ 		MSYS_RemoveRegion( &gClockScreenMaskMouseRegion );
+@@ -1417,7 +1450,11 @@ void CreateDestroyScreenMaskForPauseGame( void )
+ 		MarkButtonsDirty();
+ 		SetRenderFlags( RENDER_FLAG_FULL );
+ 	}
++#ifdef P710_RUST_EVENTS
++	else if (action == 1)
++#else
+ 	else if( (gfPauseDueToPlayerGamePause == TRUE ) && ( fCreated == FALSE ) )
++#endif
+ 	{
+ 		// create a mouse region for pausing of game clock
+ 		MSYS_DefineRegion( &gClockScreenMaskMouseRegion, 0, 0 ,SCREEN_WIDTH, SCREEN_HEIGHT , MSYS_PRIORITY_HIGHEST,
+@@ -1455,6 +1492,15 @@ void ScreenMaskForGamePauseBtnCallBack( MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ void RenderPausedGameBox( void )
+ {
++#ifdef P710_RUST_EVENTS
++	const auto box = ja2_event_pause_box(gfPauseDueToPlayerGamePause, gfGamePaused, iPausedPopUpBox,
++	                                     SCREEN_WIDTH, SCREEN_HEIGHT, usPausedActualWidth, usPausedActualHeight);
++	if (box.draw)
++	{
++		RenderMercPopUpBoxFromIndex(iPausedPopUpBox, box.left, box.top, FRAME_BUFFER);
++		InvalidateRegion(box.left, box.top, box.right, box.bottom);
++	}
++#else
+ 	if( ( gfPauseDueToPlayerGamePause == TRUE ) && ( gfGamePaused == TRUE ) && ( iPausedPopUpBox != -1 ) )
+ 	{
+ 		//Moa: centered PausedGameBox to Screen
+@@ -1463,6 +1509,7 @@ void RenderPausedGameBox( void )
+ 		RenderMercPopUpBoxFromIndex( iPausedPopUpBox, ( INT16 )( (SCREEN_WIDTH - usPausedActualWidth) / 2 ), ( INT16 )( (SCREEN_HEIGHT - usPausedActualHeight) / 2 ), FRAME_BUFFER );
+ 		InvalidateRegion( ( INT16 )( (SCREEN_WIDTH - usPausedActualWidth) / 2 ), ( INT16 )( (SCREEN_HEIGHT - usPausedActualHeight) / 2	), ( INT16 )( (SCREEN_WIDTH - usPausedActualWidth) / 2 + usPausedActualWidth ), ( INT16 )( (SCREEN_HEIGHT - usPausedActualHeight) / 2 + usPausedActualHeight ) );
+  	}
++#endif
+ 
+ 	// reset we've just finished a pause by the player
+ 	gfJustFinishedAPause = FALSE;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 105dc56..2dbd638 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -599,6 +599,16 @@ add_test(NAME events.tick COMMAND p710_native_event_time_tests --tick)
+ target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ add_test(NAME events.wire COMMAND p710_native_event_time_tests --wire)
+ target_link_options(p710_native_event_time_tests PRIVATE
++  "LINKER:--wrap=_Z14SetRenderFlagsj"
++  "LINKER:--wrap=_Z16InvalidateRegioniiii"
++  "LINKER:--wrap=_Z16MarkButtonsDirtyv"
++  "LINKER:--wrap=_Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_"
++  "LINKER:--wrap=_Z17MSYS_RemoveRegionP13_MOUSE_REGION"
++  "LINKER:--wrap=_Z19PrepareMercPopupBoxihhPwttttPtS0_h"
++  "LINKER:--wrap=_Z21SetRegionFastHelpTextP13_MOUSE_REGIONPw"
++  "LINKER:--wrap=_Z27RemoveMercPopupBoxFromIndexj"
++  "LINKER:--wrap=_Z27RenderMercPopUpBoxFromIndexissj"
++  "LINKER:--wrap=_Z9PauseTimeh"
+   "LINKER:--wrap=_Z17ForecastDayEventsv"
+   "LINKER:--wrap=_Z17GameEventsPendingj"
+   "LINKER:--wrap=_Z24ProcessPendingGameEventsjh"
+@@ -612,11 +622,12 @@ add_test(NAME events.control COMMAND p710_native_event_time_tests --control)
+ add_test(NAME events.route COMMAND p710_native_event_time_tests --route)
+ add_test(NAME events.advance COMMAND p710_native_event_time_tests --advance)
+ add_test(NAME events.queue COMMAND p710_native_event_time_tests --queue)
++add_test(NAME events.overlay COMMAND p710_native_event_time_tests --overlay)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode player_pause pause_mask clock_rect pause_box)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+@@ -627,6 +638,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.route_dispatch COMMAND p710_native_event_time_tests --route-dispatch)
+   add_test(NAME events.advance_dispatch COMMAND p710_native_event_time_tests --advance-dispatch)
+   add_test(NAME events.queue_dispatch COMMAND p710_native_event_time_tests --queue-dispatch)
++  add_test(NAME events.overlay_dispatch COMMAND p710_native_event_time_tests --overlay-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 229d224..1ae026b 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -4,6 +4,19 @@
+ #include "Overhead.h"
+ #include "GameSettings.h"
+ #include "screenids.h"
++#include <mousesystem.h>
++#include "MercTextBox.h"
++#include "renderworld.h"
++#include "local.h"
++
++extern BOOLEAN fClockMouseRegionCreated, fTeamPanelDirty, fMapPanelDirty;
++extern STR16* pPausedGameText;
++extern MOUSE_REGION gClockMouseRegion, gClockScreenMaskMouseRegion;
++extern INT32 iPausedPopUpBox;
++extern UINT16 usPausedActualWidth, usPausedActualHeight;
++extern void CreateDestroyScreenMaskForPauseGame();
++extern void PauseOfClockBtnCallback(MOUSE_REGION*, INT32);
++extern void ScreenMaskForGamePauseBtnCallBack(MOUSE_REGION*, INT32);
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+@@ -855,6 +868,416 @@ static void queueEmpty()
+     check(gpEventList == nullptr, "queue empty load clears list");
+ }
+ 
++namespace {
++struct OverlayDef {
++    MOUSE_REGION* region;
++    UINT16 xy[4];
++    MOUSE_CALLBACK callback;
++};
++
++struct OverlayEffects {
++    INT32 redraw, invalidate, dirty, define, remove, prepare, help, discard, draw, time;
++    OverlayDef defs[2];
++    MOUSE_REGION* removed;
++    MOUSE_REGION* helped;
++    STR16 texts[2];
++    STR16 title;
++    INT32 preparedId, discardedId, drawnId, x, y, rect[4];
++    BOOLEAN timeArg;
++} overlayFx{};
++
++void overlayEq(INT32 actual, INT32 expected, const char* label)
++{
++    check(actual == expected, label);
++    record32(static_cast<UINT32>(actual));
++}
++
++void overlayDefIs(INT32 i, MOUSE_REGION* region, MOUSE_CALLBACK callback,
++                  UINT16 l, UINT16 t, UINT16 r, UINT16 b)
++{
++    check(i < overlayFx.define && i < 2, "region definition present");
++    const auto& d = overlayFx.defs[i];
++    check(d.region == region && d.callback == callback, "region and callback");
++    const UINT16 expected[] = {l, t, r, b};
++    for (INT32 j = 0; j < 4; ++j)
++        overlayEq(d.xy[j], expected[j], "region coordinate");
++}
++
++void overlayClockDef(INT32 i, INT16 x, INT16 y)
++{
++    overlayDefIs(i, &gClockMouseRegion, PauseOfClockBtnCallback,
++                 static_cast<UINT16>(x - CLOCK_REGION_OFFSET_X),
++                 static_cast<UINT16>(y - CLOCK_REGION_OFFSET_Y),
++                 static_cast<UINT16>(x + CLOCK_AREA_WIDTH + CLOCK_REGION_OFFSET_X),
++                 static_cast<UINT16>(y + CLOCK_AREA_HEIGHT + CLOCK_REGION_OFFSET_Y));
++    overlayEq(gClockMouseRegion.RegionTopLeftX,
++              static_cast<INT16>(x - CLOCK_REGION_OFFSET_X), "stored clock x");
++    overlayEq(gClockMouseRegion.RegionTopLeftY,
++              static_cast<INT16>(y - CLOCK_REGION_OFFSET_Y), "stored clock y");
++}
++}
++
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 flags)
++{
++    check(flags == RENDER_FLAG_FULL, "full redraw flags");
++    ++overlayFx.redraw;
++}
++
++extern "C" void __wrap__Z16InvalidateRegioniiii(INT32 l, INT32 t, INT32 r, INT32 b)
++{
++    ++overlayFx.invalidate;
++    overlayFx.rect[0] = l;
++    overlayFx.rect[1] = t;
++    overlayFx.rect[2] = r;
++    overlayFx.rect[3] = b;
++}
++
++extern "C" void __wrap__Z16MarkButtonsDirtyv()
++{
++    ++overlayFx.dirty;
++}
++
++extern "C" void __wrap__Z17MSYS_DefineRegionP13_MOUSE_REGIONttttatPFvS0_iES2_(
++    MOUSE_REGION* region, UINT16 l, UINT16 t, UINT16 r, UINT16 b,
++    signed char priority, UINT16 cursor, MOUSE_CALLBACK move, MOUSE_CALLBACK click)
++{
++    check(overlayFx.define < 2, "definition capture capacity");
++    check(region == &gClockMouseRegion || region == &gClockScreenMaskMouseRegion,
++          "known pause region");
++    check(priority == MSYS_PRIORITY_HIGHEST && move == MSYS_NO_CALLBACK &&
++          cursor == (region == &gClockMouseRegion ? MSYS_NO_CURSOR : 0),
++          "region options");
++    overlayFx.defs[overlayFx.define++] = {region, {l, t, r, b}, click};
++    region->RegionTopLeftX = static_cast<INT16>(l);
++    region->RegionTopLeftY = static_cast<INT16>(t);
++}
++
++extern "C" void __wrap__Z17MSYS_RemoveRegionP13_MOUSE_REGION(MOUSE_REGION* region)
++{
++    ++overlayFx.remove;
++    overlayFx.removed = region;
++}
++
++extern "C" INT32 __wrap__Z19PrepareMercPopupBoxihhPwttttPtS0_h(
++    INT32 id, UINT8 background, UINT8 border, STR16 title,
++    UINT16 limit, UINT16 a, UINT16 b, UINT16 c, UINT16* width, UINT16* height, UINT8)
++{
++    check(background == BASIC_MERC_POPUP_BACKGROUND &&
++          border == BASIC_MERC_POPUP_BORDER && limit == 300 && !a && !b && !c,
++          "popup options");
++    check(width == &usPausedActualWidth && height == &usPausedActualHeight,
++          "popup output storage");
++    ++overlayFx.prepare;
++    overlayFx.preparedId = id;
++    overlayFx.title = title;
++    *width = 101;
++    *height = 44;
++    return 42;
++}
++
++extern "C" void __wrap__Z21SetRegionFastHelpTextP13_MOUSE_REGIONPw(
++    MOUSE_REGION* region, STR16 text)
++{
++    check(overlayFx.help < 2, "help capture capacity");
++    overlayFx.helped = region;
++    overlayFx.texts[overlayFx.help++] = text;
++}
++
++extern "C" BOOLEAN __wrap__Z27RemoveMercPopupBoxFromIndexj(UINT32 id)
++{
++    ++overlayFx.discard;
++    overlayFx.discardedId = static_cast<INT32>(id);
++    return 1;
++}
++
++extern "C" BOOLEAN __wrap__Z27RenderMercPopUpBoxFromIndexissj(
++    INT32 id, INT16 x, INT16 y, UINT32 buffer)
++{
++    check(buffer == FRAME_BUFFER, "popup framebuffer");
++    ++overlayFx.draw;
++    overlayFx.drawnId = id;
++    overlayFx.x = x;
++    overlayFx.y = y;
++    return 1;
++}
++
++extern "C" void __wrap__Z9PauseTimeh(BOOLEAN pause)
++{
++    ++overlayFx.time;
++    overlayFx.timeArg = pause;
++}
++
++namespace {
++void overlayToggle(bool engaged, bool tactical, UINT8 paused, UINT8 player,
++                   bool locked, INT32 mode)
++{
++    overlayFx = {};
++    gTacticalStatus.uiFlags = engaged ? ENGAGED_IN_CONV : 0;
++    guiCurrentScreen = tactical ? GAME_SCREEN : MAP_SCREEN;
++    gfGamePaused = paused;
++    gfPauseDueToPlayerGamePause = player;
++    gfLockPauseState = locked;
++    gfIgnoreScrolling = 173;
++    giTimeCompressMode = mode;
++    HandlePlayerPauseUnPauseOfGame();
++
++    const bool unpause = paused && player;
++    const bool redraw = !engaged && tactical && unpause;
++    overlayEq(overlayFx.redraw, redraw, "toggle redraw");
++    overlayEq(overlayFx.time, !engaged, "PauseTime calls");
++    overlayEq(overlayFx.timeArg, !engaged && !unpause, "PauseTime argument");
++    overlayEq(giTimeCompressMode, redraw && mode == TIME_COMPRESS_X0 ? 1 : mode,
++              "compression mode");
++    overlayEq(gfGamePaused,
++              engaged ? paused : unpause ? (locked ? paused : 0) : (paused ? paused : 1),
++              "paused state");
++    overlayEq(gfPauseDueToPlayerGamePause, engaged ? player : !unpause, "player pause");
++    overlayEq(gfIgnoreScrolling, engaged ? 173 : !unpause, "scrolling state");
++    overlayEq(gfLockPauseState, locked, "pause lock");
++}
++
++void overlayRegion(INT16 x, INT16 y, UINT8 paused)
++{
++    overlayFx = {};
++    gfGamePaused = paused;
++    fClockMouseRegionCreated = 0;
++    CreateMouseRegionForPauseOfClock(x, y);
++    CreateMouseRegionForPauseOfClock(7, 9);
++    overlayEq(fClockMouseRegionCreated, 1, "clock created");
++    overlayEq(overlayFx.define, 1, "duplicate clock definition");
++    overlayClockDef(0, x, y);
++    overlayEq(overlayFx.help, 1, "duplicate clock help");
++    check(overlayFx.helped == &gClockMouseRegion &&
++          overlayFx.texts[0] == pPausedGameText[paused ? 1 : 2], "clock help text");
++    overlayEq(overlayFx.remove, 0, "no removal on create");
++    RemoveMouseRegionForPauseOfClock();
++    RemoveMouseRegionForPauseOfClock();
++    overlayEq(fClockMouseRegionCreated, 0, "clock removed");
++    overlayEq(overlayFx.remove, 1, "duplicate clock removal");
++    check(overlayFx.removed == &gClockMouseRegion, "removed clock region");
++}
++
++void overlayClearDirty()
++{
++    fTeamPanelDirty = fMapPanelDirty = fMapScreenBottomDirty = gfJustFinishedAPause = 0;
++}
++
++void overlayMaskCreate(bool existing)
++{
++    overlayFx = {};
++    overlayClearDirty();
++    gfPauseDueToPlayerGamePause = 1;
++    gfGamePaused = existing ? 1 : 0;
++    const INT16 x = static_cast<INT16>(gClockMouseRegion.RegionTopLeftX +
++                                     CLOCK_REGION_OFFSET_X);
++    const INT16 y = static_cast<INT16>(gClockMouseRegion.RegionTopLeftY +
++                                     CLOCK_REGION_OFFSET_Y);
++    CreateDestroyScreenMaskForPauseGame();
++    overlayEq(overlayFx.define, 2, "mask and clock definitions");
++    overlayDefIs(0, &gClockScreenMaskMouseRegion, ScreenMaskForGamePauseBtnCallBack,
++                 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
++    overlayClockDef(1, x, y);
++    overlayEq(overlayFx.remove, existing, "old clock removals");
++    if (existing)
++        check(overlayFx.removed == &gClockMouseRegion, "clock moved above mask");
++    overlayEq(fClockMouseRegionCreated, 1, "clock restored by mask");
++    overlayEq(overlayFx.help, 2, "mask creation help count");
++    check(overlayFx.helped == &gClockMouseRegion &&
++          overlayFx.texts[0] == pPausedGameText[existing ? 1 : 2] &&
++          overlayFx.texts[1] == pPausedGameText[1], "mask clock help");
++    overlayEq(overlayFx.prepare, 1, "popup prepared");
++    overlayEq(overlayFx.preparedId, -1, "initial popup id");
++    check(overlayFx.title == pPausedGameText[0], "popup title");
++    overlayEq(iPausedPopUpBox, 42, "prepared popup id");
++    overlayEq(usPausedActualWidth, 101, "prepared popup width");
++    overlayEq(usPausedActualHeight, 44, "prepared popup height");
++    overlayEq(fMapScreenBottomDirty, 1, "bottom dirty on creation");
++    overlayEq(overlayFx.redraw, 0, "no full redraw on creation");
++    overlayEq(overlayFx.discard, 0, "no discard on creation");
++}
++
++void overlayMaskRemove()
++{
++    overlayFx = {};
++    overlayClearDirty();
++    CreateDestroyScreenMaskForPauseGame();
++    overlayEq(overlayFx.define, 0, "no definitions on removal");
++    overlayEq(overlayFx.prepare, 0, "no prepare on removal");
++    overlayEq(overlayFx.remove, 1, "mask removal count");
++    check(overlayFx.removed == &gClockScreenMaskMouseRegion, "removed mask region");
++    overlayEq(overlayFx.discard, 1, "popup discarded");
++    overlayEq(overlayFx.discardedId, 42, "discarded popup id");
++    overlayEq(iPausedPopUpBox, -1, "invalidated popup id");
++    overlayEq(overlayFx.redraw, 2, "mask removal redraws");
++    overlayEq(overlayFx.dirty, 1, "buttons marked dirty");
++    overlayEq(fTeamPanelDirty, 1, "team dirty");
++    overlayEq(fMapPanelDirty, 1, "map dirty");
++    overlayEq(fMapScreenBottomDirty, 1, "bottom dirty");
++    overlayEq(gfJustFinishedAPause, 1, "pause finished");
++}
++
++void overlayMaskIdle()
++{
++    overlayFx = {};
++    CreateDestroyScreenMaskForPauseGame();
++    overlayEq(overlayFx.define + overlayFx.remove + overlayFx.prepare +
++              overlayFx.discard + overlayFx.redraw + overlayFx.help + overlayFx.dirty,
++              0, "idle mask effects");
++}
++
++void overlayRender(UINT8 player, UINT8 paused, INT32 id, UINT16 sw, UINT16 sh,
++                   UINT16 w, UINT16 h, bool visible,
++                   INT32 x = 0, INT32 y = 0, INT32 r = 0, INT32 b = 0)
++{
++    overlayFx = {};
++    gfPauseDueToPlayerGamePause = player;
++    gfGamePaused = paused;
++    iPausedPopUpBox = id;
++    SCREEN_WIDTH = sw;
++    SCREEN_HEIGHT = sh;
++    usPausedActualWidth = w;
++    usPausedActualHeight = h;
++    gfJustFinishedAPause = 1;
++    RenderPausedGameBox();
++    overlayEq(overlayFx.draw, visible, "popup draw count");
++    overlayEq(overlayFx.invalidate, visible, "popup invalidation count");
++    overlayEq(gfJustFinishedAPause, 0, "render clears finished flag");
++    if (visible) {
++        overlayEq(overlayFx.drawnId, id, "drawn popup id");
++        overlayEq(overlayFx.x, x, "draw x");
++        overlayEq(overlayFx.y, y, "draw y");
++        overlayEq(overlayFx.rect[0], x, "invalidate left");
++        overlayEq(overlayFx.rect[1], y, "invalidate top");
++        overlayEq(overlayFx.rect[2], r, "invalidate right");
++        overlayEq(overlayFx.rect[3], b, "invalidate bottom");
++    }
++}
++
++void overlayMatrix()
++{
++    const UINT8 values[] = {0, 1, 2, 255};
++    const INT32 modes[] = {-1, 0, 1, 2147483647};
++    for (INT32 engaged = 0; engaged < 2; ++engaged)
++        for (INT32 tactical = 0; tactical < 2; ++tactical)
++            for (UINT8 paused : values)
++                for (UINT8 player : values)
++                    for (INT32 locked = 0; locked < 2; ++locked)
++                        for (INT32 mode : modes)
++                            overlayToggle(engaged, tactical, paused, player, locked, mode);
++
++    wchar_t title[] = L"paused", resume[] = L"resume", pause[] = L"pause";
++    STR16 text[] = {title, resume, pause};
++    struct OverlayRestoreText {
++        STR16* original;
++        ~OverlayRestoreText() { pPausedGameText = original; }
++    } restore{pPausedGameText};
++    pPausedGameText = text;
++
++    overlayRegion(-32768, 32767, 0);
++    overlayRegion(32767, -32768, 255);
++    gClockMouseRegion = {};
++    gClockScreenMaskMouseRegion = {};
++    SCREEN_WIDTH = 640;
++    SCREEN_HEIGHT = 480;
++    iPausedPopUpBox = -1;
++    gfPauseDueToPlayerGamePause = 2;
++    overlayMaskIdle();
++    overlayMaskCreate(false);
++    gfGamePaused = 0;
++    overlayMaskRemove();
++    overlayEq(fClockMouseRegionCreated, 1, "mask removal preserves clock");
++
++    overlayMaskCreate(true);
++    gfPauseDueToPlayerGamePause = 2;
++    overlayMaskIdle();
++    gfPauseDueToPlayerGamePause = 0;
++    overlayMaskRemove();
++    overlayMaskIdle();
++    overlayFx = {};
++    RemoveMouseRegionForPauseOfClock();
++
++    overlayRender(2, 1, 42, 640, 480, 101, 44, false);
++    overlayRender(1, 2, 42, 640, 480, 101, 44, false);
++    overlayRender(0, 1, 42, 640, 480, 101, 44, false);
++    overlayRender(1, 0, 42, 640, 480, 101, 44, false);
++    overlayRender(1, 1, -1, 640, 480, 101, 44, false);
++    overlayRender(1, 1, -2, 0, 2, 101, 45, true, -50, -21, 51, 24);
++    overlayRender(1, 1, 42, 65535, 65534, 65534, 65535, true, 0, 0, -2, -1);
++    overlayRender(1, 1, 42, 65535, 65535, 0, 1, true, 32767, 32767, 32767, -32768);
++}
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventPlayerPause) == 8 && sizeof(Ja2EventClockRect) == 8 &&
++              sizeof(Ja2EventPauseBox) == 10);
++unsigned overlayCalls[4]{};
++bool overlayChange = false;
++extern "C" {
++Ja2EventPlayerPause __real_ja2_event_player_pause(UINT8, UINT8, UINT8, UINT8, INT32);
++UINT8 __real_ja2_event_pause_mask(UINT8, UINT8, UINT8, UINT8);
++Ja2EventClockRect __real_ja2_event_clock_rect(INT16, INT16);
++Ja2EventPauseBox __real_ja2_event_pause_box(UINT8, UINT8, INT32, UINT16, UINT16, UINT16, UINT16);
++
++Ja2EventPlayerPause __wrap_ja2_event_player_pause(UINT8 e, UINT8 p, UINT8 u, UINT8 t, INT32 m) {
++    auto decision = __real_ja2_event_player_pause(e, p, u, t, m);
++    if (!overlayChange) return decision;
++    ++overlayCalls[0];
++    check(e && !p && !u && !t && m == -1 && decision.action == 0 && !decision.redraw &&
++          !decision.reserved && decision.mode == -1, "overlay real ignore");
++    return {5, 2, 1, 0};
++}
++UINT8 __wrap_ja2_event_pause_mask(UINT8 r, UINT8 p, UINT8 u, UINT8 c) {
++    const auto action = __real_ja2_event_pause_mask(r, p, u, c);
++    if (!overlayChange) return action;
++    ++overlayCalls[1];
++    check(r && !p && u && !c && action == 1, "overlay real create");
++    return 0;
++}
++Ja2EventClockRect __wrap_ja2_event_clock_rect(INT16 x, INT16 y) {
++    auto rect = __real_ja2_event_clock_rect(x, y);
++    if (!overlayChange) return rect;
++    ++overlayCalls[2];
++    check(x == 6 && y == -1 && rect.left == 5 && rect.top == 65534 &&
++          rect.right == 73 && rect.bottom == 14, "overlay real region");
++    return {11, 12, 14, 17};
++}
++Ja2EventPauseBox __wrap_ja2_event_pause_box(UINT8 u, UINT8 p, INT32 id, UINT16 w, UINT16 h, UINT16 bw, UINT16 bh) {
++    auto box = __real_ja2_event_pause_box(u, p, id, w, h, bw, bh);
++    if (!overlayChange) return box;
++    ++overlayCalls[3];
++    check(!u && p == 1 && id == 23 && w == 300 && h == 80 && bw == 90 && bh == 22 &&
++          !box.draw && !box.reserved, "overlay real hidden");
++    return {-7, 23, 80, 51, 1, 0};
++}
++}
++
++void overlayDispatch() {
++    overlayChange = true;
++    overlayFx = {};
++    gfLockPauseState = gfGamePaused = gfPauseDueToPlayerGamePause = FALSE;
++    gTacticalStatus.uiFlags = ENGAGED_IN_CONV;
++    guiCurrentScreen = MAP_SCREEN;
++    giTimeCompressMode = -1;
++    gfIgnoreScrolling = TRUE;
++    HandlePlayerPauseUnPauseOfGame();
++    check(giTimeCompressMode == 5 && overlayFx.redraw == 1 && !gfIgnoreScrolling &&
++          overlayFx.time == 1 && !overlayFx.timeArg, "overlay changed toggle");
++    STR16 labels[3]{};
++    auto* saved = pPausedGameText;
++    pPausedGameText = labels;
++    fClockMouseRegionCreated = FALSE;
++    CreateMouseRegionForPauseOfClock(6, -1);
++    pPausedGameText = saved;
++    overlayDefIs(0, &gClockMouseRegion, PauseOfClockBtnCallback, 11, 12, 14, 17);
++    gfPauseDueToPlayerGamePause = TRUE;
++    overlayMaskIdle();
++    RemoveMouseRegionForPauseOfClock();
++    overlayRender(0, 1, 23, 300, 80, 90, 22, true, -7, 23, 80, 51);
++    for (auto count : overlayCalls) check(count == 1, "overlay forwarding");
++    overlayChange = false;
++}
++#endif
++
+ void queueMatrix()
+ {
+     STRATEGICEVENT first;
+@@ -1709,6 +2132,20 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " route dispatch checks\n";
+             return 0;
+         }
++#endif
++        if (argc == 2 && (!std::strcmp(argv[1], "--overlay") || !std::strcmp(argv[1], "--overlay-record"))) {
++            recording = !std::strcmp(argv[1], "--overlay-record");
++            overlayMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " overlay checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--overlay-dispatch")) {
++            overlayDispatch();
++            std::cout << "PASS: " << checks << " overlay dispatch checks\n";
++            return 0;
++        }
+ #endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--queue") || !std::strcmp(argv[1], "--queue-record"))) {
+             recording = !std::strcmp(argv[1], "--queue-record");

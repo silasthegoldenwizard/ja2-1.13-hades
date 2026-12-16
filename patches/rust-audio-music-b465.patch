@@ -1,0 +1,625 @@
+diff --git a/Utils/Music Control.cpp b/Utils/Music Control.cpp
+index 341896d..26eef7f 100644
+--- a/Utils/Music Control.cpp	
++++ b/Utils/Music Control.cpp	
+@@ -10,6 +10,7 @@
+ #include "Overhead Types.h"
+ #include <Game Clock.h>
+ 
++#ifndef P710_RUST_AUDIO
+ static UINT32 uiMusicHandle = NO_SAMPLE;
+ static BOOLEAN fMusicPlaying = FALSE;
+ 
+@@ -31,6 +32,7 @@ static BOOLEAN gfUseCreatureMusic = FALSE;
+ static INT8 gbFadeSpeed = 1;
+ 
+ static BOOLEAN gfDontRestartSong = FALSE;
++#endif
+ 
+ 
+ // Original music and their hardcoded paths
+@@ -198,6 +200,9 @@ static STR PickRandomSongFromList(NewMusicList mode)
+ }
+ 
+ 
++#ifdef P710_RUST_AUDIO
++#include "NativeMusicControl.inc"
++#else
+ static BOOLEAN StartMusicBasedOnMode(void);
+ void DoneFadeOutDueToEndMusic(void);
+ static void MusicStopCallback(void *pData);
+@@ -665,6 +670,7 @@ UINT32 GetMusicHandle(void)
+ {
+ 	return uiMusicHandle;
+ }
++#endif
+ 
+ // unused
+ //void FadeMusicForXSeconds( UINT32 uiDelay )
+diff --git b/Utils/NativeMusicControl.inc b/Utils/NativeMusicControl.inc
+new file mode 100644
+index 0000000..6eca9ba
+--- /dev/null
++++ b/Utils/NativeMusicControl.inc
+@@ -0,0 +1,140 @@
++#include "ja2_audio.h"
++#include <cstddef>
++#include <cstring>
++
++static_assert(sizeof(Ja2AudioMusicState) == 20 && alignof(Ja2AudioMusicState) == 4 &&
++              offsetof(Ja2AudioMusicState, victory) == 15 && offsetof(Ja2AudioMusicState, speed) == 18);
++static_assert(sizeof(Ja2AudioMusicStep) == 32 && offsetof(Ja2AudioMusicStep, action) == 20);
++static_assert(NO_SAMPLE == UINT32_MAX && SOUND_ERROR == NO_SAMPLE);
++static_assert(MUSIC_NONE == 0 && MUSIC_RESTORE == 1 && MUSIC_MAIN_MENU == 2 &&
++              MUSIC_TACTICAL_NOTHING == 3 && MUSIC_TACTICAL_ENEMYPRESENT == 4 &&
++              MUSIC_TACTICAL_BATTLE == 5 && MUSIC_TACTICAL_VICTORY == 6 &&
++              MUSIC_TACTICAL_DEATH == 7 && MUSIC_LAPTOP == 8);
++static_assert(MUSICLIST_MAIN_MENU == 0 && MUSICLIST_LAPTOP == 1 && MUSICLIST_TACTICAL_NOTHING == 2 &&
++              MUSICLIST_TACTICAL_ENEMYPRESENT == 3 && MUSICLIST_TACTICAL_BATTLE == 4 &&
++              MUSICLIST_TACTICAL_ENEMYPRESENT_NIGHT == 5 && MUSICLIST_TACTICAL_BATTLE_NIGHT == 6 &&
++              MUSICLIST_TACTICAL_VICTORY == 7 && MUSICLIST_TACTICAL_DEATH == 8 &&
++              MUSICLIST_TACTICAL_CREEPY == 9 && MUSICLIST_TACTICAL_CREEPY_BATTLE == 10 && MAX_MUSIC == 11);
++
++namespace {
++enum class MusicEvent : UINT32 {
++    BeforePlay, Opened, Stopped, Callback, Volume, Mode, ModeDone, Select, Night,
++    Played, BeginFade, Fade, FadeDone, End, AfterUnload, EndDone, Speed, Creature
++};
++enum MusicAction : UINT32 {
++    MusicIdle, StopTrack, SetLevel, StartByMode, PlayList, CheckNight, ReadIn, ReadOut,
++    SetAndStop, UnloadWorld, SelectQuiet, ClearEnd, ForceMode
++};
++Ja2AudioMusicState musicState{NO_SAMPLE, 50, FALSE, FALSE, FALSE, FALSE, 0, 0, 0, 0, 0, FALSE, 1, FALSE};
++
++Ja2AudioMusicStep musicAdvance(MusicEvent event, UINT32 value = 0, UINT32 context = 0) {
++    auto step = ja2_audio_music(musicState, static_cast<UINT32>(event), value, context);
++    // Rückrufe dürfen sofort den nächsten Übergang auf diesem Zustand ausführen.
++    musicState = step.state;
++    return step;
++}
++
++void stopTrack() {
++    SoundStop(musicState.handle);
++    musicAdvance(MusicEvent::Stopped);
++}
++}
++
++static void MusicStopCallback(void*) {
++    musicAdvance(MusicEvent::Callback);
++}
++
++static BOOLEAN MusicPlay(STR filename) {
++    if (musicAdvance(MusicEvent::BeforePlay).action == StopTrack) stopTrack();
++    SOUNDPARMS parameters;
++    std::memset(&parameters, 0xff, sizeof parameters);
++    parameters.uiPriority = PRIORITY_MAX;
++    parameters.uiVolume = 0;
++    parameters.uiLoop = 1;
++    parameters.EOSCallback = MusicStopCallback;
++    const auto handle = SoundPlayStreamedFile(filename, &parameters);
++    return static_cast<BOOLEAN>(musicAdvance(MusicEvent::Opened, handle).result);
++}
++
++BOOLEAN MusicPlay(NewMusicList mode, UINT8 index) {
++    if (mode >= MAX_MUSIC || index >= MusicLists[mode].size()) return FALSE;
++    return MusicPlay(MusicLists[mode][index]);
++}
++
++static BOOLEAN StartMusicBasedOnMode() {
++    auto step = musicAdvance(MusicEvent::Select);
++    if (step.action == CheckNight && step.argument < MAX_MUSIC) {
++        const auto available = NightTime() && !MusicLists[step.argument].empty();
++        step = musicAdvance(MusicEvent::Night, step.argument, available);
++    }
++    if (step.action == PlayList && step.argument < MAX_MUSIC) {
++        MusicPlay(PickRandomSongFromList(static_cast<NewMusicList>(step.argument)));
++        if (step.argument == MUSICLIST_TACTICAL_VICTORY || step.argument == MUSICLIST_TACTICAL_DEATH)
++            musicAdvance(MusicEvent::Played, step.argument, step.argument == MUSICLIST_TACTICAL_VICTORY &&
++                         musicState.creature && !gbWorldSectorZ);
++    }
++    return TRUE;
++}
++
++BOOLEAN MusicSetVolume(UINT32 volume) {
++    const auto step = musicAdvance(MusicEvent::Volume, volume);
++    if (step.action == StopTrack) stopTrack();
++    else if (step.action == SetLevel) SoundSetVolume(musicState.handle, step.argument);
++    else if (step.action == StartByMode) StartMusicBasedOnMode();
++    return static_cast<BOOLEAN>(step.result);
++}
++
++static BOOLEAN SetMusicMode(UINT8 mode, BOOLEAN force) {
++    const auto step = musicAdvance(MusicEvent::Mode, mode, force);
++    if (step.action == StartByMode) {
++        StartMusicBasedOnMode();
++        musicAdvance(MusicEvent::ModeDone);
++    }
++    return TRUE;
++}
++
++BOOLEAN SetMusicMode(UINT8 mode) {
++    return SetMusicMode(mode, FALSE);
++}
++
++BOOLEAN MusicPoll(BOOLEAN) {
++    SoundServiceStreams();
++    SoundServiceRandom();
++    if (!COUNTERDONE(MUSICOVERHEAD)) return TRUE;
++    RESETCOUNTER(MUSICOVERHEAD);
++    const auto fade = musicAdvance(MusicEvent::BeginFade);
++    if (fade.action == ReadIn || fade.action == ReadOut) {
++        const bool inward = fade.action == ReadIn;
++        const auto step = musicAdvance(MusicEvent::Fade, SoundGetVolume(musicState.handle), inward);
++        SoundSetVolume(musicState.handle, step.argument);
++        if (step.action == SetAndStop) stopTrack();
++        musicAdvance(MusicEvent::FadeDone, step.argument, inward);
++    }
++
++    auto end = musicAdvance(MusicEvent::End, 0,
++                            musicState.ended && musicState.death == 1 && guiCurrentScreen == GAME_SCREEN);
++    if (end.action == MusicIdle) return TRUE;
++    if (end.action == UnloadWorld) {
++        CheckAndHandleUnloadingOfCurrentWorld();
++        end = musicAdvance(MusicEvent::AfterUnload);
++    }
++    if (end.action == SelectQuiet) SetMusicMode(MUSIC_TACTICAL_NOTHING);
++    else if (end.action == StartByMode) StartMusicBasedOnMode();
++    musicAdvance(MusicEvent::EndDone);
++    return TRUE;
++}
++
++void SetMusicFadeSpeed(INT8 speed) {
++    musicAdvance(MusicEvent::Speed, static_cast<UINT8>(speed));
++}
++
++void UseCreatureMusic(BOOLEAN enabled) {
++    const auto step = musicAdvance(MusicEvent::Creature, enabled);
++    if (step.action == ForceMode) SetMusicMode(static_cast<UINT8>(step.argument), TRUE);
++}
++
++UINT32 MusicGetVolume() { return musicState.volume; }
++UINT8 GetMusicMode() { return musicState.mode; }
++BOOLEAN UsingCreatureMusic() { return musicState.creature; }
++BOOLEAN IsMusicPlaying() { return musicState.playing; }
++UINT32 GetMusicHandle() { return musicState.handle; }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 979707e..6903c01 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -275,6 +275,12 @@ foreach(module Editor Ja2 Laptop ModularizedTacticalAI sgp Strategic Tactical Ta
+   endif()
+   list(APPEND P710_ENGINE_TARGETS p710_engine_${module})
+ endforeach()
++if(P710_RUST_AUDIO)
++  get_target_property(_p710_audio_include ja2_audio_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
++  add_dependencies(p710_engine_Utils p710_rust_audio_header)
++endif()
+ if(P710_RUST_EVENTS)
+   include("${P710_RUST_WORKSPACE}/cmake/Events.cmake")
+   get_target_property(_p710_event_include ja2_event_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -2366,6 +2372,26 @@ function(p710_platform_matrix target test_source suite symbol)
+     add_test(NAME platform.${suite}_dispatch COMMAND ${target} --dispatch)
+   endif()
+ endfunction()
++add_executable(p710_native_music_tests "${P710_ENGINE_ROOT}/tests/native-core/native_music_tests.cpp")
++target_link_libraries(p710_native_music_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_music_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_music_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_music_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_music_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME audio.music_matrix COMMAND p710_native_music_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_music_tests p710_rust_audio_header)
++  target_compile_definitions(p710_native_music_tests PRIVATE P710_RUST_AUDIO)
++  target_include_directories(p710_native_music_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++  target_link_libraries(p710_native_music_tests PRIVATE ja2_audio_ffi)
++  target_link_options(p710_native_music_tests PRIVATE "LINKER:--wrap=ja2_audio_music")
++  add_test(NAME audio.music_abi COMMAND p710_native_music_tests --abi)
++  add_test(NAME audio.music_dispatch COMMAND p710_native_music_tests --dispatch)
++endif()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
+diff --git b/tests/native-core/native_music_tests.cpp b/tests/native-core/native_music_tests.cpp
+new file mode 100644
+index 0000000..6a5c9ba
+--- /dev/null
++++ b/tests/native-core/native_music_tests.cpp
+@@ -0,0 +1,391 @@
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include <vector>
++#include "Music Control.cpp"
++
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++UINT32 guiCurrentScreen = GAME_SCREEN;
++INT8 gbWorldSectorZ = 0;
++
++namespace music_test {
++constexpr UINT32 invalid = 0xffffffffu;
++constexpr unsigned songs = 3;
++char tracks[MAX_MUSIC][songs][3]{};
++bool recording = false;
++std::uint64_t digest = 14695981039346656037ULL;
++unsigned checks = 0, events = 0;
++bool reenter = false;
++bool tick = true, night = false, reject = false, callStop = true, finish = false, changeDuringUnload = false;
++UINT32 actual = 0, nextID = 55, lastList = invalid, lastSong = invalid;
++unsigned reads = 0, writes = 0, stops = 0, starts = 0, nights = 0, unloads = 0;
++void check(bool ok, const char* message) {
++    ++checks;
++    if (!ok) throw std::runtime_error(message);
++}
++void word(UINT32 value) {
++    digest = (digest ^ value) * 1099511628211ULL;
++    if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof value);
++}
++struct View {
++    UINT32 handle, volume;
++    UINT8 playing, fadeIn, fadeOut, ended, mode, old;
++    INT8 victory, death;
++    UINT8 creature;
++    INT8 speed;
++    UINT8 suppress;
++};
++View read() {
++#ifdef P710_RUST_AUDIO
++    const auto& m = musicState;
++    return {m.handle, m.volume, m.playing, m.fade_in, m.fade_out, m.ended, m.mode, m.old,
++            m.victory, m.death, m.creature, m.speed, m.suppress};
++#else
++    return {uiMusicHandle, uiMusicVolume, fMusicPlaying, fMusicFadingIn, fMusicFadingOut,
++            gfMusicEnded, gubMusicMode, gubOldMusicMode, gbVictorySongCount, gbDeathSongCount,
++            gfUseCreatureMusic, gbFadeSpeed, gfDontRestartSong};
++#endif
++}
++void seed(View m) {
++#ifdef P710_RUST_AUDIO
++    musicState = {m.handle, m.volume, m.playing, m.fadeIn, m.fadeOut, m.ended, m.mode, m.old,
++                  musicState.previous, m.victory, m.death, m.creature, m.speed, m.suppress};
++#else
++    uiMusicHandle=m.handle; uiMusicVolume=m.volume; fMusicPlaying=m.playing;
++    fMusicFadingIn=m.fadeIn; fMusicFadingOut=m.fadeOut; gfMusicEnded=m.ended;
++    gubMusicMode=m.mode; gubOldMusicMode=m.old; gbVictorySongCount=m.victory;
++    gbDeathSongCount=m.death; gfUseCreatureMusic=m.creature; gbFadeSpeed=m.speed;
++    gfDontRestartSong=m.suppress;
++#endif
++}
++View initial() {
++    return {NO_SAMPLE, 50, FALSE, FALSE, FALSE, FALSE, 0, 0, 0, 0, FALSE, 1, FALSE};
++}
++UINT32 packed(UINT8 a, UINT8 b, UINT8 c, UINT8 d) {
++    return a | (UINT32(b) << 8) | (UINT32(c) << 16) | (UINT32(d) << 24);
++}
++void observe(UINT32 event, UINT32 a = 0, UINT32 b = 0) {
++    ++events;
++    const auto m = read();
++    check(GetMusicHandle() == m.handle && MusicGetVolume() == m.volume &&
++          UsingCreatureMusic() == m.creature && IsMusicPlaying() == m.playing &&
++          GetMusicMode() == m.mode, "Getter und laufender Zustand");
++    word(event); word(a); word(b);
++    word(m.handle); word(m.volume);
++    word(packed(m.playing, m.fadeIn, m.fadeOut, m.ended));
++    word(packed(m.mode, m.old, UINT8(m.victory), UINT8(m.death)));
++    word(packed(m.creature, UINT8(m.speed), m.suppress, 0));
++}
++void setup() {
++    for (unsigned i = 0; i < MAX_MUSIC; ++i) {
++        for (unsigned n = 0; n < songs; ++n) {
++            tracks[i][n][0] = char('A' + i);
++            tracks[i][n][1] = char('0' + n);
++            MusicLists[i].push_back(tracks[i][n]);
++        }
++    }
++}
++}
++using namespace music_test;
++
++BOOLEAN SoundStop(UINT32 id) {
++    ++stops;
++    check(id == read().handle && id != NO_SAMPLE, "Stoppkennungsfolge");
++    observe(1, id);
++    if (callStop) {
++        MusicStopCallback(nullptr);
++        observe(2);
++    }
++    return callStop;
++}
++BOOLEAN SoundSetVolume(UINT32 id, UINT32 n) {
++    ++writes;
++    check(id == read().handle && id != NO_SAMPLE, "Schreibkennung");
++    observe(3, id, n);
++    actual = std::min(n, 127u);
++    return FALSE;
++}
++UINT32 SoundGetVolume(UINT32 id) {
++    ++reads;
++    check(id == read().handle && id != NO_SAMPLE, "Lesekennung");
++    observe(4, id, actual);
++    return actual;
++}
++BOOLEAN SoundServiceStreams() {
++    observe(5);
++    if (finish) {
++        finish = false;
++        MusicStopCallback(nullptr);
++        observe(6);
++    }
++    return TRUE;
++}
++BOOLEAN SoundServiceRandom() { observe(7); return FALSE; }
++UINT32 SoundPlayStreamedFile(STR name, SOUNDPARMS* p) {
++    ++starts;
++    check(name && p && p->uiPriority == PRIORITY_MAX && p->uiVolume == 0 &&
++          p->uiLoop == 1 && p->EOSCallback == MusicStopCallback, "Wiedergabeparameter");
++    lastList = name[0] - 'A';
++    lastSong = name[1] - '0';
++    check(lastList < MAX_MUSIC && lastSong < songs && name == tracks[lastList][lastSong],
++          "Unveraenderte Musikadresse");
++    observe(8, lastList, lastSong);
++    if (reenter) {
++        reenter = false;
++        const auto m = read();
++        check(m.mode != m.old && SetMusicMode(m.old), "Erneute Wahl beim Start");
++        check(read().mode == m.mode && read().old == m.mode, "Alter Modus nach geschachteltem Aufruf");
++        observe(111);
++    }
++    actual = 0;
++    return reject ? SOUND_ERROR : nextID++;
++}
++BOOLEAN CounterDone(INT32 id) { check(id == MUSICOVERHEAD, "Musikzaehler"); observe(9, tick); return tick; }
++void ResetCounter(INT32 id) { check(id == MUSICOVERHEAD && tick, "Zaehler zuruecksetzen"); observe(10); }
++BOOLEAN NightTime() { ++nights; observe(11, night); return night; }
++BOOLEAN CheckAndHandleUnloadingOfCurrentWorld() {
++    ++unloads;
++    observe(12);
++    if (changeDuringUnload) SetMusicMode(MUSIC_NONE);
++    return FALSE;
++}
++UINT32 NewRandom(UINT32 n) { check(n && n <= songs, "Neue Zufallsauswahl"); observe(13, n); return n - 1; }
++UINT32 GetRndNum(UINT32 n) { check(n && n <= songs, "Alte Zufallsauswahl"); observe(14, n); return n / 2; }
++
++namespace music_test {
++void levels() {
++    for (UINT32 value : {0u, 1u, 49u, 50u, 51u, 126u, 127u, 128u, 255u, UINT32_MAX}) {
++        for (unsigned f = 0; f < 32; ++f) {
++            auto m = initial();
++            m.mode = MUSIC_MAIN_MENU;
++            m.handle = f & 1 ? 17 : NO_SAMPLE;
++            m.volume = f & 2 ? 80 : 0;
++            m.playing = (f & 4) != 0;
++            m.fadeOut = TRUE;
++            callStop = (f & 8) != 0;
++            reject = (f & 16) != 0;
++            seed(m);
++            const auto prior = starts;
++            const auto rc = MusicSetVolume(value);
++            observe(100, value, rc);
++            check(rc == (m.handle != NO_SAMPLE) && MusicGetVolume() == std::min(value, 127u),
++                  "Rueckgabe und Lautstaerke");
++            check(starts - prior == unsigned(m.handle == NO_SAMPLE && !m.volume && value),
++                  "Beginn nur nach Stummschaltung");
++            if (m.handle != NO_SAMPLE && !value)
++                check(read().suppress && !IsMusicPlaying() && GetMusicHandle() == NO_SAMPLE,
++                      "Stummschaltung stoppt");
++        }
++    }
++    reject = false;
++    callStop = true;
++}
++
++void fades() {
++    for (unsigned f = 0; f < 16; ++f) {
++        for (int step : {-128, -127, -2, -1, 0, 1, 2, 63, 126, 127}) {
++            for (UINT32 value : {0u, 1u, 2u, 49u, 50u, 51u, 126u, 127u, SOUND_ERROR}) {
++                auto m = initial();
++                m.handle = f & 1 ? 41 : NO_SAMPLE;
++                m.playing = TRUE;
++                m.fadeIn = (f & 2) != 0;
++                m.fadeOut = (f & 4) != 0;
++                seed(m);
++                actual = value;
++                tick = (f & 8) != 0;
++                SetMusicFadeSpeed(static_cast<INT8>(step));
++                const auto before = reads;
++                const auto set = writes;
++                const bool changed = tick && (m.fadeIn || m.fadeOut) && m.handle != NO_SAMPLE;
++                check(MusicPoll(f & 1), "Poll erfolgreich");
++                observe(101, static_cast<UINT32>(step), value);
++                check(reads - before == unsigned(changed) && writes - set == unsigned(changed),
++                      "Nur ein Lese- und Schreibpaar je Uebergang");
++                if (changed) {
++                    const int raw = value == SOUND_ERROR ? -1 : static_cast<int>(value);
++                    int level = m.fadeIn ? std::min(50, raw + step) : raw > 0 ? std::max(0, raw - step) : 0;
++                    check(actual == std::min(static_cast<UINT32>(level), 127u), "Ein- und Ausblenden");
++                    if (m.fadeIn)
++                        check(read().fadeIn == (level != 50) && read().fadeOut == m.fadeOut, "Vorrang Einblenden");
++                    else if (!level)
++                        check(read().handle == NO_SAMPLE && !read().fadeOut && read().speed == 1, "Stopp nach Ausblenden");
++                }
++            }
++        }
++    }
++    tick = true;
++}
++
++void lists() {
++    for (unsigned f = 0; f < 32; ++f) {
++        night = (f & 1) != 0;
++        reject = (f & 2) != 0;
++        bool haveNight = (f & 4) != 0;
++        const bool creature = (f & 8) != 0;
++        const bool useNew = (f & 16) != 0;
++        gGameExternalOptions.fNewRandom = useNew;
++        gbWorldSectorZ = useNew ? 1 : 0;
++        for (auto list : {MUSICLIST_TACTICAL_ENEMYPRESENT_NIGHT, MUSICLIST_TACTICAL_BATTLE_NIGHT}) {
++            MusicLists[list].clear();
++            if (haveNight) for (auto& name : tracks[list]) MusicLists[list].push_back(name);
++        }
++        for (unsigned mode : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 13u, 127u, 128u, 255u}) {
++            auto m = initial();
++            m.mode = mode;
++            m.creature = creature;
++            m.playing = TRUE;
++            m.handle = 90;
++            m.victory = m.death = useNew ? 127 : -1;
++            seed(m);
++            const auto prior = starts;
++            const auto beforeNight = nights;
++            const auto ok = StartMusicBasedOnMode();
++            observe(102, mode, ok);
++            check(ok && nights - beforeNight == unsigned((mode == 4 || mode == 5) && !creature),
++                  "Nachtabfrage nur bei Bedarf");
++            if (mode < 2 || mode > 8) {
++                check(starts == prior && read().fadeOut && read().handle == 90, "Unbekannter Modus blendet aus");
++                continue;
++            }
++            unsigned list = 0;
++            if (mode == 3) list = creature ? 9 : 2;
++            if (mode == 4) list = creature ? 9 : night && haveNight ? 5 : 3;
++            if (mode == 5) list = creature ? 10 : night && haveNight ? 6 : 4;
++            if (mode == 6) list = 7;
++            if (mode == 7) list = 8;
++            if (mode == 8) list = 1;
++            check(starts == prior + 1 && lastList == list && lastSong == (useNew ? 2 : 1), "Liste und Titel");
++            check((GetMusicHandle() == NO_SAMPLE) == reject && IsMusicPlaying() == !reject,
++                  "Ergebnis des Starts");
++            check(read().speed == 50 && read().victory == (mode == 6 ? (useNew ? -128 : 0) : m.victory)
++                  && read().death == (mode == 7 ? (useNew ? -128 : 0) : m.death), "Zaehler nach Startversuch");
++            check(UsingCreatureMusic() == (creature && (mode != 6 || gbWorldSectorZ != 0)),
++                  "Ruecksetzen der Musikvariante");
++        }
++    }
++    reject = false;
++    night = false;
++    for (unsigned i = 0; i <= MAX_MUSIC; ++i) {
++        for (UINT8 j : {0, 1, 2, 3, 255}) {
++            const auto rc = MusicPlay(static_cast<NewMusicList>(i), j);
++            check(rc == (i < MAX_MUSIC && j < songs), "Titelindex");
++            observe(103, i, rc);
++        }
++    }
++}
++
++void modes() {
++    for (unsigned f = 0; f < 8; ++f) {
++        for (unsigned prior : {0u, 2u, 4u, 6u, 7u, 8u, 9u, 127u, 128u, 255u}) {
++            for (unsigned requested : {0u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 13u, 128u, 255u}) {
++                auto m = initial();
++                m.old = m.mode = prior;
++                m.playing = (f & 1) != 0;
++                m.handle = m.playing ? 83 : NO_SAMPLE;
++                m.victory = m.death = 5;
++                m.fadeIn = (f & 4) != 0;
++                seed(m);
++                check(SetMusicMode(static_cast<UINT8>(requested), (f & 2) != 0), "Modus setzen");
++                observe(104, prior, requested);
++                check(GetMusicMode() == requested && read().old == requested, "Neuer Modus");
++                if (!(f & 2) && requested == prior)
++                    check(read().death == 5 && read().victory == 5, "Gleicher Modus behaelt Zaehler");
++                check(SetMusicMode(MUSIC_RESTORE), "Musik wiederherstellen");
++                observe(105);
++                const auto restored = prior == 6 || prior == 7 ? 3 : prior;
++                check(GetMusicMode() == restored, "Voriger Modus und Ersatz");
++                check(SetMusicMode(MUSIC_RESTORE) && GetMusicMode() == restored, "Wiederholt wiederherstellen");
++                observe(106);
++                UseCreatureMusic(1);
++                observe(107);
++                UseCreatureMusic(1);
++                observe(108);
++                UseCreatureMusic(0);
++                observe(109);
++            }
++        }
++    }
++}
++
++void ends() {
++    for (int victory : {-128, -1, 0, 1, 2, 127}) {
++        for (int death : {-128, -1, 0, 1, 2, 127}) {
++            for (unsigned f = 0; f < 64; ++f) {
++                auto m = initial();
++                m.victory = static_cast<INT8>(victory);
++                m.death = static_cast<INT8>(death);
++                m.mode = m.old = MUSIC_LAPTOP;
++                m.ended = (f & 1) != 0;
++                m.suppress = (f & 2) != 0;
++                finish = (f & 4) != 0;
++                guiCurrentScreen = (f & 8) ? GAME_SCREEN : 0;
++                changeDuringUnload = (f & 16) != 0;
++                tick = (f & 32) != 0;
++                m.handle = finish ? 41 : NO_SAMPLE;
++                m.playing = TRUE;
++                m.fadeIn = TRUE;
++                seed(m);
++                const auto before = unloads;
++                const bool ended = m.ended || finish;
++                check(MusicPoll(TRUE), "Endabfrage");
++                observe(110, f);
++                check(unloads - before == unsigned(ended && tick && death == 1 && guiCurrentScreen == GAME_SCREEN),
++                      "Entladen nach Ende");
++                if (ended && tick) check(!read().ended && !read().suppress, "Ende verarbeitet");
++                if (!tick) check(read().ended == ended && read().suppress == m.suppress, "Ende vorgemerkt");
++            }
++        }
++    }
++    changeDuringUnload = false;
++    tick = true;
++}
++
++void matrix() {
++    setup();
++    observe(0);
++    check(GetMusicHandle() == NO_SAMPLE && MusicGetVolume() == 50 && !IsMusicPlaying(), "Grundzustand");
++    levels();
++    fades();
++    lists();
++    modes();
++    seed(initial());
++    reenter = true;
++    check(SetMusicMode(MUSIC_LAPTOP) && !reenter, "Geschachtelter Modus beim Start");
++    ends();
++}
++}
++
++#ifdef P710_RUST_AUDIO
++#include "music_check.h"
++#endif
++
++int main(int argc, char** argv) {
++    if (argc != 2) return 2;
++    try {
++        recording = std::strcmp(argv[1], "--record") == 0;
++        if (recording || !std::strcmp(argv[1], "--matrix")) {
++            matrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " music checks, " << events
++                          << " events digest=0x" << std::hex << digest << "\n";
++        }
++#ifdef P710_RUST_AUDIO
++        else if (!std::strcmp(argv[1], "--abi")) {
++            musicAbi();
++            std::cout << "PASS: " << checks << " music ABI checks\n";
++        } else if (!std::strcmp(argv[1], "--dispatch")) {
++            musicDispatch();
++            std::cout << "PASS: " << checks << " music dispatch checks\n";
++        }
++#endif
++        else return 2;
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL: " << checks << " " << e.what() << '\n';
++        return 1;
++    }
++}

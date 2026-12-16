@@ -1,0 +1,353 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7839891..7d34e0c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -10,11 +10,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_MULTIPLAYER "Build the native multiplayer client/server and RakNet" OFF)
+ option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
++option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_KIT)
++if(P710_RUST_KIT OR P710_RUST_CLOCK)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -1493,6 +1494,10 @@ if(P710_RUST_ETRLE_BLIT)
+ endif()
+ add_executable(p710_native_movie_tests "${P710_ENGINE_ROOT}/tests/native-core/native_movie_tests.cpp")
+ target_link_libraries(p710_native_movie_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS} FFmpeg::avutil)
++if(P710_RUST_CLOCK)
++  target_compile_definitions(p710_native_movie_tests PRIVATE P710_RUST_CLOCK)
++  target_link_options(p710_native_movie_tests PRIVATE "LINKER:--wrap=ja2_clock_get")
++endif()
+ add_test(NAME movies.generate_fixtures COMMAND "${Python3_EXECUTABLE}"
+   "${P710_ENGINE_ROOT}/tests/native-core/generate_movie_fixtures.py" "${CMAKE_CURRENT_BINARY_DIR}/movie-fixtures")
+ set_tests_properties(movies.generate_fixtures PROPERTIES FIXTURES_SETUP movie_inputs)
+diff --git a/sgp/NativeClock.cpp b/sgp/NativeClock.cpp
+index 3413f79..e5131e6 100644
+--- a/sgp/NativeClock.cpp
++++ b/sgp/NativeClock.cpp
+@@ -1,15 +1,28 @@
+ 
+ 
+ #include "timer.h"
+-#include <chrono>
+ #include <mutex>
+ 
++#ifdef P710_RUST_CLOCK
++#include "ja2_clock.h"
++#include <cstddef>
++#else
++#include <chrono>
++#endif
++
+ UINT32 guiStartupTime = 0;
+ UINT32 guiCurrentTime = 0;
+ 
++#ifdef P710_RUST_CLOCK
++static_assert(sizeof(Ja2ClockSample) == 8);
++static_assert(alignof(Ja2ClockSample) == 4);
++static_assert(offsetof(Ja2ClockSample, current) == 0);
++static_assert(offsetof(Ja2ClockSample, value) == 4);
++#endif
++
+ namespace {
++#ifndef P710_RUST_CLOCK
+ using Clock = std::chrono::steady_clock;
+-std::mutex clockMutex;
+ Clock::time_point started;
+ bool running = false;
+ UINT32 current()
+@@ -19,37 +32,65 @@ UINT32 current()
+             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count());
+     return guiCurrentTime;
+ }
++#endif
++std::mutex clockMutex;
+ }
+ 
+ BOOLEAN InitializeClockManager()
+ {
+     std::lock_guard<std::mutex> lock(clockMutex);
++#ifdef P710_RUST_CLOCK
++    guiStartupTime = guiCurrentTime = 0;
++    return ja2_clock_initialize() ? TRUE : FALSE;
++#else
+     started = Clock::now();
+     guiStartupTime = guiCurrentTime = 0;
+     running = true;
+     return TRUE;
++#endif
+ }
+ void ShutdownClockManager()
+ {
+     std::lock_guard<std::mutex> lock(clockMutex);
++#ifdef P710_RUST_CLOCK
++    guiCurrentTime = ja2_clock_shutdown();
++#else
+     current();
+     running = false;
++#endif
+ }
+ TIMER GetClock()
+ {
+     std::lock_guard<std::mutex> lock(clockMutex);
++#ifdef P710_RUST_CLOCK
++    guiCurrentTime = ja2_clock_get();
++    return guiCurrentTime;
++#else
+     return current();
++#endif
+ }
+ TIMER SetCountdownClock(UINT32 duration)
+ {
+     std::lock_guard<std::mutex> lock(clockMutex);
++#ifdef P710_RUST_CLOCK
++    const Ja2ClockSample sample = ja2_clock_set_countdown(duration);
++    guiCurrentTime = sample.current;
++    return sample.value;
++#else
+     return current() + duration;
++#endif
+ }
+ UINT32 ClockIsTicking(TIMER deadline)
+ {
+     std::lock_guard<std::mutex> lock(clockMutex);
++#ifdef P710_RUST_CLOCK
++    const Ja2ClockSample sample = ja2_clock_is_ticking(deadline);
++    guiCurrentTime = sample.current;
++    return sample.value;
++#else
+     const UINT32 now = current();
+ 
+ 
+     return deadline > now ? deadline - now : 0;
++#endif
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 30cc4dd..69a7be2 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -11,6 +11,7 @@ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
++option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -27,7 +28,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+@@ -35,6 +36,9 @@ endif()
+ if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT)
+   include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+ endif()
++if(P710_RUST_CLOCK)
++  include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -53,9 +57,26 @@ target_include_directories(p710_native_legacy_math_tests PRIVATE "${P710_SOURCE_
+ add_test(NAME engine.native_fixed_point_contracts COMMAND p710_native_legacy_math_tests)
+ add_library(p710_clock OBJECT "${P710_SOURCE_ROOT}/sgp/NativeClock.cpp")
+ target_include_directories(p710_clock PUBLIC "${P710_SOURCE_ROOT}/sgp")
++if(P710_RUST_CLOCK)
++  add_dependencies(p710_clock p710_rust_clock_header)
++  target_compile_definitions(p710_clock PRIVATE P710_RUST_CLOCK)
++  target_link_libraries(p710_clock PUBLIC ja2_clock_ffi)
++endif()
+ add_executable(p710_native_clock_tests native_clock_tests.cpp)
+ target_link_libraries(p710_native_clock_tests PRIVATE p710_clock)
++if(P710_RUST_CLOCK)
++  target_compile_definitions(p710_native_clock_tests PRIVATE P710_RUST_CLOCK)
++  target_link_options(p710_native_clock_tests PRIVATE
++    "LINKER:--wrap=ja2_clock_initialize"
++    "LINKER:--wrap=ja2_clock_shutdown"
++    "LINKER:--wrap=ja2_clock_get"
++    "LINKER:--wrap=ja2_clock_set_countdown"
++    "LINKER:--wrap=ja2_clock_is_ticking")
++endif()
+ add_test(NAME clock.sgp_monotonic COMMAND p710_native_clock_tests)
++if(P710_RUST_CLOCK)
++  add_test(NAME clock.sgp_rust_dispatch COMMAND p710_native_clock_tests --dispatch)
++endif()
+ 
+ find_package(Threads REQUIRED)
+ add_library(p710_fileman OBJECT "${P710_SOURCE_ROOT}/sgp/FileManIO.cpp")
+diff --git a/tests/native-core/native_clock_tests.cpp b/tests/native-core/native_clock_tests.cpp
+index 1a46b0b..265875e 100644
+--- a/tests/native-core/native_clock_tests.cpp
++++ b/tests/native-core/native_clock_tests.cpp
+@@ -2,7 +2,66 @@
+ #include <chrono>
+ #include <iostream>
+ #include <stdexcept>
++#include <string_view>
+ #include <thread>
++
++extern UINT32 guiCurrentTime;
++
++#ifdef P710_RUST_CLOCK
++#include "ja2_clock.h"
++
++namespace {
++unsigned rustInitializeCalls = 0;
++unsigned rustShutdownCalls = 0;
++unsigned rustGetCalls = 0;
++unsigned rustCountdownCalls = 0;
++unsigned rustTickingCalls = 0;
++bool injectRustResults = false;
++}
++
++extern "C" uint8_t __real_ja2_clock_initialize();
++extern "C" uint32_t __real_ja2_clock_shutdown();
++extern "C" uint32_t __real_ja2_clock_get();
++extern "C" Ja2ClockSample __real_ja2_clock_set_countdown(uint32_t);
++extern "C" Ja2ClockSample __real_ja2_clock_is_ticking(uint32_t);
++
++extern "C" uint8_t __wrap_ja2_clock_initialize()
++{
++    ++rustInitializeCalls;
++    return __real_ja2_clock_initialize();
++}
++
++extern "C" uint32_t __wrap_ja2_clock_shutdown()
++{
++    ++rustShutdownCalls;
++    return __real_ja2_clock_shutdown();
++}
++
++extern "C" uint32_t __wrap_ja2_clock_get()
++{
++    ++rustGetCalls;
++    if (injectRustResults)
++        return UINT32_C(0x12345678);
++    return __real_ja2_clock_get();
++}
++
++extern "C" Ja2ClockSample __wrap_ja2_clock_set_countdown(uint32_t duration)
++{
++    ++rustCountdownCalls;
++    if (injectRustResults)
++        return {UINT32_C(0x23456789), UINT32_C(0x3456789a)};
++    return __real_ja2_clock_set_countdown(duration);
++}
++
++extern "C" Ja2ClockSample __wrap_ja2_clock_is_ticking(uint32_t deadline)
++{
++    ++rustTickingCalls;
++    if (injectRustResults)
++        return {UINT32_C(0x456789ab), UINT32_C(0x56789abc)};
++    return __real_ja2_clock_is_ticking(deadline);
++}
++#endif
++
+ namespace {
+ unsigned checks = 0;
+ void check(bool condition, const char* message)
+@@ -11,9 +70,37 @@ void check(bool condition, const char* message)
+     if (!condition) throw std::runtime_error(message);
+ }
+ }
+-int main()
++int main(int argc, char** argv)
+ {
+     try {
++        if (argc == 2 && std::string_view(argv[1]) == "--backend") {
++#ifdef P710_RUST_CLOCK
++            std::cout << "rust\n";
++#else
++            std::cout << "cpp\n";
++#endif
++            return 0;
++        }
++#ifdef P710_RUST_CLOCK
++        if (argc == 2 && std::string_view(argv[1]) == "--dispatch") {
++            injectRustResults = true;
++            check(GetClock() == UINT32_C(0x12345678) &&
++                      guiCurrentTime == UINT32_C(0x12345678),
++                  "GetClock returns and publishes the Rust value");
++            check(SetCountdownClock(7) == UINT32_C(0x3456789a) &&
++                      guiCurrentTime == UINT32_C(0x23456789),
++                  "SetCountdownClock returns the Rust value");
++            check(ClockIsTicking(9) == UINT32_C(0x56789abc) &&
++                      guiCurrentTime == UINT32_C(0x456789ab),
++                  "ClockIsTicking returns the Rust value");
++            check(rustGetCalls == 1 && rustCountdownCalls == 1 && rustTickingCalls == 1,
++                  "each public entry reaches its Rust operation once");
++            std::cout << "PASS: " << checks << " Rust SGP clock dispatch assertions\n";
++            return 0;
++        }
++#endif
++        if (argc != 1)
++            return 2;
+         check(GetClock() == 0 && ClockIsTicking(0) == 0, "cold clock is zero");
+         check(InitializeClockManager(), "monotonic SGP clock initializes without window messages");
+         const auto hostBefore = std::chrono::steady_clock::now();
+@@ -38,6 +125,11 @@ int main()
+         const auto resetElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - resetBefore).count();
+         check(resetClock <= static_cast<unsigned long long>(resetElapsed) + 1, "reinitialization starts a new epoch");
+         ShutdownClockManager();
++#ifdef P710_RUST_CLOCK
++        if (rustInitializeCalls != 2 || rustShutdownCalls != 2 || rustGetCalls != 6 ||
++            rustCountdownCalls != 2 || rustTickingCalls != 6)
++            throw std::runtime_error("Rust clock dispatch was not observed");
++#endif
+         std::cout << "PASS: " << checks << " SGP monotonic clock assertions; gameplay timer and rollover deadlines separate\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/native-core/native_movie_tests.cpp b/tests/native-core/native_movie_tests.cpp
+index 766d4e1..90f1cfa 100644
+--- a/tests/native-core/native_movie_tests.cpp
++++ b/tests/native-core/native_movie_tests.cpp
+@@ -20,6 +20,22 @@
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
++
++#ifdef P710_RUST_CLOCK
++#include "ja2_clock.h"
++
++namespace {
++unsigned rustClockGetCalls = 0;
++}
++
++extern "C" uint32_t __real_ja2_clock_get();
++extern "C" uint32_t __wrap_ja2_clock_get()
++{
++    ++rustClockGetCalls;
++    return __real_ja2_clock_get();
++}
++#endif
++
+ namespace {
+ unsigned checks=0;
+ void check(bool yes,const char* why) { ++checks; if(!yes) throw std::runtime_error(why); }
+@@ -118,7 +134,14 @@ int main(int argc,char** argv) {
+         check(NativeBinkPollAt(1100) && f->uiFrame==2 && pixel(1,1)==0x07e0,"next frame exact100ms boundary");
+         check(NativeBinkPollAt(1200) && f->uiFrame==3 && pixel(1,1)==0x001f,"final frame rendered");
+         check(NativeBinkPollAt(1299) && (f->uiFlags&BINK_FLIC_OPEN),"last frame remains for its duration");
+-        check(NativeBinkPollAt(1300) && !f->uiFlags && !BinkPollFlics(),"autoclose and original poll pointer protocol");
++        check(NativeBinkPollAt(1300) && !f->uiFlags,"autoclose after final frame duration");
++#ifdef P710_RUST_CLOCK
++        const unsigned rustCallsBeforePoll = rustClockGetCalls;
++        check(!BinkPollFlics() && rustClockGetCalls == rustCallsBeforePoll + 1,
++              "original poll reads the Rust SGP clock once");
++#else
++        check(!BinkPollFlics(),"original poll pointer protocol");
++#endif
+         BinkCloseFlic(f); BinkCloseFlic(f); check(!NativeVideoDecoder::LiveInstances(),"Intro double close safe after autoclose");
+         seed(); f=play(7,5); NativeBinkPollAt(0);
+         check(pixel(7,5)==0xf800 && pixel(6,5)==0x1234 && pixel(7,4)==0x1234,"real surface right/bottom crop bounded"); BinkCloseFlic(f);

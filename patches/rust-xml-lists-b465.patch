@@ -1,0 +1,688 @@
+diff --git a/Laptop/XML_Email.cpp b/Laptop/XML_Email.cpp
+index 7fdcba2..2c4aaac 100644
+--- a/Laptop/XML_Email.cpp
++++ b/Laptop/XML_Email.cpp
+@@ -6,7 +6,7 @@
+ #include "LuaInitNPCs.h"
+ #include "email.h"
+ #ifdef P710_RUST_XML_TEXT
+-#include "NativeXmlTextTransitions.h"
++#include "NativeXmlList.h"
+ #endif
+ 
+ struct
+@@ -23,37 +23,19 @@ struct
+     UINT32		currentDepth;
+     UINT32		maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-    Ja2XmlTextState rustState;
++    p710::XmlList list;
+ #endif
+ } typedef EmailXMLParseData;
+ 
+ BOOLEAN Emails_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 emailOtherTag(const XML_Char* name)
+-{
+-    if (strcmp(name, "EMAILS") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-    if (strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-    if (strcmp(name, "Index") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-    if (strcmp(name, "Sender") == 0 || strcmp(name, "Subject") == 0 ||
+-        strcmp(name, "Message") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-    return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-
+-static UINT32 emailOtherEndTag(const XML_Char* name)
+-{
+-    if (strcmp(name, "Index") == 0) return JA2_XML_TEXT_TAG_UNKNOWN;
+-    return emailOtherTag(name);
+-}
+-#endif
+-
+ static void XMLCALL
+ EmailOtherStartElementHandle(void* userData, const XML_Char* name, const XML_Char** atts)
+ {
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-    p710::xml_text::start(pData->rustState, emailOtherTag(name), pData->szCharData);
++    pData->list.start(name);
+ #else
+     if (pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+     {
+@@ -94,8 +76,7 @@ EmailOtherCharacterDataHandle(void* userData, const XML_Char* str, int len)
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-    p710::xml_text::data(
+-        pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++    pData->list.data(str, len);
+ #else
+     if ((pData->currentDepth <= pData->maxReadDepth) &&
+         (strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -112,62 +93,41 @@ EmailOtherEndElementHandle(void* userData, const XML_Char* name)
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-    const UINT32 action = p710::xml_text::end(pData->rustState, emailOtherEndTag(name));
+-    if (action == JA2_XML_TEXT_ACTION_COMMIT)
++    static_assert(EMAIL_SUBJECT_LENGTH == 128 && MAIL_STRING_SIZE == 640 && MAX_CHAR_DATA_LENGTH == 500);
++    auto& list = pData->list;
++    const auto row = list.state.row;
++    const auto messages = row < gEmails.size() ? gEmails[row].Messages.size() : 0;
++    const auto result = list.apply(JA2_XML_LIST_END, name, std::strlen(name), gEmails.size(), messages);
++    switch (result.action)
+     {
+-        if (Emails_TextOnly)
+-        {
+-            pData->currentEmailIndex += 1;
+-            pData->currentMessageIndex = 0;
+-        }
+-    }
+-    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Sender") == 0)
++    case JA2_XML_LIST_NONE:
++        return;
++    case JA2_XML_LIST_SENDER:
++        if (list.schema != JA2_XML_LIST_MAIL || result.value > 255) break;
++        gEmails.emplace_back();
++        gEmails.back().Sender = static_cast<UINT8>(result.value);
++        return;
++    case JA2_XML_LIST_SUBJECT:
++        if (result.row >= gEmails.size()) break;
++        list.copy(gEmails[result.row].Subject, result.length);
++        return;
++    case JA2_XML_LIST_APPEND:
++    case JA2_XML_LIST_REPLACE:
+     {
+-        if (!Emails_TextOnly)
+-        {
+-            gEmails.push_back(EMAIL_XML {});
+-            gEmails.back().Sender = atol(pData->szCharData);
+-        }
++        if (result.row >= gEmails.size()) break;
++        auto& lines = gEmails[result.row].Messages;
++        const bool replace = result.action == JA2_XML_LIST_REPLACE;
++        if (replace != (list.schema == JA2_XML_LIST_TRANSLATION) ||
++            (replace && result.value >= lines.size())) break;
++        if (result.length && !list.copy(pData->currentMessage, result.length)) return;
++        if (replace) lines[result.value] = pData->currentMessage;
++        else lines.emplace_back(pData->currentMessage);
++        return;
+     }
+-    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
+-    {
+-        if (!Emails_TextOnly)
+-        {
+-#if defined(_WIN32)
+-            MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, gEmails.back().Subject, sizeof(gEmails.back().Subject) / sizeof(gEmails.back().Subject[0]));
+-#else
+-            sgp::Utf8ToNativeWide(pData->szCharData, -1, gEmails.back().Subject, sizeof(gEmails.back().Subject) / sizeof(gEmails.back().Subject[0]));
+-#endif
+-        }
+-        else
+-        {
+-            const auto i = pData->currentEmailIndex;
+-#if defined(_WIN32)
+-            MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, gEmails[i].Subject, sizeof(gEmails[i].Subject) / sizeof(gEmails[i].Subject[0]));
+-#else
+-            sgp::Utf8ToNativeWide(pData->szCharData, -1, gEmails[i].Subject, sizeof(gEmails[i].Subject) / sizeof(gEmails[i].Subject[0]));
+-#endif
+-        }
+-    }
+-    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
+-    {
+-#if defined(_WIN32)
+-        MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, pData->currentMessage, sizeof(pData->currentMessage) / sizeof(pData->currentMessage[0]));
+-#else
+-        sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->currentMessage, sizeof(pData->currentMessage) / sizeof(pData->currentMessage[0]));
+-#endif
+-        if (!Emails_TextOnly)
+-        {
+-            gEmails.back().Messages.emplace_back(pData->currentMessage);
+-        }
+-        else
+-        {
+-            const auto i = pData->currentEmailIndex;
+-            const auto j = pData->currentMessageIndex;
+-            gEmails[i].Messages[j] = pData->currentMessage;
+-            pData->currentMessageIndex++;
+-        }
++    default:
++        break;
+     }
++    list.failed = true;
+ #else
+     if (pData->currentDepth <= pData->maxReadDepth)
+     {
+@@ -284,6 +244,9 @@ BOOLEAN ReadInExternalizedEmails(STR fileName, BOOLEAN localizedVersion)
+ 
+ 
+     memset(&pData, 0, sizeof(pData));
++#ifdef P710_RUST_XML_TEXT
++    pData.list.schema = localizedVersion ? JA2_XML_LIST_TRANSLATION : JA2_XML_LIST_MAIL;
++#endif
+     XML_SetUserData(parser, &pData);
+ 
+     gEmails.reserve(XML_JA2UB_SPECK_DISMISSALREFUND);
+@@ -302,6 +265,9 @@ BOOLEAN ReadInExternalizedEmails(STR fileName, BOOLEAN localizedVersion)
+ 
+ 
+     XML_ParserFree(parser);
++#ifdef P710_RUST_XML_TEXT
++    if (pData.list.failed) return FALSE;
++#endif
+ 
+ 
+     return(TRUE);
+diff --git a/Strategic/XML_SquadNames.cpp b/Strategic/XML_SquadNames.cpp
+index b8e314a..288c061 100644
+--- a/Strategic/XML_SquadNames.cpp
++++ b/Strategic/XML_SquadNames.cpp
+@@ -4,7 +4,7 @@
+ 	#include "expat.h"
+ 	#include "XML.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlList.h"
+ #endif
+ 
+ struct
+@@ -16,31 +16,20 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	p710::XmlList	list;
+ #endif
+ }
+ typedef squadnamesParseData;
+ 
+ std::vector<std::wstring> gSquadNameVector;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 squadNamesTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "SQUAD_NAMES") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "SQUADNAME") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "Squad") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ squadnamesStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, squadNamesTag(name), pData->szCharData);
++    pData->list.start(name);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -78,8 +67,7 @@ squadnamesCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++    pData->list.data(str, len);
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -95,18 +83,17 @@ squadnamesEndElementHandle(void *userData, const XML_Char *name)
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, squadNamesTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Squad") == 0)
+-	{
+-		CHAR16 text[30];
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, text, sizeof(text) / sizeof(text[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, text, sizeof(text) / sizeof(text[0]));
+-#endif
+-		text[sizeof(text) / sizeof(text[0]) - 1] = '\0';
+-		gSquadNameVector.push_back(text);
+-	}
++    static_assert(MAX_CHAR_DATA_LENGTH == 500);
++    auto& list = pData->list;
++    const auto result = list.apply(JA2_XML_LIST_END, name, std::strlen(name));
++    if (result.action == JA2_XML_LIST_NONE) return;
++    if (result.action != JA2_XML_LIST_NAME)
++    {
++        list.failed = true;
++        return;
++    }
++    CHAR16 text[30];
++    if (list.copy(text, result.length)) gSquadNameVector.emplace_back(text);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //we're at the end of an element that we've been reading
+ 	{
+@@ -181,6 +168,9 @@ BOOLEAN ReadInSquadNamesStats(STR fileName)
+ 	
+ 	memset(&pData,0,sizeof(pData));
+ 
++#ifdef P710_RUST_XML_TEXT
++    pData.list.schema = JA2_XML_LIST_SQUAD;
++#endif
+ 	XML_SetUserData(parser, &pData);
+ 	
+ 	if(!XML_Parse(parser, lpcBuffer, uiFSize, TRUE))
+@@ -197,6 +187,9 @@ BOOLEAN ReadInSquadNamesStats(STR fileName)
+ 	MemFree(lpcBuffer);
+ 	
+ 	XML_ParserFree(parser);
++#ifdef P710_RUST_XML_TEXT
++    if (pData.list.failed) return FALSE;
++#endif
+ 	
+ 	return( TRUE );
+ }
+@@ -204,4 +197,4 @@ BOOLEAN ReadInSquadNamesStats(STR fileName)
+ BOOLEAN WriteSquadNamesStats()
+ {	
+ 	return( TRUE );
+-}
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5b3513b..c0bbae2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -321,6 +321,7 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_end"
+     "LINKER:--wrap=ja2_text_xml_pair_event"
+     "LINKER:--wrap=ja2_text_xml_record_event"
++    "LINKER:--wrap=ja2_text_xml_list_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+@@ -333,6 +334,8 @@ add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tes
+   --map "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-parity")
+ add_test(NAME text.original_xml_pair_tables COMMAND p710_native_xml_text_tests
+   --pair "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-parity")
++add_test(NAME text.original_xml_lists COMMAND p710_native_xml_text_tests
++  --list "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/list-parity")
+ add_test(NAME text.original_xml_record_tables COMMAND p710_native_xml_text_tests
+   --record "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-parity")
+ if(P710_RUST_XML_TEXT)
+@@ -348,6 +351,10 @@ if(P710_RUST_XML_TEXT)
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+   add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
+     --map-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-dispatch")
++  add_test(NAME text.xml_list_ffi_contract COMMAND p710_native_xml_text_tests
++    --list-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/list-abi")
++  add_test(NAME text.xml_list_rust_dispatch COMMAND p710_native_xml_text_tests
++    --list-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/list-dispatch")
+   add_test(NAME text.xml_record_ffi_contract COMMAND p710_native_xml_text_tests
+     --record-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-abi")
+   add_test(NAME text.xml_record_rust_dispatch COMMAND p710_native_xml_text_tests
+diff --git a/sgp/NativeXmlList.h b/sgp/NativeXmlList.h
+new file mode 100644
+index 0000000..131ec51
+--- /dev/null
++++ b/sgp/NativeXmlList.h
+@@ -0,0 +1,64 @@
++#ifndef P710_NATIVE_XML_LIST_H
++#define P710_NATIVE_XML_LIST_H
++
++#include "ja2_text.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace p710
++{
++static_assert(sizeof(wchar_t) == 4 && sizeof(Ja2XmlListState) == 2524 &&
++    offsetof(Ja2XmlListState, bytes) == 20 && offsetof(Ja2XmlListState, wide) == 520);
++static_assert(sizeof(Ja2XmlListResult) == 24 && offsetof(Ja2XmlListResult, row) == 8 &&
++    offsetof(Ja2XmlListResult, value) == 16 && offsetof(Ja2XmlListResult, length) == 20);
++
++struct XmlList
++{
++    Ja2XmlListState state;
++    std::uint32_t schema;
++    bool failed;
++
++    Ja2XmlListResult apply(std::uint32_t event, const char* data, std::size_t length,
++                           std::size_t rows = 0, std::size_t messages = 0)
++    {
++        if (failed) return {};
++        const auto result = ja2_text_xml_list_event(&state, schema, event,
++            reinterpret_cast<const std::uint8_t*>(data), length, rows, messages);
++        if (result.status != JA2_XML_LIST_OK ||
++            (event != JA2_XML_LIST_END && result.action != JA2_XML_LIST_NONE))
++        {
++            failed = true;
++            return {};
++        }
++        return result;
++    }
++
++    void start(const char* name)
++    {
++        apply(JA2_XML_LIST_START, name, std::strlen(name));
++    }
++
++    void data(const char* text, int length)
++    {
++        if (length < 0) failed = true;
++        if (length > 0) apply(JA2_XML_LIST_DATA, text, static_cast<std::size_t>(length));
++    }
++
++    template<std::size_t N>
++    bool copy(wchar_t (&destination)[N], std::size_t count)
++    {
++        if (count == 0 || count > N || count > sizeof(state.wide) / sizeof(state.wide[0]) ||
++            state.wide[count - 1] != 0)
++        {
++            failed = true;
++            return false;
++        }
++        std::copy_n(state.wide, count, destination);
++        return true;
++    }
++};
++}
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 9ef06d8..91e9fc3 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -509,6 +509,75 @@ void parity(const fs::path& root)
+     verifyParserTracking(4, 4, 0, "successful loaders release every Expat parser");
+ }
+ 
++void listParity(const fs::path& root)
++{
++    static_assert(EMAIL_SUBJECT_LENGTH == 128 && MAIL_STRING_SIZE == 640);
++    const std::string exact = std::string(496, 'x') + u8"🌍";
++    const std::string broken = std::string(499, 'z') + u8"ä";
++    write(root / "vector.xml",
++        "<EMAILS><EMAIL><Sender> -1tail</Sender><Subject>abcdef</Subject>"
++        "<Subject>x</Subject><Message>A<![CDATA[&]]>B</Message><Message>" + exact +
++        "!</Message><Message>" + broken + "</Message><Message/><Sender>263</Sender>"
++        "<Subject>" + std::string(127, 's') + "</Subject><Subject>" + std::string(128, 'k') +
++        "</Subject><Message>a<hidden>ignore</hidden>after</Message></EMAIL>"
++        "<EMAIL><Message>on last</Message><Subject>new</Subject></EMAIL>"
++        "<EMAIL><Index>7</Index><Sender>99</Sender><Subject>ignored</Subject></EMAIL>"
++        "<EMAIL><other><Sender>8</Sender></other><Sender/><Subject>next</Subject>"
++        "<Message>" + std::string(501, 'e') + "</Message></EMAIL></EMAILS>");
++    write(root / "vector-local.xml",
++        u8"<EMAILS><EMAIL><Sender>40</Sender><Subject>ß</Subject>"
++        "<Message>first</Message><Message/></EMAIL><EMAIL/>"
++        "<EMAIL><Subject>last</Subject><Message>replaced</Message></EMAIL></EMAILS>");
++    write(root / "team.xml",
++        u8"<SQUAD_NAMES><SQUADNAME><uiIndex>9</uiIndex><Squad>one</Squad><Squad/>"
++        "<Squad>🌍<![CDATA[ü]]>&amp;</Squad></SQUADNAME><SQUADNAME><uiIndex>9</uiIndex>"
++        "<omit><Squad>two</Squad></omit><Squad>before<omit/>after</Squad><Squad>" +
++        std::string(29, 'n') + "</Squad></SQUADNAME></SQUAD_NAMES>");
++    mount(root);
++    resetParserTracking();
++    gEmails.clear();
++    gSquadNameVector = {L"prefix"};
++    auto observe = [] {
++        hashValue(gEmails.size());
++        for (const auto& mail : gEmails)
++        {
++            hashValue(mail.Sender);
++            hashWideArray(mail.Subject);
++            hashValue(mail.Messages.size());
++            for (const auto& message : mail.Messages) hash(message);
++        }
++    };
++    check(ReadInExternalizedEmails(const_cast<char*>("vector.xml"), FALSE), "mail list");
++    check(gEmails.size() == 3 && gEmails[0].Sender == 255 && gEmails[1].Sender == 7 &&
++          gEmails[2].Sender == 0, "sender creates row, ignores Index and unknown subtrees");
++    check(std::wstring(gEmails[0].Subject) == L"x" && gEmails[0].Subject[2] == L'c' &&
++          gEmails[0].Subject[6] == 0, "subject overwrites prefix only");
++    const auto full = std::wstring(496, L'x') + L"🌍";
++    check(gEmails[0].Messages == std::vector<std::wstring>{L"A&B", full, full, L""},
++          "CDATA, exact UTF-8 limit, stale message on split scalar and empty message");
++    check(std::wstring(gEmails[1].Subject) == L"new" && gEmails[1].Subject[126] == L's' &&
++          gEmails[1].Subject[127] == 0, "shorter replacement after overlong subject");
++    check(gEmails[1].Messages == std::vector<std::wstring>{L"after", L"on last"} &&
++          gEmails[2].Messages == std::vector<std::wstring>{std::wstring(500, L'e')},
++          "last row carries over and byte cutoff");
++    observe();
++    check(ReadInExternalizedEmails(const_cast<char*>("vector-local.xml"), TRUE), "mail overlay");
++    check(gEmails.size() == 3 && gEmails[0].Sender == 255 && std::wstring(gEmails[0].Subject) == L"ß" &&
++          gEmails[0].Subject[2] == L'c' &&
++          gEmails[0].Messages == std::vector<std::wstring>{L"first", L"", full, L""}, "partial translation");
++    check(std::wstring(gEmails[1].Subject) == L"new" && std::wstring(gEmails[2].Subject) == L"last" &&
++          gEmails[2].Messages == std::vector<std::wstring>{L"replaced"}, "advance on empty translated EMAIL");
++    observe();
++    std::vector<std::wstring> expected{L"prefix"};
++    for (unsigned pass = 0; pass < 2; ++pass)
++    {
++        check(ReadInSquadNamesStats(const_cast<char*>("team.xml")), "squad list");
++        expected.insert(expected.end(), {L"one", L"", L"🌍ü&", L"after", std::wstring(29, L'n')});
++        check(gSquadNameVector == expected, "append every Squad in input order");
++        for (const auto& squad : gSquadNameVector) hash(squad);
++    }
++}
++
+ void uiParity(const fs::path& root)
+ {
+     const BoundaryText boundary = boundaries();
+@@ -3140,6 +3209,113 @@ void dispatchUiLoader(unsigned expectedStartCalls, unsigned expectedDataCalls,
+     }
+ }
+ 
++enum class ListMode { Normal, ChangeSubject, ChangePosition, ChangeName, BadSpan, BadStatus };
++ListMode listMode = ListMode::Normal;
++unsigned listActions[6]{};
++unsigned listSchemas[3]{};
++unsigned listChanges = 0;
++
++void listAbi()
++{
++    Ja2XmlListState state{};
++    const auto* name = reinterpret_cast<const std::uint8_t*>("EMAILS");
++    auto reject = [&](Ja2XmlListState* data, unsigned schema, unsigned event, const std::uint8_t* input,
++                      std::size_t count) {
++        const auto before = state;
++        auto r = ja2_text_xml_list_event(data, schema, event, input, count, 0, 0);
++        check(r.status == JA2_XML_LIST_INVALID && !r.action && !r.row && !r.length && !r.value,
++              "invalid list result");
++        check(std::memcmp(&before, &state, sizeof(state)) == 0, "list error atomicity");
++        hashValue(r.status);
++    };
++    reject(nullptr, 0, 0, name, 6);
++    reject(&state, 3, 0, name, 6);
++    reject(&state, 0, 3, name, 6);
++    reject(&state, 0, 0, nullptr, 6);
++    reject(&state, 0, 0, name, 0);
++    reject(&state, 0, 0, name, 7);
++    reject(&state, 0, 0, name, SIZE_MAX);
++    reject(&state, 0, 0, state.bytes, 1);
++    reject(&state, 0, 0, reinterpret_cast<const std::uint8_t*>(state.wide + 500), 1);
++    reject(&state, 0, 2, name, 6);
++    state.transition.stage = 99;
++    reject(&state, 0, 0, name, 6);
++    state.transition = {};
++    state.transition.text_length = 501;
++    reject(&state, 0, 0, name, 6);
++    state.transition = {};
++    state.transition.current_depth = UINT32_MAX;
++    reject(&state, 0, 0, name, 6);
++    state = {};
++    state.row = 2;
++    reject(&state, 0, 0, name, 6);
++    state = {};
++    auto call = [&](unsigned event, std::string_view text, std::size_t rows, std::size_t lines) {
++        return ja2_text_xml_list_event(&state, JA2_XML_LIST_TRANSLATION, event,
++            reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), rows, lines);
++    };
++    for (const auto* key : {"EMAILS", "EMAIL", "Message"})
++        check(call(JA2_XML_LIST_START, key, 0, 0).status == 0, "list start");
++    for (const auto& data : {std::string(496, 'v'), std::string("\xf0\x9f"), std::string("\x8c\x8d!")})
++        check(call(JA2_XML_LIST_DATA, data, 0, 0).status == 0, "list fragmented input");
++    const auto before = state;
++    check(call(JA2_XML_LIST_END, "Message", 0, 0).status == JA2_XML_LIST_BOUNDS &&
++          call(JA2_XML_LIST_END, "Message", 1, 0).status == JA2_XML_LIST_BOUNDS &&
++          std::memcmp(&state, &before, sizeof(state)) == 0, "reject missing translation target");
++    const auto line = call(JA2_XML_LIST_END, "Message", 1, 1);
++    check(line.action == JA2_XML_LIST_REPLACE && line.status == 0 && line.row == 0 &&
++          line.value == 0 && line.length == 498 && state.message == 1 && state.wide[496] == 0x1f30d &&
++          !state.wide[497], "complete scalar at byte limit");
++    hashValue(line.length);
++    hashValue(state.wide[496]);
++}
++
++void listDispatch(const fs::path& root)
++{
++    write(root / "source.xml",
++        "<EMAILS><EMAIL><Sender>7</Sender><Subject>abc</Subject><Message>a</Message>"
++        "<Message>b</Message></EMAIL></EMAILS>");
++    write(root / "local.xml", "<EMAILS><EMAIL><Message>translated</Message></EMAIL></EMAILS>");
++    write(root / "overflow.xml", "<EMAILS><EMAIL/><EMAIL><Subject>x</Subject></EMAIL></EMAILS>");
++    write(root / "missing.xml", "<EMAILS><EMAIL><Message>x</Message></EMAIL></EMAILS>");
++    write(root / "s.xml", "<SQUAD_NAMES><SQUADNAME><Squad>abc</Squad></SQUADNAME></SQUAD_NAMES>");
++    write(root / "long.xml", "<SQUAD_NAMES><SQUADNAME><Squad>" + std::string(30, 'x') +
++          "</Squad></SQUADNAME></SQUAD_NAMES>");
++    mount(root);
++    resetParserTracking();
++    gEmails.clear();
++    gSquadNameVector.clear();
++    check(!ReadInExternalizedEmails(const_cast<char*>("missing.xml"), FALSE) && gEmails.empty(),
++          "absent base row rejected");
++    listMode = ListMode::ChangeSubject;
++    check(ReadInExternalizedEmails(const_cast<char*>("source.xml"), FALSE) && gEmails.size() == 1 &&
++          std::wstring(gEmails[0].Subject) == L"Zbc" && gEmails[0].Sender == 7 &&
++          gEmails[0].Messages == std::vector<std::wstring>{L"a", L"b"}, "Rust subject consumed");
++    listMode = ListMode::ChangePosition;
++    check(ReadInExternalizedEmails(const_cast<char*>("local.xml"), TRUE) &&
++          gEmails[0].Messages == std::vector<std::wstring>{L"a", L"translated"}, "Rust line index consumed");
++    listMode = ListMode::ChangeName;
++    check(ReadInSquadNamesStats(const_cast<char*>("s.xml")) &&
++          gSquadNameVector == std::vector<std::wstring>{L"Zbc"}, "Rust squad consumed");
++    listMode = ListMode::BadSpan;
++    check(!ReadInSquadNamesStats(const_cast<char*>("s.xml")), "invalid Rust name length");
++    listMode = ListMode::BadStatus;
++    check(!ReadInExternalizedEmails(const_cast<char*>("source.xml"), FALSE) && gEmails.size() == 1,
++          "invalid Rust status before adding sender");
++    listMode = ListMode::Normal;
++    check(!ReadInSquadNamesStats(const_cast<char*>("long.xml")) &&
++          gSquadNameVector == std::vector<std::wstring>{L"Zbc"}, "outside defined squad buffer");
++    check(!ReadInExternalizedEmails(const_cast<char*>("overflow.xml"), TRUE) &&
++          std::wstring(gEmails[0].Subject) == L"Zbc", "outside localized mail vector");
++    check(listChanges == 5, "all list controls reached");
++    for (auto count : listSchemas) { check(count > 0, "list schema observed"); hashValue(count); }
++    for (auto count : listActions) { check(count > 0, "list action observed"); hashValue(count); }
++    hashWideArray(gEmails[0].Subject);
++    for (const auto& message : gEmails[0].Messages) hash(message);
++    hash(gSquadNameVector[0]);
++    verifyParserTracking(8, 8, 0, "release list parsers including rejected events");
++}
++
+ void uiDispatch(const fs::path& root)
+ {
+     write(root / "emails-ui-dispatch.xml",
+@@ -3182,7 +3358,7 @@ void uiDispatch(const fs::path& root)
+         });
+ 
+     verifyParserTracking(8, 8, 0,
+-        "two remaining UI transition loaders release every Expat parser");
++        "both UI list loaders release every Expat parser");
+ }
+ 
+ void mapDispatch(const fs::path& root)
+@@ -3260,6 +3436,75 @@ extern "C" void __wrap_XML_ParserFree(XML_Parser parser)
+ }
+ 
+ #ifdef P710_TEST_RUST_XML_TEXT
++extern "C" Ja2XmlListResult __real_ja2_text_xml_list_event(
++    Ja2XmlListState*, std::uint32_t, std::uint32_t, const std::uint8_t*,
++    std::size_t, std::size_t, std::size_t);
++
++extern "C" Ja2XmlListResult __wrap_ja2_text_xml_list_event(
++    Ja2XmlListState* state, std::uint32_t schema, std::uint32_t event, const std::uint8_t* bytes,
++    std::size_t length, std::size_t rows, std::size_t messages)
++{
++    const auto before = state ? state->transition : Ja2XmlTextState{};
++    auto result = __real_ja2_text_xml_list_event(state, schema, event, bytes, length, rows, messages);
++    if (schema < 3) ++listSchemas[schema];
++    if (result.status != JA2_XML_LIST_OK) return result;
++    if (result.action < 6) ++listActions[result.action];
++    if (event == JA2_XML_LIST_START)
++    {
++        ++startCalls;
++        if (dispatchMode == DispatchMode::SuppressStart && before.stage == JA2_XML_TEXT_STAGE_LIST &&
++            state->transition.stage == JA2_XML_TEXT_STAGE_ENTRY)
++        {
++            state->transition = before;
++            ++state->transition.current_depth;
++            state->transition.text_length = 0;
++            ++startOverrides;
++        }
++    }
++    else if (event == JA2_XML_LIST_DATA)
++    {
++        ++dataCalls;
++        if (before.stage == JA2_XML_TEXT_STAGE_PROPERTY && before.current_depth <= before.max_read_depth &&
++            ++propertyDataCalls == targetPropertyDataCall && dispatchMode == DispatchMode::SuppressData)
++        {
++            state->transition.text_length = before.text_length;
++            ++dataOverrides;
++        }
++    }
++    else
++    {
++        ++endCalls;
++        if (dispatchMode == DispatchMode::SuppressEnd && result.action != JA2_XML_LIST_NONE &&
++            endOverrides == 0)
++        {
++            result.action = JA2_XML_LIST_NONE;
++            ++endOverrides;
++        }
++        if ((listMode == ListMode::ChangeSubject && result.action == JA2_XML_LIST_SUBJECT) ||
++            (listMode == ListMode::ChangeName && result.action == JA2_XML_LIST_NAME))
++        {
++            state->wide[0] = 'Z';
++            ++listChanges;
++        }
++        if (listMode == ListMode::ChangePosition && result.action == JA2_XML_LIST_REPLACE)
++        {
++            result.value = 1;
++            ++listChanges;
++        }
++        if (listMode == ListMode::BadSpan && result.action == JA2_XML_LIST_NAME)
++        {
++            result.length = UINT32_MAX;
++            ++listChanges;
++        }
++        if (listMode == ListMode::BadStatus && result.action == JA2_XML_LIST_SENDER)
++        {
++            result.status = JA2_XML_LIST_INVALID;
++            ++listChanges;
++        }
++    }
++    return result;
++}
++
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_start(Ja2XmlTextState, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_data(Ja2XmlTextState, std::uint32_t, std::uint32_t);
+ extern "C" Ja2XmlTextResult __real_ja2_text_xml_end(Ja2XmlTextState, std::uint32_t);
+@@ -3490,6 +3735,7 @@ int main(int argc, char** argv)
+ 
+         if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
++        else if (mode == "--list") listParity(root);
+         else if (mode == "--ui") uiParity(root);
+         else if (mode == "--map") mapParity(root);
+         else if (mode == "--pair") pairParity(root);
+@@ -3499,6 +3745,8 @@ int main(int argc, char** argv)
+         else if (mode == "--table-abi") tableAbi();
+         else if (mode == "--pair-dispatch") pairDispatch(root);
+         else if (mode == "--pair-abi") pairAbi();
++        else if (mode == "--list-abi") listAbi();
++        else if (mode == "--list-dispatch") listDispatch(root);
+         else if (mode == "--ui-dispatch") uiDispatch(root);
+         else if (mode == "--map-dispatch") mapDispatch(root);
+         else if (mode == "--record-abi") recordAbi();

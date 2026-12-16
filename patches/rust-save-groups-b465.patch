@@ -1,0 +1,596 @@
+diff --git a/Strategic/Strategic Movement.cpp b/Strategic/Strategic Movement.cpp
+index 2b5f547..b23737e 100644
+--- a/Strategic/Strategic Movement.cpp	
++++ b/Strategic/Strategic Movement.cpp	
+@@ -62,6 +62,9 @@
+ #include "GameInitOptionsScreen.h"
+ 
+ #include "connect.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ //forward declarations of common classes to eliminate includes
+ class OBJECTTYPE;
+ class SOLDIERTYPE;
+@@ -106,6 +109,22 @@ GROUP *gpGroupPrompting = NULL;
+ 
+ UINT32 uniqueIDMask[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+ 
++#ifdef P710_RUST_SAVE
++static Ja2GroupMask ReadGroupMask(const UINT32 (&words)[8])
++{
++	Ja2GroupMask mask;
++	static_assert(sizeof(mask.words) == sizeof(words));
++	memcpy(mask.words, words, sizeof(words));
++	return mask;
++}
++
++static void MarkGroupID(UINT32 (&words)[8], UINT8 id, bool present)
++{
++	const auto result = ja2_save_group_mark(ReadGroupMask(words), id, present);
++	memcpy(words, result.words, sizeof(words));
++}
++#endif
++
+ 
+ //Internal function manipulation prototypes
+ 
+@@ -889,6 +908,9 @@ GROUP* CreateNewMilitiaGroupDepartingFromSector( UINT32 uiSector, UINT16& arusNu
+ //3)	Insert the group at the end of the list.
+ BOOLEAN CanAddStrategicMovementGroups( UINT16 usRequiredGroups )
+ {
++#ifdef P710_RUST_SAVE
++	return ja2_save_group_capacity(ReadGroupMask(uniqueIDMask), usRequiredGroups);
++#else
+ 	if ( usRequiredGroups == 0 )
+ 		return TRUE;
+ 
+@@ -905,23 +927,21 @@ BOOLEAN CanAddStrategicMovementGroups( UINT16 usRequiredGroups )
+ 	}
+ 
+ 	return FALSE;
++#endif
+ }
+ 
+-UINT8 AddGroupToList( GROUP *pGroup )
++static UINT8 ReserveMovementGroupID()
+ {
+-	GROUP *curr;
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_group_allocate(ReadGroupMask(uniqueIDMask));
++	const unsigned ID = result.id ? result.id : 256u;
++	AssertLT(ID, 256);
++	if (ID >= 256) return FALSE;
++	memcpy(uniqueIDMask, result.mask.words, sizeof(uniqueIDMask));
++	return result.id;
++#else
+ 	UINT32 bit, index, mask;
+ 	unsigned ID = 0;
+-
+-	AssertNotNIL (pGroup);
+-	AssertGE (pGroup->ubSectorX, MINIMUM_VALID_X_COORDINATE);
+-	AssertLE (pGroup->ubSectorX, MAXIMUM_VALID_X_COORDINATE);
+-	AssertGE (pGroup->ubSectorY, MINIMUM_VALID_Y_COORDINATE);
+-	AssertLE (pGroup->ubSectorY, MAXIMUM_VALID_Y_COORDINATE);
+-	AssertGE (pGroup->ubSectorZ, MINIMUM_VALID_Z_COORDINATE);
+-	AssertLE (pGroup->ubSectorZ, MAXIMUM_VALID_Z_COORDINATE);
+-	//AssertGT (pGroup->ubGroupSize, 0);
+-
+ 	//First, find a unique ID
+ 	while( ++ID )
+ 	{
+@@ -932,23 +952,42 @@ UINT8 AddGroupToList( GROUP *pGroup )
+ 		mask = ((UINT32)1) << bit;
+ 		if( !(uniqueIDMask[ index ] & mask) )
+ 		{ //found a free ID
+-			pGroup->ubGroupID = ID;
+ 			uniqueIDMask[ index ] += mask;
+-			//add group to list now.
+-			curr = gpGroupList;
+-			if( curr )
+-			{ //point to the last item in list.
+-				while( curr->next )
+-					curr = curr->next;
+-				curr->next = pGroup;
+-			}
+-			else //new list
+-				gpGroupList = pGroup;
+-			pGroup->next = NULL;
+ 			return ID;
+ 		}
+ 	}
+ 	return FALSE;
++#endif
++}
++
++UINT8 AddGroupToList( GROUP *pGroup )
++{
++	GROUP *curr;
++
++	AssertNotNIL (pGroup);
++	AssertGE (pGroup->ubSectorX, MINIMUM_VALID_X_COORDINATE);
++	AssertLE (pGroup->ubSectorX, MAXIMUM_VALID_X_COORDINATE);
++	AssertGE (pGroup->ubSectorY, MINIMUM_VALID_Y_COORDINATE);
++	AssertLE (pGroup->ubSectorY, MAXIMUM_VALID_Y_COORDINATE);
++	AssertGE (pGroup->ubSectorZ, MINIMUM_VALID_Z_COORDINATE);
++	AssertLE (pGroup->ubSectorZ, MAXIMUM_VALID_Z_COORDINATE);
++	//AssertGT (pGroup->ubGroupSize, 0);
++
++	const UINT8 id = ReserveMovementGroupID();
++	if (!id) return FALSE;
++	pGroup->ubGroupID = id;
++	//add group to list now.
++	curr = gpGroupList;
++	if( curr )
++	{ //point to the last item in list.
++		while( curr->next )
++			curr = curr->next;
++		curr->next = pGroup;
++	}
++	else //new list
++		gpGroupList = pGroup;
++	pGroup->next = NULL;
++	return id;
+ }
+ 
+ void RemoveGroupIdFromList( UINT8 ubId )
+@@ -1053,6 +1092,9 @@ void RemoveGroupFromList( GROUP *pGroup )
+ 
+ 	if( curr == pGroup )
+ 	{ //we found the group, so now remove it.
++#ifdef P710_RUST_SAVE
++		MarkGroupID(uniqueIDMask, pGroup->ubGroupID, false);
++#else
+ 		UINT32 bit, index, mask;
+ 
+ 		//clear the unique group ID
+@@ -1066,6 +1108,7 @@ void RemoveGroupFromList( GROUP *pGroup )
+ 		}
+ 
+ 		uniqueIDMask[ index ] &= ~mask;
++#endif
+ 
+ 		if ( gpPendingSimultaneousGroup == curr ) gpPendingSimultaneousGroup = NULL;
+ 		if ( gpInitPrebattleGroup == curr ) gpInitPrebattleGroup = NULL;
+@@ -3211,7 +3254,9 @@ BOOLEAN gfRemovingAllGroups = FALSE;
+ 
+ void RemovePGroup( GROUP *pGroup )
+ {
++#ifndef P710_RUST_SAVE
+ 	UINT32 bit, index, mask;
++#endif
+ 
+ 	if( pGroup->fPersistant && !gfRemovingAllGroups )
+ 	{
+@@ -3260,6 +3305,9 @@ void RemovePGroup( GROUP *pGroup )
+ 	}
+ 
+ 	//clear the unique group ID
++#ifdef P710_RUST_SAVE
++	MarkGroupID(uniqueIDMask, pGroup->ubGroupID, false);
++#else
+ 	index = pGroup->ubGroupID / 32;
+ 	bit = pGroup->ubGroupID % 32;
+ 	mask = ((UINT32)1) << bit;
+@@ -3270,6 +3318,7 @@ void RemovePGroup( GROUP *pGroup )
+ 	}
+ 
+ 	uniqueIDMask[ index ] &= ~mask;
++#endif
+ 
+ 	if (gpBattleGroup == pGroup) {
+ 		gpBattleGroup = NULL;
+@@ -4282,7 +4331,9 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 	UINT32	savedUniqueIDMask[8] = {};
+ 	UINT32	rebuiltUniqueIDMask[8] = {};
+ 	UINT32	cnt;
++#ifndef P710_RUST_SAVE
+ 	UINT32 bit, index, mask;
++#endif
+ 	UINT8	ubNumPlayerGroupsEmpty = 0;
+ 	UINT8	ubNumEnemyGroupsEmpty = 0;
+ 	UINT8	ubNumPlayerGroupsFull = 0;
+@@ -4431,10 +4482,14 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 		{
+ 			//report error?
+ 		}
++#ifdef P710_RUST_SAVE
++		MarkGroupID(rebuiltUniqueIDMask, pGroup->ubGroupID, true);
++#else
+ 		index = pGroup->ubGroupID / 32;
+ 		bit = pGroup->ubGroupID % 32;
+ 		mask = ((UINT32)1) << bit;
+ 		rebuiltUniqueIDMask[index] |= mask;
++#endif
+ 		pGroup = pGroup->next;
+ 	}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 280f79b..175a874 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -317,6 +317,7 @@ if(P710_RUST_SAVE)
+   endforeach()
+   add_dependencies(p710_engine_Laptop p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Utils/message.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+@@ -904,6 +905,15 @@ add_test(NAME saves.original_strategic_event_lifecycle COMMAND p710_native_strat
+ add_test(NAME strategic.original_event_callback_insertion COMMAND p710_native_strategic_event_insert_tests)
+ add_test(NAME saves.original_underground_sector_lifecycle COMMAND p710_native_underground_sector_save_tests)
+ add_test(NAME saves.original_strategic_movement_lifecycle COMMAND p710_native_strategic_movement_save_tests)
++add_test(NAME save.groups_matrix COMMAND p710_native_strategic_movement_save_tests --groups)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_strategic_movement_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_strategic_movement_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS capacity allocate mark)
++    target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_group_${symbol}")
++  endforeach()
++  add_test(NAME save.groups_dispatch COMMAND p710_native_strategic_movement_save_tests --groups-dispatch)
++endif()
+ add_test(NAME saves.original_bullet_table_lifecycle COMMAND p710_native_bullet_save_tests)
+ add_test(NAME saves.original_squad_table_lifecycle COMMAND p710_native_squad_save_tests)
+ add_test(NAME saves.original_militia_movement_lifecycle COMMAND p710_native_militia_movement_save_tests)
+diff --git a/tests/native-core/native_strategic_movement_save_tests.cpp b/tests/native-core/native_strategic_movement_save_tests.cpp
+index dd7232f..40de61d 100644
+--- a/tests/native-core/native_strategic_movement_save_tests.cpp
++++ b/tests/native-core/native_strategic_movement_save_tests.cpp
+@@ -12,6 +12,13 @@
+ #include <cstring>
+ #include <iostream>
+ #include <vector>
++#include <array>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++UINT8 AddGroupToList(GROUP* group);
++void RemovePGroup(GROUP* group);
+ 
+ extern UINT32 uniqueIDMask[8];
+ extern GROUP* gpPendingSimultaneousGroup;
+@@ -263,7 +270,315 @@ void strategicPathRemovalLifecycle()
+ }
+ }
+ 
+-int main()
++namespace {
++bool groupsRecording = false;
++std::uint64_t groupsDigest = UINT64_C(14695981039346656037);
++
++void groupsEq(UINT32 actual, UINT32 expected, const char* what)
++{
++    check(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        groupsDigest = (groupsDigest ^ value) * UINT64_C(1099511628211);
++        if (groupsRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++
++GROUP* groupsNew()
++{
++    auto* node = static_cast<GROUP*>(MemAlloc(sizeof(GROUP)));
++    if (node) {
++        std::memset(node, 0, sizeof(GROUP));
++        node->usGroupTeam = OUR_TEAM;
++        node->ubSectorX = 9;
++        node->ubSectorY = 1;
++    }
++    return node;
++}
++}
++
++namespace {
++using GroupsMask = std::array<UINT32, 8>;
++
++void groupsBit(GroupsMask& mask, unsigned id, bool present)
++{
++    const UINT32 bit = UINT32{1} << (id % 32);
++    if (present) mask[id / 32] |= bit;
++    else mask[id / 32] &= ~bit;
++}
++
++void groupsMask(const GroupsMask& expected, const char* what)
++{
++    for (unsigned i = 0; i < 8; ++i)
++        groupsEq(uniqueIDMask[i], expected[i], what);
++}
++
++void groupsOrder(GROUP* a = nullptr, GROUP* b = nullptr, GROUP* c = nullptr)
++{
++    GROUP* node = gpGroupList;
++    GROUP* const expected[] = {a, b, c};
++    for (GROUP* want : expected) {
++        if (!want) break;
++        check(node == want, "list node in order");
++        if (!node) return;
++        node = node->next;
++    }
++    check(node == nullptr, "list terminator");
++}
++
++GROUP* groupsAdd(unsigned id)
++{
++    GROUP* node = groupsNew();
++    check(node != nullptr, "group allocation");
++    if (node) {
++        groupsEq(AddGroupToList(node), id, "assigned ID");
++        groupsEq(node->ubGroupID, id, "node ID");
++    }
++    return node;
++}
++
++void groupsClear()
++{
++    clearLoadedState();
++    groupsOrder();
++    groupsMask({}, "cleared mask");
++}
++
++void groupsReuse()
++{
++    GroupsMask expected{};
++    GROUP* nodes[3]{};
++    for (unsigned i = 0; i < 3; ++i) {
++        nodes[i] = groupsAdd(i + 1);
++        if (!nodes[i]) {
++            groupsClear();
++            return;
++        }
++        groupsBit(expected, i + 1, true);
++        groupsOrder(nodes[0], nodes[1], nodes[2]);
++        groupsMask(expected, "sequential allocation mask");
++    }
++
++    RemoveGroupFromList(nodes[1]);
++    nodes[1] = nullptr;
++    groupsBit(expected, 2, false);
++    groupsOrder(nodes[0], nodes[2]);
++    groupsMask(expected, "middle removal mask");
++
++    GROUP* tail = groupsAdd(2);
++    if (!tail) {
++        groupsClear();
++        return;
++    }
++    groupsBit(expected, 2, true);
++    groupsOrder(nodes[0], nodes[2], tail);
++    groupsMask(expected, "reused ID mask");
++
++    RemoveGroupFromList(nodes[0]);
++    groupsBit(expected, 1, false);
++    groupsOrder(nodes[2], tail);
++    groupsMask(expected, "head removal mask");
++    RemoveGroupFromList(nodes[2]);
++    groupsBit(expected, 3, false);
++    groupsOrder(tail);
++    groupsMask(expected, "second head removal mask");
++    RemoveGroupFromList(tail);
++    groupsOrder();
++    groupsMask({}, "last removal mask");
++}
++
++void groupsLoadMatrix()
++{
++    const std::vector<UINT8> ids{0, 31, 32, 63, 64, 127, 128, 255, 32};
++    Bytes bytes = enemyList(ids, 0);
++    std::memset(bytes.data() + bytes.size() - 32, 0xff, 32);
++    GroupsMask expected{};
++    for (UINT8 id : ids) groupsBit(expected, id, true);
++
++    std::size_t consumed = 0;
++    const BOOLEAN ok = load(bytes, consumed);
++    groupsEq(ok, 1, "stale-mask load");
++    if (!ok) {
++        groupsClear();
++        return;
++    }
++    groupsEq(static_cast<UINT32>(consumed), static_cast<UINT32>(bytes.size()),
++             "load consumption");
++    groupsMask(expected, "rebuilt mask");
++
++    std::array<std::uintptr_t, 9> addresses{};
++    for (unsigned pass = 0; pass < 2; ++pass) {
++        if (pass) {
++            bytes = enemyList(std::vector<UINT8>{7, 9}, 0);
++            bytes.pop_back();
++            consumed = 0;
++            groupsEq(load(bytes, consumed), 0, "truncated mask rejected");
++            groupsMask(expected, "mask retained after failed load");
++        }
++        GROUP* node = gpGroupList;
++        for (std::size_t i = 0; i < ids.size(); ++i) {
++            check(node != nullptr, "loaded node exists");
++            if (!node) break;
++            const auto address = reinterpret_cast<std::uintptr_t>(node);
++            if (!pass) addresses[i] = address;
++            else check(address == addresses[i], "published node retained");
++            groupsEq(node->ubGroupID, ids[i], "loaded ID in order");
++            node = node->next;
++        }
++        check(node == nullptr, "loaded list terminator");
++    }
++    groupsClear();
++}
++}
++
++void groupsMatrix()
++{
++    groupsClear();
++    const UINT16 requests[] = {0, 1, 2, 256, 65535};
++    for (unsigned zero = 0; zero < 2; ++zero) {
++        for (unsigned id = 1; id <= 255; ++id) {
++            GroupsMask seeded;
++            for (auto& word : seeded) word = ~UINT32{0};
++            groupsBit(seeded, 0, zero != 0);
++            groupsBit(seeded, id, false);
++            std::memcpy(uniqueIDMask, seeded.data(), sizeof uniqueIDMask);
++
++            for (UINT16 required : requests)
++                groupsEq(CanAddStrategicMovementGroups(required), required <= 1,
++                         "capacity with one free ID");
++            groupsMask(seeded, "seeded mask after capacity queries");
++
++            GROUP* node = groupsAdd(id);
++            if (!node) continue;
++            groupsOrder(node);
++            groupsEq(CanAddStrategicMovementGroups(1), 0, "full capacity");
++            GroupsMask full = seeded;
++            groupsBit(full, id, true);
++            groupsMask(full, "full mask after allocation");
++
++            if (zero) RemovePGroup(node);
++            else RemoveGroupFromList(node);
++            groupsOrder();
++            groupsMask(seeded, "mask after removal");
++        }
++    }
++
++    groupsClear();
++    groupsReuse();
++    groupsLoadMatrix();
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++enum GroupsMode { groupsOff, groupsCapacity, groupsAllocate, groupsErase, groupsInsert };
++GroupsMode groupsMode = groupsOff;
++UINT32 groupsCapacityCalls, groupsAllocateCalls, groupsMarkCalls;
++
++bool groupsEmpty(Ja2GroupMask mask)
++{
++    for (UINT32 word : mask.words)
++        if (word != 0) return false;
++    return true;
++}
++}
++
++extern "C" {
++UINT8 __real_ja2_save_group_capacity(Ja2GroupMask, UINT16);
++Ja2GroupAllocation __real_ja2_save_group_allocate(Ja2GroupMask);
++Ja2GroupMask __real_ja2_save_group_mark(Ja2GroupMask, UINT8, UINT8);
++
++UINT8 __wrap_ja2_save_group_capacity(Ja2GroupMask mask, UINT16 required)
++{
++    const UINT8 result = __real_ja2_save_group_capacity(mask, required);
++    if (groupsMode != groupsCapacity) return result;
++    ++groupsCapacityCalls;
++    return required == 1 && groupsEmpty(mask) ? !result : result;
++}
++
++Ja2GroupAllocation __wrap_ja2_save_group_allocate(Ja2GroupMask mask)
++{
++    auto result = __real_ja2_save_group_allocate(mask);
++    if (groupsMode == groupsAllocate) {
++        ++groupsAllocateCalls;
++        if (groupsEmpty(mask)) {
++            result.mask.words[0] &= ~(UINT32{1} << 1);
++            result.mask.words[1] |= UINT32{1} << (42 - 32);
++            result.id = 42;
++        }
++    }
++    return result;
++}
++
++Ja2GroupMask __wrap_ja2_save_group_mark(Ja2GroupMask mask, UINT8 id, UINT8 present)
++{
++    auto result = __real_ja2_save_group_mark(mask, id, present);
++    if (groupsMode == groupsErase || groupsMode == groupsInsert) {
++        ++groupsMarkCalls;
++        if ((groupsMode == groupsErase && id == 42 && present == 0) ||
++            (groupsMode == groupsInsert && id == 7 && present == 1))
++            result.words[0] ^= UINT32{1} << 30;
++    }
++    return result;
++}
++}
++
++void groupsDispatch()
++{
++    groupsClear();
++    groupsCapacityCalls = groupsAllocateCalls = groupsMarkCalls = 0;
++
++    groupsMode = groupsCapacity;
++    const BOOLEAN capacity = CanAddStrategicMovementGroups(1);
++    groupsMode = groupsOff;
++    groupsEq(groupsCapacityCalls, 1, "real Rust capacity calls");
++    groupsEq(capacity, 0, "altered capacity consumed");
++    groupsMask({}, "capacity leaves mask unchanged");
++
++    GROUP* node = groupsNew();
++    check(node != nullptr, "dispatch group allocation");
++    if (!node) return;
++    groupsMode = groupsAllocate;
++    const UINT8 id = AddGroupToList(node);
++    groupsMode = groupsOff;
++    groupsEq(groupsAllocateCalls, 1, "real Rust allocation calls");
++    groupsEq(id, 42, "altered allocation result");
++    groupsEq(node->ubGroupID, 42, "altered node ID");
++    groupsOrder(node);
++    GroupsMask expected{};
++    groupsBit(expected, 42, true);
++    groupsMask(expected, "altered allocation mask");
++
++    groupsMode = groupsErase;
++    RemoveGroupFromList(node);
++    groupsMode = groupsOff;
++    groupsEq(groupsMarkCalls, 1, "real Rust removal mark calls");
++    groupsOrder();
++    expected = {};
++    groupsBit(expected, 30, true);
++    groupsMask(expected, "altered removal mask");
++    groupsClear();
++
++    Bytes bytes = enemyList(std::vector<UINT8>{7}, 0);
++    std::size_t consumed = 0;
++    groupsMode = groupsInsert;
++    const BOOLEAN ok = load(bytes, consumed);
++    groupsMode = groupsOff;
++    groupsEq(groupsMarkCalls, 2, "real Rust mark calls after load");
++    groupsEq(ok, 1, "dispatch load success");
++    groupsEq(static_cast<UINT32>(consumed), static_cast<UINT32>(bytes.size()),
++             "dispatch load consumption");
++    groupsBit(expected, 7, true);
++    groupsMask(expected, "altered load mask");
++    check(gpGroupList != nullptr, "dispatch loaded node exists");
++    if (gpGroupList) {
++        groupsEq(gpGroupList->ubGroupID, 7, "dispatch loaded ID");
++        groupsOrder(gpGroupList);
++    }
++    groupsClear();
++}
++#endif
++
++int main(int argc, char** argv)
+ {
+     const UINT32 savedVersion = guiCurrentSaveGameVersion;
+     guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+@@ -273,6 +588,25 @@ int main()
+     Menptr[0].bActive = TRUE;
+     gTacticalStatus.Team[OUR_TEAM].bFirstID = SoldierID(0);
+     gTacticalStatus.Team[OUR_TEAM].bLastID = SoldierID(0);
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--groups-dispatch")) {
++            groupsDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " groups dispatch checks\n";
++            return 0;
++        }
++#endif
++        groupsRecording = !std::strcmp(argv[1], "--groups-record");
++        if (groupsRecording || !std::strcmp(argv[1], "--groups")) {
++            groupsMatrix();
++            if (failures || !std::cout) return 1;
++            if (!groupsRecording)
++                std::cout << "PASS: " << checks << " groups checks digest=0x" << std::hex << groupsDigest << "\n";
++            return 0;
++        }
++        return 2;
++    }
+     clearLoadedState();
+     directRemovalLifecycle();
+     strategicPathRemovalLifecycle();

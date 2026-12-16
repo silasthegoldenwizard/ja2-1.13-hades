@@ -1,0 +1,469 @@
+diff --git b/Utils/NativePositionSound.inc b/Utils/NativePositionSound.inc
+new file mode 100644
+index 0000000..d348914
+--- /dev/null
++++ b/Utils/NativePositionSound.inc
+@@ -0,0 +1,120 @@
++#include <cstring>
++
++static_assert(NUM_POSITION_SOUND_EFFECT_SLOTS == 10 && POWER_GEN_FAN_SOUND == 5001 && NO_SAMPLE == UINT32_MAX);
++static_assert(POSITION_SOUND_FROM_SOLDIER == 1 && POSITION_SOUND_STATIONATY_OBJECT == 2);
++static_assert(sizeof(Ja2AudioSlots) == 12 && sizeof(Ja2AudioEmitter) == 16 && sizeof(Ja2AudioEmitterStep) == 8);
++
++UINT8 PositionSoundDir(INT32);
++INT8 PositionSoundVolume(INT8, INT32);
++
++namespace {
++enum class PlaceOrder : UINT32 { Reserve, Recount, Enable, Disable };
++enum class SourceOrder : UINT32 { Create, Pause, Move, Start, Refresh, Mix };
++enum class SourceResult : UINT32 { Idle, Created, Paused, Stop, Moved, Fan, Sample, Measure, Volume };
++
++Ja2AudioSlots planSlots(PlaceOrder order) {
++    UINT32 occupied = 0;
++    if (order == PlaceOrder::Reserve || order == PlaceOrder::Recount) {
++        for (UINT32 i = 0; i < guiNumPositionSnds; ++i)
++            if (gPositionSndData[i].fAllocated) occupied |= 1u << i;
++    }
++    return ja2_audio_slots(static_cast<UINT32>(order), guiNumPositionSnds, occupied);
++}
++
++Ja2AudioEmitterStep planSource(SourceOrder order, const POSITIONSND& entry, INT32 value = 0, bool hidden = false) {
++    const Ja2AudioEmitter state{static_cast<UINT32>(entry.iSoundSampleID), static_cast<UINT32>(entry.iSoundToPlay),
++        entry.uiFlags, entry.fAllocated, entry.fInActive, gfPositionSoundsActive, static_cast<UINT8>(hidden)};
++    return ja2_audio_emitter(static_cast<UINT32>(order), state, value);
++}
++
++bool pauseSource(POSITIONSND& entry, bool clear) {
++    const auto step = planSource(SourceOrder::Pause, entry);
++    const auto action = static_cast<SourceResult>(step.action);
++    if (action == SourceResult::Idle) return false;
++    entry.fInActive = TRUE;
++    if (action == SourceResult::Stop) {
++        SoundStop(static_cast<UINT32>(step.value));
++        if (clear) entry.iSoundSampleID = NO_SAMPLE;
++    }
++    return true;
++}
++}
++
++INT32 GetFreePositionSnd() {
++    const auto slots = planSlots(PlaceOrder::Reserve);
++    guiNumPositionSnds = slots.count;
++    return slots.index;
++}
++
++void RecountPositionSnds() {
++    guiNumPositionSnds = planSlots(PlaceOrder::Recount).count;
++}
++
++INT32 NewPositionSnd(INT32 grid, UINT32 flags, PositionSoundData data, UINT32 track, UINT8 volume) {
++    const INT32 index = GetFreePositionSnd();
++    if (index == -1) return -1;
++    auto& entry = gPositionSndData[index];
++    std::memset(&entry, 0, sizeof entry);
++    const auto step = planSource(SourceOrder::Create, entry);
++    entry.fInActive = static_cast<BOOLEAN>(step.value);
++    entry.sGridNo = grid;
++    entry.uiData = data;
++    entry.uiFlags = flags;
++    entry.fAllocated = TRUE;
++    entry.iSoundToPlay = static_cast<INT32>(track);
++    entry.volume = volume;
++    entry.iSoundSampleID = NO_SAMPLE;
++    return index;
++}
++
++void DeletePositionSnd(INT32 index) {
++    auto& entry = gPositionSndData[index];
++    if (pauseSource(entry, false)) {
++        entry.fAllocated = FALSE;
++        RecountPositionSnds();
++    }
++}
++
++void SetPositionSndGridNo(INT32 index, INT32 grid) {
++    auto& entry = gPositionSndData[index];
++    const auto step = planSource(SourceOrder::Move, entry, grid);
++    if (static_cast<SourceResult>(step.action) == SourceResult::Moved) {
++        entry.sGridNo = step.value;
++        SetPositionSndsVolumeAndPanning();
++    }
++}
++
++void SetPositionSndsActive() {
++    gfPositionSoundsActive = static_cast<BOOLEAN>(planSlots(PlaceOrder::Enable).enabled);
++    for (UINT32 i = 0; i < guiNumPositionSnds; ++i) {
++        auto& entry = gPositionSndData[i];
++        const auto step = planSource(SourceOrder::Start, entry);
++        const auto action = static_cast<SourceResult>(step.action);
++        if (action == SourceResult::Idle) continue;
++        entry.fInActive = FALSE;
++        const auto handle = action == SourceResult::Fan
++            ? PlayJA2SampleFromFile("Sounds\\POWERGENFAN.WAV", RATE_11025, 0, 0, MIDDLEPAN)
++            : PlayJA2Sample(static_cast<UINT32>(step.value), RATE_11025, 0, 0, MIDDLEPAN);
++        entry.iSoundSampleID = static_cast<INT32>(handle);
++    }
++}
++
++void SetPositionSndsInActive() {
++    gfPositionSoundsActive = static_cast<BOOLEAN>(planSlots(PlaceOrder::Disable).enabled);
++    for (UINT32 i = 0; i < guiNumPositionSnds; ++i) pauseSource(gPositionSndData[i], true);
++}
++
++void SetPositionSndsVolumeAndPanning() {
++    for (UINT32 i = 0; i < guiNumPositionSnds; ++i) {
++        auto& entry = gPositionSndData[i];
++        const auto step = planSource(SourceOrder::Refresh, entry);
++        if (static_cast<SourceResult>(step.action) != SourceResult::Measure) continue;
++        const auto volume = PositionSoundVolume(static_cast<INT8>(entry.volume), entry.sGridNo);
++        const bool hidden = (entry.uiFlags & POSITION_SOUND_FROM_SOLDIER) &&
++            reinterpret_cast<SOLDIERTYPE*>(entry.uiData)->bVisible == -1;
++        const auto mix = planSource(SourceOrder::Mix, entry, volume, hidden);
++        SoundSetVolume(entry.iSoundSampleID, static_cast<UINT32>(mix.value));
++        const auto pan = PositionSoundDir(entry.sGridNo);
++        SoundSetPan(entry.iSoundSampleID, pan);
++    }
++}
+diff --git a/Utils/Sound Control.cpp b/Utils/Sound Control.cpp
+index 6c1eafd..abb7791 100644
+--- a/Utils/Sound Control.cpp	
++++ b/Utils/Sound Control.cpp	
+@@ -836,6 +836,9 @@ void RecountPositionSnds( void );
+ 
+ 
+ 
++#ifdef P710_RUST_AUDIO
++#include "NativePositionSound.inc"
++#else
+ INT32 GetFreePositionSnd( void )
+ {
+ 	UINT32 uiCount;
+@@ -997,6 +1000,7 @@ void SetPositionSndsInActive()
+ 		}
+ 	}
+ }
++#endif
+ 
+ // == Lesh slightly changed this function ============
+ UINT8 PositionSoundDir( INT32 sGridNo )
+@@ -1121,6 +1125,7 @@ INT8 PositionSoundVolume( INT8 bInitialVolume, INT32 sGridNo )
+ }
+ 
+ 
++#ifndef P710_RUST_AUDIO
+ void SetPositionSndsVolumeAndPanning()
+ {
+ 	UINT32 cnt;
+@@ -1175,5 +1180,6 @@ void SetPositionSndsVolumeAndPanning()
+ 		}
+ 	}
+ }
++#endif
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 647aa37..da77315 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2417,6 +2417,26 @@ if(P710_RUST_AUDIO)
+   add_test(NAME audio.level_abi COMMAND p710_native_level_tests --abi)
+   add_test(NAME audio.level_dispatch COMMAND p710_native_level_tests --dispatch)
+ endif()
++add_executable(p710_native_position_tests "${P710_ENGINE_ROOT}/tests/native-core/native_position_tests.cpp")
++target_link_libraries(p710_native_position_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_position_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_position_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_position_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_position_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME audio.position_matrix COMMAND p710_native_position_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_position_tests p710_rust_audio_header)
++  target_compile_definitions(p710_native_position_tests PRIVATE P710_RUST_AUDIO)
++  target_include_directories(p710_native_position_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++  target_link_libraries(p710_native_position_tests PRIVATE ja2_audio_ffi)
++  target_link_options(p710_native_position_tests PRIVATE "LINKER:--wrap=ja2_audio_slots" "LINKER:--wrap=ja2_audio_emitter")
++  add_test(NAME audio.position_abi COMMAND p710_native_position_tests --abi)
++  add_test(NAME audio.position_dispatch COMMAND p710_native_position_tests --dispatch)
++endif()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
+diff --git b/tests/native-core/native_position_tests.cpp b/tests/native-core/native_position_tests.cpp
+new file mode 100644
+index 0000000..8b8f3be
+--- /dev/null
++++ b/tests/native-core/native_position_tests.cpp
+@@ -0,0 +1,269 @@
++#include <algorithm>
++#include <array>
++#include <utility>
++#include <vector>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include "Sound Control.cpp"
++
++INT32 guiWorldCols = 160, guiWorldRows = 160;
++INT16 gsTopLeftWorldX, gsBottomRightWorldX, gsTopLeftWorldY, gsBottomRightWorldY;
++
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++
++namespace position_test {
++bool recording;
++unsigned checks = 0;
++std::uint64_t digest = 14695981039346656037ULL;
++void check(bool good, const char* message) {
++    ++checks;
++    if (!good) throw std::runtime_error(message);
++}
++void word(UINT32 value) {
++    if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof value);
++    digest = (digest ^ value) * 1099511628211ULL;
++}
++struct Event { unsigned type, id, value; };
++std::vector<Event> log;
++enum class Hook { None, StartAgain, StopAgain, Extend, Swap, Move };
++Hook hook;
++UINT32 nextId;
++void snapshot() {
++    word(guiNumPositionSnds);
++    word(gfPositionSoundsActive);
++    for (const auto& e : gPositionSndData) {
++        word(e.uiFlags);
++        word(e.sGridNo);
++        word(e.iSoundSampleID);
++        word(e.iSoundToPlay);
++        word(static_cast<UINT32>(e.uiData));
++        word(static_cast<UINT32>(std::uint64_t(e.uiData) >> 32));
++        word(e.fAllocated);
++        word(e.fInActive);
++        word(e.volume);
++    }
++}
++void event(unsigned type, unsigned id, unsigned value) {
++    check(log.size() < 200, "Rekursive Wiedergabe");
++    log.push_back({type, id, value});
++    word(type); word(id); word(value);
++    snapshot();
++}
++void expect(unsigned i, unsigned type, unsigned id, unsigned value) {
++    check(i < log.size() && log[i].type == type && log[i].id == id && log[i].value == value, "Wiedergabefolge");
++}
++void reset() {
++    log.clear();
++    nextId = 41;
++    hook = Hook::None;
++    guiNumPositionSnds = gfPositionSoundsActive = 0;
++    std::memset(gPositionSndData, 0, sizeof gPositionSndData);
++    std::strcpy(szSoundEffects[3], "first");
++    std::strcpy(szSoundEffects[4], "second");
++    gsTopLeftWorldX = gsTopLeftWorldY = -100;
++    gsBottomRightWorldX = gsBottomRightWorldY = 100;
++}
++}
++
++void ConvertGridNoToXY(INT32 grid, INT16* x, INT16* y) {
++    position_test::check(grid >= 0 && grid < 25600, "Kachelgrenze");
++    *x = static_cast<INT16>(grid);
++    *y = 0;
++}
++void GetWorldXYAbsoluteScreenXY(INT32 x, INT32 y, INT16* a, INT16* b) {
++    *a = x;
++    *b = y;
++}
++UINT32 SoundPlay(STR filename, SOUNDPARMS* p) {
++    using namespace position_test;
++    check(filename && p && p->uiSpeed == RATE_11025 && p->uiLoop == 0 && p->uiPan == MIDDLEPAN &&
++          p->uiVolume == 0 && p->uiPriority == GROUP_PLAYER, "Startparameter");
++    const unsigned track = !std::strcmp(filename, "first") ? 3 : !std::strcmp(filename, "second") ? 4 :
++        !std::strcmp(filename, "Sounds\\POWERGENFAN.WAV") ? 5001 : 0;
++    check(track != 0, "Falsche Datei");
++    const auto id = nextId++;
++    event(1, id, track);
++    switch (std::exchange(hook, Hook::None)) {
++    case Hook::StartAgain:
++        SetPositionSndsActive();
++        break;
++    case Hook::Extend:
++        check(NewPositionSnd(100, 2, 0, 4, 90) == 1, "Neuer Platz beim Start");
++        gPositionSndData[1].fInActive = TRUE;
++        break;
++    case Hook::Swap:
++        std::swap(gPositionSndData[0], gPositionSndData[1]);
++        break;
++    default:
++        break;
++    }
++    return id;
++}
++BOOLEAN SoundStop(UINT32 id) {
++    using namespace position_test;
++    event(2, id, 0);
++    if (std::exchange(hook, Hook::None) == Hook::StopAgain) SetPositionSndsInActive();
++    return FALSE;
++}
++BOOLEAN SoundSetVolume(UINT32 id, UINT32 value) {
++    using namespace position_test;
++    event(3, id, value);
++    if (std::exchange(hook, Hook::None) == Hook::Move) {
++        gPositionSndData[0].sGridNo = 111;
++        gPositionSndData[0].iSoundSampleID = 43;
++    }
++    return FALSE;
++}
++BOOLEAN SoundSetPan(UINT32 id, UINT32 value) {
++    position_test::event(4, id, value);
++    return FALSE;
++}
++
++namespace position_test {
++void patterns() {
++    reset();
++    for (unsigned n = 0; n <= 10; ++n) {
++        for (unsigned bits = 0; bits < 1024; ++bits) {
++            unsigned first = n, last = 0;
++            for (unsigned i = 0; i < 10; ++i) {
++                const bool occupied = (bits & (1u << i)) != 0;
++                gPositionSndData[i].fAllocated = occupied;
++                if (i < n && occupied) last = i + 1;
++                if (i < n && !occupied && first == n) first = i;
++            }
++            guiNumPositionSnds = n;
++            const auto free = GetFreePositionSnd();
++            check(free == (first == 10 ? -1 : static_cast<int>(first)), "Erste Luecke");
++            check(guiNumPositionSnds == n + (first == n && n < 10), "Suchgrenze");
++            word(free); word(guiNumPositionSnds);
++            guiNumPositionSnds = n;
++            RecountPositionSnds();
++            check(guiNumPositionSnds == (last ? last : n), "Letzter belegter Platz");
++            word(guiNumPositionSnds);
++        }
++    }
++}
++
++void lifecycle() {
++    reset();
++    constexpr PositionSoundData tag = static_cast<PositionSoundData>(0x100000123ULL);
++    auto& a = gPositionSndData[0];
++    auto& b = gPositionSndData[1];
++    SetPositionSndGridNo(0, -12);
++    DeletePositionSnd(9);
++    check(!a.sGridNo && !guiNumPositionSnds, "Freier Platz");
++    check(NewPositionSnd(42, 0x80000000u, tag, 3, 83) == 0 && a.fAllocated && a.fInActive &&
++          a.uiData == tag && a.iSoundSampleID == -1, "Neue Quelle");
++    check(NewPositionSnd(900, 2, 0, 5001, 120) == 1, "Luefter");
++    SetPositionSndGridNo(0, -12);
++    check(a.sGridNo == -12 && log.empty(), "Keine laufende Stimme");
++    snapshot();
++    SetPositionSndsActive();
++    SetPositionSndsActive();
++    check(log.size() == 2 && gfPositionSoundsActive && !a.fInActive && !b.fInActive, "Einmaliger Start");
++    expect(0, 1, 41, 3);
++    expect(1, 1, 42, 5001);
++    check(NewPositionSnd(17, 0, tag, 4, 9) == 2 && !gPositionSndData[2].fInActive, "Anlage bei Betrieb");
++    SetPositionSndsActive();
++    check(log.size() == 2, "Kein impliziter Start");
++    SetPositionSndGridNo(0, 0);
++    check(log.size() == 6, "Alle Quellen aktualisieren");
++    expect(2, 3, 41, 83);
++    expect(3, 4, 41, 128);
++    expect(4, 3, 42, 5);
++    expect(5, 4, 42, 255);
++    DeletePositionSnd(2);
++    check(guiNumPositionSnds == 2 && log.size() == 6, "Keine Kennung");
++    DeletePositionSnd(0);
++    DeletePositionSnd(0);
++    check(!a.fAllocated && a.fInActive && a.iSoundSampleID == 41 && guiNumPositionSnds == 2, "Geloeschter Platz");
++    expect(6, 2, 41, 0);
++    SetPositionSndsInActive();
++    SetPositionSndsInActive();
++    expect(7, 2, 42, 0);
++    check(log.size() == 8 && b.iSoundSampleID == -1 && b.fInActive && b.fAllocated &&
++          !gfPositionSoundsActive, "Anhalten loescht Kennung");
++    DeletePositionSnd(1);
++    check(guiNumPositionSnds == 2, "Suchgrenze nach letzter Loeschung");
++    snapshot();
++    for (int i = 0; i < 10; ++i) {
++        check(NewPositionSnd(i, 0, tag, 4, 15) == i, "Wiederbelegen");
++        check(gPositionSndData[i].iSoundSampleID == -1, "Alte Kennung");
++    }
++    check(NewPositionSnd(1, 0, 0, 3, 0) == -1 && guiNumPositionSnds == 10, "Volle Tabelle");
++    snapshot();
++    nextId = 0xfffffffbu;
++    SetPositionSndsActive();
++    SetPositionSndsVolumeAndPanning();
++    SetPositionSndsInActive();
++    check(log.size() == 8 + 10 + 3 * 9, "Fehlgeschlagener Start und Kennungsumbruch");
++    snapshot();
++}
++
++void callbacks() {
++    for (Hook play : {Hook::StartAgain, Hook::Extend, Hook::Swap}) {
++        reset();
++        NewPositionSnd(0, 0, 0, 3, 77);
++        if (play != Hook::Extend) NewPositionSnd(8, 2, 0, 4, 9);
++        hook = play;
++        SetPositionSndsActive();
++        snapshot();
++        const bool swapped = play == Hook::Swap;
++        check(log.size() == (swapped ? 1u : 2u), "Rueckruf zum Start");
++        expect(0, 1, 41, 3);
++        if (!swapped) expect(1, 1, 42, 4);
++        check(gPositionSndData[0].iSoundSampleID == 41 &&
++              gPositionSndData[1].iSoundSampleID == (swapped ? -1 : 42), "Kennung nach Rueckruf");
++    }
++    reset();
++    NewPositionSnd(0, 0, 0, 3, 255);
++    SetPositionSndsActive();
++    hook = Hook::Move;
++    SetPositionSndsVolumeAndPanning();
++    expect(1, 3, 41, UINT32_MAX);
++    expect(2, 4, 43, 255);
++    hook = Hook::StopAgain;
++    SetPositionSndsInActive();
++    check(log.size() == 5 && gPositionSndData[0].iSoundSampleID == -1, "Verschachtelter Stopp");
++    expect(3, 2, 43, 0);
++    expect(4, 2, 43, 0);
++    snapshot();
++}
++
++void matrix() {
++    patterns();
++    lifecycle();
++    callbacks();
++}
++}
++
++#ifdef P710_RUST_AUDIO
++#include "position_check.h"
++#endif
++
++int main(int argc, char** argv) {
++    using namespace position_test;
++    if (argc != 2) return 2;
++    try {
++        recording = std::strcmp(argv[1], "--record") == 0;
++        if (recording || !std::strcmp(argv[1], "--matrix")) {
++            matrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " position checks digest=0x" << std::hex << digest << "\n";
++#ifdef P710_RUST_AUDIO
++        } else if (!std::strcmp(argv[1], "--abi")) {
++            abi();
++            std::cout << "PASS: " << checks << " position ABI checks\n";
++        } else if (!std::strcmp(argv[1], "--dispatch")) {
++            dispatch();
++            std::cout << "PASS: " << checks << " position dispatch checks\n";
++#endif
++        } else return 2;
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL: " << checks << " " << e.what() << '\n';
++        return 1;
++    }
++}

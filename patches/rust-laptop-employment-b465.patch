@@ -1,0 +1,474 @@
+diff --git a/Tactical/Merc Hiring.cpp b/Tactical/Merc Hiring.cpp
+index 4c103a8..d79eb0f 100644
+--- a/Tactical/Merc Hiring.cpp	
++++ b/Tactical/Merc Hiring.cpp	
+@@ -32,6 +32,7 @@
+ 	#include "jascreens.h"
+ 	#include "Text.h"
+ 	#include "Merc Contract.h"
++	#include "NativeHireTime.h"
+ 	#include "LaptopSave.h"
+ 	#include "personnel.h"
+ 	#include "Map Screen Interface Bottom.h"
+@@ -272,7 +273,7 @@ INT8 HireMerc( MERC_HIRE_STRUCT *pHireMerc)
+ 
+ 		// Set time of initial merc arrival in minutes
+ #endif
+-		pHireMerc->uiTimeTillMercArrives = ( gGameExternalOptions.iGameStartingTime + gGameExternalOptions.iFirstArrivalDelay ) / NUM_SEC_IN_MIN;
++		pHireMerc->uiTimeTillMercArrives = hire_time::first(gGameExternalOptions.iGameStartingTime, gGameExternalOptions.iFirstArrivalDelay);
+ #ifdef JA2UB
+ 
+ 	if ( gGameUBOptions.InGameHeli == FALSE )
+@@ -304,18 +305,18 @@ INT8 HireMerc( MERC_HIRE_STRUCT *pHireMerc)
+ 		pHireMerc->ubInsertionCode				= INSERTION_CODE_CHOPPER;
+ #endif
+ 		//set when the merc's contract is finished
+-		pSoldier->iEndofContractTime = GetMidnightOfFutureDayInMinutes( pSoldier->iTotalContractLength ) + ( GetHourWhenContractDone( pSoldier ) * 60 );
++		hire_time::finish(pSoldier, false);
+ 	}
+ 	else
+ 	{
+ 		//set when the merc's contract is finished ( + 1 cause it takes a day for the merc to arrive )
+-		pSoldier->iEndofContractTime = GetMidnightOfFutureDayInMinutes( 1 + pSoldier->iTotalContractLength ) + ( GetHourWhenContractDone( pSoldier ) * 60 );
++		hire_time::finish(pSoldier, true);
+ 	}
+ 	}
+ 	// WANNE - MP: We need this, so the merc contract is correct!
+ 	else
+ 	{
+-		pSoldier->iEndofContractTime = GetMidnightOfFutureDayInMinutes( pSoldier->iTotalContractLength ) + ( GetHourWhenContractDone( pSoldier ) * 60 );
++		hire_time::finish(pSoldier, false);
+ 	}
+ 
+ 	//Set the time and ID of the last hired merc will arrive
+@@ -344,25 +345,7 @@ INT8 HireMerc( MERC_HIRE_STRUCT *pHireMerc)
+ 	{
+ 		pSoldier->ubWhatKindOfMercAmI = MERC_TYPE__AIM_MERC;
+ 		//determine how much the contract is, and remember what type of contract he got
+-		if( pHireMerc->iTotalContractLength == 1 )
+-		{
+-			//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].sSalary;
+-			pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_1_DAY;
+-		pSoldier->iTimeCanSignElsewhere = GetWorldTotalMin();
+-		}
+-		else if( pHireMerc->iTotalContractLength == 7 )
+-		{
+-			//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].uiWeeklySalary;
+-			pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_1_WEEK;
+-		pSoldier->iTimeCanSignElsewhere = GetWorldTotalMin();
+-		}
+-		else if( pHireMerc->iTotalContractLength == 14 )
+-		{
+-			//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].uiBiWeeklySalary;
+-			pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_2_WEEK;
+-		// These luck fellows need to stay the whole duration!
+-		pSoldier->iTimeCanSignElsewhere = pSoldier->iEndofContractTime;
+-		}
++		hire_time::bind(pSoldier, pHireMerc->iTotalContractLength);
+ 
+ 		// remember the medical deposit we PAID.	The one in his profile can increase when he levels!
+ 		pSoldier->usMedicalDeposit = gMercProfiles[ pSoldier->ubProfile ].sMedicalDepositAmount;
+@@ -594,7 +577,7 @@ void MercArrivesCallback( SoldierID ubSoldierID )
+ 	pSoldier->uiTimeOfLastContractUpdate = GetWorldTotalMin();
+ 
+ 	//set when the merc's contract is finished
+-	pSoldier->iEndofContractTime = GetMidnightOfFutureDayInMinutes( pSoldier->iTotalContractLength ) + ( GetHourWhenContractDone( pSoldier ) * 60 );
++	hire_time::finish(pSoldier, false);
+ 
+ 	// Do initial check for bad items
+ 	if ( pSoldier->bTeam == gbPlayerNum )
+diff --git a/Tactical/NativeHireTime.h b/Tactical/NativeHireTime.h
+new file mode 100644
+index 0000000..d9113c3
+--- /dev/null
++++ b/Tactical/NativeHireTime.h
+@@ -0,0 +1,63 @@
++#pragma once
++
++#include "Game Clock.h"
++#include "Merc Contract.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
++
++namespace hire_time
++{
++inline UINT32 first(UINT32 start, UINT32 delay)
++{
++#ifdef P710_RUST_LAPTOP
++	static_assert(NUM_SEC_IN_MIN == 60);
++	return ja2_laptop_first_arrival(start, delay);
++#else
++	return (start + delay) / NUM_SEC_IN_MIN;
++#endif
++}
++
++inline void finish(SOLDIERTYPE* pSoldier, bool extra)
++{
++#ifdef P710_RUST_LAPTOP
++	const UINT32 days = ja2_laptop_contract_days(pSoldier->iTotalContractLength, extra);
++	const UINT32 midnight = GetMidnightOfFutureDayInMinutes(days);
++	pSoldier->iEndofContractTime = ja2_laptop_contract_end(midnight, GetHourWhenContractDone(pSoldier));
++#else
++	const UINT32 days = static_cast<UINT32>(extra ? 1 + pSoldier->iTotalContractLength : pSoldier->iTotalContractLength);
++	pSoldier->iEndofContractTime = static_cast<INT32>(GetMidnightOfFutureDayInMinutes(days) + GetHourWhenContractDone(pSoldier) * 60);
++#endif
++}
++
++inline void bind(SOLDIERTYPE* pSoldier, INT16 length)
++{
++#ifdef P710_RUST_LAPTOP
++	static_assert(CONTRACT_EXTEND_1_DAY == 0 && CONTRACT_EXTEND_1_WEEK == 1 && CONTRACT_EXTEND_2_WEEK == 2);
++	const auto term = ja2_laptop_employment(length, pSoldier->iEndofContractTime);
++	if (!term.apply) return;
++	pSoldier->bTypeOfLastContract = term.kind;
++	pSoldier->iTimeCanSignElsewhere = term.clock ? static_cast<INT32>(GetWorldTotalMin()) : term.sign;
++#else
++	if( length == 1 )
++	{
++		//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].sSalary;
++		pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_1_DAY;
++	pSoldier->iTimeCanSignElsewhere = GetWorldTotalMin();
++	}
++	else if( length == 7 )
++	{
++		//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].uiWeeklySalary;
++		pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_1_WEEK;
++	pSoldier->iTimeCanSignElsewhere = GetWorldTotalMin();
++	}
++	else if( length == 14 )
++	{
++		//pSoldier->iTotalContractCharge = gMercProfiles[ pSoldier->ubProfile ].uiBiWeeklySalary;
++		pSoldier->bTypeOfLastContract = CONTRACT_EXTEND_2_WEEK;
++	// These luck fellows need to stay the whole duration!
++	pSoldier->iTimeCanSignElsewhere = pSoldier->iEndofContractTime;
++	}
++#endif
++}
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fb05b9f..16401ad 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -685,11 +685,12 @@ add_test(NAME laptop.consent COMMAND p710_native_laptop_state_tests --consent)
+ add_test(NAME laptop.terms COMMAND p710_native_laptop_state_tests --terms)
+ add_test(NAME laptop.hire COMMAND p710_native_laptop_state_tests --hire)
+ add_test(NAME laptop.due COMMAND p710_native_laptop_state_tests --due)
++add_test(NAME laptop.job COMMAND p710_native_laptop_state_tests --job)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -705,6 +706,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.terms_dispatch COMMAND p710_native_laptop_state_tests --terms-dispatch)
+   add_test(NAME laptop.hire_dispatch COMMAND p710_native_laptop_state_tests --hire-dispatch)
+   add_test(NAME laptop.due_dispatch COMMAND p710_native_laptop_state_tests --due-dispatch)
++  add_test(NAME laptop.job_dispatch COMMAND p710_native_laptop_state_tests --job-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 46c30f8..9dae0e9 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,7 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "NativeHireTime.h"
+ #include "Merc Contract.h"
+ extern bool is_networked;
+ #include "Merc Hiring.h"
+@@ -1565,6 +1566,9 @@ void noiseDispatch()
+ }
+ #endif
+ 
++bool jobMode;
++UINT32 jobDays, jobMidnight, jobMidnightCalls, jobNow, jobNowCalls;
++INT8 jobKind;
+ bool inHiring;
+ UINT32 hireClock, hireCloses;
+ UINT8 availPartner;
+@@ -1599,6 +1603,11 @@ extern "C" BOOLEAN __wrap__Z9CheckFactth(UINT16 fact, UINT8 profile)
+ 
+ extern "C" UINT32 __wrap__Z16GetWorldTotalMinv()
+ {
++    if (jobMode) {
++        ++jobNowCalls;
++        jobKind = Menptr[3].bTypeOfLastContract;
++        return jobNow;
++    }
+     if (inHiring) return ++hireClock;
+     check(deviceRandomCalls == 1, "jitter before minutes");
+     ++availMinutesRead;
+@@ -2463,6 +2472,11 @@ extern "C" UINT32 __wrap__Z20GetWorldDayInMinutesv()
+ 
+ extern "C" UINT32 __wrap__Z31GetMidnightOfFutureDayInMinutesj(UINT32 day)
+ {
++    if (jobMode) {
++        ++jobMidnightCalls;
++        jobDays = day;
++        return jobMidnight;
++    }
+     check(day == 1, "arrival day");
+     ++tomorrowCalls;
+     return hireTomorrow;
+@@ -2914,6 +2928,228 @@ void dueDispatch() {
+ }
+ #endif
+ 
++struct jobScope {
++    SOLDIERTYPE& soldier = Menptr[3];
++    INT32 length = soldier.iTotalContractLength;
++    UINT32 arrival = soldier.uiTimeSoldierWillArrive;
++    INT32 end = soldier.iEndofContractTime;
++    INT8 kind = soldier.bTypeOfLastContract;
++    INT32 sign = soldier.iTimeCanSignElsewhere;
++    bool networked = is_networked;
++
++    jobScope() {
++        is_networked = false;
++        jobMode = true;
++    }
++
++    ~jobScope() {
++        soldier.iTotalContractLength = length;
++        soldier.uiTimeSoldierWillArrive = arrival;
++        soldier.iEndofContractTime = end;
++        soldier.bTypeOfLastContract = kind;
++        soldier.iTimeCanSignElsewhere = sign;
++        is_networked = networked;
++        jobMode = false;
++    }
++};
++
++constexpr UINT32 jobDaysSentinel = 0x13579bdfu;
++constexpr INT8 jobKindSentinel = 99;
++
++INT32 jobSigned32(UINT32 value) {
++    return value <= 0x7fffffffu
++        ? static_cast<INT32>(value)
++        : -1 - static_cast<INT32>(0xffffffffu - value);
++}
++
++void jobResetClocks() {
++    jobDays = jobDaysSentinel;
++    jobMidnightCalls = 0;
++    jobNowCalls = 0;
++    jobKind = jobKindSentinel;
++}
++
++void jobRecordClocks() {
++    record32(jobDays);
++    record32(static_cast<UINT32>(jobMidnightCalls));
++    record32(static_cast<UINT32>(jobNowCalls));
++    record32(static_cast<UINT32>(jobKind));
++}
++void jobMatrix() {
++    jobScope scope;
++    auto& s = scope.soldier;
++
++    const UINT32 firstCases[][3] = {
++        {0u, 0u, 0u}, {59u, 0u, 0u}, {59u, 1u, 1u},
++        {90000u, 25259u, 1920u}, {90000u, 21600u, 1860u},
++        {0xffffffffu, 0u, 71582788u},
++        {0xffffffffu, 1u, 0u}, {0xffffffffu, 60u, 0u},
++        {0xffffffffu, 61u, 1u}
++    };
++    for (const auto& row : firstCases) {
++        jobResetClocks();
++        const UINT32 actual = hire_time::first(row[0], row[1]);
++        check(actual == row[2], "job first result");
++        check(jobMidnightCalls == 0 && jobNowCalls == 0, "job first clocks");
++        record32(actual);
++        jobRecordClocks();
++    }
++
++    const INT16 lengths[] = {-32768, -32767, -2, -1, 0, 1, 7, 14, 32766, 32767};
++    const UINT32 arrivals[][2] = {
++        {0u, 0u}, {59u, 0u}, {60u, 60u},
++        {1439u, 1380u}, {1440u, 0u}, {0xffffffffu, 240u}
++    };
++    const UINT32 midnights[] = {
++        0u, 1439u, 1440u, 0x7fffffffu, 0x80000000u, 0xffffffc4u, 0xffffffffu
++    };
++    for (INT16 length : lengths) {
++        for (UINT32 extra = 0u; extra < 2u; ++extra) {
++            for (const auto& row : arrivals) {
++                for (UINT32 midnight : midnights) {
++                    jobResetClocks();
++                    jobMidnight = midnight;
++                    s.iTotalContractLength = static_cast<INT32>(length);
++                    s.uiTimeSoldierWillArrive = row[0];
++                    s.iEndofContractTime = -777;
++                    s.bTypeOfLastContract = -44;
++                    s.iTimeCanSignElsewhere = 42;
++
++                    hire_time::finish(&s, extra != 0u);
++
++                    check(jobDays == static_cast<UINT32>(length) + extra,
++                          "job finish days");
++                    check(jobMidnightCalls == 1 && jobNowCalls == 0 &&
++                          jobKind == jobKindSentinel, "job finish clocks");
++                    check(s.iEndofContractTime == jobSigned32(midnight + row[1]),
++                          "job finish deadline");
++                    check(s.iTotalContractLength == length &&
++                          s.uiTimeSoldierWillArrive == row[0] &&
++                          s.bTypeOfLastContract == -44 &&
++                          s.iTimeCanSignElsewhere == 42, "job finish other fields");
++                    record32(static_cast<UINT32>(s.iEndofContractTime));
++                    jobRecordClocks();
++                }
++            }
++        }
++    }
++
++    constexpr UINT32 now = 0x80000025u;
++    jobNow = now;
++    for (INT32 length = -32768; length <= 32767; ++length) {
++        jobResetClocks();
++        s.bTypeOfLastContract = -44;
++        s.iTimeCanSignElsewhere = 42;
++        s.iEndofContractTime = -777;
++
++        hire_time::bind(&s, static_cast<INT16>(length));
++
++        const bool clock = length == 1 || length == 7;
++        const INT32 kind = length == 1 ? 0 : length == 7 ? 1 : length == 14 ? 2 : -44;
++        const INT32 sign = clock ? jobSigned32(now) : length == 14 ? -777 : 42;
++        check(s.bTypeOfLastContract == kind && s.iTimeCanSignElsewhere == sign,
++              "job bind fields");
++        check(s.iEndofContractTime == -777, "job bind deadline unchanged");
++        check(static_cast<UINT32>(jobNowCalls) == (clock ? 1u : 0u) &&
++              jobKind == (clock ? kind : jobKindSentinel), "job bind clock order");
++        check(jobMidnightCalls == 0 && jobDays == jobDaysSentinel,
++              "job bind no midnight");
++        record32(static_cast<UINT32>(s.bTypeOfLastContract));
++        record32(static_cast<UINT32>(s.iTimeCanSignElsewhere));
++        record32(static_cast<UINT32>(s.iEndofContractTime));
++        jobRecordClocks();
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(Ja2LaptopEmployment) == 8, "job employment ABI");
++
++static_assert(offsetof(Ja2LaptopEmployment, sign) == 0 && offsetof(Ja2LaptopEmployment, kind) == 4 &&
++              offsetof(Ja2LaptopEmployment, clock) == 5 && offsetof(Ja2LaptopEmployment, apply) == 6 &&
++              offsetof(Ja2LaptopEmployment, reserved) == 7);
++bool jobChange = false;
++UINT32 jobFirstHits = 0, jobDaysHits = 0, jobEndHits = 0, jobBindHits = 0;
++
++extern "C" {
++UINT32 __real_ja2_laptop_first_arrival(UINT32 start, UINT32 delay);
++UINT32 __real_ja2_laptop_contract_days(INT32 length, UINT8 extra);
++INT32 __real_ja2_laptop_contract_end(UINT32 midnight, UINT32 hour);
++Ja2LaptopEmployment __real_ja2_laptop_employment(INT16 length, INT32 end);
++
++UINT32 __wrap_ja2_laptop_first_arrival(UINT32 start, UINT32 delay) {
++    const UINT32 real = __real_ja2_laptop_first_arrival(start, delay);
++    if (!jobChange) return real;
++    ++jobFirstHits;
++    check(start == 90000u && delay == 25259u && real == 1920u,
++          "job first dispatch");
++    return 401u;
++}
++
++UINT32 __wrap_ja2_laptop_contract_days(INT32 length, UINT8 extra) {
++    const UINT32 real = __real_ja2_laptop_contract_days(length, extra);
++    if (!jobChange) return real;
++    ++jobDaysHits;
++    check(length == -2 && extra == 1 && real == 0xffffffffu,
++          "job days dispatch");
++    check(jobMidnightCalls == 0 && jobNowCalls == 0, "job days before clock");
++    return 6u;
++}
++
++INT32 __wrap_ja2_laptop_contract_end(UINT32 midnight, UINT32 hour) {
++    const INT32 real = __real_ja2_laptop_contract_end(midnight, hour);
++    if (!jobChange) return real;
++    ++jobEndHits;
++    check(midnight == 0xfffffff0u && hour == 23u && real == 1364,
++          "job end dispatch");
++    check(jobDaysHits == 1u && jobDays == 6u &&
++          jobMidnightCalls == 1 && jobNowCalls == 0, "job end after altered days");
++    return -98765;
++}
++
++Ja2LaptopEmployment __wrap_ja2_laptop_employment(INT16 length, INT32 end) {
++    const auto real = __real_ja2_laptop_employment(length, end);
++    if (!jobChange) return real;
++    ++jobBindHits;
++    check(end == -98765 && !real.reserved && !jobNowCalls, "job bind input");
++    if (length == 7) {
++        check(real.apply && real.clock && real.kind == 1 && !real.sign, "job weekly binding");
++        return {321, 2, 0, 1, 0};
++    }
++    if (length == 14) {
++        check(real.apply && !real.clock && real.kind == 2 && real.sign == end, "job two weeks");
++        return {0, 0, 1, 1, 0};
++    }
++    check(length == 1 && real.apply && real.clock && !real.kind && !real.sign, "job daily");
++    return {};
++}
++}
++
++void jobDispatch() {
++    jobScope scope;
++    auto& s = scope.soldier;
++    jobChange = true;
++    jobResetClocks();
++    check(hire_time::first(90000, 25259) == 401, "job altered first");
++    jobMidnight = 0xfffffff0u;
++    s.iTotalContractLength = -2;
++    s.uiTimeSoldierWillArrive = 1439;
++    hire_time::finish(&s, true);
++    check(s.iEndofContractTime == -98765 && jobDays == 6 && jobMidnightCalls == 1, "job altered deadline");
++    s.bTypeOfLastContract = -44;
++    s.iTimeCanSignElsewhere = 42;
++    hire_time::bind(&s, 7);
++    check(s.bTypeOfLastContract == 2 && s.iTimeCanSignElsewhere == 321 && !jobNowCalls, "job fixed");
++    hire_time::bind(&s, 1);
++    check(s.bTypeOfLastContract == 2 && s.iTimeCanSignElsewhere == 321 && !jobNowCalls, "job ignored");
++    jobNow = 1234;
++    hire_time::bind(&s, 14);
++    check(s.bTypeOfLastContract == 0 && s.iTimeCanSignElsewhere == 1234 &&
++          jobNowCalls == 1 && jobKind == 0, "job current clock");
++    check(jobFirstHits == 1 && jobDaysHits == 1 && jobEndHits == 1 && jobBindHits == 3, "job dispatch");
++    jobChange = false;
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -3577,6 +3813,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " due checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--job-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--job"))) {
++            jobMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " job checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -3638,6 +3880,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " due dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--job-dispatch")) {
++            jobDispatch();
++            std::cout << "PASS: " << checks << " job dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

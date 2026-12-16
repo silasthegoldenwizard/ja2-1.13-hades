@@ -1,0 +1,518 @@
+diff --git a/Laptop/NativeAdditionalFiles.h b/Laptop/NativeAdditionalFiles.h
+new file mode 100644
+index 0000000..fc6ab6e
+--- /dev/null
++++ b/Laptop/NativeAdditionalFiles.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include "types.h"
++#include "expat.h"
++#include <list>
++
++#define ADDFILES_NAME_MAX_LENGTH    (16)
++#define ADDFILES_PATH_MAX_LENGTH    (128)
++
++typedef struct
++{
++	CHAR16		name[ADDFILES_NAME_MAX_LENGTH + 1];  // in-game displayed name of file
++	CHAR8		path[ADDFILES_PATH_MAX_LENGTH + 1];  // local path to file under "/Laptop" dir
++	BOOLEAN		atInit;     // is the file available from game init
++	UINT8		font;       // font code
++	UINT8		textColor;  // text color code
++	UINT8		bkgdColor;  // text background color code
++	UINT8       fileCode;   // file code to integrate with vanilla files (starts with ADDITIONAL_FILE_0)
++} AdditionalFiles_Descriptor;
++
++XML_Status ParseAdditionalFiles(XML_Parser parser, const char* data, int size,
++                                std::list<AdditionalFiles_Descriptor>& destination);
+diff --git a/Laptop/files.cpp b/Laptop/files.cpp
+index fe33b0e..752c278 100644
+--- a/Laptop/files.cpp
++++ b/Laptop/files.cpp
+@@ -17,6 +17,7 @@
+ 	#include "GameSettings.h"
+ 	#include "XML.h"
+ 	#include "expat.h"
++#include "NativeAdditionalFiles.h"
+ 	#include "Debug Control.h"
+ #ifdef P710_RUST_LAPTOP
+ #include "ja2_laptop.h"
+@@ -284,21 +285,26 @@ FileRecordWidthPtr CreateWidthRecordsForTerroristFile( void );
+ FileRecordWidthPtr CreateRecordWidth( 	INT32 iRecordNumber, INT32 iRecordWidth, INT32 iRecordHeightAdjustment, UINT8 ubFlags );
+ 
+ // sun_alf: functionality of additional files processing
+-#define ADDFILES_NAME_MAX_LENGTH    (16)
+-#define ADDFILES_PATH_MAX_LENGTH    (128)
+-
+ constexpr std::size_t kAdditionalFilePathCapacity = sizeof(TABLEDATA_DIRECTORY TABLEDATA_LAPTOP_DIRECTORY) + ADDFILES_PATH_MAX_LENGTH;
+-typedef struct
++
++#ifdef P710_RUST_LAPTOP
++static_assert(MAX_CHAR_DATA_LENGTH == 500 && MAX_FONTS == 25);
++static_assert(ADDITIONAL_FILE_0 == 100 && ADDITIONAL_FILE_MAX == 199);
++static_assert(sizeof(Ja2CatalogState) == 12 && sizeof(Ja2CatalogStep) == 20);
++
++static const char* const additionalTags[] = {
++	"", "AdditionalFiles", "File", "Name", "Path", "AtInit", "Font", "TextColor", "BkgdColor"
++};
++
++static UINT8 AdditionalTag(const XML_Char* name)
+ {
+-	CHAR16		name[ADDFILES_NAME_MAX_LENGTH + 1];  // in-game displayed name of file
+-	CHAR8		path[ADDFILES_PATH_MAX_LENGTH + 1];  // local path to file under "/Laptop" dir
+-	BOOLEAN		atInit;     // is the file available from game init
+-	UINT8		font;       // font code
+-	UINT8		textColor;  // text color code
+-	UINT8		bkgdColor;  // text background color code
+-	UINT8       fileCode;   // file code to integrate with vanilla files (starts with ADDITIONAL_FILE_0)
+-} AdditionalFiles_Descriptor;
++	for (UINT8 i = 1; i < sizeof(additionalTags) / sizeof(*additionalTags); ++i)
++		if (strcmp(name, additionalTags[i]) == 0) return i;
++	return 0;
++}
++#endif
+ 
++#ifndef P710_RUST_LAPTOP
+ typedef enum
+ {
+ 	ADDFILES_ELEMENT_NONE = 0,
+@@ -306,14 +312,20 @@ typedef enum
+ 	ADDFILES_ELEMENT_FILE,
+ 	ADDFILES_ELEMENT,
+ } AdditionalFiles_ParseStage;
++#endif
+ 
+ typedef struct
+ {
++#ifdef P710_RUST_LAPTOP
++	Ja2CatalogState state;
++#else
+ 	AdditionalFiles_ParseStage curElement;
+-	CHAR8		szCharData[MAX_CHAR_DATA_LENGTH + 1];
+ 	UINT32		currentDepth;
+ 	UINT32		maxReadDepth;
+ 	UINT8		fileCode;
++#endif
++	CHAR8		szCharData[MAX_CHAR_DATA_LENGTH + 1];
++	std::list<AdditionalFiles_Descriptor>* destination;
+ 
+ 	AdditionalFiles_Descriptor parsedData;
+ } AdditionalFiles_ParseData;
+@@ -375,11 +387,16 @@ static INT32 AdditionalFiles_GetFontHandler( UINT8 font )
+ 
+ static BOOLEAN AdditionalFiles_IsValid( AdditionalFiles_Descriptor *descr )
+ {
++#ifndef P710_RUST_LAPTOP
+ 	BOOLEAN result = FALSE;
++#endif
+ 	CHAR8 fileName[kAdditionalFilePathCapacity] = TABLEDATA_DIRECTORY TABLEDATA_LAPTOP_DIRECTORY;
+ 	strncat( fileName, descr->path, ADDFILES_PATH_MAX_LENGTH );
+ 	BOOLEAN exists = FileExists( fileName );
+ 
++#ifdef P710_RUST_LAPTOP
++	return ja2_laptop_catalog_valid(exists, descr->name[0] != 0, descr->font, descr->fileCode);
++#else
+ 	if ( exists && wcslen( descr->name ) > 0 &&
+ 		(INT32)descr->font <= MAX_FONTS &&
+ 		ADDITIONAL_FILE_0 <= descr->fileCode && descr->fileCode <= ADDITIONAL_FILE_MAX )
+@@ -388,12 +405,19 @@ static BOOLEAN AdditionalFiles_IsValid( AdditionalFiles_Descriptor *descr )
+ 	}
+ 		
+ 	return result;
++#endif
+ }
+ 
+ // Process the opening tag in this expat callback.
+ static void XMLCALL AdditionalFiles_StartElementHandler( void *userData, const XML_Char *name, const XML_Char **atts )
+ {
+ 	AdditionalFiles_ParseData *pData = (AdditionalFiles_ParseData*) userData;
++#ifdef P710_RUST_LAPTOP
++	const auto step = ja2_laptop_catalog_event(pData->state, 0, AdditionalTag(name), 0, 0);
++	pData->state = step.state;
++	if (step.action == 2) pData->parsedData = {};
++	if (step.action == 1 || step.action == 2) pData->szCharData[0] = '\0';
++#else
+ 
+ 	if ( pData->currentDepth <= pData->maxReadDepth )
+ 	{
+@@ -423,6 +447,7 @@ static void XMLCALL AdditionalFiles_StartElementHandler( void *userData, const X
+ 		pData->szCharData[0] = '\0';
+ 	}
+ 	pData->currentDepth++;
++#endif
+ }
+ 
+ // Process any text content in this callback.
+@@ -430,8 +455,36 @@ static void XMLCALL AdditionalFiles_CharacterDataHandler( void *userData, const
+ {
+ 	AdditionalFiles_ParseData *pData = (AdditionalFiles_ParseData*) userData;
+ 
++#ifdef P710_RUST_LAPTOP
++	const auto used = static_cast<UINT32>(strlen(pData->szCharData));
++	const auto step = ja2_laptop_catalog_event(pData->state, 1, 0, used, static_cast<UINT32>(len));
++	pData->state = step.state;
++	if (step.amount && step.amount <= MAX_CHAR_DATA_LENGTH - used && step.amount <= static_cast<UINT32>(len))
++		strncat(pData->szCharData, str, step.amount);
++#else
+ 	if ( pData->currentDepth <= pData->maxReadDepth && strlen( pData->szCharData ) < MAX_CHAR_DATA_LENGTH )
+ 		strncat( pData->szCharData, str, __min( (unsigned int)len, MAX_CHAR_DATA_LENGTH - strlen( pData->szCharData ) ) );
++#endif
++}
++
++static void SetAdditionalFileField(AdditionalFiles_ParseData* pData, const XML_Char* name)
++{
++	if ( strcmp( name, "Name" ) == 0 )
++	{
++		std::string strName( pData->szCharData );
++		std::wstring wstrName = utf8_to_wstring( strName );
++		wcsncpy( pData->parsedData.name, wstrName.c_str(), ADDFILES_NAME_MAX_LENGTH );
++	}
++	else if ( strcmp( name, "Path" ) == 0 )
++		strncpy( (CHAR8*)pData->parsedData.path, pData->szCharData, ADDFILES_PATH_MAX_LENGTH );
++	else if ( strcmp( name, "AtInit" ) == 0 )
++		pData->parsedData.atInit = (BOOLEAN)atol( pData->szCharData );
++	else if ( strcmp( name, "Font" ) == 0 )
++		pData->parsedData.font = (UINT8)atol( pData->szCharData );
++	else if ( strcmp( name, "TextColor" ) == 0 )
++		pData->parsedData.textColor = (UINT8)atol( pData->szCharData );
++	else if ( strcmp( name, "BkgdColor" ) == 0 )
++		pData->parsedData.bkgdColor = (UINT8)atol( pData->szCharData );
+ }
+ 
+ // Process the closing tag in this expat callback.
+@@ -439,6 +492,18 @@ static void XMLCALL AdditionalFiles_EndElementHandler( void *userData, const XML
+ {
+ 	AdditionalFiles_ParseData *pData = (AdditionalFiles_ParseData*) userData;
+ 
++#ifdef P710_RUST_LAPTOP
++	const auto step = ja2_laptop_catalog_event(pData->state, 2, AdditionalTag(name), 0, 0);
++	pData->state = step.state;
++	if (step.action == 9)
++	{
++		pData->parsedData.fileCode = step.code;
++		if (AdditionalFiles_IsValid(&pData->parsedData))
++			pData->destination->push_back(pData->parsedData);
++	}
++	else if (step.action >= 3 && step.action <= 8)
++		SetAdditionalFileField(pData, additionalTags[step.action]);
++#else
+ 	if ( pData->currentDepth <= pData->maxReadDepth )
+ 	{
+ 		if ( pData->curElement == ADDFILES_ELEMENT_ADDITIONALFILES && strcmp( name, "AdditionalFiles" ) == 0 )
+@@ -450,39 +515,37 @@ static void XMLCALL AdditionalFiles_EndElementHandler( void *userData, const XML
+ 			pData->parsedData.fileCode = pData->fileCode++;
+ 			if ( AdditionalFiles_IsValid( &pData->parsedData ) == TRUE )
+ 			{
+-				g_AdditionalFilesList.push_back( pData->parsedData );
++				pData->destination->push_back( pData->parsedData );
+ 			}
+ 
+ 			pData->curElement = ADDFILES_ELEMENT_ADDITIONALFILES;
+ 		}
+ 		else if ( pData->curElement == ADDFILES_ELEMENT )
+ 		{
+-			if ( strcmp( name, "Name" ) == 0 )
+-			{
+-				std::string strName( pData->szCharData );
+-				std::wstring wstrName = utf8_to_wstring( strName );
+-				wcsncpy( pData->parsedData.name, wstrName.c_str(), ADDFILES_NAME_MAX_LENGTH );
+-			}
+-			else if ( strcmp( name, "Path" ) == 0 )
+-				strncpy( (CHAR8*)pData->parsedData.path, pData->szCharData, ADDFILES_PATH_MAX_LENGTH );
+-			else if ( strcmp( name, "AtInit" ) == 0 )
+-				pData->parsedData.atInit = (BOOLEAN)atol( pData->szCharData );
+-			else if ( strcmp( name, "Font" ) == 0 )
+-				pData->parsedData.font = (UINT8)atol( pData->szCharData );
+-			else if ( strcmp( name, "TextColor" ) == 0 )
+-				pData->parsedData.textColor = (UINT8)atol( pData->szCharData );
+-			else if ( strcmp( name, "BkgdColor" ) == 0 )
+-				pData->parsedData.bkgdColor = (UINT8)atol( pData->szCharData );
+-			
++			SetAdditionalFileField(pData, name);
+ 			pData->curElement = ADDFILES_ELEMENT_FILE;
+ 		}
+ 
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ // Parse AdditionalFiles.xml and build list of file descriptors
++XML_Status ParseAdditionalFiles(XML_Parser parser, const char* data, int size,
++                                std::list<AdditionalFiles_Descriptor>& destination)
++{
++	AdditionalFiles_ParseData state{};
++	state.destination = &destination;
++	XML_SetElementHandler(parser, AdditionalFiles_StartElementHandler, AdditionalFiles_EndElementHandler);
++	XML_SetCharacterDataHandler(parser, AdditionalFiles_CharacterDataHandler);
++	XML_SetUserData(parser, &state);
++	const auto status = XML_Parse(parser, data, size, TRUE);
++	XML_SetUserData(parser, nullptr);
++	return status;
++}
++
+ static void LocateAdditionalFiles( )
+ {
+ 	g_AdditionalFilesList.clear();
+@@ -501,15 +564,8 @@ static void LocateAdditionalFiles( )
+ 			if ( FileRead( hFile, fileBuffer, uiFileSize, &uiBytesRead ) )
+ 			{
+ 				XML_Parser parser = XML_ParserCreate( NULL );
+-				XML_SetElementHandler( parser, AdditionalFiles_StartElementHandler, AdditionalFiles_EndElementHandler );
+-				XML_SetCharacterDataHandler( parser, AdditionalFiles_CharacterDataHandler );
+-
+-				AdditionalFiles_ParseData pData;
+-				memset( &pData, 0, sizeof( pData ) );
+-				XML_SetUserData( parser, &pData );
+-
+ 				fileBuffer[uiFileSize] = 0;  // put a safe-guard null terminator
+-				if ( XML_Parse( parser, fileBuffer, uiFileSize, TRUE ) != XML_STATUS_OK )
++				if (ParseAdditionalFiles(parser, fileBuffer, uiFileSize, g_AdditionalFilesList) != XML_STATUS_OK)
+ 				{
+ 					CHAR8 errorBuf[MAX_CHAR_DATA_LENGTH];
+ 					sprintf( errorBuf, "XML Parser Error in %s: %s at line %d", LAPTOPADDITIONALFILESFILENAME, XML_ErrorString( XML_GetErrorCode( parser ) ), XML_GetCurrentLineNumber( parser ) );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fa14779..c66bb88 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z10FileExistsPKc"
+   "LINKER:--wrap=_Z16MarkButtonsDirtyv"
+   "LINKER:--wrap=_Z13GetFontHeighti"
+   "LINKER:--wrap=_Z15WFGetFontHeighti"
+@@ -867,6 +868,7 @@ add_test(NAME laptop.letter COMMAND p710_native_laptop_state_tests --letter)
+ add_test(NAME laptop.reader COMMAND p710_native_laptop_state_tests --reader)
+ add_test(NAME laptop.paper COMMAND p710_native_laptop_state_tests --paper)
+ add_test(NAME laptop.document COMMAND p710_native_laptop_state_tests --document)
++add_test(NAME laptop.catalog COMMAND p710_native_laptop_state_tests --catalog)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -877,7 +879,8 @@ if(P710_RUST_LAPTOP)
+       letter_add letter_get letter_clear letter_fits letter_layout letter_buttons
+       reader_select reader_turn reader_buttons
+       paper_adjust paper_measure paper_height
+-      document_add document_read document_clear document_head document_next)
++      document_add document_read document_clear document_head document_next
++      catalog_event catalog_valid)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -900,6 +903,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.reader_dispatch COMMAND p710_native_laptop_state_tests --reader-dispatch)
+   add_test(NAME laptop.paper_dispatch COMMAND p710_native_laptop_state_tests --paper-dispatch)
+   add_test(NAME laptop.document_dispatch COMMAND p710_native_laptop_state_tests --document-dispatch)
++  add_test(NAME laptop.catalog_dispatch COMMAND p710_native_laptop_state_tests --catalog-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index cacee52..0dc8433 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -6,6 +6,8 @@
+ #include "GameSettings.h"
+ #include "email.h"
+ #include "files.h"
++#include "NativeAdditionalFiles.h"
++#include <cstring>
+ #include "WordWrap.h"
+ #include "MemMan.h"
+ #include <string>
+@@ -5341,8 +5343,191 @@ void documentDispatch()
+ }
+ #endif
+ 
++using CatalogList = std::list<AdditionalFiles_Descriptor>;
++
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* path) {
++    const auto size = std::strlen(path);
++    return ((size >= 6 && std::strcmp(path + size - 6, "ok.txt") == 0) ||
++            (size >= 128 && std::strspn(path + size - 128, "x") == 128))
++        ? TRUE : FALSE;
++}
++
++static XML_Status catalogParse(const std::string& xml, CatalogList& out) {
++    const auto parser = XML_ParserCreate(nullptr);
++    if (!parser) return XML_STATUS_ERROR;
++    const auto status = ParseAdditionalFiles(
++        parser, xml.data(), static_cast<int>(xml.size()), out);
++    XML_ParserFree(parser);
++    return status;
++}
++
++template<class CatalogChar, std::size_t capacity>
++static bool catalogText(const CatalogChar (&actual)[capacity],
++                        const CatalogChar* expected) {
++    bool match = true;
++    for (auto unit : actual) {
++        record32(static_cast<UINT32>(unit));
++        if (unit != *expected) match = false;
++        if (*expected) ++expected;
++    }
++    return match && !*expected && !actual[capacity - 1];
++}
++
++static void catalogExpect(const CatalogList& out, CatalogList::const_iterator& it,
++                          const wchar_t* name, const char* path, unsigned code,
++                          unsigned init = 0, unsigned font = 0,
++                          unsigned textColor = 0, unsigned bkgdColor = 0) {
++    check(it != out.end(), "descriptor present");
++    if (it == out.end()) return;
++    const auto& file = *it++;
++    check(catalogText(file.name, name), "name and terminator");
++    check(catalogText(file.path, path), "path and terminator");
++    record32(file.atInit);
++    record32(file.font);
++    record32(file.textColor);
++    record32(file.bkgdColor);
++    record32(file.fileCode);
++    check(file.atInit == init && file.font == font &&
++          file.textColor == textColor && file.bkgdColor == bkgdColor &&
++          file.fileCode == code, "descriptor numeric fields");
++}
++
++void catalogMatrix() {
++    const std::string good = "<File><Name>Hidden</Name><Path>ok.txt</Path></File>";
++    CatalogList out;
++    check(catalogParse("<additionalFiles><AdditionalFiles>" + good +
++                       "</AdditionalFiles></additionalFiles>", out) == XML_STATUS_OK,
++          "wrong-case root parses");
++    check(out.empty(), "nested root under wrong root ignored");
++    out.clear();
++
++    const std::string xs(128, 'x');
++    const std::string xml = "<AdditionalFiles><Skip><AdditionalFiles>" + good +
++        "</AdditionalFiles></Skip><file><Name>Hidden</Name><Path>ok.txt</Path></file>"
++        "<File><Name>Caf\xc3\xa9<![CDATA[+]]>&amp;Z</Name><Path>dir&amp;/ok.txt</Path>"
++        "<AtInit>-1</AtInit><Font>25</Font><TextColor>-2</TextColor><BkgdColor>256</BkgdColor></File>"
++        "<File><Name>Discard<Skip>Hidden</Skip>Tail</Name><Path>ok.txt</Path><font>26</font></File>"
++        "<File><name>WrongCase</name><Path>ok.txt</Path></File>"
++        "<File><Name>NoPath</Name></File>"
++        "<File><Name>BadSuffix</Name><Path>ok.txt.bak</Path></File>"
++        "<File><Name>HighFont</Name><Path>ok.txt</Path><Font>26</Font></File>"
++        "<File><Name>NegativeFont</Name><Path>ok.txt</Path><Font>-1</Font></File>"
++        "<File><Name>ReplaceThisName</Name><Name>New</Name><Path>old/ok.txt</Path><Path>ok.txt</Path>"
++        "<Font>26</Font><Font>257</Font><AtInit>" + std::string(499, '0') + "78</AtInit></File>"
++        "<File><Name>0123456789abcdefEXTRA</Name><Path>" + xs + "EXTRA</Path></File>"
++        "<File/><File><Name>Reset</Name><Path>ok.txt</Path></File></AdditionalFiles>";
++    check(catalogParse(xml, out) == XML_STATUS_OK, "matrix parses");
++    auto it = out.cbegin();
++    catalogExpect(out, it, L"Caf\u00e9+&Z", "dir&/ok.txt", 100, 255, 25, 254);
++    catalogExpect(out, it, L"Tail", "ok.txt", 101);
++    catalogExpect(out, it, L"New", "ok.txt", 107, 7, 1);
++    catalogExpect(out, it, L"0123456789abcdef", xs.c_str(), 108);
++    catalogExpect(out, it, L"Reset", "ok.txt", 110);
++    check(it == out.cend(), "no unexpected matrix descriptors");
++
++    out.clear();
++    check(catalogParse("<AdditionalFiles>" + good +
++                       "<File><Name>Uncommitted</Name><Path>ok.txt</Path></AdditionalFiles>",
++                       out) == XML_STATUS_ERROR, "mismatched closing tag");
++    it = out.cbegin();
++    catalogExpect(out, it, L"Hidden", "ok.txt", 100);
++    check(it == out.cend(), "only closed prefix committed");
++
++    out.clear();
++    std::string wrap = "<AdditionalFiles>";
++    for (unsigned i = 0; i < 258; ++i)
++        wrap += "<File><Name>" + std::to_string(i) + "</Name><Path>ok.txt</Path></File>";
++    wrap += "</AdditionalFiles>";
++    check(catalogParse(wrap, out) == XML_STATUS_OK, "wrap document parses");
++    check(out.size() == 102, "code range filters across wrap");
++    it = out.cbegin();
++    for (unsigned i = 0; i < 258; ++i) {
++        const unsigned code = (100 + i) % 256;
++        if (code >= 100 && code <= 199)
++            catalogExpect(out, it, std::to_wstring(i).c_str(), "ok.txt", code);
++    }
++    check(it == out.cend(), "no descriptors outside code range");
++}
++
++#ifdef P710_RUST_LAPTOP
++static unsigned catalogMode, catalogEvents, catalogValidations, catalogEdits;
++static UINT8 catalogValidatedCode, catalogRealValid;
++
++extern "C" Ja2CatalogStep __real_ja2_laptop_catalog_event(
++    Ja2CatalogState, UINT8, UINT8, UINT32, UINT32);
++extern "C" UINT8 __real_ja2_laptop_catalog_valid(UINT8, UINT8, UINT8, UINT8);
++
++extern "C" Ja2CatalogStep __wrap_ja2_laptop_catalog_event(
++    Ja2CatalogState state, UINT8 kind, UINT8 tag,
++    UINT32 used, UINT32 length) {
++    auto step = __real_ja2_laptop_catalog_event(
++        state, kind, tag, used, length);
++    ++catalogEvents;
++    if (catalogMode == 1 && kind == 2 && step.action == 9 && step.code == 100) {
++        step.code = 199;
++        ++catalogEdits;
++    }
++    if (catalogMode == 2 && kind == 1 && used == 0 &&
++        length == 2 && step.amount == 2 && !catalogEdits) {
++        --step.amount;
++        ++catalogEdits;
++    }
++    return step;
++}
++
++extern "C" UINT8 __wrap_ja2_laptop_catalog_valid(
++    UINT8 exists, UINT8 named, UINT8 font, UINT8 code) {
++    catalogRealValid = __real_ja2_laptop_catalog_valid(
++        exists, named, font, code);
++    ++catalogValidations;
++    catalogValidatedCode = code;
++    if (catalogMode == 3 && catalogRealValid) {
++        ++catalogEdits;
++        return 0;
++    }
++    return catalogRealValid;
++}
++
++void catalogDispatch() {
++    for (catalogMode = 0; catalogMode < 4; ++catalogMode) {
++        catalogEvents = catalogValidations = catalogEdits = 0;
++        catalogValidatedCode = catalogRealValid = 0;
++        CatalogList out;
++        check(catalogParse("<AdditionalFiles><File><Name>AB</Name><Path>ok.txt</Path>"
++                           "</File></AdditionalFiles>", out) == XML_STATUS_OK, "dispatch parses");
++        check(catalogEvents > 0 && catalogValidations == 1 && catalogRealValid != 0, "real Rust calls");
++        check(catalogEdits == (catalogMode == 0 ? 0u : 1u), "one intended mutation");
++        const unsigned code = catalogMode == 1 ? 199 : 100;
++        check(catalogValidatedCode == code, "finish code reaches validation");
++        check(out.size() == (catalogMode == 3 ? 0u : 1u), "validation controls append");
++        if (catalogMode != 3 && !out.empty()) {
++            const auto& file = out.front();
++            check(file.fileCode == code, "finish code reaches descriptor");
++            check(file.name[0] == L'A' &&
++                  (catalogMode == 2 ? file.name[1] == L'\0' :
++                   file.name[1] == L'B' && file.name[2] == L'\0'),
++                  "data amount controls name");
++        }
++    }
++    catalogMode = 0;
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--catalog-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--catalog"))) {
++            catalogMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " catalog checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--catalog-dispatch")) {
++            catalogDispatch();
++            std::cout << "PASS: " << checks << " catalog dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--document-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--document"))) {
+             documentMatrix();

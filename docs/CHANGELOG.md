@@ -1,4 +1,11 @@
-# Changes for the native Linux source preview
+# Changes for Jagged Alliance 2 v1.13 Hades Core
+
+## December 16, 2026 · Rust development snapshot
+
+Add the [Rust workspace and integration patches](RUST-PORT.md). The latest
+lighting work compares how light propagates across map tiles, including
+door state changes. The existing native source preview, its reconstruction
+manifest and the published alpha.2 package remain unchanged.
 
 ## November 21 transactional save-loader checkpoint
 

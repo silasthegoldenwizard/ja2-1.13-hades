@@ -1,0 +1,462 @@
+diff --git a/Strategic/Game Events.cpp b/Strategic/Game Events.cpp
+index 15412e2..371fd58 100644
+--- a/Strategic/Game Events.cpp	
++++ b/Strategic/Game Events.cpp	
+@@ -12,6 +12,7 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_EVENTS
+ #include "ja2_event.h"
++#include <cstddef>
+ extern void RefreshWorldClockFields();
+ #endif
+ 
+@@ -916,6 +917,41 @@ std::vector< std::pair<UINT32, UINT32> > GetAllStrategicEventsOfType( UINT8 ubCa
+ }
+ 
+ //part of the game.sav files (not map files)
++#ifdef P710_RUST_EVENTS
++static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__);
++static_assert(sizeof(STRATEGICEVENT) == 32 && offsetof(STRATEGICEVENT, next) == 0 &&
++              offsetof(STRATEGICEVENT, uiTimeStamp) == 8 && offsetof(STRATEGICEVENT, uiParam) == 12 &&
++              offsetof(STRATEGICEVENT, uiTimeOffset) == 16 && offsetof(STRATEGICEVENT, ubEventType) == 20 &&
++              offsetof(STRATEGICEVENT, ubCallbackID) == 21 && offsetof(STRATEGICEVENT, ubFlags) == 22 &&
++              offsetof(STRATEGICEVENT, bPadding) == 23);
++static_assert(sizeof(Ja2EventPayload) == 15 && sizeof(Ja2EventRecord) == 16);
++
++static void EncodeEventRecord(STRATEGICEVENT& wire, const STRATEGICEVENT& node)
++{
++	const auto data = ja2_event_record_encode({node.uiTimeStamp, node.uiParam, node.uiTimeOffset,
++	                                           node.ubEventType, node.ubCallbackID, node.ubFlags, 0});
++	auto* out = reinterpret_cast<unsigned char*>(&wire);
++	const auto* in = reinterpret_cast<const unsigned char*>(&node);
++	memcpy(out, in, 8);
++	memcpy(out + 8, data.bytes, sizeof(data.bytes));
++	memcpy(out + 23, in + 23, sizeof(wire) - 23);
++}
++
++static void DecodeEventRecord(STRATEGICEVENT& node, const unsigned char* wire)
++{
++	Ja2EventPayload data;
++	memcpy(data.bytes, wire + 8, sizeof(data.bytes));
++	const auto fields = ja2_event_record_decode(data);
++	node.uiTimeStamp = fields.stamp;
++	node.uiParam = fields.param;
++	node.uiTimeOffset = fields.offset;
++	node.ubEventType = fields.event;
++	node.ubCallbackID = fields.callback;
++	node.ubFlags = fields.flags;
++	memcpy(reinterpret_cast<unsigned char*>(&node) + 23, wire + 23, sizeof(node) - 23);
++}
++#endif
++
+ BOOLEAN SaveStrategicEventsToSavedGame( HWFILE hFile )
+ {
+ 	UINT32	uiNumBytesWritten=0;
+@@ -945,7 +981,11 @@ BOOLEAN SaveStrategicEventsToSavedGame( HWFILE hFile )
+ 	while( pTempEvent )
+ 	{
+ 		//save the current structure
++#ifdef P710_RUST_EVENTS
++		EncodeEventRecord(sGameEvent, *pTempEvent);
++#else
+ 		memcpy( &sGameEvent, pTempEvent, sizeof( STRATEGICEVENT ) );
++#endif
+ 
+ 		//write the current strategic event
+ 		FileWrite( hFile, &sGameEvent, sizeof( STRATEGICEVENT ), &uiNumBytesWritten );
+@@ -991,7 +1031,11 @@ BOOLEAN LoadStrategicEventsFromSavedGame(CHAR8** ppBuffer)
+ 
+ 	for (UINT32 cnt = 0; cnt < uiNumGameEvents; ++cnt)
+ 	{
++#ifdef P710_RUST_EVENTS
++		unsigned char decodedEvent[sizeof(STRATEGICEVENT)];
++#else
+ 		STRATEGICEVENT decodedEvent = {};
++#endif
+ 
+ 		if ( !LoadDataFromBuffer(&decodedEvent, *ppBuffer, sizeof(STRATEGICEVENT), "sGameEvent") )
+ 		{
+@@ -1004,7 +1048,11 @@ BOOLEAN LoadStrategicEventsFromSavedGame(CHAR8** ppBuffer)
+ 			gfBufferLoadFailed = true;
+ 			return FALSE;
+ 		}
++#ifdef P710_RUST_EVENTS
++		DecodeEventRecord(*sGameEvent, decodedEvent);
++#else
+ 		memcpy( sGameEvent, &decodedEvent, sizeof( STRATEGICEVENT ) );
++#endif
+ 		sGameEvent->next = NULL;
+ 		if (loadedTail)
+ 		{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 16401ad..105dc56 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -611,11 +611,12 @@ target_link_options(p710_native_event_time_tests PRIVATE
+ add_test(NAME events.control COMMAND p710_native_event_time_tests --control)
+ add_test(NAME events.route COMMAND p710_native_event_time_tests --route)
+ add_test(NAME events.advance COMMAND p710_native_event_time_tests --advance)
++add_test(NAME events.queue COMMAND p710_native_event_time_tests --queue)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+   foreach(symbol IN ITEMS schedule follow due allowed step tail remove
+-      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow)
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate tick finish clock_encode clock_decode level pause running begin commit tomorrow record_encode record_decode)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
+@@ -625,6 +626,7 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.control_dispatch COMMAND p710_native_event_time_tests --control-dispatch)
+   add_test(NAME events.route_dispatch COMMAND p710_native_event_time_tests --route-dispatch)
+   add_test(NAME events.advance_dispatch COMMAND p710_native_event_time_tests --advance-dispatch)
++  add_test(NAME events.queue_dispatch COMMAND p710_native_event_time_tests --queue-dispatch)
+ endif()
+ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index c823448..229d224 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -659,10 +659,320 @@ struct ClockOutput {
+     bool valid = true;
+ };
+ ClockOutput clockOutput;
++constexpr HWFILE queueHandle = 0x5a37u;
++
++static_assert(sizeof(UINT32) == 4 && sizeof(CHAR8) == 1);
++static_assert(sizeof(STRATEGICEVENT*) == 8 && sizeof(STRATEGICEVENT) == 32);
++
++struct QueueWrites
++{
++    UINT32 calls;
++    UINT32 shortAt;
++    BOOLEAN status;
++    std::array<UINT32, 3> sizes;
++    std::array<UINT32, 3> written;
++    std::array<std::array<UINT8, 32>, 3> bytes;
++};
++
++static QueueWrites queueWrites{};
++
++BOOLEAN queueWrite(const void* data, UINT32 size, UINT32* written)
++{
++    check(data && written, "queue write pointers");
++    const UINT32 slot = queueWrites.calls++;
++    *written = 0;
++    if (slot >= queueWrites.sizes.size() || size > queueWrites.bytes[slot].size())
++        return FALSE;
++
++    queueWrites.sizes[slot] = size;
++    std::memcpy(queueWrites.bytes[slot].data(), data, size);
++    *written = slot == queueWrites.shortAt && size != 0 ? size - 1 : size;
++    queueWrites.written[slot] = *written;
++    return queueWrites.status;
++}
++
++static void queueInitNodes(STRATEGICEVENT& first, STRATEGICEVENT& second)
++{
++    std::memset(&first, 0xa5, sizeof(first));
++    std::memset(&second, 0x5a, sizeof(second));
++    first.next = &second;
++    second.next = nullptr;
++    first.uiTimeStamp = 0x12345678u;
++    second.uiTimeStamp = 0x89abcdefu;
++    first.ubCallbackID = 1;
++    second.ubCallbackID = 2;
++    first.ubFlags = 0x80;
++    second.ubFlags = 0x40;
++}
++
++static void queueSaveCase(STRATEGICEVENT& first, STRATEGICEVENT& second,
++                          UINT32 shortAt, BOOLEAN status, UINT8 encodeXor)
++{
++    queueWrites = QueueWrites{};
++    queueWrites.shortAt = shortAt;
++    queueWrites.status = status;
++
++    gpEventList = &first;
++    const bool ok = SaveStrategicEventsToSavedGame(queueHandle) != FALSE;
++    gpEventList = nullptr;
++
++    const bool full = shortAt == 3;
++    const UINT32 calls = full ? 3 : shortAt + 1;
++    check(ok == full, "queue save result");
++    check(queueWrites.calls == calls, "queue save write count");
++    record32(static_cast<UINT32>(ok));
++    record32(queueWrites.calls);
++
++    const UINT32 count = 2;
++    const std::array<const STRATEGICEVENT*, 2> nodes{{&first, &second}};
++    for (UINT32 i = 0; i < calls; ++i)
++    {
++        const UINT32 size = i == 0 ? 4 : 32;
++        check(queueWrites.sizes[i] == size, "queue save requested size");
++        check(queueWrites.written[i] == (i == shortAt ? size - 1 : size),
++              "queue save reported size");
++        record32(queueWrites.sizes[i]);
++        record32(queueWrites.written[i]);
++
++        const UINT8* actual = queueWrites.bytes[i].data();
++        if (i == 0)
++        {
++            UINT32 actualCount = 0;
++            std::memcpy(&actualCount, actual, sizeof(actualCount));
++            check(actualCount == count, "queue save count bytes");
++            record32(actualCount);
++        }
++        else
++        {
++            const auto* live = reinterpret_cast<const UINT8*>(nodes[i - 1]);
++            std::array<UINT8, 24> expected{};
++            std::memcpy(expected.data(), live + 8, expected.size());
++            expected[0] ^= encodeXor;
++
++            check(std::memcmp(actual, live, 8) == 0, "queue save live link bytes");
++            check(std::memcmp(actual + 8, expected.data(), expected.size()) == 0,
++                  "queue save payload and opaque bytes");
++            if (queueWrites.sizes[i] == size)
++                for (UINT32 j = 8; j < size; ++j)
++                    record32(actual[j]);
++        }
++    }
++}
++
++static std::array<CHAR8, 69> queueStorage()
++{
++    std::array<CHAR8, 69> storage{};
++    const UINT32 count = 2;
++    std::memcpy(storage.data(), &count, sizeof(count));
++    for (UINT32 i = 0; i < count; ++i)
++    {
++        auto* raw = reinterpret_cast<UINT8*>(storage.data() + 4 + i * 32);
++        for (UINT32 j = 0; j < 32; ++j)
++            raw[j] = static_cast<UINT8>(0x91u + i * 32u + j);
++
++        const UINT32 stamp = 0x12345678u + i;
++        const UINT32 param = 0x87654321u - i;
++        const UINT32 offset = 0x13579bdfu + i;
++        std::memcpy(raw + 8, &stamp, sizeof(stamp));
++        std::memcpy(raw + 12, &param, sizeof(param));
++        std::memcpy(raw + 16, &offset, sizeof(offset));
++        raw[20] = static_cast<UINT8>(3 + i);
++        raw[21] = static_cast<UINT8>(1 + i);
++        raw[22] = i == 0 ? 0x80 : 0x40;
++    }
++    storage[68] = static_cast<CHAR8>(0x6d);
++    return storage;
++}
++
++static bool queueLoadCase(CHAR8* storage, UINT32 size, bool expect, UINT32 used)
++{
++    gpLoadBufferStart = storage;
++    giLoadBufferSize = static_cast<INT32>(size);
++    gfBufferLoadFailed = FALSE;
++    CHAR8* cursor = storage;
++    const bool ok = LoadStrategicEventsFromSavedGame(&cursor) != FALSE;
++    const bool failed = gfBufferLoadFailed != FALSE;
++    const bool positioned = cursor == storage + used;
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++
++    check(ok == expect, "queue load result");
++    check(failed == !expect, "queue load failure flag");
++    check(positioned, "queue load cursor");
++    if (size == 69 && used == 68)
++        check(positioned && *cursor == static_cast<CHAR8>(0x6d),
++              "queue load trailing sentinel");
++
++    record32(static_cast<UINT32>(ok));
++    record32(static_cast<UINT32>(failed));
++    record32(used);
++    return ok;
++}
++
++static void queueCheckChain(const std::array<CHAR8, 69>& storage, UINT32 decodeXor)
++{
++    const STRATEGICEVENT* first = gpEventList;
++    const STRATEGICEVENT* second = first ? first->next : nullptr;
++    check(first && second && first != second && second->next == nullptr,
++          "queue load rebuilt links");
++    if (!first || !second || first == second)
++        return;
++
++    const std::array<const STRATEGICEVENT*, 2> nodes{{first, second}};
++    for (UINT32 i = 0; i < nodes.size(); ++i)
++    {
++        std::array<UINT8, 24> expected{};
++        std::memcpy(expected.data(), storage.data() + 4 + i * 32 + 8, expected.size());
++        UINT32 stamp = 0;
++        std::memcpy(&stamp, expected.data(), sizeof(stamp));
++        stamp ^= decodeXor;
++        std::memcpy(expected.data(), &stamp, sizeof(stamp));
++
++        const auto* payload = reinterpret_cast<const UINT8*>(nodes[i]) + 8;
++        check(std::memcmp(payload, expected.data(), expected.size()) == 0,
++              "queue load payload and opaque bytes");
++        for (UINT32 j = 0; j < expected.size(); ++j)
++            record32(payload[j]);
++    }
++}
++
++static bool queueReject(CHAR8* storage, UINT32 size, UINT32 used)
++{
++    const STRATEGICEVENT* first = gpEventList;
++    const STRATEGICEVENT* second = first ? first->next : nullptr;
++    const bool ok = queueLoadCase(storage, size, false, used);
++    const bool preserved = !ok && gpEventList == first &&
++        (!first || (first->next == second && (!second || second->next == nullptr)));
++    check(preserved, "queue rejected load preserves links");
++    return preserved;
++}
++
++static void queueEmpty()
++{
++    std::array<CHAR8, 4> empty{};
++    queueLoadCase(empty.data(), static_cast<UINT32>(empty.size()), true, 4);
++    check(gpEventList == nullptr, "queue empty load clears list");
++}
++
++void queueMatrix()
++{
++    STRATEGICEVENT first;
++    STRATEGICEVENT second;
++    queueInitNodes(first, second);
++    check(!gpEventList, "queue initially empty");
++    queueSaveCase(first, second, 3, TRUE, 0);
++    for (UINT32 stop = 0; stop < 3; ++stop)
++        queueSaveCase(first, second, stop, TRUE, 0);
++    queueSaveCase(first, second, 3, FALSE, 0);
++
++    const auto miniEvents = gGameExternalOptions.fMiniEventsEnabled;
++    gGameExternalOptions.fMiniEventsEnabled = FALSE;
++    auto storage = queueStorage();
++    if (queueLoadCase(storage.data(), static_cast<UINT32>(storage.size()), true, 68))
++    {
++        queueCheckChain(storage, 0);
++        for (UINT32 size = 0; size < 68; ++size)
++            queueReject(storage.data(), size, size < 4 ? 0 : 4);
++
++        auto impossible = storage;
++        const UINT32 count = 0xffffffffu;
++        std::memcpy(impossible.data(), &count, sizeof(count));
++        queueReject(impossible.data(), static_cast<UINT32>(impossible.size()), 4);
++        queueCheckChain(storage, 0);
++    }
++    queueEmpty();
++    gGameExternalOptions.fMiniEventsEnabled = miniEvents;
++}
++
++#ifdef P710_RUST_EVENTS
++extern "C" Ja2EventPayload __real_ja2_event_record_encode(Ja2EventRecord value);
++extern "C" Ja2EventRecord __real_ja2_event_record_decode(Ja2EventPayload payload);
++
++static_assert(sizeof(Ja2EventRecord) == 16 && sizeof(Ja2EventPayload) == 15);
++static_assert(offsetof(Ja2EventRecord, stamp) == 0 && offsetof(Ja2EventRecord, param) == 4 &&
++              offsetof(Ja2EventRecord, offset) == 8 && offsetof(Ja2EventRecord, event) == 12 &&
++              offsetof(Ja2EventRecord, callback) == 13 && offsetof(Ja2EventRecord, flags) == 14 &&
++              offsetof(Ja2EventRecord, reserved) == 15 && offsetof(Ja2EventPayload, bytes) == 0);
++
++static constexpr UINT8 queueEncodeXor = 0x39;
++static constexpr UINT32 queueDecodeXor = 0x00005a00u;
++static bool queueMutate = false;
++static bool queueReservedOK = true;
++static UINT32 queueEncodeCalls = 0;
++static UINT32 queueDecodeCalls = 0;
++
++extern "C" Ja2EventPayload __wrap_ja2_event_record_encode(Ja2EventRecord value)
++{
++    ++queueEncodeCalls;
++    queueReservedOK = queueReservedOK && value.reserved == 0;
++    Ja2EventPayload payload = __real_ja2_event_record_encode(value);
++    if (queueMutate)
++        payload.bytes[0] ^= queueEncodeXor;
++    return payload;
++}
++
++extern "C" Ja2EventRecord __wrap_ja2_event_record_decode(Ja2EventPayload payload)
++{
++    ++queueDecodeCalls;
++    Ja2EventRecord value = __real_ja2_event_record_decode(payload);
++    queueReservedOK = queueReservedOK && value.reserved == 0;
++    if (queueMutate)
++        value.stamp ^= queueDecodeXor;
++    return value;
++}
++
++static void queueCheckDispatchCounts(UINT32 encode, UINT32 decode)
++{
++    check(queueEncodeCalls == encode, "queue Rust encode count");
++    check(queueDecodeCalls == decode, "queue Rust decode count");
++    check(queueReservedOK, "queue Rust canonical reserved byte");
++    record32(queueEncodeCalls);
++    record32(queueDecodeCalls);
++    record32(static_cast<UINT32>(queueReservedOK));
++}
++
++void queueDispatch()
++{
++    STRATEGICEVENT first;
++    STRATEGICEVENT second;
++    queueInitNodes(first, second);
++    queueMutate = true;
++    queueEncodeCalls = 0;
++    queueDecodeCalls = 0;
++
++    queueSaveCase(first, second, 3, TRUE, queueEncodeXor);
++    queueCheckDispatchCounts(2, 0);
++
++    const auto miniEvents = gGameExternalOptions.fMiniEventsEnabled;
++    gGameExternalOptions.fMiniEventsEnabled = FALSE;
++    auto storage = queueStorage();
++    const bool loaded =
++        queueLoadCase(storage.data(), static_cast<UINT32>(storage.size()), true, 68);
++    queueCheckDispatchCounts(2, 2);
++    if (loaded)
++    {
++        queueCheckChain(storage, queueDecodeXor);
++        for (UINT32 size = 0; size < 68; ++size)
++        {
++            const bool preserved = queueReject(storage.data(), size, size < 4 ? 0 : 4);
++            queueCheckDispatchCounts(2, 2);
++            if (!preserved)
++                break;
++        }
++    }
++    queueEmpty();
++    queueCheckDispatchCounts(2, 2);
++    gGameExternalOptions.fMiniEventsEnabled = miniEvents;
++    queueMutate = false;
++}
++#endif
++
+ constexpr HWFILE clockHandle = 0x5a31u;
+ 
+ extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
+ extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 size, UINT32* written) {
++    if (file == queueHandle) return queueWrite(src, size, written);
+     if (file != clockHandle) return __real__Z9FileWritejPKvjPj(file, src, size, written);
+     auto& out = clockOutput;
+     if (out.writes >= 19 || out.writes > out.reject || size != clockWidths[out.writes] ||
+@@ -1399,6 +1709,20 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " route dispatch checks\n";
+             return 0;
+         }
++#endif
++        if (argc == 2 && (!std::strcmp(argv[1], "--queue") || !std::strcmp(argv[1], "--queue-record"))) {
++            recording = !std::strcmp(argv[1], "--queue-record");
++            queueMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " queue checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--queue-dispatch")) {
++            queueDispatch();
++            std::cout << "PASS: " << checks << " queue dispatch checks\n";
++            return 0;
++        }
+ #endif
+         if (argc == 2 && (!std::strcmp(argv[1], "--advance") || !std::strcmp(argv[1], "--advance-record"))) {
+             recording = !std::strcmp(argv[1], "--advance-record");

@@ -1,0 +1,759 @@
+diff --git b/sgp/NativeMovieBuffer.inc b/sgp/NativeMovieBuffer.inc
+new file mode 100644
+index 0000000..c9cb206
+--- /dev/null
++++ b/sgp/NativeMovieBuffer.inc
+@@ -0,0 +1,7 @@
++#ifdef P710_RUST_AUDIO
++        pitch = static_cast<int>(layout.pitch);
++        rgb.resize(static_cast<std::size_t>(layout.bytes) + AV_INPUT_BUFFER_PADDING_SIZE);
++#else
++        pitch=(width*2+63)&~63;
++        rgb.resize(static_cast<std::size_t>(pitch)*height+AV_INPUT_BUFFER_PADDING_SIZE);
++#endif
+diff --git b/sgp/NativeMovieClock.inc b/sgp/NativeMovieClock.inc
+new file mode 100644
+index 0000000..4983cb2
+--- /dev/null
++++ b/sgp/NativeMovieClock.inc
+@@ -0,0 +1,42 @@
++#ifdef P710_RUST_AUDIO
++        Ja2MovieClock clock{firstPts, frame->best_effort_timestamp, frame->duration, 0,
++                            lastTime, nextTime, defaultDuration, 0, 0, 0};
++        std::uint64_t at = 0, duration = 0;
++        for (;;) {
++            enum : std::uint32_t { ScaleTime = 1, ScaleDuration, InvalidPts, Nonmonotonic, Beyond, Ready };
++            const auto time = ja2_audio_movie_time(clock);
++            firstPts = time.first;
++            if (time.action == ScaleTime || time.action == ScaleDuration) {
++                clock.first = time.first;
++                clock.at = time.at;
++                clock.previous = time.action;
++                clock.ms = av_rescale_q(time.scale, format->streams[stream]->time_base, AVRational{1,1000});
++                continue;
++            }
++            if (time.action == InvalidPts) return fail("Invalid movie presentation timestamp");
++            if (time.action == Nonmonotonic) return fail("Nonmonotonic movie timestamps");
++            if (time.action != Ready) return fail("Movie timeline exceeds bounded playback clock");
++            at = time.at;
++            duration = time.duration;
++            break;
++        }
++        lastTime = at;
++        nextTime = at + duration;
++#else
++        std::uint64_t at=nextTime,duration=defaultDuration;
++        const auto pts=frame->best_effort_timestamp;
++        if(pts!=AV_NOPTS_VALUE) {
++            if(firstPts==AV_NOPTS_VALUE) firstPts=pts;
++
++            if(pts<firstPts || (firstPts<0 && pts>INT64_MAX+firstPts)) return fail("Invalid movie presentation timestamp");
++            const auto ms=av_rescale_q(pts-firstPts,format->streams[stream]->time_base,AVRational{1,1000});
++            if(ms<0 || static_cast<std::uint64_t>(ms)<lastTime) return fail("Nonmonotonic movie timestamps");
++            at=static_cast<std::uint64_t>(ms);
++        }
++        if(frame->duration>0) {
++            const auto ms=av_rescale_q(frame->duration,format->streams[stream]->time_base,AVRational{1,1000});
++            if(ms>0) duration=static_cast<std::uint64_t>(ms);
++        }
++        if(duration>10000 || at>UINT32_MAX || duration>UINT32_MAX-at) return fail("Movie timeline exceeds bounded playback clock");
++        lastTime=at; nextTime=at+duration;
++#endif
+diff --git b/sgp/NativeMovieDecode.inc b/sgp/NativeMovieDecode.inc
+new file mode 100644
+index 0000000..548f62b
+--- /dev/null
++++ b/sgp/NativeMovieDecode.inc
+@@ -0,0 +1,112 @@
++#ifdef P710_RUST_AUDIO
++    NativeVideoDecoder::ReadResult next(NativeVideoDecoder::Frame& out) {
++        enum : std::uint32_t {
++            Begin, Receive, Convert, Finish, ExistingError, AlreadyFinished, ReceiveError,
++            Stalled, Flush, FlushError, Read, ReadEnd, ReadError, InvalidPacket, Skip,
++            Send, SendError, Exhausted
++        };
++        std::uint32_t previous = Begin, work = 0;
++        int result = 0;
++        for (;;) {
++            const std::uint32_t status = result >= 0 ? 0u : result == AVERROR_EOF ? 1u :
++                                         result == AVERROR(EAGAIN) ? 2u : 3u;
++            const bool got = previous == Read && status == 0;
++            const auto flags = (error.empty() ? 0u : 1u) | (finished ? 2u : 0u) |
++                               (inputEof ? 4u : 0u) | (flushSent ? 8u : 0u) |
++                               (got && (packet->flags & AV_PKT_FLAG_CORRUPT) ? 16u : 0u);
++            const auto step = ja2_audio_movie_step(previous, status, flags, work,
++                got ? packet->size : 0, got ? packet->stream_index : 0, stream);
++            previous = step.action;
++            work = step.work;
++            switch (step.action) {
++            case Receive:
++                result = avcodec_receive_frame(codec, frame);
++                continue;
++            case Convert: {
++                const bool valid = convert(out);
++                av_frame_unref(frame);
++                return {valid, false, !valid};
++            }
++            case Finish:
++                finished = true;
++                return {false, true, false};
++            case AlreadyFinished:
++                return {false, true, false};
++            case ExistingError:
++                return {false, false, true};
++            case ReceiveError:
++                fail("Movie video decode failed", result);
++                break;
++            case Stalled:
++                fail("Movie decoder stalled while draining");
++                break;
++            case Flush:
++                result = avcodec_send_packet(codec, nullptr);
++                flushSent = true;
++                continue;
++            case FlushError:
++                fail("Cannot drain movie codec", result);
++                break;
++            case Read:
++                result = av_read_frame(format, packet);
++                continue;
++            case ReadEnd:
++                av_packet_unref(packet);
++                inputEof = true;
++                continue;
++            case ReadError:
++                av_packet_unref(packet);
++                fail("Movie demux/read failed", result);
++                break;
++            case InvalidPacket:
++                av_packet_unref(packet);
++                fail("Movie packet corrupt or exceeds bound");
++                break;
++            case Skip:
++                av_packet_unref(packet);
++                continue;
++            case Send:
++                result = avcodec_send_packet(codec, packet);
++                av_packet_unref(packet);
++                continue;
++            case SendError:
++                fail("Movie codec rejected packet", result);
++                break;
++            case Exhausted:
++            default:
++                fail("Movie decoder made no bounded progress");
++                break;
++            }
++            return {false, false, true};
++        }
++    }
++#else
++    NativeVideoDecoder::ReadResult next(NativeVideoDecoder::Frame& out) {
++        if(!error.empty()) return {false,false,true};
++        if(finished) return {false,true,false};
++        for(unsigned work=0;work<65536;++work) {
++            int result=avcodec_receive_frame(codec,frame);
++            if(result>=0) { bool valid=convert(out); av_frame_unref(frame); return {valid,false,!valid}; }
++            if(result==AVERROR_EOF) { finished=true; return {false,true,false}; }
++            if(result!=AVERROR(EAGAIN)) { fail("Movie video decode failed",result); return {false,false,true}; }
++            if(inputEof) {
++                if(flushSent) { fail("Movie decoder stalled while draining"); return {false,false,true}; }
++                result=avcodec_send_packet(codec,nullptr); flushSent=true;
++                if(result<0 && result!=AVERROR_EOF) { fail("Cannot drain movie codec",result); return {false,false,true}; }
++                continue;
++            }
++            result=av_read_frame(format,packet);
++            if(result==AVERROR_EOF) { av_packet_unref(packet); inputEof=true; continue; }
++            if(result<0) { av_packet_unref(packet); fail("Movie demux/read failed",result); return {false,false,true}; }
++
++
++            if(packet->size<0 || packet->size>MaxPacketBytes || (packet->flags&AV_PKT_FLAG_CORRUPT)) {
++                av_packet_unref(packet); fail("Movie packet corrupt or exceeds bound"); return {false,false,true};
++            }
++            if(packet->stream_index!=stream) { av_packet_unref(packet); continue; }
++            result=avcodec_send_packet(codec,packet); av_packet_unref(packet);
++            if(result<0) { fail("Movie codec rejected packet",result); return {false,false,true}; }
++        }
++        fail("Movie decoder made no bounded progress"); return {false,false,true};
++    }
++#endif
+diff --git b/sgp/NativeMoviePlan.inc b/sgp/NativeMoviePlan.inc
+new file mode 100644
+index 0000000..65d6802
+--- /dev/null
++++ b/sgp/NativeMoviePlan.inc
+@@ -0,0 +1,15 @@
++#ifdef P710_RUST_AUDIO
++        const auto layout = ja2_audio_movie_layout(width, height);
++        if (!layout.pitch) return fail("Movie exceeds bounded native dimensions");
++        for(unsigned i=0;i<format->nb_streams;++i) if(format->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO) audio=true;
++        auto rate=av_guess_frame_rate(format,selected,nullptr);
++        const auto cadence = ja2_audio_movie_cadence(rate.num, rate.den);
++        if (!cadence) return fail("Invalid movie frame cadence");
++        defaultDuration = cadence;
++#else
++        if(!dimensions(width,height)) return fail("Movie exceeds bounded native dimensions");
++        for(unsigned i=0;i<format->nb_streams;++i) if(format->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO) audio=true;
++        auto rate=av_guess_frame_rate(format,selected,nullptr);
++        if(rate.num<=0 || rate.den<=0 || av_q2d(rate)>1000 || av_q2d(rate)<0.1) return fail("Invalid movie frame cadence");
++        defaultDuration=std::max<int64_t>(1,av_rescale_q(1,av_inv_q(rate),AVRational{1,1000}));
++#endif
+diff --git a/sgp/NativeVideoDecoder.cpp b/sgp/NativeVideoDecoder.cpp
+index 5f35867..4f00878 100644
+--- a/sgp/NativeVideoDecoder.cpp
++++ b/sgp/NativeVideoDecoder.cpp
+@@ -26,6 +26,12 @@ extern "C" {
+ namespace {
+ constexpr int IOBytes=32768, MaxDimension=4096, MaxPixels=4096*2160;
+ constexpr int MaxPacketBytes=sgp::NativeCodecContainerPacketLimit;
++#ifdef P710_RUST_AUDIO
++static_assert(sizeof(Ja2MovieLayout) == 8 && sizeof(Ja2MovieClock) == 72);
++static_assert(sizeof(Ja2MovieTime) == 40 && sizeof(Ja2MovieStep) == 8);
++static_assert(MaxDimension == 4096 && MaxPixels == 4096 * 2160);
++static_assert(MaxPacketBytes == 32 * 1024 * 1024 && AV_NOPTS_VALUE == INT64_MIN);
++#endif
+ std::atomic<UINT32> live{0};
+ 
+ 
+@@ -82,11 +88,7 @@ struct NativeVideoDecoder::Impl {
+         stream=av_find_best_stream(format,AVMEDIA_TYPE_VIDEO,-1,-1,&implementation,0);
+         if(stream<0 || !implementation) return fail("No approved movie video decoder",stream);
+         auto* selected=format->streams[stream]; width=selected->codecpar->width; height=selected->codecpar->height;
+-        if(!dimensions(width,height)) return fail("Movie exceeds bounded native dimensions");
+-        for(unsigned i=0;i<format->nb_streams;++i) if(format->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO) audio=true;
+-        auto rate=av_guess_frame_rate(format,selected,nullptr);
+-        if(rate.num<=0 || rate.den<=0 || av_q2d(rate)>1000 || av_q2d(rate)<0.1) return fail("Invalid movie frame cadence");
+-        defaultDuration=std::max<int64_t>(1,av_rescale_q(1,av_inv_q(rate),AVRational{1,1000}));
++#include "NativeMoviePlan.inc"
+         codec=avcodec_alloc_context3(implementation); if(!codec) return fail("Cannot allocate movie codec");
+         result=avcodec_parameters_to_context(codec,selected->codecpar);
+         if(result<0) return fail("Cannot apply movie codec parameters",result);
+@@ -96,8 +98,7 @@ struct NativeVideoDecoder::Impl {
+         if(result<0) return fail("Cannot open approved movie codec",result);
+         packet=av_packet_alloc(); frame=av_frame_alloc();
+         if(!packet || !frame) return fail("Cannot allocate bounded movie packet/frame");
+-        pitch=(width*2+63)&~63;
+-        rgb.resize(static_cast<std::size_t>(pitch)*height+AV_INPUT_BUFFER_PADDING_SIZE);
++#include "NativeMovieBuffer.inc"
+         return true;
+     }
+     bool convert(NativeVideoDecoder::Frame& out) {
+@@ -107,53 +108,11 @@ struct NativeVideoDecoder::Impl {
+         if(!scaler) return fail("Cannot allocate movie RGB565 converter");
+         UINT8* output[4]={rgb.data(),nullptr,nullptr,nullptr}; const int pitches[4]={pitch,0,0,0};
+         if(sws_scale(scaler,frame->data,frame->linesize,0,height,output,pitches)!=height) return fail("Movie RGB565 conversion failed");
+-        std::uint64_t at=nextTime,duration=defaultDuration;
+-        const auto pts=frame->best_effort_timestamp;
+-        if(pts!=AV_NOPTS_VALUE) {
+-            if(firstPts==AV_NOPTS_VALUE) firstPts=pts;
+-
+-            if(pts<firstPts || (firstPts<0 && pts>INT64_MAX+firstPts)) return fail("Invalid movie presentation timestamp");
+-            const auto ms=av_rescale_q(pts-firstPts,format->streams[stream]->time_base,AVRational{1,1000});
+-            if(ms<0 || static_cast<std::uint64_t>(ms)<lastTime) return fail("Nonmonotonic movie timestamps");
+-            at=static_cast<std::uint64_t>(ms);
+-        }
+-        if(frame->duration>0) {
+-            const auto ms=av_rescale_q(frame->duration,format->streams[stream]->time_base,AVRational{1,1000});
+-            if(ms>0) duration=static_cast<std::uint64_t>(ms);
+-        }
+-        if(duration>10000 || at>UINT32_MAX || duration>UINT32_MAX-at) return fail("Movie timeline exceeds bounded playback clock");
+-        lastTime=at; nextTime=at+duration;
++#include "NativeMovieClock.inc"
+         out={rgb.data(),static_cast<UINT32>(width),static_cast<UINT32>(height),static_cast<UINT32>(pitch),rgb.size(),at,duration};
+         return true;
+     }
+-    NativeVideoDecoder::ReadResult next(NativeVideoDecoder::Frame& out) {
+-        if(!error.empty()) return {false,false,true};
+-        if(finished) return {false,true,false};
+-        for(unsigned work=0;work<65536;++work) {
+-            int result=avcodec_receive_frame(codec,frame);
+-            if(result>=0) { bool valid=convert(out); av_frame_unref(frame); return {valid,false,!valid}; }
+-            if(result==AVERROR_EOF) { finished=true; return {false,true,false}; }
+-            if(result!=AVERROR(EAGAIN)) { fail("Movie video decode failed",result); return {false,false,true}; }
+-            if(inputEof) {
+-                if(flushSent) { fail("Movie decoder stalled while draining"); return {false,false,true}; }
+-                result=avcodec_send_packet(codec,nullptr); flushSent=true;
+-                if(result<0 && result!=AVERROR_EOF) { fail("Cannot drain movie codec",result); return {false,false,true}; }
+-                continue;
+-            }
+-            result=av_read_frame(format,packet);
+-            if(result==AVERROR_EOF) { av_packet_unref(packet); inputEof=true; continue; }
+-            if(result<0) { av_packet_unref(packet); fail("Movie demux/read failed",result); return {false,false,true}; }
+-
+-
+-            if(packet->size<0 || packet->size>MaxPacketBytes || (packet->flags&AV_PKT_FLAG_CORRUPT)) {
+-                av_packet_unref(packet); fail("Movie packet corrupt or exceeds bound"); return {false,false,true};
+-            }
+-            if(packet->stream_index!=stream) { av_packet_unref(packet); continue; }
+-            result=avcodec_send_packet(codec,packet); av_packet_unref(packet);
+-            if(result<0) { fail("Movie codec rejected packet",result); return {false,false,true}; }
+-        }
+-        fail("Movie decoder made no bounded progress"); return {false,false,true};
+-    }
++#include "NativeMovieDecode.inc"
+ };
+ NativeVideoDecoder::NativeVideoDecoder(std::unique_ptr<Impl> p):impl_(std::move(p)) { ++live; }
+ NativeVideoDecoder::~NativeVideoDecoder() { --live; }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 05c86c4..0b5feed 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -907,6 +907,23 @@ static UINT32 fold(UINT32 ScrollFlags)
+       add_test(NAME audio.media_abi COMMAND p710_native_media_tests --abi)
+       add_test(NAME audio.media_dispatch COMMAND p710_native_media_tests --dispatch)
+     endif()
++    add_executable(p710_native_movie_decisions_tests native_movie_decisions_tests.cpp)
++    target_include_directories(p710_native_movie_decisions_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
++    target_link_libraries(p710_native_movie_decisions_tests PRIVATE FFmpeg::avutil)
++    list(APPEND P710_NATIVE_TARGETS p710_native_movie_decisions_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_movie_decisions_tests)
++    add_test(NAME audio.movie_matrix COMMAND p710_native_movie_decisions_tests --matrix)
++    if(P710_RUST_AUDIO)
++      add_dependencies(p710_native_movie_decisions_tests p710_rust_audio_header)
++      target_compile_definitions(p710_native_movie_decisions_tests PRIVATE P710_RUST_AUDIO P710_TEST_MOVIE_CHECK)
++      target_link_libraries(p710_native_movie_decisions_tests PRIVATE ja2_audio_ffi)
++      target_include_directories(p710_native_movie_decisions_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++      target_link_options(p710_native_movie_decisions_tests PRIVATE "LINKER:--wrap=ja2_audio_movie_layout"
++        "LINKER:--wrap=ja2_audio_movie_cadence" "LINKER:--wrap=ja2_audio_movie_time"
++        "LINKER:--wrap=ja2_audio_movie_step")
++      add_test(NAME audio.movie_abi COMMAND p710_native_movie_decisions_tests --abi)
++      add_test(NAME audio.movie_dispatch COMMAND p710_native_movie_decisions_tests --dispatch)
++    endif()
+     add_executable(p710_native_audio_decoder_tests native_audio_decoder_tests.cpp)
+     target_link_libraries(p710_native_audio_decoder_tests PRIVATE p710_sound p710_audio_decoder
+       p710_fileman p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
+diff --git b/tests/native-core/native_movie_decisions_tests.cpp b/tests/native-core/native_movie_decisions_tests.cpp
+new file mode 100644
+index 0000000..9787f29
+--- /dev/null
++++ b/tests/native-core/native_movie_decisions_tests.cpp
+@@ -0,0 +1,429 @@
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#ifdef _WIN32
++#include <fcntl.h>
++#include <io.h>
++#endif
++
++extern "C" {
++#include <libavutil/mathematics.h>
++#include <libavutil/avutil.h>
++#include <libavutil/error.h>
++}
++
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
++
++using std::int64_t;
++using std::uint64_t;
++constexpr int AV_PKT_FLAG_CORRUPT = 2;
++constexpr int AV_INPUT_BUFFER_PADDING_SIZE = 64;
++constexpr int MaxPacketBytes = 32 * 1024 * 1024;
++constexpr int Again = AVERROR(EAGAIN), Eof = AVERROR_EOF, IoError = AVERROR(EIO);
++constexpr int64_t NoPts = AV_NOPTS_VALUE;
++
++struct NativeVideoDecoder {
++    struct Frame { uint64_t at, duration; };
++    struct ReadResult { bool frame, eof, error; };
++};
++
++static std::string test;
++static void need(bool ok, const char* what) {
++    if (!ok) throw std::runtime_error(test + ": " + what);
++}
++[[maybe_unused]] static bool dimensions(int w, int h) {
++    return w >= 1 && w <= 4096 && h >= 1 && h <= 4096 && w * h <= 4096 * 2160;
++}
++
++template<class T> struct Tape {
++    explicit Tape(T value) : fallback(value) {}
++    T fallback;
++    std::vector<T> steps;
++    unsigned calls = 0, lead = 0;
++    T pop() {
++        const unsigned i = calls++;
++        return i >= lead && i - lead < steps.size() ? steps[i - lead] : fallback;
++    }
++};
++struct Read {
++    int result = 0, size = 1, flags = 0, stream = 0;
++};
++using Counts = std::array<unsigned, 6>;
++struct Script {
++    Tape<int> receive{Again}, send{0}, drain{0};
++    Tape<Read> read{Read{}};
++    unsigned packetUnrefs = 0, frameUnrefs = 0;
++    bool packetLive = false, frameLive = false;
++    Counts counts() const {
++        return {receive.calls, read.calls, send.calls, drain.calls, packetUnrefs, frameUnrefs};
++    }
++};
++
++struct AVFrame { int64_t best_effort_timestamp, duration; Script* script; };
++struct AVPacket { int size, flags, stream_index; Script* script; };
++struct AVCodecParameters { AVMediaType codec_type; };
++struct AVStream { AVCodecParameters* codecpar; AVRational time_base; };
++struct AVCodecContext { Script* script; };
++struct AVFormatContext {
++    unsigned nb_streams;
++    AVStream** streams;
++    Script* script;
++    AVRational rate{25, 1};
++    unsigned guesses = 0;
++};
++
++[[maybe_unused]] static AVRational av_guess_frame_rate(AVFormatContext* f, AVStream* s, AVFrame* frame) {
++    need(s == f->streams[1] && frame == nullptr, "av_guess_frame_rate Argumente");
++    ++f->guesses;
++    return f->rate;
++}
++static int avcodec_receive_frame(AVCodecContext* c, AVFrame* f) {
++    auto& s = *c->script;
++    need(f->script == &s && !s.frameLive && !s.packetLive, "receive ohne vorherigen Unref");
++    const int rc = s.receive.pop();
++    s.frameLive = rc >= 0;
++    return rc;
++}
++static void av_frame_unref(AVFrame* f) {
++    auto& s = *f->script;
++    need(s.frameLive, "unerwarteter Frame-Unref");
++    s.frameLive = false;
++    ++s.frameUnrefs;
++    f->best_effort_timestamp = NoPts;
++    f->duration = 0;
++}
++static int av_read_frame(AVFormatContext* f, AVPacket* p) {
++    auto& s = *f->script;
++    need(p->script == &s && !s.packetLive && !s.frameLive, "read ohne vorherigen Unref");
++    const Read r = s.read.pop();
++    *p = {r.size, r.flags, r.stream, &s};
++    s.packetLive = true;
++    return r.result;
++}
++static void av_packet_unref(AVPacket* p) {
++    auto& s = *p->script;
++    need(s.packetLive, "unerwarteter Paket-Unref");
++    s.packetLive = false;
++    ++s.packetUnrefs;
++    *p = {0, 0, -1, &s};
++}
++static int avcodec_send_packet(AVCodecContext* c, const AVPacket* p) {
++    auto& s = *c->script;
++    if (!p) {
++        need(!s.packetLive && !s.frameLive, "Drain mit aktiver Referenz");
++        return s.drain.pop();
++    }
++    need(p->script == &s && s.packetLive && p->stream_index == 1 &&
++         p->size >= 0 && p->size <= MaxPacketBytes && !(p->flags & AV_PKT_FLAG_CORRUPT),
++         "ungültiges Paket an Codec gesendet");
++    return s.send.pop();
++}
++
++struct Impl {
++    AVFormatContext* format = nullptr;
++    AVStream* selected = nullptr;
++    AVCodecContext* codec = nullptr;
++    AVFrame* frame = nullptr;
++    AVPacket* packet = nullptr;
++    int width = 1, height = 1, stream = 1, pitch = 0;
++    std::vector<std::uint8_t> rgb;
++    bool audio = false, inputEof = false, flushSent = false, finished = false;
++    int64_t firstPts = NoPts;
++    uint64_t lastTime = 0, nextTime = 0, defaultDuration = 40;
++    std::string error;
++    int errorCode = 0;
++
++    bool fail(const char* text, int code = 0) {
++        error = text;
++        errorCode = code;
++        return false;
++    }
++    bool plan() {
++#include "NativeMoviePlan.inc"
++#include "NativeMovieBuffer.inc"
++        return true;
++    }
++    bool convert(NativeVideoDecoder::Frame& out) {
++#include "NativeMovieClock.inc"
++        out.at = at;
++        out.duration = duration;
++        return true;
++    }
++#include "NativeMovieDecode.inc"
++};
++
++struct Fixture {
++    Script script;
++    AVCodecParameters other{AVMEDIA_TYPE_DATA}, video{AVMEDIA_TYPE_VIDEO};
++    AVStream s0{&other, {1, 1000}}, s1{&video, {1, 1000}};
++    AVStream* streams[2]{&s0, &s1};
++    AVFormatContext format{2, streams, &script};
++    AVCodecContext codec{&script};
++    AVFrame frame{NoPts, 0, &script};
++    AVPacket packet{0, 0, -1, &script};
++    Impl d;
++    Fixture() {
++        d.format = &format; d.selected = &s1; d.codec = &codec;
++        d.frame = &frame; d.packet = &packet;
++    }
++};
++
++#ifdef P710_TEST_MOVIE_CHECK
++#include "movie_check.h"
++#endif
++
++// NMD1 enthält die Anzahl (u32 LE) und benannte Einträge mit u64-LE-Werten.
++struct Record {
++    std::string bytes;
++    void le(uint64_t v, unsigned n = 8) {
++        for (unsigned i = 0; i < n; ++i) {
++            const unsigned char byte = static_cast<unsigned char>(v & 255);
++            bytes.append(reinterpret_cast<const char*>(&byte), 1);
++            v >>= 8;
++        }
++    }
++    void text(const std::string& s) { le(s.size(), 4); bytes += s; }
++};
++static Record record;
++static unsigned checks = 0;
++static void entry(const char* kind) {
++    ++checks;
++    record.text(kind);
++    record.text(test);
++}
++static void fault(const Impl& d, const char* msg, int code) {
++    need(d.error == msg, "Fehlertext");
++    need(d.errorCode == code, "Fehlercode");
++    record.text(d.error);
++    record.le(static_cast<uint64_t>(d.errorCode));
++}
++
++constexpr char Bounds[] = "Movie exceeds bounded native dimensions";
++constexpr char Cadence[] = "Invalid movie frame cadence";
++constexpr char BadPts[] = "Invalid movie presentation timestamp";
++constexpr char Backwards[] = "Nonmonotonic movie timestamps";
++constexpr char ClockBound[] = "Movie timeline exceeds bounded playback clock";
++constexpr char BadPacket[] = "Movie packet corrupt or exceeds bound";
++
++static void plan(const char* name, int w, int h, AVRational rate, bool withAudio,
++                 int pitch, uint64_t duration, const char* msg = "") {
++    test = name;
++    Fixture f;
++    auto& d = f.d;
++    d.width = w; d.height = h; f.format.rate = rate;
++    if (withAudio) f.other.codec_type = AVMEDIA_TYPE_AUDIO;
++    const bool ok = d.plan();
++    const unsigned guesses = msg == Bounds ? 0U : 1U;
++    const auto size = pitch == 0 ? 0U : static_cast<unsigned>(pitch * h + 64);
++    need(ok == (*msg == '\0') && d.audio == (withAudio && guesses != 0), "Plan/Audio");
++    need(f.format.guesses == guesses && d.defaultDuration == duration, "Bildrate/Dauer");
++    need(d.pitch == pitch && d.rgb.size() == size, "Pitch/Puffergröße");
++    need(std::all_of(d.rgb.begin(), d.rgb.end(), [](auto b) { return b == 0; }), "Pufferinhalt");
++    entry("plan");
++    record.le(ok); record.le(d.audio); record.le(f.format.guesses);
++    record.le(d.defaultDuration); record.le(d.pitch); record.le(d.rgb.size());
++    fault(d, msg, 0);
++}
++
++struct Time { int64_t first = NoPts; uint64_t last = 0, next = 0; };
++constexpr NativeVideoDecoder::Frame untouched{77, 88};
++static void timeline(const Impl& d, Time want, const NativeVideoDecoder::Frame& out, bool ok) {
++    need(d.firstPts == want.first && d.lastTime == want.last && d.nextTime == want.next, "Zeitstatus");
++    need(out.at == (ok ? want.last : untouched.at) &&
++         out.duration == (ok ? want.next - want.last : untouched.duration), "Ausgabezeit");
++    record.le(static_cast<uint64_t>(d.firstPts)); record.le(d.lastTime); record.le(d.nextTime);
++    record.le(d.defaultDuration); record.le(out.at); record.le(out.duration);
++}
++static void clockCase(const char* name, Fixture& f, int64_t pts, int64_t duration,
++                      Time want, const char* msg = "") {
++    test = name;
++    f.frame.best_effort_timestamp = pts; f.frame.duration = duration;
++    auto out = untouched;
++    const bool ok = f.d.convert(out);
++    need(ok == (*msg == '\0'), "convert Rückgabe");
++    entry("clock");
++    record.le(ok);
++    timeline(f.d, want, out, ok);
++    fault(f.d, msg, 0);
++}
++
++enum class Outcome { Frame, Eof, Error };
++static void nextCase(const char* name, Fixture& f, Outcome want, Counts counts,
++                     const char* msg = "", int code = 0, unsigned state = 0, Time time = {}) {
++    test = name;
++    auto out = untouched;
++    auto& d = f.d;
++    const auto r = d.next(out);
++    need(r.frame == (want == Outcome::Frame) && r.eof == (want == Outcome::Eof) &&
++         r.error == (want == Outcome::Error), "next Rückgabe");
++    const unsigned actual = (d.inputEof ? 1U : 0U) | (d.flushSent ? 2U : 0U) | (d.finished ? 4U : 0U);
++    need(actual == state, "EOF/Drain/Finished");
++    const auto got = f.script.counts();
++    constexpr const char* labels[]{"receive", "read", "send", "flush", "packet_unref", "frame_unref"};
++    for (unsigned i = 0; i < got.size(); ++i) need(got[i] == counts[i], labels[i]);
++    need(!f.script.packetLive && !f.script.frameLive, "aktive Referenz nach next");
++    entry("next");
++    record.le(r.frame); record.le(r.eof); record.le(r.error); record.le(actual);
++    for (auto n : got) record.le(n);
++    timeline(d, time, out, r.frame);
++    fault(d, msg, code);
++}
++
++static void plans() {
++    plan("1x1", 1, 1, {25, 1}, false, 64, 40);
++    plan("maximale Breite", 4096, 1, {1, 10}, true, 8192, 10000);
++    plan("maximale Höhe", 1, 4096, {1000, 1}, false, 64, 1);
++    plan("Pitch bündig", 32, 1, {400, 1}, false, 64, 3);
++    plan("Pitch aufgerundet", 33, 1, {24000, 1001}, false, 128, 42);
++    plan("NTSC", 1, 1, {30000, 1001}, false, 64, 33);
++    plan("Flächengrenze", 4096, 2160, {25, 1}, false, 8192, 40);
++    plan("negative Höhe am Rand", INT32_MAX, INT32_MIN, {25,1}, true, 0, 40, Bounds);
++    plan("zu große Fläche", 4096, 2161, {25, 1}, true, 0, 40, Bounds);
++    plan("zu breit", 4097, 1, {25, 1}, false, 0, 40, Bounds);
++    plan("zu hoch", 1, 4097, {25, 1}, false, 0, 40, Bounds);
++    plan("Breite null", 0, 1, {25, 1}, false, 0, 40, Bounds);
++    plan("Höhe negativ", 1, -1, {25, 1}, false, 0, 40, Bounds);
++    plan("unter Mindestkadenz", 1, 1, {1, 11}, true, 0, 40, Cadence);
++    plan("über Höchstkadenz", 1, 1, {1001, 1}, false, 0, 40, Cadence);
++    plan("Zähler null", 1, 1, {0, 1}, false, 0, 40, Cadence);
++    plan("Nenner null", 1, 1, {1, 0}, false, 0, 40, Cadence);
++    plan("negative Kadenz", 1, 1, {-1, 1}, false, 0, 40, Cadence);
++}
++static void clocks() {
++    Fixture f;
++    clockCase("PTS fehlt anfangs", f, NoPts, 0, {NoPts, 0, 40});
++    clockCase("erster PTS negativ", f, -20, 1, {-20, 0, 1});
++    clockCase("gleicher PTS", f, -20, -1, {-20, 0, 40});
++    clockCase("PTS relativ", f, -10, 0, {-20, 10, 50});
++    clockCase("PTS fehlt später", f, NoPts, 0, {-20, 50, 90});
++    clockCase("nichtmonoton", f, -9, 0, {-20, 50, 90}, Backwards);
++    Fixture delayed;
++    clockCase("Fehlender PTS eins", delayed, NoPts, 0, {NoPts, 0, 40});
++    clockCase("Fehlender PTS zwei", delayed, NoPts, 0, {NoPts, 40, 80});
++    clockCase("Später Ursprung bei laufender Uhr", delayed, 123, 0, {123, 40, 80}, Backwards);
++    Fixture b;
++    clockCase("Ursprung minus eins", b, -1, 0, {-1, 0, 40});
++    clockCase("Differenz maximal", b, INT64_MAX - 1, 0, {-1, 0, 40}, ClockBound);
++    clockCase("Differenz überläuft", b, INT64_MAX, 0, {-1, 0, 40}, BadPts);
++    Fixture p;
++    p.d.firstPts = 8;
++    clockCase("PTS vor Ursprung", p, 7, 0, {8, 0, 0}, BadPts);
++    Fixture r;
++    r.s1.time_base = {1, 3000};
++    clockCase("Dauer rundet auf null", r, NoPts, 1, {NoPts, 0, 40});
++    clockCase("Dauer rundet auf zwei", r, NoPts, 5, {NoPts, 40, 42});
++    Fixture l;
++    clockCase("Dauer exakt am Limit", l, 5, 10000, {5, 0, 10000});
++    clockCase("Dauer über Limit", l, 6, 10001, {5, 0, 10000}, ClockBound);
++    Fixture m;
++    m.d.nextTime = UINT32_MAX - 40U;
++    clockCase("Ende exakt bei UINT32_MAX", m, NoPts, 0, {NoPts, UINT32_MAX - 40U, UINT32_MAX});
++    clockCase("Ende über UINT32_MAX", m, NoPts, 0, {NoPts, UINT32_MAX - 40U, UINT32_MAX}, ClockBound);
++    Fixture a;
++    a.d.nextTime = uint64_t{UINT32_MAX} + 1;
++    clockCase("Start über UINT32_MAX", a, NoPts, 0, {NoPts, 0, a.d.nextTime}, ClockBound);
++    Fixture edge;
++    edge.d.defaultDuration = 10000;
++    edge.d.nextTime = UINT32_MAX - 10000U;
++    clockCase("Maximale Dauer am Ende", edge, NoPts, 0, {NoPts, UINT32_MAX - 10000U, UINT32_MAX});
++    edge.d.nextTime = UINT32_MAX - 9999U;
++    clockCase("Maximale Dauer ein ms zu spät", edge, NoPts, 0,
++              {NoPts, UINT32_MAX - 10000U, UINT32_MAX - 9999U}, ClockBound);
++    Fixture u;
++    clockCase("erster PTS bei Dauerfehler", u, -9, 10001, {-9, 0, 0}, ClockBound);
++}
++static void decodes() {
++    constexpr auto F = Outcome::Frame, E = Outcome::Eof, X = Outcome::Error;
++    constexpr Time one{NoPts, 0, 40};
++    { Fixture f; f.script.receive.steps = {1, Eof};
++      nextCase("Frame direkt", f, F, {1,0,0,0,0,1}, "", 0, 0, one);
++      nextCase("Codec-EOF", f, E, {2,0,0,0,0,1}, "", 0, 4, one);
++      nextCase("erneut nach finished", f, E, {2,0,0,0,0,1}, "", 0, 4, one); }
++    { Fixture f; f.frame.duration = 10001; f.script.receive.steps = {0};
++      nextCase("convert scheitert mit Unref", f, X, {1,0,0,0,0,1}, ClockBound);
++      nextCase("erneut nach convert-Fehler", f, X, {1,0,0,0,0,1}, ClockBound); }
++    { Fixture f; f.script.receive.steps = {AVERROR_INVALIDDATA};
++      nextCase("receive-Fehler", f, X, {1,0,0,0,0,0}, "Movie video decode failed", AVERROR_INVALIDDATA);
++      nextCase("erneut nach receive-Fehler", f, X, {1,0,0,0,0,0}, "Movie video decode failed", AVERROR_INVALIDDATA); }
++    { Fixture f; f.script.receive.steps = {Again, Again, 0};
++      f.script.read.steps = {{0, 1, 0, 0}, {0, MaxPacketBytes, 0, 1}};
++      nextCase("falscher Stream, dann Grenzpaket", f, F, {3,2,1,0,2,1}, "", 0, 0, one); }
++    { Fixture f; f.script.read.steps = {{0, 1, 0, 0}, {0, 1, AV_PKT_FLAG_CORRUPT, 0}};
++      nextCase("falscher Stream, dann korrupt trotz falschem Stream", f, X, {2,2,0,0,2,0}, BadPacket);
++      nextCase("erneut nach Paketfehler", f, X, {2,2,0,0,2,0}, BadPacket); }
++    for (int size : {-1, MaxPacketBytes + 1}) {
++        Fixture f; f.script.read.steps = {{0, size, 0, 1}};
++        nextCase(size < 0 ? "Paketgröße negativ" : "Paket zu groß", f, X, {1,1,0,0,1,0}, BadPacket);
++    }
++    { Fixture f; f.script.read.steps = {{IoError}};
++      nextCase("Lesefehler mit Unref", f, X, {1,1,0,0,1,0}, "Movie demux/read failed", IoError); }
++    { Fixture f; f.script.read.steps = {{0, 0, 0, 1}}; f.script.send.steps = {Again};
++      nextCase("send lehnt Paket ab", f, X, {1,1,1,0,1,0}, "Movie codec rejected packet", Again); }
++    { Fixture f; f.script.read.steps = {{Eof}}; f.script.receive.steps = {Again, Again, 0, Eof};
++      nextCase("Demux-EOF und Drain-Frame", f, F, {3,1,0,1,1,1}, "", 0, 3, one);
++      nextCase("Drain abgeschlossen", f, E, {4,1,0,1,1,1}, "", 0, 7, one); }
++    { Fixture f; f.script.read.steps = {{Eof}}; f.script.drain.steps = {Eof};
++      f.script.receive.steps = {Again, Again, Eof};
++      nextCase("Flush meldet EOF", f, E, {3,1,0,1,1,0}, "", 0, 7); }
++    { Fixture f; f.script.read.steps = {{Eof}}; f.script.drain.steps = {IoError};
++      nextCase("Flush-Fehler", f, X, {2,1,0,1,1,0}, "Cannot drain movie codec", IoError, 3); }
++    { Fixture f; f.script.read.steps = {{Eof}};
++      nextCase("Drain stagniert", f, X, {3,1,0,1,1,0}, "Movie decoder stalled while draining", 0, 3); }
++    { Fixture f; f.script.receive.lead = 65535; f.script.receive.steps = {0};
++      nextCase("Erfolg in Runde 65536", f, F, {65536,65535,0,0,65535,1}, "", 0, 0, one); }
++    { Fixture f; f.script.read.lead = 65535;
++      f.script.read.steps = {{0, 1, AV_PKT_FLAG_CORRUPT, 0}};
++      nextCase("Letztes Paket fehlerhaft vor Arbeitslimit", f, X,
++               {65536,65536,0,0,65536,0}, BadPacket); }
++    { Fixture f; f.script.read.steps = {{Again}};
++      nextCase("Demux EAGAIN", f, X, {1,1,0,0,1,0}, "Movie demux/read failed", Again); }
++    { Fixture f; f.script.read.steps = {{0, 1, 0, 1}}; f.script.send.steps = {Eof};
++      nextCase("EOF bei Datenpaket", f, X, {1,1,1,0,1,0}, "Movie codec rejected packet", Eof); }
++    { Fixture f; f.d.finished = true; f.d.error = "Altfehler";
++      nextCase("Fehler vor Ende", f, X, {0,0,0,0,0,0}, "Altfehler", 0, 4); }
++    { Fixture f; f.script.receive.lead = 65536; f.script.receive.steps = {0};
++      constexpr char msg[] = "Movie decoder made no bounded progress";
++      nextCase("65536 Runden ohne Fortschritt", f, X, {65536,65536,0,0,65536,0}, msg);
++      nextCase("erneut nach Arbeitslimit", f, X, {65536,65536,0,0,65536,0}, msg); }
++}
++
++int main(int argc, char** argv) try {
++    test = "Aufruf";
++    need(argc == 2, "genau einen Modus angeben");
++    const std::string mode = argv[1];
++#ifdef P710_TEST_MOVIE_CHECK
++    if (mode == "--abi" || mode == "--dispatch") return run_movie_check(mode);
++#endif
++    need(mode == "--record" || mode == "--matrix", "unbekannter Modus");
++    plans(); clocks(); decodes();
++    test = "Ausgabe";
++#ifdef _WIN32
++    need(_setmode(_fileno(stdout), _O_BINARY) != -1, "stdout nicht binär schaltbar");
++#endif
++    if (mode == "--record") {
++        Record output{"NMD1"};
++        output.le(checks, 4);
++        output.bytes += record.bytes;
++        std::cout.write(output.bytes.data(), static_cast<std::streamsize>(output.bytes.size()));
++    } else {
++        std::cout << "PASS: " << checks << " movie decisions matrix checks\n";
++    }
++    std::cout.flush();
++    need(static_cast<bool>(std::cout), "stdout Schreibfehler");
++    return 0;
++} catch (const std::exception& e) {
++    std::cerr << "FAIL: " << e.what() << '\n';
++    return 1;
++} catch (...) {
++    std::cerr << "FAIL: unbekannte Ausnahme\n";
++    return 1;
++}

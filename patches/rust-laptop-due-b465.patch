@@ -1,0 +1,299 @@
+diff --git a/Strategic/Merc Contract.cpp b/Strategic/Merc Contract.cpp
+index 39d95a3..d438a0c 100644
+--- a/Strategic/Merc Contract.cpp	
++++ b/Strategic/Merc Contract.cpp	
+@@ -34,6 +34,9 @@
+ #include "GameSettings.h"
+ #include "connect.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 
+ #ifdef JA2UB
+ #include "ub_config.h"
+@@ -1620,6 +1623,12 @@ void HandleUniqueEventWhenPlayerLeavesTeam( SOLDIERTYPE *pSoldier )
+ 
+ UINT32 GetHourWhenContractDone( SOLDIERTYPE *pSoldier )
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(NUM_SEC_IN_DAY == 86400);
++	if (!is_networked)
++		return ja2_laptop_due_hour(pSoldier->uiTimeSoldierWillArrive, 0, 0, 0);
++	return ja2_laptop_due_hour(0, 1, gGameExternalOptions.iGameStartingTime, gGameExternalOptions.iFirstArrivalDelay);
++#else
+ 	UINT32	uiArriveHour;
+ 
+ 	// Get the arrival hour - that will give us when they arrived....
+@@ -1635,11 +1644,17 @@ UINT32 GetHourWhenContractDone( SOLDIERTYPE *pSoldier )
+ 	}
+ 
+ 	return( uiArriveHour );
++#endif
+ }
+ 
+ 
+ BOOLEAN ContractIsExpiring( SOLDIERTYPE *pSoldier )
+ {
++#ifdef P710_RUST_LAPTOP
++	if (!ja2_laptop_due_day(pSoldier->iEndofContractTime, GetWorldDay())) return FALSE;
++	const UINT32 hour = GetHourWhenContractDone(pSoldier);
++	return ja2_laptop_due_check(hour, GetWorldHour(), 0);
++#else
+ 	UINT32	uiCheckHour;
+ 
+ 	// First at least make sure same day....
+@@ -1656,12 +1671,18 @@ BOOLEAN ContractIsExpiring( SOLDIERTYPE *pSoldier )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+ BOOLEAN ContractIsGoingToExpireSoon( SOLDIERTYPE *pSoldier )
+ {
+ 	// get hour contract is going to expire....
++#ifdef P710_RUST_LAPTOP
++	if (!ja2_laptop_due_day(pSoldier->iEndofContractTime, GetWorldDay())) return FALSE;
++	const UINT32 hour = GetHourWhenContractDone(pSoldier);
++	return ja2_laptop_due_check(hour, GetWorldHour(), 1);
++#else
+ 	UINT32 uiCheckHour;
+ 
+ 	// First at least make sure same day....
+@@ -1679,5 +1700,6 @@ BOOLEAN ContractIsGoingToExpireSoon( SOLDIERTYPE *pSoldier )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ 
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7baf742..32208e3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -275,6 +275,10 @@ if(P710_RUST_LAPTOP)
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_laptop_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Merc Contract.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Strategic>:P710_RUST_LAPTOP>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Merc Contract.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  add_dependencies(p710_engine_Strategic p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+   include("${P710_RUST_WORKSPACE}/cmake/Save.cmake")
+@@ -618,6 +622,7 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z11GetWorldDayv"
+   "LINKER:--wrap=_Z12GetWorldHourv"
+   "LINKER:--wrap=_Z20GetWorldDayInMinutesv"
+   "LINKER:--wrap=_Z31GetMidnightOfFutureDayInMinutesj"
+@@ -670,11 +675,12 @@ add_test(NAME laptop.avail COMMAND p710_native_laptop_state_tests --avail)
+ add_test(NAME laptop.consent COMMAND p710_native_laptop_state_tests --consent)
+ add_test(NAME laptop.terms COMMAND p710_native_laptop_state_tests --terms)
+ add_test(NAME laptop.hire COMMAND p710_native_laptop_state_tests --hire)
++add_test(NAME laptop.due COMMAND p710_native_laptop_state_tests --due)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -689,6 +695,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.consent_dispatch COMMAND p710_native_laptop_state_tests --consent-dispatch)
+   add_test(NAME laptop.terms_dispatch COMMAND p710_native_laptop_state_tests --terms-dispatch)
+   add_test(NAME laptop.hire_dispatch COMMAND p710_native_laptop_state_tests --hire-dispatch)
++  add_test(NAME laptop.due_dispatch COMMAND p710_native_laptop_state_tests --due-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index bf70876..46c30f8 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,8 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Merc Contract.h"
++extern bool is_networked;
+ #include "Merc Hiring.h"
+ #include "finances.h"
+ #include "history.h"
+@@ -2774,6 +2776,144 @@ void hireDispatch()
+ }
+ #endif
+ 
++UINT32 dueDay = 0, dueDays = 0, dueHourAtDay = 0;
++#ifdef P710_RUST_LAPTOP
++unsigned dueMode = 0;
++UINT8 dueWantSoon = 0;
++#endif
++
++extern "C" UINT32 __wrap__Z11GetWorldDayv() {
++    dueHourAtDay = hourCalls;
++    ++dueDays;
++    return dueDay;
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" UINT32 __real_ja2_laptop_due_hour(UINT32, UINT8, UINT32, UINT32);
++extern "C" UINT8 __real_ja2_laptop_due_day(INT32, UINT32);
++extern "C" UINT8 __real_ja2_laptop_due_check(UINT32, UINT32, UINT8);
++
++extern "C" UINT32 __wrap_ja2_laptop_due_hour(UINT32 a, UINT8 n, UINT32 s, UINT32 d) {
++    const auto h = __real_ja2_laptop_due_hour(a, n, s, d);
++    return dueMode == 1 ? h + 5u : h;
++}
++extern "C" UINT8 __wrap_ja2_laptop_due_day(INT32 e, UINT32 d) {
++    const auto ok = __real_ja2_laptop_due_day(e, d);
++    return dueMode == 2 ? UINT8(!ok) : ok;
++}
++extern "C" UINT8 __wrap_ja2_laptop_due_check(UINT32 h, UINT32 c, UINT8 s) {
++    const auto ok = __real_ja2_laptop_due_check(h, c, s);
++    if (dueMode != 3) return ok;
++    check(s == dueWantSoon, "due soon flag");
++    return UINT8(!ok);
++}
++#endif
++
++struct DueSaved {
++    bool net = is_networked;
++    UINT32 start = gGameExternalOptions.iGameStartingTime;
++    UINT32 delay = gGameExternalOptions.iFirstArrivalDelay;
++    UINT32 arrival = Menptr[3].uiTimeSoldierWillArrive;
++    INT32 end = Menptr[3].iEndofContractTime;
++    UINT32 day = dueDay, days = dueDays, atDay = dueHourAtDay;
++    UINT32 current = hireHour, hours = hourCalls;
++    ~DueSaved() {
++        is_networked = net;
++        gGameExternalOptions.iGameStartingTime = start;
++        gGameExternalOptions.iFirstArrivalDelay = delay;
++        Menptr[3].uiTimeSoldierWillArrive = arrival;
++        Menptr[3].iEndofContractTime = end;
++        dueDay = day; dueDays = days; dueHourAtDay = atDay;
++        hireHour = current; hourCalls = hours;
++    }
++};
++
++void dueSetup(bool net, UINT32 arrival, UINT32 start, UINT32 delay) {
++    is_networked = net;
++    Menptr[3].uiTimeSoldierWillArrive = arrival;
++    gGameExternalOptions.iGameStartingTime = start;
++    gGameExternalOptions.iFirstArrivalDelay = delay;
++}
++
++UINT32 dueExpectedHour() {
++    if (!is_networked) return Menptr[3].uiTimeSoldierWillArrive % 1440u / 60u;
++    return UINT32(gGameExternalOptions.iGameStartingTime +
++                  gGameExternalOptions.iFirstArrivalDelay - 86400u) / 3600u;
++}
++
++void dueDirect(UINT32 expected) {
++    dueDays = hourCalls = 0;
++    const auto actual = GetHourWhenContractDone(&Menptr[3]);
++    record32(actual); record32(dueDays); record32(hourCalls);
++    check(actual == expected, "due hour");
++    check(dueDays == 0 && hourCalls == 0, "due hour reads");
++}
++
++void dueQuery(bool soon, bool expected, bool eligible) {
++    dueDays = hourCalls = 0;
++    dueHourAtDay = 0xffffffffu;
++#ifdef P710_RUST_LAPTOP
++    if (dueMode == 3) dueWantSoon = UINT8(soon);
++#endif
++    auto& unit = Menptr[3];
++    const auto actual = soon ? ContractIsGoingToExpireSoon(&unit) : ContractIsExpiring(&unit);
++    record32(actual); record32(dueDays); record32(hourCalls);
++    check(actual == UINT8(expected), soon ? "due soon" : "due exact");
++    check(dueDays == 1 && dueHourAtDay == 0, "due day read and order");
++    check(hourCalls == UINT32(eligible), "due current hour reads");
++}
++
++void dueCase(INT32 end, UINT32 day, UINT32 current) {
++    Menptr[3].iEndofContractTime = end;
++    dueDay = day; hireHour = current;
++    const INT32 signedDay = day <= 0x7fffffffu ? INT32(day) : -1 - INT32(0xffffffffu - day);
++    const bool eligible = end / 1440 <= signedDay;
++    const UINT32 hour = dueExpectedHour(), threshold = hour > 2 ? hour - 2 : 0;
++    dueDirect(hour);
++    dueQuery(false, eligible && current == hour, eligible);
++    dueQuery(true, eligible && current >= threshold, eligible);
++}
++
++void dueSweep() {
++    const UINT32 h = dueExpectedHour(), t = h > 2 ? h - 2 : 0;
++    const UINT32 currents[] = {0, 1, 2, t ? t - 1 : 0, t, h, h + 1, 23, 24, 25, 0xffffffffu};
++    for (auto current : currents) dueCase(1439, 0, current);
++}
++void dueMatrix() {
++    DueSaved saved;
++    for (UINT32 a = 0; a < 1440; ++a) { dueSetup(false, a, 0, 0); dueSweep(); }
++    constexpr INT32 lo = -2147483647 - 1, hi = 2147483647;
++    const INT32 ends[] = {lo, -1441, -1440, -1439, -1, 0, 1439, 1440, 1441, hi};
++    const UINT32 days[] = {0, 1, 2, 0xffffffffu, 0x80000000u, 0x80000001u, 0x7fffffffu,
++                           UINT32(lo/1440 - 1), UINT32(lo/1440), UINT32(hi/1440 - 1), UINT32(hi/1440)};
++    const UINT32 setups[][4] = {{0,1439,0,0}, {0,1440,0,0}, {0,1441,0,0}, {0,0xffffffffu,0,0},
++        {1,180,0,0}, {1,180,86399,0}, {1,180,86400,0}, {1,180,90000,0},
++        {1,180,93600,0}, {1,180,97200,0}, {1,180,172800,0}, {1,180,176400,0},
++        {1,180,0xffffffffu,0}, {1,180,0xffffffffu,1}, {1,180,0xffffffffu,86401}};
++    for (const auto& s : setups) {
++        dueSetup(s[0] != 0, s[1], s[2], s[3]); dueSweep();
++        for (auto end : ends) for (auto day : days) dueCase(end, day, dueExpectedHour());
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++void dueDispatch() {
++    DueSaved saved;
++    dueSetup(false, 180, 0, 0);
++    Menptr[3].iEndofContractTime = 1440;
++    dueDay = 1; hireHour = 3; dueMode = 1;
++    dueDirect(8); dueQuery(false, false, true); dueQuery(true, false, true);
++    hireHour = 8; dueQuery(false, true, true); dueQuery(true, true, true);
++    hireHour = 3; dueMode = 2; dueDay = 0;
++    dueQuery(false, true, true); dueQuery(true, true, true);
++    dueDay = 1; dueQuery(false, false, false); dueQuery(true, false, false);
++    dueMode = 3; hireHour = 2;
++    dueQuery(false, true, true); dueQuery(true, false, true);
++    dueDay = 0; dueQuery(false, false, false); dueQuery(true, false, false);
++    dueMode = 0; dueWantSoon = 0;
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -3431,6 +3571,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " hire checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--due-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--due"))) {
++            dueMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " due checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -3487,6 +3633,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " hire dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--due-dispatch")) {
++            dueDispatch();
++            std::cout << "PASS: " << checks << " due dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

@@ -1,0 +1,439 @@
+diff --git a/sgp/NativeSoundMan.cpp b/sgp/NativeSoundMan.cpp
+index c46ed0e..467d76e 100644
+--- a/sgp/NativeSoundMan.cpp
++++ b/sgp/NativeSoundMan.cpp
+@@ -525,11 +525,25 @@ UINT32 SoundPlay(STR filename, SOUNDPARMS* p) {
+         if(size>=threshold) { fail("SoundPlay source reaches cache threshold; use SoundPlayStreamedFile"); return SOUND_ERROR; }
+         if(limitSimultaneous) {
+             const auto name=key(filename); const auto now=SDL_GetTicks();
++#ifdef P710_RUST_AUDIO
++            Ja2AudioThrottle state{};
++            static_assert(Slots==128);
++            for(unsigned i=0;i<Slots;++i) {
++                state.until[i]=throttles[i].until;
++                state.matching[i]=throttles[i].name==name;
++            }
++            const auto update=ja2_audio_throttle(state,now,nextThrottle);
++            if(update.slot>=Slots) return 0;
++            nextThrottle=update.cursor;
++            auto& slot=throttles[update.slot];
++            slot.name=name; slot.until=update.until;
++#else
+             for(auto& entry:throttles) if(entry.name==name && entry.until>now) return 0;
+             Throttle* slot=nullptr;
+             for(auto& entry:throttles) if(entry.name==name || entry.until<=now) { slot=&entry; break; }
+             if(!slot) slot=&throttles[nextThrottle++%Slots];
+             slot->name=name; slot->until=now+50;
++#endif
+         }
+     }
+     const auto i=loadCached(filename); if(i==NO_SAMPLE) return SOUND_ERROR;
+@@ -574,7 +588,11 @@ UINT32 SoundGetPosition(UINT32 id) {
+ 
+ 
+ 
++#ifdef P710_RUST_AUDIO
++    return v ? ja2_audio_position(SDL_GetTicks(),v->startedAt) : 0;
++#else
+     return v ? static_cast<UINT32>(SDL_GetTicks())-v->startedAt : 0;
++#endif
+ }
+ BOOLEAN SoundServiceStreams() {
+ 
+@@ -600,6 +618,17 @@ UINT32 SoundPlayRandom(STR filename, RANDOMPARMS* p) {
+     { std::lock_guard<std::mutex> lock(guard); if(!initialized) return SOUND_ERROR; volume=defaultVolume; }
+     if(!p || p->uiTimeMin==Default) return SOUND_ERROR;
+     auto r=*p;
++#ifdef P710_RUST_AUDIO
++    static_assert((PRIORITY_RANDOM)==0xfffffffdu);
++    const auto result=ja2_audio_random({r.uiTimeMin,r.uiTimeMax,r.uiVolMin,r.uiVolMax,
++                                         r.uiPanMin,r.uiPanMax,r.uiPriority,r.uiMaxInstances},volume);
++    if(!result.ok) return SOUND_ERROR;
++    const auto& v=result.value;
++    r.uiTimeMin=v.time_min; r.uiTimeMax=v.time_max;
++    r.uiVolMin=v.volume_min; r.uiVolMax=v.volume_max;
++    r.uiPanMin=v.pan_min; r.uiPanMax=v.pan_max;
++    r.uiPriority=v.priority; r.uiMaxInstances=v.instances;
++#else
+     if(r.uiTimeMax==Default) r.uiTimeMax=r.uiTimeMin;
+     if(r.uiTimeMax<r.uiTimeMin) return SOUND_ERROR;
+     if(r.uiVolMin==Default) r.uiVolMin=volume;
+@@ -609,6 +638,7 @@ UINT32 SoundPlayRandom(STR filename, RANDOMPARMS* p) {
+     if(r.uiPriority==Default) r.uiPriority=PRIORITY_RANDOM;
+     if(r.uiMaxInstances==Default) r.uiMaxInstances=1;
+     if(r.uiVolMax<r.uiVolMin || r.uiPanMax<r.uiPanMin) return SOUND_ERROR;
++#endif
+     const auto i=loadCached(filename); if(i==NO_SAMPLE) return SOUND_ERROR;
+     std::lock_guard<std::mutex> lock(guard);
+     cache[i].random=r; cache[i].flags|=SAMPLE_RANDOM|SAMPLE_LOCKED;
+@@ -618,10 +648,20 @@ BOOLEAN SoundServiceRandom() {
+     SoundServiceStreams();
+     std::lock_guard<std::mutex> lock(guard); if(!initialized) return FALSE;
+     bool started=false; const auto now=SDL_GetTicks();
++#ifdef P710_RUST_AUDIO
++    static_assert(SAMPLE_RANDOM==4 && SAMPLE_RANDOM_MANUAL==8);
++    std::array<UINT32,Slots> counts{};
++    for(const auto& v:voices) if(v.pcm && !v.done && v.random && v.sample<Slots) ++counts[v.sample];
++    for(UINT32 i=0;i<Slots;++i) {
++        auto& c=cache[i]; if(!c.pcm) continue;
++        const auto& r=c.random;
++        if(!ja2_audio_pending(c.flags,c.next,now,counts[i],r.uiMaxInstances)) continue;
++#else
+     for(UINT32 i=0;i<Slots;++i) {
+         auto& c=cache[i]; if(!c.pcm || !(c.flags&SAMPLE_RANDOM) || (c.flags&SAMPLE_RANDOM_MANUAL) || c.next>now) continue;
+         UINT32 count=0; for(auto& v:voices) if(v.pcm && !v.done && v.sample==i && v.random) ++count;
+         const auto& r=c.random; if(count>=r.uiMaxInstances) continue;
++#endif
+         SOUNDPARMS p; std::memset(&p,0xff,sizeof(p));
+         p.uiVolume=choose(r.uiVolMin,r.uiVolMax); p.uiPan=choose(r.uiPanMin,r.uiPanMax);
+         p.uiLoop=1; p.uiPriority=r.uiPriority;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index bdcc9fc..86b7b87 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -719,12 +719,14 @@ if(P710_IMAGES)
+     add_test(NAME audio.native_sound_contracts COMMAND p710_native_sound_tests)
+     set_tests_properties(audio.native_sound_contracts PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+     add_executable(p710_native_mixer_tests native_mixer_tests.cpp)
++    target_link_options(p710_native_mixer_tests PRIVATE "LINKER:--wrap=SDL_GetTicks")
+     target_include_directories(p710_native_mixer_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_native_mixer_tests PRIVATE SDL3::SDL3 p710_audio_decoder p710_fileman
+       p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
+     list(APPEND P710_NATIVE_TARGETS p710_native_mixer_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_mixer_tests)
+     add_test(NAME audio.refill_matrix COMMAND p710_native_mixer_tests --refill)
++    add_test(NAME audio.schedule_matrix COMMAND p710_native_mixer_tests --schedule)
+     add_test(NAME audio.channel_matrix COMMAND p710_native_mixer_tests --channels)
+     add_test(NAME audio.mixer_matrix COMMAND p710_native_mixer_tests --matrix)
+     if(P710_RUST_AUDIO)
+@@ -733,10 +735,11 @@ if(P710_IMAGES)
+         target_compile_definitions(${target} PRIVATE P710_RUST_AUDIO)
+         target_link_libraries(${target} PUBLIC ja2_audio_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS pcm stream limit allocate settings outcome evict reserve available append pass)
++      foreach(symbol IN ITEMS pcm stream limit allocate settings outcome evict reserve available append pass random pending throttle position)
+         target_link_options(p710_native_mixer_tests PRIVATE "LINKER:--wrap=ja2_audio_${symbol}")
+       endforeach()
+       add_test(NAME audio.refill_dispatch COMMAND p710_native_mixer_tests --refill-dispatch)
++      add_test(NAME audio.schedule_dispatch COMMAND p710_native_mixer_tests --schedule-dispatch)
+       add_test(NAME audio.channel_dispatch COMMAND p710_native_mixer_tests --channel-dispatch)
+       add_test(NAME audio.mixer_abi COMMAND p710_native_mixer_tests --abi)
+       add_test(NAME audio.mixer_dispatch COMMAND p710_native_mixer_tests --dispatch)
+diff --git a/tests/native-core/native_mixer_tests.cpp b/tests/native-core/native_mixer_tests.cpp
+index 2735222..e9b40c0 100644
+--- a/tests/native-core/native_mixer_tests.cpp
++++ b/tests/native-core/native_mixer_tests.cpp
+@@ -1,3 +1,9 @@
++#include "FileMan.h"
++#include <vfs/Core/vfs.h>
++#include <vfs/Core/vfs_profile.h>
++#include <vfs/Core/Location/vfs_directory_tree.h>
++#include <filesystem>
++#include <fstream>
+ #include <cstddef>
+ #include <cstdint>
+ #include <iostream>
+@@ -409,6 +415,282 @@ void refillDispatch() {
+ }
+ #endif
+ 
++namespace fs=std::filesystem;
++struct Temporary {
++    fs::path root;
++    Temporary() { char name[]="/tmp/p710-native-sound-XXXXXX"; char* p=mkdtemp(name); if(!p) throw std::runtime_error("mkdtemp"); root=p; }
++    ~Temporary() { std::error_code ec; fs::remove(root/"tone.wav",ec); fs::remove(root,ec); }
++};
++void mount(const fs::path& root) {
++    auto profile=std::make_unique<vfs::CVirtualProfile>("sound-fixtures",vfs::Path(root.u8string()),false);
++    auto directory=std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(),vfs::Path(root.u8string()));
++    check(directory->init(),"real read-only VFS fixture tree initializes");
++    auto* location=directory.get(); profile->addLocation(directory.release()); auto* p=profile.get();
++    getVFS()->getProfileStack()->pushProfile(profile.release());
++    check(getVFS()->addLocation(location,p),"real VFS fixture profile mounts");
++}
++
++Uint64 scheduleNow=200;
++bool useScheduleClock=false;
++std::vector<UINT32> choiceSpans;
++extern "C" Uint64 __real_SDL_GetTicks();
++extern "C" Uint64 __wrap_SDL_GetTicks() {
++    return useScheduleClock ? scheduleNow : __real_SDL_GetTicks();
++}
++struct ScheduleFixture {
++    Temporary folder;
++    char name[9]="tone.wav";
++    ScheduleFixture() {
++        const auto wave=rampWave(16);
++        std::ofstream file(folder.root/name,std::ios::binary);
++        file.write(reinterpret_cast<const char*>(wave.data()),static_cast<std::streamsize>(wave.size())); file.close();
++        check(bool(file),"test WAV");
++        mount(folder.root);
++        check(InitializeFileManager(nullptr),"test FileMan");
++        useScheduleClock=true;
++        initialized=true;
++        defaultVolume=93;
++        nextID=5000;
++        randomSource=[](UINT32 n) { choiceSpans.push_back(n); return n-1; };
++    }
++    ~ScheduleFixture() {
++        SoundEmptyCache();
++        randomSource=nullptr;
++        initialized=false;
++        useScheduleClock=false;
++        ShutdownFileManager();
++    }
++};
++void randomCases(char* name) {
++    UINT32 RANDOMPARMS::*f[] = {
++        &RANDOMPARMS::uiTimeMin, &RANDOMPARMS::uiTimeMax,
++        &RANDOMPARMS::uiVolMin, &RANDOMPARMS::uiVolMax,
++        &RANDOMPARMS::uiPanMin, &RANDOMPARMS::uiPanMax,
++        &RANDOMPARMS::uiPriority, &RANDOMPARMS::uiMaxInstances,
++        &RANDOMPARMS::uiSpeedMin, &RANDOMPARMS::uiSpeedMax
++    };
++    UINT32 values[]={5,11,70,101,33,77,7,0,900,300};
++    auto same=[&](const RANDOMPARMS& a,const RANDOMPARMS& b) {
++        for(auto m:f) check(a.*m==b.*m,"random fields");
++    };
++    auto n=choiceSpans.size();
++    auto rng=[&](std::initializer_list<UINT32> spans) {
++        check(choiceSpans.size()==n+spans.size(),"RNG count");
++        for(auto expected:spans) {
++            auto actual=choiceSpans[n++];
++            check(actual==expected,"RNG span");
++            record32(actual);
++        }
++    };
++    UINT32 i=NO_SAMPLE;
++    auto reg=[&](RANDOMPARMS& p,const RANDOMPARMS* expected) {
++        auto input=p;
++        auto old=i==NO_SAMPLE?Cached{}:cache[i];
++        auto result=SoundPlayRandom(name,&p);
++        record32(result);
++        same(p,input);
++        check(nextID==5000,"registration started a voice");
++        if(expected) {
++            check(result!=SOUND_ERROR && (i==NO_SAMPLE || i==result),"cache index");
++            i=result;
++            auto& c=cache[i];
++            same(c.random,*expected);
++            auto d=expected->uiTimeMax-expected->uiTimeMin;
++            check(c.next==scheduleNow+expected->uiTimeMin+(d?d-1:0),"registration time");
++            check(c.pcm && c.flags==(SAMPLE_ALLOCATED|SAMPLE_RANDOM|SAMPLE_LOCKED) && !c.hits,"registration cache");
++            if(d) rng({d}); else rng({});
++        } else {
++            check(result==SOUND_ERROR,"accepted invalid parameters");
++            rng({});
++            if(i==NO_SAMPLE) {
++                for(UINT32 j=0;j<Slots;++j) check(!cache[j].pcm,"rejection loaded sample");
++            } else {
++                auto& c=cache[i];
++                same(c.random,old.random);
++                check(c.pcm==old.pcm && c.name==old.name && c.flags==old.flags &&
++                      c.next==old.next && c.hits==old.hits,"rejection changed cache");
++            }
++        }
++        if(i!=NO_SAMPLE) {
++            auto& c=cache[i];
++            for(auto m:f) record32(c.random.*m);
++            record32(c.flags);
++            record32(c.hits);
++            record64(c.next);
++        }
++    };
++    RANDOMPARMS p;
++    for(unsigned mask=0;mask<256;++mask) {
++        std::memset(&p,0xff,sizeof p);
++        for(unsigned j=0;j<8;++j) if(mask&(1u<<j)) p.*f[j]=values[j];
++        if(mask&2) p.uiSpeedMin=values[8];
++        if(mask&4) p.uiSpeedMax=values[9];
++        auto q=p;
++        if(!(mask&2)) q.uiTimeMax=5;
++        if(!(mask&4)) q.uiVolMin=93;
++        if(!(mask&8)) q.uiVolMax=93;
++        q.uiPanMin=(mask&16)?33:128;
++        q.uiPanMax=(mask&16)&&(mask&32)?77:q.uiPanMin;
++        if(!(mask&64)) q.uiPriority=(PRIORITY_RANDOM);
++        if(!(mask&128)) q.uiMaxInstances=1;
++        reg(p,(mask&1)?&q:nullptr);
++    }
++    for(unsigned j:{1u,3u,5u}) {
++        auto bad=p;
++        bad.*f[j]=values[j-1]-1;
++        reg(bad,nullptr);
++    }
++
++    auto& c=cache[i];
++    UINT32 id=5000,hits=0;
++    auto service=[&](bool due)->Voice* {
++        auto next=c.next;
++        auto status=SoundServiceRandom();
++        record32(status);
++        check((status!=0)==due,"service status");
++        Voice* v=nullptr;
++        if(due) {
++            rng({31,44,6});
++            v=find(id++);
++            ++hits;
++            check(v && v->pcm==c.pcm && !v->done && v->random &&
++                  v->sample==i && v->volume255==200 && v->pan==76 &&
++                  v->loops==1 && v->priority==7 &&
++                  v->startedAt==static_cast<UINT32>(scheduleNow),"random voice");
++            for(auto x:{v->id,v->sample,v->volume255,v->pan,v->loops,v->priority,v->startedAt})
++                record32(x);
++            record32(v->random);
++            next=scheduleNow+10;
++        } else rng({});
++        check(c.next==next && c.hits==hits && nextID==id,"service state");
++        record64(c.next);
++        record32(c.flags);
++        record32(c.hits);
++        record32(nextID);
++        return v;
++    };
++    scheduleNow=c.next;
++    service(false);
++    p.uiMaxInstances=1;
++    reg(p,&p);
++    auto ordinary=start(c.pcm,i,nullptr);
++    check(ordinary==id++,"ordinary start");
++    ++hits;
++    auto normal=find(ordinary);
++    check(normal && !normal->random && normal->volume255==93 &&
++          normal->pan==128,"ordinary voice");
++    record32(ordinary);
++    record32(normal->volume255);
++    record32(normal->pan);
++    scheduleNow=c.next-1;
++    service(false);
++    ++scheduleNow;
++    c.flags|=SAMPLE_RANDOM_MANUAL;
++    service(false);
++    c.flags&=~UINT32(SAMPLE_RANDOM_MANUAL);
++    auto first=service(true);
++    scheduleNow=c.next;
++    service(false);
++    first->done=true;
++    ++scheduleNow;
++    service(true);
++    check(find(ordinary)==normal && !normal->done,"ordinary voice lost");
++    SoundStopAll();
++}
++void scheduleMatrix() {
++    ScheduleFixture files;
++    randomCases(files.name);
++    NativeSoundSetSimultaneousLimit(TRUE);
++    const auto target=key(files.name);
++    for(unsigned mode=0;mode<5;++mode) for(unsigned i=0;i<Slots;++i) {
++        scheduleNow=mode==4 ? std::numeric_limits<Uint64>::max()-4 : 888;
++        ResetSoundMap();
++        for(auto& t:throttles) t={"other",scheduleNow+1};
++        nextThrottle=mode==3 ? 0xffffffffu : i+Slots;
++        const auto cursor=nextThrottle;
++        const auto initial=nextID;
++        if(mode==0 || mode==4) throttles[i].until=scheduleNow;
++        if(mode==1 || mode==2) {
++            throttles[0].until=scheduleNow-1;
++            throttles[i]={target,mode==1 ? scheduleNow+1 : scheduleNow};
++        }
++        const auto before=throttles;
++        const auto result=SoundPlay(files.name,nullptr);
++        const auto slot=mode==1 ? Slots : mode==2 ? 0u : mode==3 ? Slots-1 : i;
++        check(result==(mode==1 ? 0u : initial),"play or block");
++        check(nextID==initial+(mode!=1) && nextThrottle==cursor+(mode==3),"play cursors");
++        record32(result); record32(nextID); record32(nextThrottle);
++        for(unsigned j=0;j<Slots;++j) {
++            const auto& t=throttles[j];
++            check(t.name==(j==slot ? target : before[j].name),"throttle filename");
++            check(t.until==(j==slot ? scheduleNow+50 : before[j].until),"throttle expiry");
++            record32(t.name==target); record64(t.until);
++        }
++        if(mode!=1) {
++            auto* v=find(result);
++            check(v!=nullptr,"voice not found");
++            const auto started=scheduleNow;
++            for(const auto elapsed:std::array<Uint64,5>{0,1,0xffffffffu,0x100000000ULL,0x100000007ULL}) {
++                scheduleNow=started+elapsed;
++                const auto position=SoundGetPosition(result);
++                check(position==UINT32(elapsed),"millisecond wrap");
++                record32(position);
++            }
++            v->done=true;
++            check(SoundGetPosition(result)==7,"completed position");
++            check(!SoundStop(result) && SoundServiceStreams() && !SoundGetPosition(result),"retired position");
++        }
++    }
++}
++
++
++#ifdef P710_RUST_AUDIO
++static_assert(sizeof(Ja2AudioRandom)==32 && sizeof(Ja2AudioRandomResult)==36 &&
++              sizeof(Ja2AudioThrottle)==1152 && sizeof(Ja2AudioThrottleResult)==16);
++extern "C" Ja2AudioRandomResult __real_ja2_audio_random(Ja2AudioRandom,UINT32);
++extern "C" UINT32 __real_ja2_audio_pending(UINT32,Uint64,Uint64,UINT32,UINT32);
++extern "C" Ja2AudioThrottleResult __real_ja2_audio_throttle(Ja2AudioThrottle,Uint64,UINT32);
++extern "C" UINT32 __real_ja2_audio_position(Uint64,UINT32);
++bool alterSchedule=false;
++std::array<unsigned,4> scheduleCalls{};
++extern "C" Ja2AudioRandomResult __wrap_ja2_audio_random(Ja2AudioRandom raw,UINT32 volume) {
++    auto r=__real_ja2_audio_random(raw,volume);
++    ++scheduleCalls[0];
++    if(alterSchedule && r.ok) r.value.pan_min=r.value.pan_max=77;
++    return r;
++}
++extern "C" UINT32 __wrap_ja2_audio_pending(UINT32 flags,Uint64 next,Uint64 now,UINT32 count,UINT32 instances) {
++    auto r=__real_ja2_audio_pending(flags,next,now,count,instances);
++    ++scheduleCalls[1];
++    return alterSchedule ? 1u-r : r;
++}
++extern "C" Ja2AudioThrottleResult __wrap_ja2_audio_throttle(Ja2AudioThrottle state,Uint64 now,UINT32 cursor) {
++    auto r=__real_ja2_audio_throttle(state,now,cursor);
++    ++scheduleCalls[2];
++    return alterSchedule ? Ja2AudioThrottleResult{9,7,500} : r;
++}
++extern "C" UINT32 __wrap_ja2_audio_position(Uint64 now,UINT32 started) {
++    const auto r=__real_ja2_audio_position(now,started);
++    ++scheduleCalls[3];
++    return alterSchedule ? r+70 : r;
++}
++void scheduleDispatch() {
++    ScheduleFixture files;
++    alterSchedule=true;
++    RANDOMPARMS p;
++    std::memset(&p,0xff,sizeof(p));
++    p.uiTimeMin=55;
++    const auto slot=SoundPlayRandom(files.name,&p);
++    check(slot<Slots && cache[slot].random.uiPanMin==77 && cache[slot].next==255,"registered parameters");
++    check(SoundServiceRandom() && voices[0].random && voices[0].pan==77,"early playback");
++    check(SoundGetPosition(voices[0].id)==70,"position");
++    NativeSoundSetSimultaneousLimit(TRUE);
++    check(SoundPlay(files.name,nullptr)==5001 && throttles[9].name==key(files.name) &&
++          nextThrottle==7 && throttles[9].until==500,"throttle result");
++    check(scheduleCalls==std::array<unsigned,4>{1,1,1,1},"schedule calls");
++}
++#endif
++
+ void mixerMatrix() {
+     using Buffer = std::array<float, 16>;
+     const auto pcm = [](std::initializer_list<float> samples) {
+@@ -672,6 +954,10 @@ int main(int argc,char** argv) {
+             recording=!std::strcmp(argv[1],"--refill-record");
+             refillMatrix();
+             if (!recording) std::cout<<"PASS: "<<checks<<" refill checks digest=0x"<<std::hex<<digest<<"\n";
++        } else if (!std::strcmp(argv[1],"--schedule") || !std::strcmp(argv[1],"--schedule-record")) {
++            recording=!std::strcmp(argv[1],"--schedule-record");
++            scheduleMatrix();
++            if (!recording) std::cout<<"PASS: "<<checks<<" schedule checks digest=0x"<<std::hex<<digest<<"\n";
+         } else if (!std::strcmp(argv[1],"--channels") || !std::strcmp(argv[1],"--channel-record")) {
+             recording=!std::strcmp(argv[1],"--channel-record");
+             channelMatrix();
+@@ -684,6 +970,9 @@ int main(int argc,char** argv) {
+         else if (!std::strcmp(argv[1],"--refill-dispatch")) {
+             refillDispatch();
+             std::cout<<"PASS: "<<checks<<" refill dispatch checks\n";
++        } else if (!std::strcmp(argv[1],"--schedule-dispatch")) {
++            scheduleDispatch();
++            std::cout<<"PASS: "<<checks<<" schedule dispatch checks\n";
+         } else if (!std::strcmp(argv[1],"--channel-dispatch")) {
+             channelDispatch();
+             std::cout<<"PASS: "<<checks<<" channel dispatch checks\n";

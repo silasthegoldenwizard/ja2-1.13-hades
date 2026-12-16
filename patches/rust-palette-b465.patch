@@ -1,0 +1,460 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 66ca215cf0d50053170c1b4e97e5382f7a7f0de8..418d19bdee841ed459db21af77c41e5eb0789fe2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -15,12 +15,13 @@ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
+ option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
++option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+-    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT)
++    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/ImagePalette.cpp b/sgp/ImagePalette.cpp
+index f202060fd7436a8e4be071fd0fab94f25667b9b5..61ae40a15a6eea5f9b0d6379297b679e1bd3cb28 100644
+--- a/sgp/ImagePalette.cpp
++++ b/sgp/ImagePalette.cpp
+@@ -5,6 +5,9 @@
+ #include <cstring>
+ #include "himage.h"
+ #include "vobject_types.h"
++#ifdef P710_RUST_PALETTE
++#include "ja2_palette.h"
++#endif
+ #ifdef _WIN32
+ #include "DEBUG.H"
+ #else
+@@ -21,6 +24,15 @@ INT16	gusRedShift = 0;
+ INT16	gusBlueShift = 0;
+ INT16	gusGreenShift = 0;
+ 
++#ifdef P710_RUST_PALETTE
++static bool UseRustRGB565Palette()
++{
++	return gusAlphaMask == 0 && gusRedMask == 0xf800 && gusGreenMask == 0x07e0 &&
++		gusBlueMask == 0x001f && gusRedShift == 8 && gusGreenShift == 3 &&
++		gusBlueShift == -3;
++}
++#endif
++
+ void ConfigureRGB565ImageFormat()
+ {
+     gusAlphaMask = 0;
+@@ -45,12 +57,24 @@ UINT16 *Create16BPPPalette( SGPPaletteEntry *pPalette )
+ 	if (!p16BPPPalette) return nullptr;
+ 	memset( p16BPPPalette, 0, sizeof( UINT16 ) * 256 );
+ 
++#ifdef P710_RUST_PALETTE
++	const bool useRust = UseRustRGB565Palette();
++#endif
++
+ 	for ( cnt = 0; cnt < 256; cnt++ )
+ 	{
+ 		r = pPalette[ cnt ].peRed;
+ 		g = pPalette[ cnt ].peGreen;
+ 		b = pPalette[ cnt ].peBlue;
+ 
++#ifdef P710_RUST_PALETTE
++		if (useRust)
++		{
++			p16BPPPalette[ cnt ] = ja2_palette_rgb565(r, g, b);
++			continue;
++		}
++#endif
++
+ 		if(gusRedShift < 0)
+ 			r16=((UINT16)r>>abs(gusRedShift));
+ 		else
+@@ -96,8 +120,21 @@ UINT16 *Create16BPPPaletteShaded( SGPPaletteEntry *pPalette, UINT32 rscale, UINT
+ 	if (!p16BPPPalette) return nullptr;
+ 	memset( p16BPPPalette, 0, sizeof( UINT16 ) * 256 );
+ 
++#ifdef P710_RUST_PALETTE
++	const bool useRust = UseRustRGB565Palette();
++#endif
++
+ 	for ( cnt = 0; cnt < 256; cnt++ )
+ 	{
++#ifdef P710_RUST_PALETTE
++		if (useRust)
++		{
++			p16BPPPalette[ cnt ] = ja2_palette_rgb565_shaded(
++				pPalette[ cnt ].peRed, pPalette[ cnt ].peGreen, pPalette[ cnt ].peBlue,
++				rscale, gscale, bscale, mono);
++			continue;
++		}
++#endif
+ 		if(mono)
+ 		{
+ 			lumin=(pPalette[ cnt ].peRed*299/1000)+ (pPalette[ cnt ].peGreen*587/1000)+(pPalette[ cnt ].peBlue*114/1000);
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 1e6cb56c97f4a3b14aabb809621a69a2d9a79aba..5d91faabff0614662698ee5c9a3a2a1248bdabe3 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -14,6 +14,7 @@ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust"
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
++option(P710_RUST_PALETTE "Convert standard RGB565 palettes in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+@@ -31,7 +32,8 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+-    P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_STCI_DEFLATE_COMPARE)
++    P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR
++    P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -44,6 +46,9 @@ endif()
+ if(P710_RUST_ENCRYPTED_TEXT)
+   include("${P710_RUST_WORKSPACE}/cmake/Text.cmake")
+ endif()
++if(P710_RUST_PALETTE)
++  include("${P710_RUST_WORKSPACE}/cmake/Palette.cmake")
++endif()
+ 
+ add_library(p710_raster OBJECT "${P710_SOURCE_ROOT}/sgp/line.cpp")
+ target_include_directories(p710_raster PUBLIC "${P710_SOURCE_ROOT}/sgp")
+@@ -222,6 +227,11 @@ if(P710_IMAGES)
+   target_include_directories(p710_images BEFORE PUBLIC "${P710_ZLIB_SHIM_DIR}")
+   target_include_directories(p710_images PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_images PUBLIC ZLIB::ZLIB)
++  if(P710_RUST_PALETTE)
++    add_dependencies(p710_images p710_rust_palette_header)
++    target_compile_definitions(p710_images PRIVATE P710_RUST_PALETTE)
++    target_link_libraries(p710_images PRIVATE ja2_palette_ffi)
++  endif()
+   if(P710_RUST_STCI)
+     include("${P710_RUST_WORKSPACE}/cmake/Stci.cmake")
+     add_executable(p710_native_rust_stci_tests "${P710_RUST_WORKSPACE}/stci/dispatch.cpp")
+@@ -245,6 +255,18 @@ if(P710_IMAGES)
+   endif()
+   list(APPEND P710_NATIVE_TARGETS p710_images p710_native_image_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_image_tests)
++  add_executable(p710_native_palette_tests native_palette_tests.cpp)
++  target_link_libraries(p710_native_palette_tests PRIVATE p710_images p710_fileman
++    p710_fileman_vfs bfVFS)
++  if(P710_RUST_PALETTE)
++    target_link_libraries(p710_native_palette_tests PRIVATE ja2_palette_ffi)
++    target_compile_definitions(p710_native_palette_tests PRIVATE P710_TEST_RUST_PALETTE)
++    target_link_options(p710_native_palette_tests PRIVATE
++      "LINKER:--wrap=ja2_palette_rgb565"
++      "LINKER:--wrap=ja2_palette_rgb565_shaded")
++  endif()
++  list(APPEND P710_NATIVE_TARGETS p710_native_palette_tests)
++  list(APPEND P710_NATIVE_EXECUTABLES p710_native_palette_tests)
+   if(P710_STCI_DEFLATE_COMPARE)
+     add_executable(p710_native_stci_deflate_tests
+       "${P710_RUST_WORKSPACE}/stci/deflate_compare.cpp")
+@@ -727,6 +749,11 @@ if(P710_SANITIZERS)
+   endforeach()
+ endif()
+ if(P710_IMAGES)
++  add_test(NAME images.palette_matrix COMMAND p710_native_palette_tests)
++  add_test(NAME images.palette_throughput COMMAND p710_native_palette_tests --throughput)
++  if(P710_RUST_PALETTE)
++    add_test(NAME images.palette_rust_dispatch COMMAND p710_native_palette_tests --dispatch)
++  endif()
+   add_test(NAME images.generate_fixtures COMMAND "${Python3_EXECUTABLE}"
+     "${CMAKE_CURRENT_SOURCE_DIR}/generate_image_fixtures.py"
+     "${CMAKE_CURRENT_BINARY_DIR}/artifacts/images")
+diff --git a/tests/native-core/native_palette_tests.cpp b/tests/native-core/native_palette_tests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..07129c27e40966dc8b8617aed6b001f5cd4e84b6
+--- /dev/null
++++ b/tests/native-core/native_palette_tests.cpp
+@@ -0,0 +1,283 @@
++#include "himage.h"
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <iomanip>
++#include <iostream>
++#include <memory>
++#include <stdexcept>
++#include <string_view>
++
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++
++extern "C" uint16_t __real_ja2_palette_rgb565(uint8_t, uint8_t, uint8_t);
++extern "C" uint16_t __real_ja2_palette_rgb565_shaded(
++    uint8_t, uint8_t, uint8_t, uint32_t, uint32_t, uint32_t, uint8_t);
++
++std::uint64_t baseRustCalls = 0;
++std::uint64_t shadedRustCalls = 0;
++bool dispatchSentinels = false;
++bool sawBaseSentinel = false;
++bool sawShadedSentinel = false;
++
++extern "C" uint16_t __wrap_ja2_palette_rgb565(uint8_t red, uint8_t green, uint8_t blue)
++{
++    ++baseRustCalls;
++    if (dispatchSentinels && red == 17 && green == 34 && blue == 51)
++    {
++        sawBaseSentinel = true;
++        return 0x5a5a;
++    }
++    return __real_ja2_palette_rgb565(red, green, blue);
++}
++
++extern "C" uint16_t __wrap_ja2_palette_rgb565_shaded(
++    uint8_t red, uint8_t green, uint8_t blue, uint32_t redScale,
++    uint32_t greenScale, uint32_t blueScale, uint8_t monochrome)
++{
++    ++shadedRustCalls;
++    if (dispatchSentinels && red == 17 && green == 34 && blue == 51 &&
++        redScale == 0x12345678 && greenScale == 0x87654321 &&
++        blueScale == 0x01020304 && monochrome == 0xff)
++    {
++        sawShadedSentinel = true;
++        return 0xa5a5;
++    }
++    return __real_ja2_palette_rgb565_shaded(
++        red, green, blue, redScale, greenScale, blueScale, monochrome);
++}
++#endif
++
++namespace {
++using Palette = std::unique_ptr<UINT16, decltype(&std::free)>;
++
++struct Shade
++{
++    UINT32 red;
++    UINT32 green;
++    UINT32 blue;
++    UINT8 monochrome;
++};
++
++std::uint64_t digest = UINT64_C(1469598103934665603);
++
++void hash(UINT16 value)
++{
++    for (unsigned shift : {0u, 8u})
++    {
++        digest ^= (value >> shift) & 0xff;
++        digest *= UINT64_C(1099511628211);
++    }
++}
++
++[[noreturn]] void fail(const char* message)
++{
++    throw std::runtime_error(message);
++}
++
++UINT16 referenceRGB565(UINT8 red, UINT8 green, UINT8 blue)
++{
++    const UINT16 value = static_cast<UINT16>(
++        (UINT16(red >> 3) << 11) | (UINT16(green >> 2) << 5) | UINT16(blue >> 3));
++    return value == 0 && UINT16(red) + UINT16(green) + UINT16(blue) != 0 ? 1 : value;
++}
++
++UINT16 referenceShaded(const SGPPaletteEntry& entry, const Shade& shade)
++{
++    UINT32 red = entry.peRed;
++    UINT32 green = entry.peGreen;
++    UINT32 blue = entry.peBlue;
++    if (shade.monochrome)
++    {
++        const UINT32 luminance = red * 299 / 1000 + green * 587 / 1000 + blue * 114 / 1000;
++        red = green = blue = luminance;
++    }
++    red = (shade.red * red / 256 < 255) ? shade.red * red / 256 : 255;
++    green = (shade.green * green / 256 < 255) ? shade.green * green / 256 : 255;
++    blue = (shade.blue * blue / 256 < 255) ? shade.blue * blue / 256 : 255;
++    return referenceRGB565(static_cast<UINT8>(red), static_cast<UINT8>(green),
++        static_cast<UINT8>(blue));
++}
++
++void verifyUnchanged(const std::array<SGPPaletteEntry, 256>& before,
++    const std::array<SGPPaletteEntry, 256>& after)
++{
++    if (std::memcmp(before.data(), after.data(), sizeof(before)) != 0)
++        fail("palette input changed");
++}
++
++void matrix()
++{
++    ConfigureRGB565ImageFormat();
++    std::array<SGPPaletteEntry, 256> entries{};
++    std::uint64_t baseValues = 0;
++    std::uint64_t shadedValues = 0;
++
++    for (UINT32 band = 0; band < 65536; ++band)
++    {
++        for (UINT32 i = 0; i < entries.size(); ++i)
++            entries[i] = {static_cast<UINT8>(i), static_cast<UINT8>(band),
++                static_cast<UINT8>(band >> 8), static_cast<UINT8>(i ^ band)};
++        const auto before = entries;
++        Palette result(Create16BPPPalette(entries.data()), &std::free);
++        if (!result)
++            fail("base palette allocation failed");
++        verifyUnchanged(before, entries);
++        for (UINT32 i = 0; i < entries.size(); ++i)
++        {
++            if (result.get()[i] != referenceRGB565(
++                    entries[i].peRed, entries[i].peGreen, entries[i].peBlue))
++                fail("base palette mismatch");
++            hash(result.get()[i]);
++            ++baseValues;
++        }
++    }
++
++    const auto runShade = [&](const Shade& shade) {
++        for (UINT32 band = 0; band < 256; ++band)
++        {
++            for (UINT32 i = 0; i < entries.size(); ++i)
++                entries[i] = {static_cast<UINT8>(i), static_cast<UINT8>(band),
++                    static_cast<UINT8>(i * 73 + band * 97), static_cast<UINT8>(i ^ band)};
++            const auto before = entries;
++            Palette result(Create16BPPPaletteShaded(entries.data(), shade.red, shade.green,
++                shade.blue, shade.monochrome), &std::free);
++            if (!result)
++                fail("shaded palette allocation failed");
++            verifyUnchanged(before, entries);
++            for (UINT32 i = 0; i < entries.size(); ++i)
++            {
++                if (result.get()[i] != referenceShaded(entries[i], shade))
++                    fail("shaded palette mismatch");
++                hash(result.get()[i]);
++                ++shadedValues;
++            }
++        }
++    };
++
++    constexpr std::array<UINT32, 15> scales{
++        293, 281, 268, 255, 195, 165, 135, 105, 75, 45, 36, 27, 18, 9, 0};
++    for (const UINT32 scale : scales)
++        runShade({scale, scale, scale, 0});
++    constexpr std::array<Shade, 9> shades{{
++        {0, 255, 0, 1},
++        {0, 0, 255, 1},
++        {255, 255, 0, 1},
++        {255, 0, 0, 1},
++        {256, 256, 256, 0},
++        {1, 127, 257, 2},
++        {257, 1024, 64, 255},
++        {UINT32_MAX, 0x80000000u, 0x40000001u, 0},
++        {UINT32_MAX, 0x80000000u, 0x40000001u, 1},
++    }};
++    for (const auto& shade : shades)
++        runShade(shade);
++
++    if (baseValues != UINT64_C(16777216) || shadedValues != UINT64_C(1572864))
++        fail("incomplete palette matrix");
++#ifdef P710_TEST_RUST_PALETTE
++    if (baseRustCalls != baseValues || shadedRustCalls != shadedValues)
++        fail("matrix did not use every Rust result");
++#endif
++    std::cout << "PASS: " << baseValues << " base and " << shadedValues
++              << " shaded RGB565 values; digest=0x" << std::hex << std::setw(16)
++              << std::setfill('0') << digest << '\n';
++}
++
++void throughput()
++{
++    ConfigureRGB565ImageFormat();
++    std::array<SGPPaletteEntry, 256> entries{};
++    for (UINT32 i = 0; i < entries.size(); ++i)
++        entries[i] = {static_cast<UINT8>(i), static_cast<UINT8>(i * 73),
++            static_cast<UINT8>(i * 151), static_cast<UINT8>(i ^ 0xa5)};
++    constexpr std::uint64_t iterations = 200000;
++    for (std::uint64_t i = 0; i < iterations; ++i)
++    {
++        Palette base(Create16BPPPalette(entries.data()), &std::free);
++        Palette shaded(Create16BPPPaletteShaded(entries.data(), 195, 165, 135, 0), &std::free);
++        if (!base || !shaded)
++            fail("throughput palette allocation failed");
++        hash(base.get()[i & 255]);
++        hash(shaded.get()[(i * 73) & 255]);
++    }
++#ifdef P710_TEST_RUST_PALETTE
++    if (baseRustCalls != iterations * 256 || shadedRustCalls != iterations * 256)
++        fail("throughput did not use every Rust result");
++#endif
++    std::cout << "PASS: palette throughput palettes=" << iterations * 2
++              << " values=" << iterations * 512 << " digest=0x" << std::hex
++              << std::setw(16) << std::setfill('0') << digest << '\n';
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++void dispatch()
++{
++    ConfigureRGB565ImageFormat();
++    std::array<SGPPaletteEntry, 256> entries{};
++    entries[0] = {17, 34, 51, 0xee};
++    dispatchSentinels = true;
++    Palette base(Create16BPPPalette(entries.data()), &std::free);
++    Palette shaded(Create16BPPPaletteShaded(entries.data(), 0x12345678, 0x87654321,
++        0x01020304, 0xff), &std::free);
++    if (!base || !shaded || base.get()[0] != 0x5a5a || shaded.get()[0] != 0xa5a5 ||
++        !sawBaseSentinel || !sawShadedSentinel || baseRustCalls != 256 || shadedRustCalls != 256)
++        fail("Rust palette dispatch was not observable");
++    dispatchSentinels = false;
++
++    gusAlphaMask = 0x8000;
++    Palette alphaBase(Create16BPPPalette(entries.data()), &std::free);
++    Palette alphaShade(Create16BPPPaletteShaded(entries.data(), 256, 256, 256, 0), &std::free);
++    if (!alphaBase || !alphaShade || alphaBase.get()[0] != 0x9106 ||
++        alphaShade.get()[0] != 0x9106 || baseRustCalls != 256 || shadedRustCalls != 256)
++        fail("alpha format did not stay in C++");
++
++    gusAlphaMask = 0;
++    gusRedMask = 0x7c00;
++    gusGreenMask = 0x03e0;
++    gusBlueMask = 0x001f;
++    gusRedShift = 7;
++    gusGreenShift = 2;
++    gusBlueShift = -3;
++    Palette rgb555Base(Create16BPPPalette(entries.data()), &std::free);
++    Palette rgb555Shade(Create16BPPPaletteShaded(entries.data(), 256, 256, 256, 0), &std::free);
++    if (!rgb555Base || !rgb555Shade || rgb555Base.get()[0] != 0x0886 ||
++        rgb555Shade.get()[0] != 0x0886 || baseRustCalls != 256 || shadedRustCalls != 256)
++        fail("RGB555 format did not stay in C++");
++    ConfigureRGB565ImageFormat();
++    std::cout << "PASS: 512 observed Rust palette calls; alpha and RGB555 stayed in C++\n";
++}
++#endif
++}
++
++int main(int argc, char** argv)
++{
++    try
++    {
++#ifdef P710_TEST_RUST_PALETTE
++        if (argc == 2 && std::string_view(argv[1]) == "--dispatch")
++        {
++            dispatch();
++            return 0;
++        }
++#endif
++        if (argc == 2 && std::string_view(argv[1]) == "--throughput")
++        {
++            throughput();
++            return 0;
++        }
++        if (argc != 1)
++            return 2;
++        matrix();
++        return 0;
++    }
++    catch (const std::exception& error)
++    {
++        std::cerr << "FAIL: " << error.what() << '\n';
++        return 1;
++    }
++}

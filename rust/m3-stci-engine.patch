@@ -1,0 +1,211 @@
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -35,10 +35,14 @@
+ option(P710_VFS "Build the actual bundled VFS and production FileMan provider" ON)
+ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
++option(P710_RUST_STCI "Decode STCI headers and validate ETRLE subimages in Rust" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+ endif()
+ option(P710_IMAGES "Build original STCI and scalar transparent sprite tests" ON)
++if(P710_RUST_STCI AND NOT P710_IMAGES)
++  message(FATAL_ERROR "P710_RUST_STCI requires P710_IMAGES")
++endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+ if(P710_RUST_BLIT AND NOT P710_RESOURCE_MANAGERS)
+   message(FATAL_ERROR "P710_RUST_BLIT requires P710_RESOURCE_MANAGERS")
+@@ -47,7 +51,7 @@
+
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT)
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_STCI)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -188,6 +192,19 @@
+     "${P710_SOURCE_ROOT}/sgp/etrle_blitters.cpp" "${P710_SOURCE_ROOT}/sgp/clip_state.cpp")
+   target_include_directories(p710_images PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_images PUBLIC ZLIB::ZLIB)
++  if(P710_RUST_STCI)
++    include("${P710_RUST_WORKSPACE}/cmake/Stci.cmake")
++    add_executable(p710_native_rust_stci_tests "${P710_RUST_WORKSPACE}/stci/dispatch.cpp")
++    target_link_libraries(p710_native_rust_stci_tests PRIVATE p710_images p710_fileman
++      p710_fileman_vfs bfVFS ja2_stci_ffi)
++    target_link_options(p710_native_rust_stci_tests PRIVATE "LINKER:--wrap=ja2_stci_decode_header"
++      "LINKER:--wrap=ja2_stci_decode_subimage" "LINKER:--wrap=inflate")
++    list(APPEND P710_NATIVE_TARGETS p710_native_rust_stci_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_stci_tests)
++    add_test(NAME stci.rust_dispatch COMMAND p710_native_rust_stci_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/images")
++    set_tests_properties(stci.rust_dispatch PROPERTIES FIXTURES_REQUIRED image_inputs)
++  endif()
+   add_executable(p710_native_image_tests image_tests.cpp)
+   target_link_libraries(p710_native_image_tests PRIVATE p710_images p710_fileman p710_fileman_vfs bfVFS)
+   list(APPEND P710_NATIVE_TARGETS p710_images p710_native_image_tests)
+--- a/sgp/STCI.cpp
++++ b/sgp/STCI.cpp
+@@ -30,4 +30,7 @@
+ #include "himage.h"
+ #include "STCI.h"
++#ifdef P710_RUST_STCI
++#include "ja2_stci.h"
++#endif
+ #ifdef _WIN32
+ #include "DEBUG.H"
+@@ -51,4 +54,5 @@
+ }
+
++#ifndef P710_RUST_STCI
+ INT16 ReadLEInt16(const UINT8* p)
+ {
+@@ -58,3 +62,4 @@
+ }
++#endif
+
+ UINT32 ReadLE32(const UINT8* p)
+@@ -112,4 +117,13 @@
+ };
+
++struct STCISections
++{
++	UINT32 palette = STCI_HEADER_SIZE;
++	UINT32 subimages = STCI_HEADER_SIZE;
++	UINT32 pixels = STCI_HEADER_SIZE;
++	UINT32 app = STCI_HEADER_SIZE;
++};
++
++#ifndef P710_RUST_STCI
+ bool ReadHeader(HWFILE file, STCIHeader& header)
+ {
+@@ -151,11 +165,3 @@
+ }
+-
+-struct STCISections
+-{
+-	UINT32 palette = STCI_HEADER_SIZE;
+-	UINT32 subimages = STCI_HEADER_SIZE;
+-	UINT32 pixels = STCI_HEADER_SIZE;
+-	UINT32 app = STCI_HEADER_SIZE;
+-};
+
+ // Subtraction prevents overflow before advancing any on-disk section offset.
+@@ -221,3 +227,37 @@
+ }
++#endif
++
++bool ReadValidatedHeader(HWFILE file, STCIHeader& header, STCISections& sections)
++{
++#ifdef P710_RUST_STCI
++	UINT8 bytes[STCI_HEADER_SIZE];
++	Ja2StciHeader h{};
++	if (!ReadAt(file, 0, bytes, sizeof(bytes)) ||
++	    ja2_stci_decode_header(bytes, sizeof(bytes), FileGetSize(file), &h) != JA2_STCI_OK) return false;
++	header = {};
++	std::memcpy(header.cID, bytes, STCI_ID_LEN);
++	header.uiOriginalSize = h.original_size;
++	header.uiStoredSize = h.stored_size;
++	header.uiTransparentValue = h.transparent_value;
++	header.fFlags = h.flags;
++	header.usWidth = h.width;
++	header.usHeight = h.height;
++	header.ubDepth = h.depth;
++	header.uiAppDataSize = h.app_data_size;
++	if (h.flags & STCI_RGB)
++	{
++		header.RGB = {h.masks[0], h.masks[1], h.masks[2], h.masks[3],
++		              h.depths[0], h.depths[1], h.depths[2], h.depths[3]};
++	}
++	else
++	{
++		header.Indexed = {h.colours, h.subimages, h.depths[0], h.depths[1], h.depths[2], {}};
++	}
++	sections = {h.palette_offset, h.subimages_offset, h.pixels_offset, h.app_offset};
++	return true;
++#else
++	return ReadHeader(file, header) && ValidateHeader(header, FileGetSize(file), sections);
++#endif
++}
+
+ bool LoadPalette(HWFILE file, STCIData& data)
+@@ -237,4 +277,5 @@
+ }
+
++#ifndef P710_RUST_STCI
+ bool ValidateETRLE(const UINT8* pixels, UINT32 storedSize, const ETRLEObject& object, const char*& problem)
+ {
+@@ -276,3 +317,4 @@
+ }
++#endif
+
+ bool LoadSubimages(HWFILE file, const STCIHeader& h, const STCISections& sections, STCIData& data, const char*& problem)
+@@ -289,11 +331,26 @@ bool LoadSubimages(HWFILE file, const STCIHeader& h, const STCISections& sections, STCIData& data, const char*& problem)
+-		object.uiDataOffset = ReadLE32(bytes);
+-		object.uiDataLength = ReadLE32(bytes + 4);
+-		object.sOffsetX = ReadLEInt16(bytes + 8);
+-		object.sOffsetY = ReadLEInt16(bytes + 10);
+-		object.usHeight = ReadLE16(bytes + 12);
+-		object.usWidth = ReadLE16(bytes + 14);
+-		if (!ValidateETRLE(data.pixels, h.uiStoredSize, object, problem)) return false;
+-	}
+-	return true;
++#ifdef P710_RUST_STCI
++		Ja2StciSubimage frame{};
++		switch (ja2_stci_decode_subimage(bytes, sizeof(bytes), data.pixels, h.uiStoredSize, &frame))
++		{
++			case JA2_STCI_OK: break;
++			case JA2_STCI_SPAN: problem = "ETRLE subimage span outside pixel section."; return false;
++			case JA2_STCI_MISSING_TERMINATOR: problem = "ETRLE row missing terminator."; return false;
++			case JA2_STCI_ROW_UNDERFLOW: problem = "ETRLE row underfills declared width."; return false;
++			case JA2_STCI_RUN_OVERFLOW: problem = "ETRLE run exceeds declared width."; return false;
++			case JA2_STCI_TRUNCATED_LITERAL: problem = "ETRLE literal exceeds subimage span."; return false;
++			default: problem = "Invalid ETRLE subimage or run data."; return false;
++		}
++		object = {frame.data_offset, frame.data_length, frame.offset_x, frame.offset_y, frame.height, frame.width};
++#else
++		object.uiDataOffset = ReadLE32(bytes);
++		object.uiDataLength = ReadLE32(bytes + 4);
++		object.sOffsetX = ReadLEInt16(bytes + 8);
++		object.sOffsetY = ReadLEInt16(bytes + 10);
++		object.usHeight = ReadLE16(bytes + 12);
++		object.usWidth = ReadLE16(bytes + 14);
++		if (!ValidateETRLE(data.pixels, h.uiStoredSize, object, problem)) return false;
++#endif
++	}
++	return true;
+ }
+
+@@ -374,13 +431,13 @@ BOOLEAN LoadSTCIFileToImage(HIMAGE image, UINT16 contents)
+-	if (!ReadHeader(file.value, header) || !ValidateHeader(header, FileGetSize(file.value), sections))
+-	{
+-		STCIProblem("Invalid header or section bounds.");
+-		return FALSE;
+-	}
+-	// Keep incremental sections meaningful if the source file changed since an
+-	// earlier request: replacing all loaded sections permits new metadata.
+-	if ((image->fFlags & IMAGE_ALLDATA & ~contents) &&
+-	    (image->usWidth != header.usWidth || image->usHeight != header.usHeight || image->ubBitDepth != header.ubDepth ||
+-	     ((image->fFlags & IMAGE_BITMAPDATA) && !(contents & IMAGE_BITMAPDATA) &&
+-	      (!!(image->fFlags & IMAGE_TRLECOMPRESSED) != !!(header.fFlags & STCI_ETRLE_COMPRESSED) ||
+-	       !!(image->fFlags & IMAGE_COMPRESSED) != !!(header.fFlags & STCI_ZLIB_COMPRESSED))))) return FALSE;
++	if (!ReadValidatedHeader(file.value, header, sections))
++	{
++		STCIProblem("Invalid header or section bounds.");
++		return FALSE;
++	}
++	// Keep incremental sections meaningful if the source file changed since an
++	// earlier request: replacing all loaded sections permits new metadata.
++	if ((image->fFlags & IMAGE_ALLDATA & ~contents) &&
++	    (image->usWidth != header.usWidth || image->usHeight != header.usHeight || image->ubBitDepth != header.ubDepth ||
++	     ((image->fFlags & IMAGE_BITMAPDATA) && !(contents & IMAGE_BITMAPDATA) &&
++	      (!!(image->fFlags & IMAGE_TRLECOMPRESSED) != !!(header.fFlags & STCI_ETRLE_COMPRESSED) ||
++	       !!(image->fFlags & IMAGE_COMPRESSED) != !!(header.fFlags & STCI_ZLIB_COMPRESSED))))) return FALSE;
+
+@@ -461,4 +518,4 @@ BOOLEAN IsSTCIETRLEFile(CHAR8* name)
+-	return ReadHeader(file.value, header) && ValidateHeader(header, FileGetSize(file.value), sections) &&
+-	       (header.fFlags & STCI_ETRLE_COMPRESSED) ? TRUE : FALSE;
++	return ReadValidatedHeader(file.value, header, sections) &&
++	       (header.fFlags & STCI_ETRLE_COMPRESSED) ? TRUE : FALSE;
+ }
+ catch (...)

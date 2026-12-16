@@ -1,0 +1,610 @@
+diff --git a/Strategic/Map Screen Interface Border.cpp b/Strategic/Map Screen Interface Border.cpp
+index c213211..2330b72 100644
+--- a/Strategic/Map Screen Interface Border.cpp	
++++ b/Strategic/Map Screen Interface Border.cpp	
+@@ -1,4 +1,7 @@
+ 	#include "Map Screen Interface Border.h"
++#ifdef P710_RUST_MAP
++#include "ja2_map.h"
++#endif
+ 	#include "types.h"
+ 	#include "vsurface.h"
+ 	#include "mousesystem.h"
+@@ -586,8 +589,53 @@ void BtnIntelCallback( GUI_BUTTON *btn, INT32 reason )
+ 	}
+ }
+ 
++#ifdef P710_RUST_MAP
++enum class MapFilterCommand : UINT8 { Town, Mine, Teams, Militia, Items, EnableTeams, EnableItems };
++
++static void ApplyMapFilter(MapFilterCommand command)
++{
++	const auto change = ja2_map_filters(static_cast<UINT8>(command),
++		{fShowTownFlag, fShowMineFlag, fShowTeamFlag, fShowMilitia, fShowItemsFlag});
++	if (!change.count || change.count > 5) return;
++	BOOLEAN* const flags[] = {&fShowTownFlag, &fShowMineFlag, &fShowTeamFlag, &fShowMilitia, &fShowItemsFlag};
++	const UINT8 buttons[] = {MAP_BORDER_TOWN_BTN, MAP_BORDER_MINE_BTN, MAP_BORDER_TEAMS_BTN,
++	                         MAP_BORDER_MILITIA_BTN, MAP_BORDER_ITEM_BTN};
++	const auto& after = change.after;
++	const UINT8 values[] = {after.town, after.mine, after.teams, after.militia, after.items};
++	for (UINT8 i = 0; i < change.count; ++i)
++		if (change.order[i] >= 5) return;
++	for (UINT8 i = 0; i < change.count; ++i)
++	{
++		const UINT8 field = change.order[i];
++		*flags[field] = values[field];
++		if (values[field]) MapBorderButtonOn(buttons[field]);
++		else MapBorderButtonOff(buttons[field]);
++	}
++	if (change.follow == 1 && !DoesPlayerHaveAnyMilitia())
++	{
++		STR16 message = IsAnyOneOnPlayersTeamOnThisAssignment(TRAIN_TOWN)
++			? pMapErrorString[28] : zMarksMapScreenText[1];
++		MapScreenMessage(FONT_MCOLOR_LTYELLOW, MSG_MAP_UI_POSITION_MIDDLE, message);
++	}
++	if (change.follow == 2)
++	{
++		const INT16 selection = GetSelectedDestChar();
++		const UINT8 action = ja2_map_items(selection, fPlotForHelicopter, fPlotForMilitia, gfInChangeArrivalSectorMode);
++		if (action == 1) AbortMovementPlottingMode();
++		else if (action == 2) CancelChangeArrivalSectorMode();
++	}
++	fMapPanelDirty = TRUE;
++	fTeamPanelDirty = TRUE;
++	fCharacterInfoPanelDirty = TRUE;
++	fMapScreenBottomDirty = TRUE;
++}
++#endif
++
+ void ToggleShowTownsMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::Town);
++#else
+ 	if( fShowTownFlag == TRUE )
+ 	{
+ 		fShowTownFlag = FALSE;
+@@ -615,11 +663,15 @@ void ToggleShowTownsMode( void )
+ 	fTeamPanelDirty = TRUE;
+ 	fCharacterInfoPanelDirty = TRUE;
+ 	fMapScreenBottomDirty = TRUE;
++#endif
+ }
+ 
+ 
+ void ToggleShowMinesMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::Mine);
++#else
+ 	if( fShowMineFlag == TRUE )
+ 	{
+ 		fShowMineFlag = FALSE;
+@@ -647,11 +699,15 @@ void ToggleShowMinesMode( void )
+ 	fTeamPanelDirty = TRUE;
+ 	fCharacterInfoPanelDirty = TRUE;
+ 	fMapScreenBottomDirty = TRUE;
++#endif
+ }
+ 
+ 
+ void ToggleShowMilitiaMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::Militia);
++#else
+ 	if( fShowMilitia == TRUE )
+ 	{
+ 		fShowMilitia = FALSE;
+@@ -704,11 +760,15 @@ void ToggleShowMilitiaMode( void )
+ 	fTeamPanelDirty = TRUE;
+ 	fCharacterInfoPanelDirty = TRUE;
+ 	fMapScreenBottomDirty = TRUE;
++#endif
+ }
+ 
+ 
+ void ToggleShowTeamsMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::Teams);
++#else
+ 	if( fShowTeamFlag == TRUE )
+ 	{
+ 		// turn show teams OFF
+@@ -725,6 +785,7 @@ void ToggleShowTeamsMode( void )
+ 	{	// turn show teams ON
+ 		TurnOnShowTeamsMode();
+ 	}
++#endif
+ }
+ 
+ 
+@@ -761,6 +822,9 @@ void ToggleAirspaceMode( void )
+ 
+ void ToggleItemsFilter( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::Items);
++#else
+ 	if( fShowItemsFlag == TRUE )
+ 	{
+ 		// turn items OFF
+@@ -778,6 +842,7 @@ void ToggleItemsFilter( void )
+ 		// turn items ON
+ 		TurnOnItemFilterMode();
+ 	}
++#endif
+ }
+ 
+ // Flugente: disease
+@@ -906,6 +971,9 @@ void LevelMarkerBtnCallback(MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ void TurnOnShowTeamsMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::EnableTeams);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 
+ 	if( fShowTeamFlag == FALSE )
+@@ -931,6 +999,7 @@ void TurnOnShowTeamsMode( void )
+ 		fCharacterInfoPanelDirty = TRUE;
+ 		fMapScreenBottomDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ void TurnOnAirSpaceMode( void )
+@@ -1015,6 +1084,9 @@ void TurnOnAirSpaceMode( void )
+ 
+ void TurnOnItemFilterMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapFilter(MapFilterCommand::EnableItems);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 
+ 	if( fShowItemsFlag == FALSE )
+@@ -1062,6 +1134,7 @@ void TurnOnItemFilterMode( void )
+ 		fCharacterInfoPanelDirty = TRUE;
+ 		fMapScreenBottomDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ void TurnOnDiseaseFilterMode( void )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index fd12f21..be814a6 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -30,6 +30,7 @@ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in R
+ option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ option(P710_RUST_FILEMAN "Resolve FileMan access and transfer rules in Rust" OFF)
+ option(P710_RUST_SAVE "Resolve save slots, filenames and header checks in Rust" OFF)
++option(P710_RUST_MAP "Use Rust for strategic map filters" OFF)
+ option(P710_RUST_LAPTOP "Use Rust for laptop bookmarks and program selection" OFF)
+ option(P710_RUST_EVENTS "Schedule strategic events and compute world clock values in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+@@ -39,7 +40,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_LAPTOP OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_AUDIO OR P710_RUST_FILEMAN OR P710_RUST_SAVE OR P710_RUST_EVENTS OR P710_RUST_MAP OR P710_RUST_LAPTOP OR P710_RUST_INPUT OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -264,6 +265,14 @@ if(P710_RUST_EVENTS)
+   endforeach()
+   add_dependencies(p710_engine_Strategic p710_rust_event_header)
+ endif()
++if(P710_RUST_MAP)
++  include("${P710_RUST_WORKSPACE}/cmake/Map.cmake")
++  get_target_property(_p710_map_include ja2_map_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Border.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Strategic>:P710_RUST_MAP>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Border.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_map_include}")
++  add_dependencies(p710_engine_Strategic p710_rust_map_header)
++endif()
+ if(P710_RUST_LAPTOP)
+   include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -386,6 +395,9 @@ set(P710_NATIVE_LINK_PROVIDERS
+ if(P710_RUST_EVENTS)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_event_ffi)
+ endif()
++if(P710_RUST_MAP)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_map_ffi)
++endif()
+ if(P710_RUST_LAPTOP)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_laptop_ffi)
+ endif()
+@@ -590,6 +602,25 @@ add_executable(p710_native_vehicle_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_vehicle_save_tests.cpp")
+ target_link_libraries(p710_native_vehicle_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_executable(p710_native_map_filter_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_filter_tests.cpp")
++target_link_libraries(p710_native_map_filter_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_map_filter_tests PRIVATE
++  "LINKER:--wrap=_Z31NumNonPlayerTeamMembersInSectorssh"
++  "LINKER:--wrap=_Z37IsAnyOneOnPlayersTeamOnThisAssignmenta"
++  "LINKER:--wrap=_Z16MapScreenMessagethPwz"
++  "LINKER:--wrap=_Z19GetSelectedDestCharv"
++  "LINKER:--wrap=_Z25AbortMovementPlottingModev"
++  "LINKER:--wrap=_Z29CancelChangeArrivalSectorModev")
++add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
++if(P710_RUST_MAP)
++  add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
++  target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
++  target_link_options(p710_native_map_filter_tests PRIVATE "LINKER:--wrap=ja2_map_filters" "LINKER:--wrap=ja2_map_items")
++  add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
++endif()
++
+ add_executable(p710_native_event_time_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_event_time_tests.cpp")
+ target_link_libraries(p710_native_event_time_tests PRIVATE
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+new file mode 100644
+index 0000000..4d9aea8
+--- /dev/null
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -0,0 +1,356 @@
++#include "Map Screen Interface Border.h"
++#include "Button System.h"
++#include "message.h"
++#include "mapscreen.h"
++#include "Overhead.h"
++#include "Map Screen Interface Map.h"
++#include "Map Screen Interface.h"
++#include "Map Screen Interface Map Inventory.h"
++#include "Map Screen Helicopter.h"
++#include "Text.h"
++#include "Assignments.h"
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include <vector>
++#ifdef P710_RUST_MAP
++#include "ja2_map.h"
++#endif
++
++extern BOOLEAN fMapScreenBottomDirty, fShowTownFlag, fShowMineFlag, fShowTeamFlag, fShowMilitia, fShowItemsFlag;
++extern INT32 giMapBorderButtons[NUM_MAP_BORDER_BTNS];
++
++namespace {
++unsigned checks = 0;
++void check(bool value, const char* message) {
++    ++checks;
++    if (!value) throw std::runtime_error(message);
++}
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void record32(UINT32 value) {
++    digest=(digest^value)*1099511628211ULL;
++    if(recording) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++
++}
++
++namespace {
++BOOLEAN* const fmFlags[] = {
++    &fShowTownFlag, &fShowMineFlag, &fShowTeamFlag, &fShowMilitia, &fShowItemsFlag
++};
++BOOLEAN* const fmDirty[] = {
++    &fMapPanelDirty, &fTeamPanelDirty, &fCharacterInfoPanelDirty, &fMapScreenBottomDirty
++};
++BOOLEAN* const fmModes[] = {
++    &fShowMapInventoryPool, &fPlotForHelicopter, &fPlotForMilitia,
++    &gfInChangeArrivalSectorMode
++};
++constexpr INT32 fmSlots[] = {
++    static_cast<INT32>(MAP_BORDER_TOWN_BTN), static_cast<INT32>(MAP_BORDER_MINE_BTN),
++    static_cast<INT32>(MAP_BORDER_TEAMS_BTN), static_cast<INT32>(MAP_BORDER_MILITIA_BTN),
++    static_cast<INT32>(MAP_BORDER_ITEM_BTN)
++};
++void (*const fmCommands[])() = {
++    ToggleShowTownsMode, ToggleShowMinesMode, ToggleShowTeamsMode,
++    ToggleShowMilitiaMode, ToggleItemsFilter, TurnOnShowTeamsMode, TurnOnItemFilterMode
++};
++
++struct FilterFixture {
++    GUI_BUTTON buttons[5]{};
++    std::vector<GUI_BUTTON*> savedList{
++        &buttons[4], &buttons[3], &buttons[2], &buttons[1], &buttons[0]
++    };
++    std::array<BOOLEAN, 5> savedFlags{};
++    std::array<INT32, 5> savedIds{};
++    std::array<BOOLEAN, 4> savedDirty{}, savedModes{};
++    STR16* savedErrors = pMapErrorString;
++    STR16* savedMarks = zMarksMapScreenText;
++    wchar_t trainingText[24] = L"filter training case";
++    wchar_t emptyText[24] = L"filter empty case";
++    STR16 errors[29]{}, marks[2]{};
++
++    FilterFixture() {
++        for (unsigned i = 0; i < 5u; ++i) {
++            savedFlags[i] = *fmFlags[i];
++            savedIds[i] = giMapBorderButtons[fmSlots[i]];
++        }
++        for (unsigned i = 0; i < 4u; ++i) {
++            savedDirty[i] = *fmDirty[i];
++            savedModes[i] = *fmModes[i];
++        }
++        ButtonList.swap(savedList);
++        errors[28] = trainingText;
++        marks[1] = emptyText;
++        pMapErrorString = errors;
++        zMarksMapScreenText = marks;
++    }
++
++    ~FilterFixture() {
++        for (unsigned i = 0; i < 5u; ++i) {
++            *fmFlags[i] = savedFlags[i];
++            giMapBorderButtons[fmSlots[i]] = savedIds[i];
++        }
++        for (unsigned i = 0; i < 4u; ++i) {
++            *fmDirty[i] = savedDirty[i];
++            *fmModes[i] = savedModes[i];
++        }
++        pMapErrorString = savedErrors;
++        zMarksMapScreenText = savedMarks;
++        ButtonList.swap(savedList);
++    }
++};
++
++struct FilterEffects {
++    std::array<UINT32, 6> calls{};
++    UINT32 message = 0;
++    bool orderOK = true;
++    unsigned militiaCase = 0;
++    INT16 dest = -1;
++    STR16 training = nullptr;
++    STR16 empty = nullptr;
++};
++
++FilterEffects* fmEffects = nullptr;
++
++struct FilterCapture {
++    explicit FilterCapture(FilterEffects& effects) { fmEffects = &effects; }
++    ~FilterCapture() { fmEffects = nullptr; }
++};
++
++void filterCase(FilterFixture& fixture, unsigned n, unsigned cmd) {
++    constexpr std::array<BOOLEAN, 4> values{0, 1, 2, 255};
++    constexpr std::array<BOOLEAN, 4> dirty{0x51, 0x82, 0xb3, 0xe4};
++    constexpr unsigned conflicts[] = {0x12u, 0x11u, 0x18u, 0x14u, 0x0fu};
++    constexpr UINT32 clicked = static_cast<UINT32>(BUTTON_CLICKED_ON);
++    const unsigned buttonCase = (n + cmd) % 3u;
++    const unsigned missing = (n / 3u + cmd) % 5u;
++    const bool hidden = buttonCase == 2u;
++    const unsigned plot = (n / 9u + cmd) % 16u;
++    std::array<BOOLEAN, 5> before{};
++    std::array<UINT32, 5> words{};
++    unsigned digits = n;
++    for (unsigned i = 0; i < 5u; ++i) {
++        before[i] = values[digits % 4u];
++        digits /= 4u;
++        *fmFlags[i] = before[i];
++        giMapBorderButtons[fmSlots[i]] =
++            buttonCase == 1u && i == missing ? -1 : static_cast<INT32>(4u - i);
++        words[i] = static_cast<UINT32>(0x9a370045u ^ (n << 9u) ^ (i << 24u)) & ~clicked;
++        if (((n / 7u + i + cmd) % 2u) != 0u)
++            words[i] |= clicked;
++        fixture.buttons[i].uiFlags = words[i];
++    }
++    for (unsigned i = 0; i < 4u; ++i)
++        *fmDirty[i] = dirty[i];
++    *fmModes[0] = static_cast<BOOLEAN>(hidden);
++    for (unsigned i = 1; i < 4u; ++i)
++        *fmModes[i] = static_cast<BOOLEAN>((plot >> i) & 1u);
++
++    FilterEffects effects;
++    effects.militiaCase = (n / 3u) % 3u;
++    effects.dest = static_cast<INT16>((plot & 1u) == 0u ? -1 : (n % 2u == 0u ? 0 : -2));
++    effects.training = fixture.trainingText;
++    effects.empty = fixture.emptyText;
++
++    const unsigned selected = cmd < 5u ? cmd : (cmd == 5u ? 2u : 4u);
++    const bool off = cmd < 5u && before[selected] == 1;
++    const bool on = !off &&
++        (before[selected] == 0 || (cmd < 5u && selected != 2u && selected != 4u));
++    auto expected = before;
++    for (unsigned i = 0; i < 5u; ++i) {
++        if (i == selected && (on || off))
++            expected[i] = static_cast<BOOLEAN>(on);
++        else if (on && before[i] == 1 && (conflicts[selected] & (1u << i)) != 0u)
++            expected[i] = 0;
++    }
++
++    std::array<UINT32, 6> calls{};
++    UINT32 message = 0;
++    if (on && selected == 3u) {
++        const bool found = effects.militiaCase == 0u;
++        calls[0] = found ? 1u : 256u;
++        if (!found) {
++            calls[1] = calls[2] = 1u;
++            message = effects.militiaCase == 1u ? 1u : 2u;
++        }
++    }
++    if (on && selected == 4u) {
++        calls[3] = 1u;
++        calls[4] = (plot & 7u) != 0u ? 1u : 0u;
++        calls[5] = plot == 8u ? 1u : 0u;
++    }
++
++    FilterCapture capture(effects);
++    fmCommands[cmd]();
++
++    for (unsigned i = 0; i < 5u; ++i) {
++        const BOOLEAN actual = *fmFlags[i];
++        const UINT32 word = fixture.buttons[i].uiFlags;
++        record32(static_cast<UINT32>(actual));
++        record32(word);
++        const bool update = before[i] != expected[i] && !hidden &&
++            !(buttonCase == 1u && i == missing);
++        const UINT32 expectedWord = !update ? words[i] :
++            ((words[i] & ~clicked) | (expected[i] == 1 ? clicked : 0u));
++        check(actual == expected[i], "filter flag");
++        check(word == expectedWord, "filter button");
++    }
++    for (unsigned i = 0; i < 4u; ++i) {
++        const BOOLEAN actual = *fmDirty[i];
++        record32(static_cast<UINT32>(actual));
++        check(actual == (on || off ? static_cast<BOOLEAN>(1) : dirty[i]), "filter dirty");
++    }
++    for (UINT32 count : effects.calls)
++        record32(count);
++    record32(effects.message);
++    check(effects.calls == calls, "filter effect counts");
++    check(effects.message == message, "filter message");
++    check(effects.orderOK, "filter query arguments or order");
++}
++
++[[maybe_unused]] void filterMatrix() {
++    FilterFixture fixture;
++    for (unsigned n = 0; n < 1024u; ++n)
++        for (unsigned cmd = 0; cmd < 7u; ++cmd)
++            filterCase(fixture, n, cmd);
++}
++}
++
++extern "C" UINT16 __wrap__Z31NumNonPlayerTeamMembersInSectorssh(
++    INT16 x, INT16 y, UINT8 team) {
++    check(fmEffects != nullptr, "militia query outside filter case");
++    auto& e = *fmEffects;
++    const UINT32 k = e.calls[0]++;
++    e.orderOK = e.orderOK && k < 256u && e.calls[1] == 0u &&
++        x == static_cast<INT16>(k / 16u + 1u) &&
++        y == static_cast<INT16>(k % 16u + 1u) &&
++        team == static_cast<UINT8>(MILITIA_TEAM);
++    return static_cast<UINT16>(e.militiaCase == 0u && k == 0u);
++}
++
++extern "C" BOOLEAN __wrap__Z37IsAnyOneOnPlayersTeamOnThisAssignmenta(INT8 assignment) {
++    check(fmEffects != nullptr, "training query outside filter case");
++    auto& e = *fmEffects;
++    e.orderOK = e.orderOK && e.calls[0] == 256u && e.calls[2] == 0u &&
++        assignment == static_cast<INT8>(TRAIN_TOWN);
++    ++e.calls[1];
++    return static_cast<BOOLEAN>(e.militiaCase == 1u);
++}
++
++extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...) {
++    check(fmEffects != nullptr, "message outside filter case");
++    auto& e = *fmEffects;
++    e.orderOK = e.orderOK && e.calls[1] == 1u;
++    ++e.calls[2];
++    e.message = text == e.training ? 1u : (text == e.empty ? 2u : 3u);
++}
++
++extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
++    check(fmEffects != nullptr, "destination query outside filter case");
++    auto& e = *fmEffects;
++    e.orderOK = e.orderOK && e.calls[4] == 0u && e.calls[5] == 0u;
++    ++e.calls[3];
++    return e.dest;
++}
++
++extern "C" void __wrap__Z25AbortMovementPlottingModev() {
++    check(fmEffects != nullptr, "abort outside filter case");
++    auto& e = *fmEffects;
++    e.orderOK = e.orderOK && e.calls[3] == 1u;
++    ++e.calls[4];
++}
++
++extern "C" void __wrap__Z29CancelChangeArrivalSectorModev() {
++    check(fmEffects != nullptr, "cancel outside filter case");
++    auto& e = *fmEffects;
++    e.orderOK = e.orderOK && e.calls[3] == 1u;
++    ++e.calls[5];
++}
++
++#ifdef P710_RUST_MAP
++namespace {
++unsigned injection, filterCalls, itemCalls;
++UINT8 lastCommand;
++Ja2MapFilters lastFlags;
++}
++extern "C" Ja2MapChange __real_ja2_map_filters(UINT8, Ja2MapFilters);
++extern "C" UINT8 __real_ja2_map_items(INT32, UINT8, UINT8, UINT8);
++extern "C" Ja2MapChange __wrap_ja2_map_filters(UINT8 cmd, Ja2MapFilters flags) {
++    ++filterCalls;
++    lastCommand = cmd;
++    lastFlags = flags;
++    auto change = __real_ja2_map_filters(cmd, flags);
++    if (injection == 1) return {{0, 0, 1, 0, 0}, {2}, 1, 0};
++    if (injection == 2) change.count = 6;
++    if (injection == 3) {
++        change.count = 2;
++        change.order[1] = 5;
++    }
++    return change;
++}
++extern "C" UINT8 __wrap_ja2_map_items(INT32 selected, UINT8 heli, UINT8 militia, UINT8 arrival) {
++    ++itemCalls;
++    auto action = __real_ja2_map_items(selected, heli, militia, arrival);
++    if (injection == 4) {
++        check(selected == 0 && heli == 2 && militia == 3 && arrival == 4 && action == 1, "items arguments");
++        return 2;
++    }
++    return action;
++}
++
++void filterDispatch() {
++    static_assert(sizeof(Ja2MapFilters) == 5 && sizeof(Ja2MapChange) == 12);
++    FilterFixture fixture;
++    for (unsigned i = 0; i < 5; ++i) giMapBorderButtons[fmSlots[i]] = -1;
++    for (auto mode : fmModes) *mode = 0;
++    for (unsigned cmd = 0; cmd < 7; ++cmd) {
++        for (unsigned i = 0; i < 5; ++i) *fmFlags[i] = static_cast<BOOLEAN>(i + 2);
++        injection = 1;
++        fmCommands[cmd]();
++        check(filterCalls == cmd + 1 && lastCommand == cmd && !itemCalls, "command dispatch");
++        check(lastFlags.town == 2 && lastFlags.mine == 3 && lastFlags.teams == 4 &&
++              lastFlags.militia == 5 && lastFlags.items == 6, "filter arguments");
++        check(fShowTeamFlag == 1 && fShowTownFlag == 2 && fShowMineFlag == 3 &&
++              fShowMilitia == 5 && fShowItemsFlag == 6, "changed field dispatch");
++    }
++    for (injection = 2; injection <= 3; ++injection) {
++        for (auto flag : fmFlags) *flag = 0;
++        for (auto dirty : fmDirty) *dirty = 0;
++        ToggleShowTownsMode();
++        check(filterCalls == injection + 6, "invalid response dispatch");
++        for (auto flag : fmFlags) check(!*flag, "invalid partial flag change");
++        for (auto dirty : fmDirty) check(!*dirty, "invalid dirty change");
++    }
++    FilterEffects effects;
++    FilterCapture capture(effects);
++    effects.dest = 0;
++    *fmModes[1] = 2;
++    *fmModes[2] = 3;
++    *fmModes[3] = 4;
++    injection = 4;
++    ToggleItemsFilter();
++    check(filterCalls == 10 && itemCalls == 1 && effects.calls[3] == 1 &&
++          !effects.calls[4] && effects.calls[5] == 1, "changed item action");
++}
++#endif
++
++int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
++        filterDispatch();
++        std::cout << "PASS: " << checks << " map filter dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--record");
++    if (argc != 1 && !recording) return 2;
++    filterMatrix();
++    if (!recording) std::cout << "PASS: " << checks << " map filter checks digest=0x" << std::hex << digest << "\n";
++    return std::cout ? 0 : 1;
++} catch (const std::exception& e) {
++    std::cerr << "FAIL: " << e.what() << " at " << checks << "\n";
++    return 1;
++}

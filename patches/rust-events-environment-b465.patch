@@ -1,0 +1,589 @@
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index a5f46ca..1ec33ea 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -20,6 +20,9 @@
+ #ifdef P710_RUST_AUDIO
+ #include "ja2_audio.h"
+ #endif
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#endif
+ 
+ extern SECTOR_EXT_DATA	SectorExternalData[256][4];
+ 
+@@ -284,6 +287,27 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 
+ void BuildDayLightLevels()
+ {
++#ifdef P710_RUST_EVENTS
++    static_assert(DAWN_START == 407 && DUSK_START == 1257);
++    static_assert(NORMAL_LIGHTLEVEL_NIGHT == 12 && NORMAL_LIGHTLEVEL_DAY == 3);
++    static_assert(DESERT_WARM_START == 480 && DESERT_HOT_START == 540 &&
++                  DESERT_HOT_END == 1020 && DESERT_WARM_END == 1140);
++    static_assert(GLOBAL_WARM_START == 540 && GLOBAL_HOT_START == 720 &&
++                  GLOBAL_HOT_END == 840 && GLOBAL_WARM_END == 1020);
++    static_assert(sizeof(Ja2DaylightEntry) == 4 && sizeof(Ja2DaylightPlan) == 120);
++    const auto plan = ja2_event_daylight_plan(NIGHT_TIME_LIGHT_START_HOUR, NIGHT_TIME_LIGHT_END_HOUR,
++                                               PRIME_TIME_LIGHT_START_HOUR, PRIME_TIME_LIGHT_END_HOUR);
++    constexpr UINT8 callbacks[] = {
++        EVENT_CHANGELIGHTVAL, EVENT_TEMPERATURE_UPDATE,
++        EVENT_TURN_ON_NIGHT_LIGHTS, EVENT_TURN_OFF_NIGHT_LIGHTS,
++        EVENT_TURN_ON_PRIME_LIGHTS, EVENT_TURN_OFF_PRIME_LIGHTS,
++    };
++    for (const auto& entry : plan.entries)
++    {
++        if (entry.kind < sizeof(callbacks) / sizeof(callbacks[0]))
++            AddEveryDayStrategicEvent(callbacks[entry.kind], entry.minute, entry.param);
++    }
++#else
+ 	UINT32 uiLoop, uiHour;
+ 
+ 	/*
+@@ -340,6 +364,7 @@ void BuildDayLightLevels()
+ 	AddEveryDayStrategicEvent( EVENT_TURN_ON_PRIME_LIGHTS, uiHour * 60, 0 );
+ 	uiHour = PRIME_TIME_LIGHT_END_HOUR == 24 ? 0 : PRIME_TIME_LIGHT_END_HOUR;
+ 	AddEveryDayStrategicEvent( EVENT_TURN_OFF_PRIME_LIGHTS, uiHour * 60, 0 );
++#endif
+ }
+ 
+ void BuildDayAmbientSounds( )
+@@ -1054,6 +1079,14 @@ void TurnOffPrimeLights()
+ 
+ void UpdateTemperature( UINT8 ubTemperatureCode )
+ {
++#ifdef P710_RUST_EVENTS
++    static_assert(TEMPERATURE_DESERT_COOL == 0 && TEMPERATURE_DESERT_WARM == 1 &&
++                  TEMPERATURE_DESERT_HOT == 2 && TEMPERATURE_GLOBAL_COOL == 3 &&
++                  TEMPERATURE_GLOBAL_WARM == 4 && TEMPERATURE_GLOBAL_HOT == 5);
++    const auto write = ja2_event_temperature(ubTemperatureCode);
++    if (write.target == 1) gubDesertTemperature = write.value;
++    if (write.target == 2) gubGlobalTemperature = write.value;
++#else
+ 	switch( ubTemperatureCode )
+ 	{
+ 		case TEMPERATURE_DESERT_COOL:
+@@ -1075,11 +1108,22 @@ void UpdateTemperature( UINT8 ubTemperatureCode )
+ 			gubGlobalTemperature = 2;
+ 			break;
+ 	}
++#endif
+ 	gfDoLighting = TRUE;
+ }
+ 
+ INT8 SectorTemperature( UINT32 uiTime, INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#ifdef P710_RUST_EVENTS
++    static_assert(WEATHER_FORECAST_RAIN == 1 && WEATHER_FORECAST_THUNDERSHOWERS == 2);
++    if (bSectorZ > 0) return ja2_event_sector_temperature(bSectorZ, 0, 0, 0, 0);
++
++    const BOOLEAN desert = IsSectorDesert(sSectorX, sSectorY);
++    // Das Wetter stammt nur im Wuestenfall aus dem aktuellen Weltsektor.
++    const UINT32 weather = desert ? SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather : 0;
++    return ja2_event_sector_temperature(bSectorZ, desert, weather, gubDesertTemperature,
++                                        gubGlobalTemperature);
++#else
+ 	// SANDRO - updated this code
+ 	if (bSectorZ > 0)
+ 	{
+@@ -1094,6 +1138,7 @@ INT8 SectorTemperature( UINT32 uiTime, INT16 sSectorX, INT16 sSectorY, INT8 bSec
+ 	{
+ 		return( gubGlobalTemperature );
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0639bcc..0f64364 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -293,11 +293,13 @@ if(P710_RUST_EVENTS)
+   get_target_property(_p710_event_include ja2_event_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" "${P710_ENGINE_ROOT}/Strategic/Game Clock.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Status.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/environment.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_EVENTS)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_event_include}")
+   endforeach()
+   add_dependencies(p710_engine_Strategic p710_rust_event_header)
++  add_dependencies(p710_engine_TileEngine p710_rust_event_header)
+ endif()
+ if(P710_RUST_SCROLL)
+   get_target_property(_p710_scroll_include ja2_blit_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -2445,10 +2447,39 @@ if(P710_RUST_AUDIO)
+   add_test(NAME audio.position_abi COMMAND p710_native_position_tests --abi)
+   add_test(NAME audio.position_dispatch COMMAND p710_native_position_tests --dispatch)
+ endif()
++add_executable(p710_native_environment_tests "${P710_ENGINE_ROOT}/tests/native-core/native_environment_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_environment_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_environment_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_environment_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_environment_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_environment_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME events.environment COMMAND p710_native_environment_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_environment_tests p710_rust_audio_header)
++endif()
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_environment_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_environment_tests PRIVATE P710_RUST_EVENTS)
++  target_include_directories(p710_native_environment_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-event-ffi/tests")
++  target_link_libraries(p710_native_environment_tests PRIVATE ja2_event_ffi)
++  target_link_options(p710_native_environment_tests PRIVATE
++    "LINKER:--wrap=ja2_event_daylight_plan" "LINKER:--wrap=ja2_event_temperature" "LINKER:--wrap=ja2_event_sector_temperature")
++  add_test(NAME events.environment_abi COMMAND p710_native_environment_tests --abi)
++  add_test(NAME events.environment_dispatch COMMAND p710_native_environment_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+ target_link_libraries(p710_native_ambient_tests PRIVATE p710_engine_contract)
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_ambient_tests p710_rust_event_header)
++endif()
+ target_compile_options(p710_native_ambient_tests PRIVATE -ffunction-sections -fdata-sections)
+ target_link_options(p710_native_ambient_tests PRIVATE -Wl,--gc-sections)
+ if(P710_SANITIZERS)
+diff --git a/tests/native-core/native_environment_tests.cpp b/tests/native-core/native_environment_tests.cpp
+new file mode 100644
+index 0000000..5138a87
+--- /dev/null
++++ b/tests/native-core/native_environment_tests.cpp
+@@ -0,0 +1,429 @@
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <iostream>
++#include <limits>
++#include <string_view>
++#include <vector>
++
++#include "sgp.h"
++#include "environment.h"
++#include "Game Events.h"
++#include "Campaign Types.h"
++
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#include "environment_verify.h"
++#endif
++
++std::vector<SECTORINFO> SectorInfo(256);
++INT16 gWorldSectorX = 2, gWorldSectorY = 3;
++extern UINT8 gubDesertTemperature, gubGlobalTemperature;
++extern BOOLEAN fTimeOfDayControls;
++extern UINT32 guiEnvTime, guiEnvDay;
++
++namespace {
++enum class Mode { Matrix, Record, Dispatch };
++enum class Call { None, Day, Update, Sector };
++Mode mode = Mode::Matrix;
++Call active = Call::None;
++unsigned checks = 0, registrations = 0, desertCalls = 0;
++std::uint64_t digest = 0xcbf29ce484222325ULL;
++
++void require(bool ok, const char* text)
++{
++    if (ok) return;
++    std::cerr << "Fehler bei Prüfung " << checks + 1 << ": " << text << '\n';
++    std::exit(1);
++}
++
++void bytes(std::uint64_t value, unsigned n)
++{
++    if (mode == Mode::Dispatch) return;
++    unsigned char out[8];
++    for (unsigned i = 0; i < n; ++i, value >>= 8) {
++        out[i] = static_cast<unsigned char>(value & 0xff);
++        digest = (digest ^ out[i]) * 0x100000001b3ULL;
++    }
++    if (mode == Mode::Record)
++        std::cout.write(reinterpret_cast<const char*>(out), n);
++}
++
++struct Entry { UINT16 minute; UINT8 kind, param; };
++constexpr Entry plan[] = {
++    {407,0,11}, {409,0,10}, {411,0,9}, {413,0,8}, {415,0,7},
++    {417,0,6},  {419,0,5},  {421,0,4}, {423,0,3},
++    {480,1,1}, {540,1,2}, {1020,1,1}, {1140,1,0}, // Wüste zuerst
++    {540,1,4}, {720,1,5}, {840,1,4},  {1020,1,3}, // danach global
++    {1257,0,4}, {1259,0,5}, {1261,0,6}, {1263,0,7}, {1265,0,8},
++    {1267,0,9}, {1269,0,10}, {1271,0,11}, {1273,0,12},
++    {1260,2,0}, {420,3,0}, {1260,4,0}, {0,5,0} // Nacht an vor Prime an
++};
++constexpr unsigned appointments = sizeof(plan) / sizeof(plan[0]);
++static_assert(appointments == 30);
++constexpr UINT8 events[] = {
++    EVENT_CHANGELIGHTVAL, EVENT_TEMPERATURE_UPDATE,
++    EVENT_TURN_ON_NIGHT_LIGHTS, EVENT_TURN_OFF_NIGHT_LIGHTS,
++    EVENT_TURN_ON_PRIME_LIGHTS, EVENT_TURN_OFF_PRIME_LIGHTS
++};
++
++struct Write { UINT8 target, value; };
++constexpr Entry markedEntry{333, 1, 5};
++constexpr INT8 markedTemperature = -103;
++bool substitute = false;
++int rejection = -1;
++
++constexpr unsigned oldSlot = 33, newSlot = 222, querySlot = 183;
++constexpr UINT8 movedLocal = 128, movedGlobal = 255;
++bool desertAnswer = false;
++UINT32 movedWeather = 0;
++INT16 queriedX = 0, queriedY = 0;
++
++struct State {
++    UINT8 local, global;
++    BOOLEAN lighting;
++    INT16 x, y;
++};
++State state()
++{
++    return {gubDesertTemperature, gubGlobalTemperature, gfDoLighting,
++            gWorldSectorX, gWorldSectorY};
++}
++
++#ifdef P710_RUST_EVENTS
++std::array<unsigned, 3> rustCalls{};
++Write replacement{};
++std::array<unsigned, 4> daylightArgs{};
++unsigned updateArg = 0;
++State beforeUpdate{};
++std::array<std::int64_t, 6> sectorArgs{};
++#endif
++
++void begin(Call call)
++{
++    active = call;
++    registrations = desertCalls = 0;
++    queriedX = queriedY = 0;
++#ifdef P710_RUST_EVENTS
++    rustCalls.fill(0);
++#endif
++}
++
++void end(State expected, UINT32 oldWeather = 0, UINT32 newWeather = 0,
++         UINT32 queryWeather = 0)
++{
++    const State got = state();
++    require(got.local == expected.local && got.global == expected.global,
++            "Temperaturzustand");
++    require(got.lighting == expected.lighting, "Beleuchtungsflag");
++    require(got.x == expected.x && got.y == expected.y, "Weltkoordinaten");
++    require(gubEnvLightValue == 9 && gfBasement == TRUE && gfCaves == FALSE &&
++            fTimeOfDayControls == FALSE && guiEnvTime == 123 && guiEnvDay == 57,
++            "unerwartete Änderung der Umgebung");
++    require(SectorInfo.size() == 256, "Sektoranzahl");
++    for (unsigned i = 0; i < SectorInfo.size(); ++i) {
++        const UINT32 expectedWeather = i == oldSlot ? oldWeather :
++            i == newSlot ? newWeather : i == querySlot ? queryWeather : 0;
++        require(SectorInfo[i].usWeather == expectedWeather, "Sektorwetter");
++    }
++#ifdef P710_RUST_EVENTS
++    require(rustCalls == std::array<unsigned, 3>{
++                active == Call::Day, active == Call::Update, active == Call::Sector},
++            "Anzahl der Rust-Aufrufe");
++#endif
++    bytes(got.local, 1);
++    bytes(got.global, 1);
++    bytes(got.lighting, 1);
++    bytes(static_cast<UINT16>(got.x), 2);
++    bytes(static_cast<UINT16>(got.y), 2);
++    for (unsigned slot : {oldSlot, newSlot, querySlot})
++        bytes(SectorInfo[slot].usWeather, 4);
++    active = Call::None;
++    ++checks;
++}
++} // namespace
++
++BOOLEAN AddEveryDayStrategicEvent(UINT8 event, UINT32 minute, UINT32 param)
++{
++    const unsigned i = registrations++;
++    require(active == Call::Day && i < appointments, "unerwartete Registrierung");
++    const Entry& want = substitute && i == 0 ? markedEntry : plan[i];
++    require(event == events[want.kind] && minute == want.minute && param == want.param,
++            "Termin, Ereignis, Parameter oder Reihenfolge");
++    const bool accepted = rejection != static_cast<int>(i) &&
++                          rejection != static_cast<int>(appointments);
++    bytes(event, 1);
++    bytes(minute, 4);
++    bytes(param, 4);
++    bytes(accepted, 1);
++    return accepted ? TRUE : FALSE;
++}
++
++BOOLEAN IsSectorDesert(INT16 x, INT16 y)
++{
++    require(active == Call::Sector && ++desertCalls == 1, "unerwartete Wüstenabfrage");
++    queriedX = x;
++    queriedY = y;
++    require(SectorInfo.size() == 256, "Sektoranzahl vor der Wüstenabfrage");
++    gWorldSectorX = 15;
++    gWorldSectorY = 14;
++    SectorInfo[newSlot].usWeather = movedWeather;
++    gubDesertTemperature = movedLocal;
++    gubGlobalTemperature = movedGlobal;
++    return desertAnswer ? TRUE : FALSE;
++}
++
++#ifdef P710_RUST_EVENTS
++extern "C" {
++decltype(ja2_event_daylight_plan) __real_ja2_event_daylight_plan;
++decltype(ja2_event_temperature) __real_ja2_event_temperature;
++decltype(ja2_event_sector_temperature) __real_ja2_event_sector_temperature;
++
++Ja2DaylightPlan __wrap_ja2_event_daylight_plan(std::uint8_t nightOn, std::uint8_t nightOff,
++                                         std::uint8_t primeOn, std::uint8_t primeOff)
++{
++    ++rustCalls[0];
++    daylightArgs = {nightOn, nightOff, primeOn, primeOff};
++    auto result = __real_ja2_event_daylight_plan(nightOn, nightOff, primeOn, primeOff);
++    require(environment_check::daylight(nightOn, nightOff, primeOn, primeOff, result),
++            "falsche Rust-Tagesplanung");
++    if (substitute && active == Call::Day)
++        result.entries[0] = {markedEntry.minute, markedEntry.kind, markedEntry.param};
++    return result;
++}
++
++Ja2TemperatureWrite __wrap_ja2_event_temperature(std::uint8_t code)
++{
++    ++rustCalls[1];
++    const auto atEntry = state();
++    require(atEntry.local == beforeUpdate.local && atEntry.global == beforeUpdate.global &&
++            atEntry.lighting == beforeUpdate.lighting, "Temperatur oder Lichtflag vor Rust geändert");
++    updateArg = code;
++    auto result = __real_ja2_event_temperature(code);
++    require(environment_check::temperature(code, result), "falsche Rust-Temperaturänderung");
++    if (substitute && active == Call::Update)
++        result = {replacement.target, replacement.value};
++    return result;
++}
++
++std::int8_t __wrap_ja2_event_sector_temperature(std::int8_t depth, std::uint8_t desert,
++                                                std::uint32_t weather, std::uint8_t local,
++                                                std::uint8_t global)
++{
++    ++rustCalls[2];
++    sectorArgs = {depth, desert, weather, local, global, desertCalls};
++    const auto result = __real_ja2_event_sector_temperature(depth, desert, weather, local, global);
++    require(environment_check::sector(depth, desert, weather, local, global, result),
++            "falsche Rust-Sektortemperatur");
++    return substitute && active == Call::Sector ? markedTemperature : result;
++}
++}
++#endif
++
++namespace {
++void day(int reject)
++{
++    begin(Call::Day);
++    const State before = state();
++    rejection = reject;
++    bytes(1, 1);
++    bytes(static_cast<UINT8>(reject), 1);
++    BuildDayLightLevels();
++    require(registrations == appointments && desertCalls == 0, "Anzahl der Registrierungen");
++#ifdef P710_RUST_EVENTS
++    require(daylightArgs == std::array<unsigned, 4>{21, 7, 21, 24}, "Rust-Lichtstunden");
++#endif
++    bytes(registrations, 1);
++    end(before);
++}
++
++void update(UINT8 code, Write want)
++{
++    begin(Call::Update);
++    State expected = state();
++    bytes(2, 1);
++    bytes(code, 1);
++    bytes(expected.local, 1);
++    bytes(expected.global, 1);
++    bytes(expected.lighting, 1);
++#ifdef P710_RUST_EVENTS
++    beforeUpdate = expected;
++#endif
++    UpdateTemperature(code);
++    if (want.target == 1) expected.local = want.value;
++    if (want.target == 2) expected.global = want.value;
++    expected.lighting = TRUE;
++    require(registrations == 0 && desertCalls == 0, "Nebenaufruf beim Temperatur-Update");
++#ifdef P710_RUST_EVENTS
++    require(updateArg == code, "Rust-Temperaturcode");
++#endif
++    end(expected);
++}
++
++constexpr Write updates[] = {{1,0}, {1,1}, {1,2}, {2,0}, {2,1}, {2,2}};
++constexpr Write expectedWrite(unsigned code)
++{
++    return code < 6 ? updates[code] : Write{0,0};
++}
++
++void sector(UINT32 time, INT16 x, INT16 y, INT8 depth, bool desert, UINT32 weather)
++{
++    begin(Call::Sector);
++    gWorldSectorX = 2;
++    gWorldSectorY = 3;
++    gubDesertTemperature = 127;
++    gubGlobalTemperature = 254;
++    const bool wet = weather == WEATHER_FORECAST_RAIN ||
++                     weather == WEATHER_FORECAST_THUNDERSHOWERS;
++    const UINT32 other = wet ? 0u : UINT32(WEATHER_FORECAST_RAIN);
++    // Alter Weltsektor, Suchsektor und Zielsektor vor dem Callback haben
++    // jeweils die entgegengesetzte Wetterklasse.
++    for (unsigned slot : {oldSlot, newSlot, querySlot}) SectorInfo[slot].usWeather = other;
++    desertAnswer = desert;
++    movedWeather = weather;
++    State expected = state();
++    bytes(3, 1);
++    bytes(time, 4);
++    bytes(static_cast<UINT16>(x), 2);
++    bytes(static_cast<UINT16>(y), 2);
++    bytes(static_cast<UINT8>(depth), 1);
++    bytes(desert, 1);
++    bytes(weather, 4);
++
++    const bool surface = depth <= 0;
++    const INT8 got = SectorTemperature(time, x, y, depth);
++    require(desertCalls == unsigned(surface) && registrations == 0 &&
++            queriedX == (surface ? x : 0) && queriedY == (surface ? y : 0),
++            "Kurzschluss, Anzahl oder Suchkoordinaten der Wüstenabfrage");
++    const int want = substitute ? markedTemperature : !surface ? 0 : desert && !wet ? -128 : -1;
++    require(int(got) == want, "Sektortemperatur");
++#ifdef P710_RUST_EVENTS
++    require(sectorArgs == std::array<std::int64_t, 6>{
++                depth, surface && desert, surface && desert ? weather : 0u,
++                surface ? movedLocal : 0, surface ? movedGlobal : 0, surface},
++            "Rust-Sektorargumente oder Reihenfolge");
++#endif
++    bytes(static_cast<UINT8>(got), 1);
++    bytes(desertCalls, 1);
++    bytes(static_cast<UINT16>(queriedX), 2);
++    bytes(static_cast<UINT16>(queriedY), 2);
++    if (surface) expected = {movedLocal, movedGlobal, expected.lighting, 15, 14};
++    end(expected, other, surface ? weather : other, other);
++}
++
++void matrix()
++{
++    for (int reject = -1; reject <= static_cast<int>(appointments); ++reject) day(reject);
++    for (BOOLEAN lighting : {BOOLEAN(FALSE), BOOLEAN(TRUE)})
++        for (unsigned code = 0; code < 256; ++code) {
++            gfDoLighting = lighting;
++            gubDesertTemperature = 127;
++            gubGlobalTemperature = 255;
++            update(static_cast<UINT8>(code), expectedWrite(code));
++        }
++    for (UINT8 code : {2, 5, 255, 0, 4, 128, 1, 3})
++        update(code, expectedWrite(code));
++
++    constexpr auto lo = std::numeric_limits<INT16>::min();
++    constexpr auto hi = std::numeric_limits<INT16>::max();
++    for (INT8 depth : {-128, -1, 0, 1, 127})
++        for (bool desert : {false, true})
++            for (UINT32 weather : {0u, UINT32(WEATHER_FORECAST_RAIN),
++                    UINT32(WEATHER_FORECAST_THUNDERSHOWERS), UINT32(WEATHER_FORECAST_SANDSTORM),
++                    UINT32(WEATHER_FORECAST_SNOW), 0x101u, 0x102u, 0x80000000u, 0xffffffffu}) {
++                sector(0, 8, 12, depth, desert, weather);
++                sector(540, lo, hi, depth, desert, weather);
++                sector(0xffffffffu, hi, lo, depth, desert, weather);
++            }
++}
++
++#ifdef P710_RUST_EVENTS
++void abi()
++{
++    const auto plan = __real_ja2_event_daylight_plan(0, 24, 21, 255);
++    require(environment_check::daylight(0, 24, 21, 255, plan), "Grenzstunden");
++    ++checks;
++    for (unsigned i = 0; i < appointments; ++i) {
++        for (int field = 0; field < 3; ++field) {
++            auto bad = plan;
++            auto& row = bad.entries[i];
++            if (field == 0) row.minute ^= 1;
++            if (field == 1) row.kind ^= 1;
++            if (field == 2) row.param ^= 1;
++            require(!environment_check::daylight(0, 24, 21, 255, bad), "veränderter Tagesplan übersehen");
++            ++checks;
++        }
++    }
++    for (unsigned code = 0; code < 256; ++code) {
++        const auto write = __real_ja2_event_temperature(code);
++        auto wrongTarget = write, wrongValue = write;
++        wrongTarget.target ^= 1;
++        wrongValue.value ^= 1;
++        require(environment_check::temperature(code, write) &&
++                !environment_check::temperature(code, wrongTarget) &&
++                !environment_check::temperature(code, wrongValue), "Temperaturfelder");
++        ++checks;
++    }
++    for (INT8 depth : {-1, 0, 1})
++        for (UINT8 desert : {0, 1, 255})
++            for (UINT32 weather : {0u, 1u, 2u, 257u, 0xffffffffu}) {
++                const auto t = __real_ja2_event_sector_temperature(depth, desert, weather, 128, 255);
++                require(environment_check::sector(depth, desert, weather, 128, 255, t) &&
++                        !environment_check::sector(depth, desert, weather, 128, 255, t ^ 1),
++                        "Sektorgrenzwert");
++                ++checks;
++            }
++}
++
++void dispatch()
++{
++    day(-1);
++    substitute = true;
++    day(0);
++    for (Write write : {Write{0,0}, Write{1,0x82}, Write{2,0xd1}}) {
++        replacement = write;
++        gfDoLighting = FALSE;
++        gubDesertTemperature = 127;
++        gubGlobalTemperature = 254;
++        update(2, write);
++    }
++    sector(0, 8, 12, 1, true, 0x101u);
++    sector(0, 8, 12, 0, false, WEATHER_FORECAST_RAIN);
++    sector(0, 8, 12, -1, true, 0x101u);
++}
++#endif
++} // namespace
++
++int main(int argc, char** argv)
++{
++    const std::string_view arg = argc == 2 ? argv[1] : "";
++    if (argc == 2 && arg == "--record") mode = Mode::Record;
++#ifdef P710_RUST_EVENTS
++    else if (argc == 2 && arg == "--abi") {
++        abi();
++        std::cout << "PASS: " << checks << " environment ABI checks\n";
++        return std::cout ? 0 : 1;
++    }
++    else if (argc == 2 && arg == "--dispatch") mode = Mode::Dispatch;
++#endif
++    else require(argc == 1 || (argc == 2 && arg == "--matrix"), "ungültiger Schalter");
++
++    gubEnvLightValue = 9;
++    gfBasement = TRUE;
++    gfCaves = fTimeOfDayControls = FALSE;
++    guiEnvTime = 123;
++    guiEnvDay = 57;
++#ifdef P710_RUST_EVENTS
++    if (mode == Mode::Dispatch) {
++        dispatch();
++        std::cout << "PASS: " << checks << " environment dispatch checks\n";
++    } else
++#endif
++    {
++        matrix();
++        if (mode == Mode::Matrix)
++            std::cout << "PASS: " << checks << " environment checks digest=0x"
++                      << std::hex << digest << '\n';
++    }
++    return std::cout ? 0 : 1;
++}

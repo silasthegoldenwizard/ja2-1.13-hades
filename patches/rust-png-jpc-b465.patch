@@ -1,0 +1,362 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0bfe737..c1a523b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -21,6 +21,7 @@ option(P710_RUST_NATIVE_TEXT "Convert native UTF-8 and wide text in Rust" OFF)
+ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
++option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+@@ -28,7 +29,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/PngLoader.cpp b/sgp/PngLoader.cpp
+index be0c084..3651033 100644
+--- a/sgp/PngLoader.cpp
++++ b/sgp/PngLoader.cpp
+@@ -1,4 +1,8 @@
+ #include "PngLoader.h"
++#ifdef P710_RUST_PNG
++#include "NativePaletteFormat.h"
++#include "ja2_png.h"
++#endif
+ #include "FileManIO.h"
+ #include "MemMan.h"
+ #include <vfs/Core/vfs_file_raii.h>
+@@ -82,6 +86,10 @@ struct PngState
+ };
+ Png decode(const std::vector<UINT8>& bytes)
+ {
++#ifdef P710_RUST_PNG
++    const auto header = ja2_png_header(bytes.data(), bytes.size());
++    require(header.status == JA2_PNG_OK);
++#else
+     require(bytes.size() >= 33 && std::memcmp(bytes.data(), "\x89PNG\r\n\x1a\n", 8) == 0);
+ 
+     auto be32 = [](const UINT8* p) { return (UINT32(p[0]) << 24) | (UINT32(p[1]) << 16) | (UINT32(p[2]) << 8) | UINT32(p[3]); };
+@@ -90,6 +98,7 @@ Png decode(const std::vector<UINT8>& bytes)
+     require(width && height && width <= UINT16_MAX && height <= UINT16_MAX &&
+             std::uint64_t(width) * height * (bytes[25] == PNG_COLOR_TYPE_RGB_ALPHA ? 4u : (bytes[25] == PNG_COLOR_TYPE_RGB ? 2u : 1u)) <= resourceLimit && bytes[24] == 8 &&
+             (bytes[25] == PNG_COLOR_TYPE_PALETTE || bytes[25] == PNG_COLOR_TYPE_RGB || bytes[25] == PNG_COLOR_TYPE_RGB_ALPHA));
++#endif
+     PngState state;
+     state.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, pngError, pngWarning);
+     require(state.png != nullptr);
+@@ -113,6 +122,13 @@ Png decode(const std::vector<UINT8>& bytes)
+     require(png_get_rowbytes(state.png, state.info) == rowSize);
+ 
+ 
++#ifdef P710_RUST_PNG
++    require(result.width == header.width && result.height == header.height &&
++            static_cast<UINT32>(result.channels) == header.channels);
++    const auto offsets = ja2_png_offsets(bytes.data(), bytes.size());
++    require(offsets.status == JA2_PNG_OK);
++    result.x = offsets.x; result.y = offsets.y;
++#else
+     bool haveOffsets = false;
+     for (std::size_t pos = 8; pos < bytes.size();)
+     {
+@@ -131,6 +147,7 @@ Png decode(const std::vector<UINT8>& bytes)
+         if (std::memcmp(bytes.data() + pos + 4, "IEND", 4) == 0) { require(length == 0); break; }
+         pos += static_cast<std::size_t>(length) + 12;
+     }
++#endif
+     if (result.channels == 1)
+     {
+         png_colorp colors = nullptr; int count = 0;
+@@ -147,6 +164,20 @@ Png decode(const std::vector<UINT8>& bytes)
+ }
+ 
+ 
++#ifdef P710_RUST_PNG
++std::vector<UINT8> encode(const Png& image)
++{
++    const auto size = image.channels == 1
++        ? ja2_png_frame(image.pixels.data(), image.pixels.size(), image.width, image.height, 1, nullptr, 0)
++        : Ja2PngFrame{JA2_PNG_OK, UINT32(image.width) * image.height * 2u};
++    require(size.status == JA2_PNG_OK && size.bytes);
++    std::vector<UINT8> output(size.bytes);
++    const auto frame = ja2_png_frame(image.pixels.data(), image.pixels.size(), image.width,
++        image.height, static_cast<UINT32>(image.channels), output.data(), output.size());
++    require(frame.status == JA2_PNG_OK && frame.bytes == output.size());
++    return output;
++}
++#else
+ std::vector<UINT8> encode(const Png& image)
+ {
+     std::vector<UINT8> output;
+@@ -170,6 +201,8 @@ std::vector<UINT8> encode(const Png& image)
+     }
+     return output;
+ }
++#endif
++
+ struct Sections
+ {
+     image_type image{};
+@@ -207,7 +240,11 @@ void imagesToSections(const std::vector<Png>& frames, bool collection, UINT16 co
+         object.usWidth = frame.width; object.usHeight = frame.height;
+         object.uiDataOffset = static_cast<UINT32>(pixels.size());
+         std::vector<UINT8> data;
++#ifdef P710_RUST_PNG
++        if (frame.channels == 1 || (frame.channels == 3 && UseRustRGB565Palette())) data = encode(frame);
++#else
+         if (frame.channels == 1) data = encode(frame);
++#endif
+         else if (frame.channels == 4) data = frame.pixels;
+         else
+         {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 168594e..ebc0299 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -12,6 +12,7 @@ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
++option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -29,7 +30,7 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA) AND
++if((P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG) AND
+     NOT P710_RESOURCE_MANAGERS)
+   message(FATAL_ERROR "Rust resource operations require P710_RESOURCE_MANAGERS")
+ endif()
+@@ -37,7 +38,7 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
+     P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_STCI_DEFLATE_COMPARE)
+@@ -57,6 +58,9 @@ endif()
+ if(P710_RUST_PALETTE)
+   include("${P710_RUST_WORKSPACE}/cmake/Palette.cmake")
+ endif()
++if(P710_RUST_PNG)
++  include("${P710_RUST_WORKSPACE}/cmake/Png.cmake")
++endif()
+ if(P710_RUST_PCX_TGA)
+   include("${P710_RUST_WORKSPACE}/cmake/Raster.cmake")
+ endif()
+@@ -350,6 +354,11 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/VideoObjectCore.cpp" "${P710_SOURCE_ROOT}/sgp/ShadingTables.cpp")
+     target_include_directories(p710_resources PUBLIC "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_resources PUBLIC p710_images bfVFS PNG::PNG EXPAT::EXPAT)
++    if(P710_RUST_PNG)
++      add_dependencies(p710_resources p710_rust_png_header)
++      target_link_libraries(p710_resources PRIVATE ja2_png_ffi)
++      set_property(SOURCE "${P710_SOURCE_ROOT}/sgp/PngLoader.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PNG)
++    endif()
+     if(P710_RUST_PCX_TGA)
+       target_sources(p710_resources PRIVATE "${P710_SOURCE_ROOT}/sgp/NativeRaster.cpp")
+       add_dependencies(p710_resources p710_rust_raster_header)
+@@ -390,6 +399,13 @@ if(P710_IMAGES)
+       list(APPEND P710_NATIVE_TARGETS p710_native_${slice}_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_${slice}_tests)
+     endforeach()
++    if(P710_RUST_PNG)
++      add_dependencies(p710_native_png_tests p710_rust_png_header)
++      target_compile_definitions(p710_native_png_tests PRIVATE P710_TEST_RUST_PNG)
++      target_link_libraries(p710_native_png_tests PRIVATE ja2_png_ffi)
++      target_link_options(p710_native_png_tests PRIVATE
++        "LINKER:--wrap=ja2_png_header" "LINKER:--wrap=ja2_png_offsets" "LINKER:--wrap=ja2_png_frame")
++    endif()
+     if(P710_RUST_PCX_TGA)
+       add_dependencies(p710_native_resource_tests p710_rust_raster_header)
+       target_compile_definitions(p710_native_resource_tests PRIVATE P710_TEST_RUST_PCX_TGA)
+@@ -933,6 +949,13 @@ if(P710_IMAGES)
+     add_test(NAME png.production_loaders COMMAND p710_native_png_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/png")
+     set_tests_properties(png.production_loaders PROPERTIES FIXTURES_REQUIRED png_inputs)
++    if(P710_RUST_PNG)
++      foreach(mode abi dispatch)
++        add_test(NAME png.rust_${mode} COMMAND p710_native_png_tests
++          "${CMAKE_CURRENT_BINARY_DIR}/artifacts/png" --${mode})
++        set_tests_properties(png.rust_${mode} PROPERTIES FIXTURES_REQUIRED png_inputs)
++      endforeach()
++    endif()
+     add_test(NAME objects.production_ownership COMMAND p710_native_object_tests
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/images")
+     set_tests_properties(objects.production_ownership PROPERTIES FIXTURES_REQUIRED image_inputs)
+diff --git a/tests/native-core/png_loader_tests.cpp b/tests/native-core/png_loader_tests.cpp
+index 42af066..64ba320 100644
+--- a/tests/native-core/png_loader_tests.cpp
++++ b/tests/native-core/png_loader_tests.cpp
+@@ -14,6 +14,40 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef P710_TEST_RUST_PNG
++#include "ja2_png.h"
++namespace
++{
++enum class Reject { None, Header, Offset, Measure, Write };
++Reject reject = Reject::None;
++struct Counts { unsigned header, offsets, measure, write; };
++Counts seen{};
++}
++extern "C" decltype(ja2_png_header) __real_ja2_png_header;
++extern "C" decltype(ja2_png_offsets) __real_ja2_png_offsets;
++extern "C" decltype(ja2_png_frame) __real_ja2_png_frame;
++
++extern "C" Ja2PngHeader __wrap_ja2_png_header(const UINT8* data, std::size_t size)
++{
++    ++seen.header;
++    if (reject == Reject::Header) return {JA2_PNG_INVALID,0,0,0};
++    return __real_ja2_png_header(data,size);
++}
++extern "C" Ja2PngOffsets __wrap_ja2_png_offsets(const UINT8* data, std::size_t size)
++{
++    ++seen.offsets;
++    if (reject == Reject::Offset) return {JA2_PNG_INVALID,0,0};
++    return __real_ja2_png_offsets(data,size);
++}
++extern "C" Ja2PngFrame __wrap_ja2_png_frame(const UINT8* data, std::size_t size, UINT16 width,
++    UINT16 height, UINT32 channels, UINT8* out, std::size_t capacity)
++{
++    if (out) ++seen.write; else ++seen.measure;
++    if (reject == (out ? Reject::Write : Reject::Measure)) return {JA2_PNG_INVALID,0};
++    return __real_ja2_png_frame(data,size,width,height,channels,out,capacity);
++}
++#endif
++
+ namespace fs = std::filesystem;
+ namespace
+ {
+@@ -131,6 +165,84 @@ void malformed(const fs::path& root)
+     std::memset(invalid.value.ImageFile,'x',sizeof(invalid.value.ImageFile));
+     check(!LoadPNGFileToImage(&invalid.value,IMAGE_ALLDATA),"unterminated filename rejection");
+ }
++#ifdef P710_TEST_RUST_PNG
++void abi()
++{
++    static_assert(sizeof(Ja2PngHeader)==12 && sizeof(Ja2PngFrame)==8 && sizeof(Ja2PngOffsets)==8);
++    const UINT8 raw[]{0,1,1,0,2,0,3,3};
++    auto size = __real_ja2_png_frame(raw,8,4,2,1,nullptr,0);
++    check(size.status==0 && size.bytes==indexed.size(),"indexed measurement");
++    std::array<UINT8,15> dest;
++    dest.fill(0x5c);
++    auto result = __real_ja2_png_frame(raw,8,4,2,1,dest.data()+1,13);
++    check(result.status==0 && result.bytes==13 && dest.front()==0x5c && dest.back()==0x5c &&
++          std::memcmp(dest.data()+1,indexed.data(),13)==0,"exact indexed output");
++    const auto prior = dest;
++    auto bad = [&](const UINT8* in, std::size_t len, unsigned channels, UINT8* out, std::size_t cap)
++    {
++        const auto status = __real_ja2_png_frame(in,len,4,2,channels,out,cap);
++        check(status.status==JA2_PNG_INVALID && !status.bytes && dest==prior,"invalid frame must be atomic");
++    };
++    bad(nullptr,8,1,dest.data(),13);
++    bad(raw,8,1,nullptr,13);
++    bad(raw,8,1,dest.data(),0);
++    bad(raw,8,1,dest.data(),12);
++    bad(raw,8,1,dest.data(),14);
++    bad(raw,7,1,dest.data(),13);
++    bad(raw,8,4,dest.data(),13);
++    bad(dest.data()+7,8,1,dest.data(),13);
++    bad(dest.data(),8,1,dest.data()+2,13);
++    const UINT8 rgb[]{0,0,0, 1,1,1, 0,255,0, 255,0,0};
++    const UINT16 words[]{0,1,0x7e0,0xf800};
++    result = __real_ja2_png_frame(rgb,sizeof rgb,2,2,3,dest.data()+1,8);
++    check(result.status==0 && result.bytes==8 && std::memcmp(dest.data()+1,words,8)==0,"RGB565 words");
++    check(__real_ja2_png_header(nullptr,1).status==JA2_PNG_INVALID,"null header");
++    check(__real_ja2_png_offsets(nullptr,0).status==JA2_PNG_INVALID,"null offsets");
++}
++
++void dispatch()
++{
++    const auto load = [](const char* file, Counts expected, UINT16 mask=IMAGE_ALLDATA)
++    {
++        Image image(file);
++        seen={};
++        check(image.load(mask),file);
++        check(seen.header==expected.header && seen.offsets==expected.offsets &&
++              seen.measure==expected.measure && seen.write==expected.write,"wrong PNG path");
++    };
++    load("indexed.png",{1,1,1,1});
++    load("rgb.png",{1,1,0,1});
++    load("rgba.png",{1,1,0,0});
++    load("single_indexed.jpc.7z",{1,1,1,1});
++    load("frames.jpc.7z",{3,3,3,3});
++    load("indexed.png",{1,1,0,0},IMAGE_PALETTE);
++    gusRedMask=0x7800;
++    Image custom("rgb.png");
++    seen={};
++    check(custom.load() && !seen.write && seen.header==1 && seen.offsets==1,"custom mask conversion");
++    UINT16 first=0;
++    std::memcpy(&first,custom.value.pImageData,2);
++    check(first==0x7800,"custom red mask lost");
++    ConfigureRGB565ImageFormat();
++    for (auto file : {"indexed.png","frames.jpc.7z"})
++    {
++        Image image(file);
++        check(image.load(),"seed image");
++        const auto before=image.value;
++        for (auto failure : {Reject::Header,Reject::Offset,Reject::Measure,Reject::Write})
++        {
++            seen={}; reject=failure;
++            const bool ok=image.load();
++            reject=Reject::None;
++            check(!ok && seen.header && seen.write==(failure==Reject::Write),"rejection fell through");
++            check(before.pImageData==image.value.pImageData && before.pPalette==image.value.pPalette &&
++                  before.pETRLEObject==image.value.pETRLEObject && before.fFlags==image.value.fFlags &&
++                  before.uiSizePixData==image.value.uiSizePixData,"rejection replaced image storage");
++        }
++    }
++}
++#endif
++
+ void shutdown()
+ { fileman::CloseAll(); vfs::Log::flushDeleteAll(); vfs::CVirtualFileSystem::shutdownVFS(); vfs::ObjectAllocator::clear(); }
+ }
+@@ -138,7 +250,11 @@ int main(int argc,char** argv)
+ {
+     try
+     {
+-        if(argc!=2) throw std::runtime_error("expected PNG fixture directory");
++        if(argc!=2
++#ifdef P710_TEST_RUST_PNG
++           && argc!=3
++#endif
++        ) throw std::runtime_error("expected PNG fixture directory");
+         const auto root=fs::canonical(argv[1]);
+         auto tree=std::make_unique<vfs::CReadOnlyDirectoryTree>(vfs::Path(),vfs::Path(root.u8string()));
+         check(tree->init(),"initialize actual fixture directory tree");
+@@ -146,7 +262,20 @@ int main(int argc,char** argv)
+         profile->addLocation(tree.get()); tree.release(); auto* mounted=profile.get();
+         getVFS()->getProfileStack()->pushProfile(mounted); profile.release();
+         for(auto it=mounted->begin();!it.end();it.next()) check(getVFS()->addLocation(it.value(),mounted),"mount actual VFS location");
+-        ConfigureRGB565ImageFormat(); full(); frames(); masks(); malformed(root); shutdown();
++        ConfigureRGB565ImageFormat();
++#ifdef P710_TEST_RUST_PNG
++        if(argc==3)
++        {
++            const std::string mode(argv[2]);
++            if(mode=="--abi") abi();
++            else if(mode=="--dispatch") dispatch();
++            else throw std::runtime_error("unknown PNG mode");
++            shutdown();
++            std::cout << "PASS: " << checks << " PNG/JPC Rust " << mode.substr(2) << " checks\n";
++            return 0;
++        }
++#endif
++        full(); frames(); masks(); malformed(root); shutdown();
+         std::cout<<"PASS: "<<checks<<" PNG/JPC production loader checks\n"; return 0;
+     }
+     catch(const std::exception& error) { std::cerr<<"FAIL after "<<checks<<": "<<error.what()<<'\n'; shutdown(); return 1; }

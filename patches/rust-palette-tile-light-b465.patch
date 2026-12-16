@@ -1,0 +1,557 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index fbe177d..71682f9 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -31,6 +31,11 @@
+ #include "LOS.h"
+ #include "Debug Control.h"
+ 
++#ifdef P710_RUST_PALETTE
++#include "ja2_palette.h"
++#include <cstdlib>
++#endif
++
+ #define LVL1_L1_PER			(50)
+ #define LVL1_L2_PER			(50)
+ 
+@@ -1322,6 +1327,39 @@ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ 	}
+ }
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(SHADE_MAX == 1 && SHADE_MIN == 15);
++static_assert(sizeof(Ja2TileLightInput) == 8 && sizeof(Ja2TileLightResult) == 8);
++
++enum class TileLightOp : UINT8 { Add, Subtract, Natural, Reset };
++
++static void ApplyTileLight(LEVELNODE* node, TileLightOp op, UINT8 amount, BOOLEAN fake)
++{
++    Ja2TileLightInput input{};
++    if (op == TileLightOp::Add || op == TileLightOp::Subtract)
++    {
++        input.sum = node->ubSumLights;
++        input.maximum = node->ubMaxLights;
++        if (fake) input.fake = node->ubFakeShadeLevel;
++    }
++    if (op != TileLightOp::Natural) input.natural = node->ubNaturalShadeLevel;
++    input.shade = node->ubShadeLevel;
++    input.amount = amount;
++    input.op = static_cast<UINT8>(op);
++    input.flags = (fake ? 1 : 0) | (gfEditMode ? 2 : 0);
++    const auto result = ja2_palette_tile_light(input);
++    if (!result.ok) std::abort();
++
++    node->ubSumLights = result.sum;
++    if (fake) node->ubFakeShadeLevel = result.fake;
++    node->ubMaxLights = result.maximum;
++    if (op == TileLightOp::Natural) node->ubNaturalShadeLevel = result.natural;
++    if (result.shade != input.shade) node->ubShadeLevel = result.shade;
++    if (result.redraw) SetRenderFlags(RENDER_FLAG_MARKED);
++    if (result.clear_fake_after) node->ubFakeShadeLevel = 0;
++}
++#endif
++
+ /****************************************************************************************
+ 	LightAddNodeTile
+ 
+@@ -1330,6 +1368,9 @@ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ ***************************************************************************************/
+ static void LightAddTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeAdd, BOOLEAN fFake)
+ {
++#ifdef P710_RUST_PALETTE
++    ApplyTileLight(pNode, TileLightOp::Add, ubShadeAdd, fFake);
++#else
+ INT16 sSum;
+ 
+ 	pNode->ubSumLights = pNode->ubSumLights + ubShadeAdd;
+@@ -1355,6 +1396,7 @@ INT16 sSum;
+ 		if (!gfEditMode)
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1366,6 +1408,9 @@ INT16 sSum;
+ ***************************************************************************************/
+ static void LightSubtractTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeSubtract, BOOLEAN fFake)
+ {
++#ifdef P710_RUST_PALETTE
++    ApplyTileLight(pNode, TileLightOp::Subtract, ubShadeSubtract, fFake);
++#else
+ INT16 sSum;
+ 
+ 	if (ubShadeSubtract > pNode->ubSumLights )
+@@ -1404,6 +1449,7 @@ INT16 sSum;
+ 		if (!gfEditMode)
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1716,6 +1762,9 @@ INT32 uiTile;
+ static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
+ {
+ 		Assert(pNode!=NULL);
++#ifdef P710_RUST_PALETTE
++    ApplyTileLight(pNode, TileLightOp::Natural, ubShade, FALSE);
++#else
+ 
+ 		pNode->ubSumLights=0;
+ 		pNode->ubMaxLights=0;
+@@ -1728,6 +1777,7 @@ static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
+ 				{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 		}
+ 		//LightAddTileNode(pNode, 0, (INT16)(SHADE_MIN-ubShade));
++#endif
+ }
+ 
+ /****************************************************************************************
+@@ -1816,6 +1866,9 @@ UINT32 uiIndex;
+ ***************************************************************************************/
+ static void LightResetTileNode(LEVELNODE *pNode)
+ {
++#ifdef P710_RUST_PALETTE
++    ApplyTileLight(pNode, TileLightOp::Reset, 0, FALSE);
++#else
+ 	pNode->ubSumLights=0;
+ 	pNode->ubMaxLights=0;
+ 	// force background redraw on change so corner-sampled land gradients stay continuous
+@@ -1826,6 +1879,7 @@ static void LightResetTileNode(LEVELNODE *pNode)
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
+ 	pNode->ubFakeShadeLevel = 0;
++#endif
+ }
+ 
+ /****************************************************************************************
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e488096..29785c9 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -275,6 +275,12 @@ foreach(module Editor Ja2 Laptop ModularizedTacticalAI sgp Strategic Tactical Ta
+   endif()
+   list(APPEND P710_ENGINE_TARGETS p710_engine_${module})
+ endforeach()
++if(P710_RUST_PALETTE)
++  get_target_property(_p710_palette_include ja2_palette_ffi INTERFACE_INCLUDE_DIRECTORIES)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/lighting.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/lighting.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_palette_include}")
++  add_dependencies(p710_engine_TileEngine p710_rust_palette_header)
++endif()
+ if(P710_RUST_AUDIO)
+   get_target_property(_p710_audio_include ja2_audio_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
+@@ -2603,6 +2609,26 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.lightning_dispatch COMMAND p710_native_lightning_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_tile_light_tests "${P710_ENGINE_ROOT}/tests/native-core/native_tile_light_tests.cpp")
++target_link_libraries(p710_native_tile_light_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_tile_light_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_tile_light_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_tile_light_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_tile_light_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.tile_light COMMAND p710_native_tile_light_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_tile_light_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_tile_light_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_tile_light_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_tile_light_tests PRIVATE "LINKER:--wrap=ja2_palette_tile_light")
++  add_test(NAME images.tile_light_abi COMMAND p710_native_tile_light_tests --abi)
++  add_test(NAME images.tile_light_dispatch COMMAND p710_native_tile_light_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_tile_light_tests.cpp b/tests/native-core/native_tile_light_tests.cpp
+new file mode 100644
+index 0000000..6f6b42f
+--- /dev/null
++++ b/tests/native-core/native_tile_light_tests.cpp
+@@ -0,0 +1,379 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include <initializer_list>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "lighting.cpp"
++
++BOOLEAN gfEditMode = 0;
++
++[[noreturn]] void _FailMessage(const char*, unsigned line, const char*, const char*)
++{
++    std::fprintf(stderr, "FAIL tile light: engine assertion at %u\n", line);
++    std::exit(1);
++}
++
++namespace tile_probe {
++using W = std::uint32_t;
++using B = std::uint8_t;
++enum Op : W { Add, Sub, Natural, Reset };
++enum Marker : W { Step = 1, Before, Intervention, After, Render, State };
++
++struct Values { B sum, peak, shade, natural, fake; };
++struct Action {
++    Op op;
++    B arg, fake, editor;
++    W type;
++    const Values* edge = nullptr;
++    const Action* children = nullptr;
++    unsigned count = 0;
++    LEVELNODE* other = nullptr;
++};
++struct Frame {
++    LEVELNODE& node;
++    const Action& action;
++    Values before, resumed;
++    unsigned id, calls;
++};
++
++static ::LEVELNODE sentinel{};
++constexpr W guard = 0x91c54a2du;
++static Frame* active;
++static unsigned checks;
++static bool record;
++static std::uint64_t digest = 14695981039346656037ull;
++
++[[noreturn]] static void fail(const char* why)
++{
++    std::fprintf(stderr, "FAIL tile light: step %u: %s\n",
++                 active ? active->id : checks, why);
++    std::exit(1);
++}
++static void need(bool ok, const char* why) { if (!ok) fail(why); }
++
++static void row(Marker m, W a, W b, W c, W d, W e)
++{
++    const W words[]{m, a, b, c, d, e};
++    unsigned char bytes[24];
++    unsigned at = 0;
++    for (W word : words)
++        for (unsigned shift = 0; shift < 32; shift += 8)
++            bytes[at++] = static_cast<unsigned char>(word >> shift);
++    for (unsigned char byte : bytes)
++        digest = (digest ^ byte) * 1099511628211ull;
++    if (record) need(std::fwrite(bytes, 1, sizeof bytes, stdout) == sizeof bytes,
++                     "Mitschnitt konnte nicht geschrieben werden");
++}
++static void row(Marker m, Values v) { row(m, v.sum, v.peak, v.shade, v.natural, v.fake); }
++
++static Values read(const ::LEVELNODE& n)
++{
++    need(n.uiFlags == guard, "uiFlags veraendert");
++    need(n.pNext == &sentinel, "pNext veraendert");
++    return {n.ubSumLights, n.ubMaxLights, n.ubShadeLevel,
++            n.ubNaturalShadeLevel, n.ubFakeShadeLevel};
++}
++static void init(::LEVELNODE& n, Values v)
++{
++    n = {};
++    n.pNext = &sentinel;
++    n.uiFlags = guard;
++    n.ubSumLights = v.sum;
++    n.ubMaxLights = v.peak;
++    n.ubShadeLevel = v.shade;
++    n.ubNaturalShadeLevel = v.natural;
++    n.ubFakeShadeLevel = v.fake;
++}
++static void equal(Values got, Values want)
++{
++    need(got.sum == want.sum, "ubSumLights");
++    need(got.peak == want.peak, "ubMaxLights");
++    need(got.shade == want.shade, "ubShadeLevel");
++    need(got.natural == want.natural, "ubNaturalShadeLevel");
++    need(got.fake == want.fake, "ubFakeShadeLevel");
++}
++static void run(::LEVELNODE&, const Action&);
++
++static void on_render(::UINT32 flags)
++{
++    need(active != nullptr, "Render-Aufruf ohne Lichtoperation");
++    Frame& f = *active;
++    const Action& a = f.action;
++    need(++f.calls == 1, "mehrfacher Render-Aufruf derselben Operation");
++    need(flags == RENDER_FLAG_MARKED, "falsche Render-Flags");
++    need(!a.editor && !::gfEditMode, "Render-Aufruf im Editor");
++    const Values v = read(f.node);
++    need(v.shade != f.before.shade, "Render-Aufruf ohne Shade-Wechsel");
++    if (a.edge) equal(v, *a.edge);
++    if (a.op == Reset) need(v.fake == f.before.fake, "Reset loescht Fake im Callback");
++    if (a.op == Natural) need(v.fake == f.before.fake, "SetNatural veraendert Fake");
++    row(Render, f.id, flags, f.calls, a.count, 0);
++    row(State, v);
++    for (unsigned j = 0; j < a.count; ++j) {
++        row(Intervention, f.id, j, checks + 1, a.children[j].op, !a.other);
++        run(a.other ? *a.other : f.node, a.children[j]);
++        need(active == &f && !::gfEditMode, "Callback-Kontext nicht restauriert");
++    }
++    f.resumed = read(f.node);
++}
++
++static void run(::LEVELNODE& n, const Action& a)
++{
++    Frame* parent = active;
++    Frame f{n, a, {}, {}, ++checks, 0};
++    active = &f;
++    f.before = read(n);
++    const ::BOOLEAN saved = ::gfEditMode;
++    const auto editor = static_cast<::BOOLEAN>(a.editor);
++    ::gfEditMode = editor;
++    row(Step, f.id, a.op, a.arg, W(a.fake) | (W(a.editor) << 8), a.type);
++    row(Before, f.before);
++    switch (a.op) {
++    case Add: ::LightAddTileNode(&n, a.type, a.arg, static_cast<::BOOLEAN>(a.fake)); break;
++    case Sub: ::LightSubtractTileNode(&n, a.type, a.arg, static_cast<::BOOLEAN>(a.fake)); break;
++    case Natural: ::LightSetNaturalTileNode(&n, a.arg); break;
++    case Reset: ::LightResetTileNode(&n); break;
++    }
++    need(::gfEditMode == editor, "gfEditMode veraendert");
++    const Values got = read(n);
++    if (a.edge)
++        need(f.calls == unsigned(!editor && a.edge->shade != f.before.shade),
++             "falsche Callback-Anzahl");
++    if (f.calls || a.edge) {
++        Values want = f.calls ? f.resumed : *a.edge;
++        if (a.op == Reset) want.fake = 0;
++        equal(got, want);
++    }
++    if (!f.calls) need(editor || got.shade == f.before.shade, "Render-Aufruf fehlt");
++    if (!a.count) {
++        if (a.op == Natural || a.op == Reset) {
++            const B natural = a.op == Natural ? a.arg : f.before.natural;
++            equal(got, {0, 0, natural, natural, a.op == Reset ? B{0} : f.before.fake});
++        } else {
++            need(got.natural == f.before.natural, "Natural durch Add/Sub veraendert");
++            if (!a.fake) need(got.fake == f.before.fake, "Fake ohne Fake-Eingabe veraendert");
++        }
++    }
++    row(After, got);
++    ::gfEditMode = saved;
++    active = parent;
++}
++
++static void suite()
++{
++    constexpr B lo = SHADE_MAX, hi = SHADE_MIN;
++    const Values seeds[]{{250, 3, 77, 100, 253}, {8, 7, 77, 0, 4},
++                         {8, 7, 77, 100, 253}, {8, 7, 77, 100, 253}};
++    const Values edges[]{{4, 10, hi, 100, 7}, {0, 0, lo, 0, 0},
++                         {0, 0, 120, 120, 253}, {0, 0, 100, 100, 253}};
++    const Action base[]{{Add, 10, 1, 0, 0, &edges[Add]}, {Sub, 10, 1, 0, 0, &edges[Sub]},
++                        {Natural, 120, 0, 0, 0, &edges[Natural]},
++                        {Reset, 0, 0, 0, 0, &edges[Reset]}};
++    ::LEVELNODE n{}, other{};
++    for (unsigned k = 0; k < 4; ++k) {
++        for (unsigned j = 0; j < 4; ++j) {
++            init(n, seeds[k]);
++            init(other, seeds[j]);
++            Action outer = base[k];
++            outer.children = &base[j];
++            outer.count = 1;
++            outer.other = &other;
++            run(n, outer);
++            Values want = edges[j];
++            if (j == Reset) want.fake = 0;
++            equal(read(other), want);
++        }
++
++        // Zwei aufeinanderfolgende Render-Aufrufe am selben Knoten im Eingriff.
++        const B fake = edges[k].fake, wrapped = B(unsigned(fake) + 255);
++        const Values natural{0, 0, 121, 121, fake};
++        const Values added{255, 255, lo, 121, wrapped};
++        const Values subtracted{0, 0, hi, 121, wrapped};
++        const Action siblings[]{{Add, 255, 1, 0, 0, &added},
++                                {Sub, 255, 0, 0, 0, &subtracted}};
++        const Action child{Natural, 121, 0, 0, 0, &natural, siblings, 2};
++        Action outer = base[k];
++        outer.children = &child;
++        outer.count = 1;
++        init(n, seeds[k]);
++        run(n, outer);
++        Values final = subtracted;
++        if (k == Reset) final.fake = 0;
++        equal(read(n), final);
++        run(n, {Reset, 0, 0, 0, 0});
++
++        Values unchanged = seeds[k];
++        unchanged.shade = edges[k].shade;
++        init(n, unchanged);
++        run(n, base[k]);
++        for (B edit : {B{1}, B{2}, B{255}}) {
++            Action a = base[k];
++            a.editor = edit;
++            init(n, seeds[k]);
++            run(n, a);
++        }
++
++        for (unsigned i = 0; i < 256; ++i) {
++            const Values v{B(i), B(3*i+7), B(5*i+11), B(7*i+13), B(9*i+17)};
++            const W type = 0xa5800000u | i;
++            init(n, v);
++            run(n, {Op(k), B(11*i+19), 0, 0, type});
++            init(n, v);
++            run(n, {Op(k), B(11*i+19), B(13*i+23), B(17*i+29), type});
++        }
++    }
++    const Values difference{2, 2, hi, 100, 2};
++    init(n, {12, 11, 77, 100, 12});
++    run(n, {Sub, 10, 1, 0, 0, &difference});
++}
++} // namespace tile_probe
++
++void SetRenderFlags(UINT32 flags)
++{
++    ::tile_probe::on_render(flags);
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++#include <cstddef>
++
++namespace tile_probe {
++using TileIn = Ja2TileLightInput;
++using TileOut = Ja2TileLightResult;
++constexpr B tile_fake = 1, tile_editor = 2;
++
++static TileIn tile_input(B op, B amount, B flags, Values v)
++{
++    TileIn x{};
++    x.op = op; x.amount = amount; x.flags = flags;
++    x.sum = v.sum; x.maximum = v.peak; x.shade = v.shade;
++    x.natural = v.natural; x.fake = v.fake;
++    return x;
++}
++static Values tile_values(TileOut r)
++{
++    return {r.sum, r.maximum, r.shade, r.natural, r.fake};
++}
++struct TileCase {
++    Action action;
++    TileIn input;
++    Values output, edge;
++    B redraw, clear;
++};
++static const TileCase* tile_case;
++static unsigned tile_calls;
++}
++
++extern "C" decltype(::ja2_palette_tile_light) __real_ja2_palette_tile_light;
++extern "C" tile_probe::TileOut __wrap_ja2_palette_tile_light(tile_probe::TileIn x)
++{
++    using namespace tile_probe;
++    if (!tile_case) return __real_ja2_palette_tile_light(x);
++    need(++tile_calls == 1, "mehrfacher ABI-Dispatch");
++    const auto& t = *tile_case;
++    const auto& i = t.input;
++    need(x.op == i.op && x.amount == i.amount && x.flags == i.flags &&
++         x.sum == i.sum && x.maximum == i.maximum && x.shade == i.shade &&
++         x.natural == i.natural && x.fake == i.fake, "falscher ABI-Eingang");
++    auto r = __real_ja2_palette_tile_light(x);
++    need(r.ok == 1, "Adapter-Eingang abgelehnt");
++    r.sum = t.output.sum; r.maximum = t.output.peak; r.shade = t.output.shade;
++    r.natural = t.output.natural; r.fake = t.output.fake;
++    r.redraw = t.redraw; r.clear_fake_after = t.clear;
++    return r;
++}
++
++namespace tile_probe {
++static void abi()
++{
++    unsigned n = 0;
++    need(sizeof(TileIn) == 8 && alignof(TileIn) == 1 &&
++         sizeof(TileOut) == 8 && alignof(TileOut) == 1, "ABI-Layout"); ++n;
++    const auto good = [&](TileIn x, Values v, B redraw, B clear) {
++        const auto r = __real_ja2_palette_tile_light(x);
++        need(r.ok == 1 && r.redraw == redraw &&
++             r.clear_fake_after == clear, "ABI-Ergebnisflags");
++        equal(tile_values(r), v); ++n;
++    };
++    good(tile_input(Add, 10, tile_fake, {250,3,77,100,253}), {4,10,15,100,7}, 1, 0);
++    good(tile_input(Sub, 10, tile_fake | tile_editor, {12,11,77,0,4}), {2,2,1,0,0}, 0, 0);
++    good(tile_input(Natural, 120, 0, {0,0,77,0,0}), {0,0,120,120,0}, 1, 0);
++    good(tile_input(Reset, 0, 0, {0,0,100,100,0}), {0,0,100,100,0}, 0, 1);
++    for (unsigned op = 0; op < 256; ++op) {
++        for (unsigned flags = 0; flags < 256; ++flags) {
++            const TileIn input{11,8,2,14,6,9,B(op),B(flags)};
++            const bool valid = op < 4 && flags < 4 && (op < 2 || !(flags & 1u));
++            const auto r = __real_ja2_palette_tile_light(input);
++            need(r.ok == valid, "Status bei falscher Operation oder Flags");
++            if (!valid) {
++                equal(tile_values(r), {});
++                need(!r.redraw && !r.clear_fake_after, "Aktion trotz Ablehnung");
++            }
++            ++n;
++        }
++    }
++    std::printf("PASS: %u tile light ABI checks\n", n);
++}
++
++static void dispatch()
++{
++    constexpr Values seed{21,13,77,12,43};
++    const TileCase cases[]{
++        {{Add,7,255,0,0}, tile_input(Add,7,1,seed), {31,22,6,99,51}, {31,22,6,12,51},1,0},
++        {{Add,8,0,0,0}, tile_input(Add,8,0,{21,13,77,12,0}), {32,23,7,99,52}, {32,23,7,12,43},0,0},
++        {{Sub,9,2,255,0}, tile_input(Sub,9,3,seed), {33,24,8,99,53}, {33,24,8,12,53},0,0},
++        {{Sub,10,0,0,0}, tile_input(Sub,10,0,{21,13,77,12,0}), {34,25,9,99,54}, {34,25,9,12,43},1,0},
++        {{Natural,14,0,0,0}, tile_input(Natural,14,0,{0,0,77,0,0}), {35,26,10,18,55}, {35,26,10,18,43},1,0},
++        {{Reset,0,0,0,0}, tile_input(Reset,0,0,{0,0,77,12,0}), {36,27,11,99,56}, {36,27,11,12,43},1,1},
++        {{Reset,0,0,2,0}, tile_input(Reset,0,2,{0,0,77,12,0}), {37,28,77,99,57}, {37,28,77,12,43},0,0}
++    };
++    need(!active && !tile_case && !record, "Dispatch ausserhalb des Matrixlaufs aufrufen");
++    const auto saved_digest = digest;
++    const auto saved_editor = ::gfEditMode;
++    unsigned n = 0;
++    for (const auto& t : cases) {
++        LEVELNODE node{}; init(node, seed);
++        Action a = t.action; a.edge = &t.edge;
++        Frame f{node,a,seed,{},++n,0};
++        active = &f; tile_case = &t; tile_calls = 0; ::gfEditMode = a.editor;
++        switch (a.op) {
++        case Add: ::LightAddTileNode(&node,a.type,a.arg,a.fake); break;
++        case Sub: ::LightSubtractTileNode(&node,a.type,a.arg,a.fake); break;
++        case Natural: ::LightSetNaturalTileNode(&node,a.arg); break;
++        case Reset: ::LightResetTileNode(&node); break;
++        }
++        need(tile_calls == 1 && f.calls == t.redraw && ::gfEditMode == a.editor,
++             "Dispatch, Redraw oder Editormodus");
++        Values want = t.edge; if (t.clear) want.fake = 0;
++        equal(read(node), want);
++        tile_case = nullptr; active = nullptr;
++    }
++    ::gfEditMode = saved_editor; digest = saved_digest;
++    std::printf("PASS: %u tile light dispatch checks\n", n);
++}
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    namespace probe = ::tile_probe;
++    if (argc != 2) probe::fail("--matrix oder --record erwartet");
++#ifdef P710_TEST_RUST_PALETTE
++    if (std::strcmp(argv[1], "--abi") == 0) { probe::abi(); return 0; }
++    if (std::strcmp(argv[1], "--dispatch") == 0) { probe::dispatch(); return 0; }
++#endif
++    probe::record = std::strcmp(argv[1], "--record") == 0;
++    if (!probe::record && std::strcmp(argv[1], "--matrix") != 0)
++        probe::fail("--matrix oder --record erwartet");
++    probe::suite();
++    if (!probe::record)
++        probe::need(std::printf("PASS: %u tile light checks digest=0x%016llx\n",
++                               probe::checks, static_cast<unsigned long long>(probe::digest)) >= 0,
++                    "Matrixausgabe fehlgeschlagen");
++    probe::need(std::fflush(stdout) == 0, "Ausgabe fehlgeschlagen");
++    return 0;
++}

@@ -1,0 +1,425 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index 1c4d876..bc72faa 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -3431,6 +3431,21 @@ BOOLEAN CanMercBeHired()
+ 
+ BOOLEAN DisplaySnowBackground()
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(VC_NUM_LINES_SNOW == 6 && VC_CONTACT_STATIC_TIME == 30);
++	const auto next = ja2_laptop_video_frame(Ja2LaptopVideoFrame{
++		guiLastHandleMercTime, gubCurrentCount, 0, 0, 0}, GetJA2Clock(), 1, 0);
++	guiLastHandleMercTime = next.last;
++	gubCurrentCount = next.count;
++	if (next.done) {
++		gfFirstTimeInContactScreen = FALSE;
++		if (gubVideoConferencingMode == AIM_VIDEO_FIRST_CONTACT_MERC_MODE && gfAimMemberCanMercSayOpeningQuote)
++			InitVideoFaceTalking(gbCurrentSoldier, QUOTE_GREETING);
++		return TRUE;
++	}
++	HVOBJECT hSnowHandle;
++	const auto ubCount = next.frame;
++#else
+ 	UINT32		uiCurrentTime = 0;
+ 	HVOBJECT	hSnowHandle;
+ 	UINT8	ubCount;
+@@ -3463,6 +3478,7 @@ BOOLEAN DisplaySnowBackground()
+ 		gubCurrentCount++;
+ 		guiLastHandleMercTime = uiCurrentTime;
+ 	}
++#endif
+ 	// Get the snow background, and blit it
+ 	GetVideoObject(&hSnowHandle, guiBWSnow);
+ 	BltVideoObject(FRAME_BUFFER, hSnowHandle, ubCount,AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, VO_BLT_SRCTRANSPARENCY,NULL);
+@@ -3475,6 +3491,13 @@ BOOLEAN DisplaySnowBackground()
+ 
+ BOOLEAN DisplayBlackBackground(UINT8 ubMaxNumOfLoops)
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto next = ja2_laptop_video_frame(Ja2LaptopVideoFrame{
++		guiLastHandleMercTime, gubCurrentCount, 0, 0, 0}, GetJA2Clock(), 0, ubMaxNumOfLoops);
++	guiLastHandleMercTime = next.last;
++	gubCurrentCount = next.count;
++	if (next.done) return TRUE;
++#else
+ 	UINT32		uiCurrentTime = 0;
+ 	UINT8			ubCount;
+ 
+@@ -3496,6 +3519,7 @@ BOOLEAN DisplayBlackBackground(UINT8 ubMaxNumOfLoops)
+ 		gubCurrentCount++;
+ 		guiLastHandleMercTime = uiCurrentTime;
+ 	}
++#endif
+ 	// Blit color to screen
+ 	ColorFillVideoSurfaceArea( FRAME_BUFFER, AIM_MEMBER_VIDEO_FACE_X, AIM_MEMBER_VIDEO_FACE_Y, AIM_MEMBER_VIDEO_FACE_X+AIM_MEMBER_VIDEO_FACE_WIDTH,	AIM_MEMBER_VIDEO_FACE_Y+AIM_MEMBER_VIDEO_FACE_HEIGHT, Get16BPPColor( FROMRGB( 0, 0, 0 ) ) );
+ 	InvalidateRegion(AIM_MEMBER_VIDEO_FACE_X,AIM_MEMBER_VIDEO_FACE_Y, AIM_MEMBER_VIDEO_FACE_X+AIM_MEMBER_VIDEO_FACE_WIDTH,AIM_MEMBER_VIDEO_FACE_Y+AIM_MEMBER_VIDEO_FACE_HEIGHT);
+@@ -4693,6 +4717,27 @@ BOOLEAN DisableNewMailMessage()
+ 
+ BOOLEAN DisplayMovingTitleBar(BOOLEAN fForward, BOOLEAN fInit )
+ {
++#ifdef P710_RUST_LAPTOP
++	static UINT8 count;
++	static SGPRect last;
++	static_assert(AIM_MEMBER_VIDEO_TITLE_ITERATIONS == 18 && AIM_MEMBER_VIDEO_TITLE_BAR_HEIGHT == 21 &&
++		AIM_MEMBER_VIDEO_TITLE_START_Y == 401);
++	const auto next = ja2_laptop_video_title(count, fForward, fInit, iScreenWidthOffset, iScreenHeightOffset);
++	SGPRect src{0, 0, AIM_MEMBER_VIDEO_TITLE_BAR_WIDTH, AIM_MEMBER_VIDEO_TITLE_BAR_HEIGHT};
++	SGPRect dest{next.left, next.top, next.right, next.bottom};
++	const auto copy = [](UINT32 from, UINT32 to, const SGPRect& rect) {
++		BlitBufferToBuffer(from, to, static_cast<UINT16>(rect.iLeft), static_cast<UINT16>(rect.iTop),
++			static_cast<UINT16>(rect.iRight - rect.iLeft), static_cast<UINT16>(rect.iBottom - rect.iTop));
++	};
++	if (next.restore) copy(guiSAVEBUFFER, guiRENDERBUFFER, last);
++	if (next.save) copy(guiRENDERBUFFER, guiSAVEBUFFER, dest);
++	BltStretchVideoSurface(FRAME_BUFFER, guiVideoTitleBar, 0, 0, VO_BLT_SRCTRANSPARENCY, &src, &dest);
++	InvalidateRegion(dest.iLeft, dest.iTop, dest.iRight, dest.iBottom);
++	InvalidateRegion(last.iLeft, last.iTop, last.iRight, last.iBottom);
++	last = dest;
++	count = next.count;
++	return next.done;
++#else
+ 	static 	UINT8			ubCount;
+ 	UINT16		usPosX, usPosY, usPosRightX, usPosBottomY, usWidth, usHeight;
+ 	SGPRect		SrcRect;
+@@ -4805,6 +4850,7 @@ BOOLEAN DisplayMovingTitleBar(BOOLEAN fForward, BOOLEAN fInit )
+ 		else
+ 			return(FALSE);
+ 	}
++#endif
+ }
+ 
+ 
+@@ -4890,6 +4936,20 @@ void TempHiringOfMercs( UINT8 ubNumberOfMercs, BOOLEAN fReset )
+ 
+ void DelayMercSpeech( UINT8 ubMercID, UINT16 usQuoteNum, UINT16 usDelay, BOOLEAN fNewQuote, BOOLEAN fReset )
+ {
++#ifdef P710_RUST_LAPTOP
++	static Ja2LaptopVideoSpeech speech{};
++	speech = ja2_laptop_video_speech(speech, GetJA2Clock(), Ja2LaptopVideoRequest{
++		usQuoteNum, usDelay, ubMercID, fNewQuote, fReset, gfHangUpMerc});
++	if (speech.action == 1) gfHangUpMerc = FALSE;
++	if (speech.action == 2) {
++		InitVideoFaceTalking(speech.profile, speech.quote);
++		speech.waiting = FALSE;
++		if (speech.after) {
++			gfHangUpMerc = TRUE;
++			speech.after = FALSE;
++		}
++	}
++#else
+ 	static UINT32		uiLastTime=0;
+ 	UINT32					uiCurTime;
+ 	static UINT16		usCurQuoteNum;
+@@ -4937,6 +4997,7 @@ void DelayMercSpeech( UINT8 ubMercID, UINT16 usQuoteNum, UINT16 usDelay, BOOLEAN
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7964804..e27ce98 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -612,6 +612,8 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z17CharacterDialoguehtihhh"
++  "LINKER:--wrap=_Z25ColorFillVideoSurfaceAreajiiiit"
+   "LINKER:--wrap=_Z10IsMercDeadh"
+   "LINKER:--wrap=DequeueSpecificEvent"
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+@@ -630,11 +632,12 @@ add_test(NAME laptop.device COMMAND p710_native_laptop_state_tests --device)
+ add_test(NAME laptop.roster COMMAND p710_native_laptop_state_tests --roster)
+ add_test(NAME laptop.nav COMMAND p710_native_laptop_state_tests --nav)
+ add_test(NAME laptop.member COMMAND p710_native_laptop_state_tests --member)
++add_test(NAME laptop.conf COMMAND p710_native_laptop_state_tests --conf)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -643,6 +646,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.roster_dispatch COMMAND p710_native_laptop_state_tests --roster-dispatch)
+   add_test(NAME laptop.nav_dispatch COMMAND p710_native_laptop_state_tests --nav-dispatch)
+   add_test(NAME laptop.member_dispatch COMMAND p710_native_laptop_state_tests --member-dispatch)
++  add_test(NAME laptop.conf_dispatch COMMAND p710_native_laptop_state_tests --conf-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 3e465a5..e72257d 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,14 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++extern UINT32 guiVideoTitleBar, guiLastHandleMercTime, guiBWSnow;
++extern UINT8 gubCurrentCount;
++extern INT32 giMercFaceIndex;
++extern BOOLEAN gfAimMemberCanMercSayOpeningQuote, gfHangUpMerc;
++extern BOOLEAN DisplaySnowBackground();
++extern BOOLEAN DisplayBlackBackground(UINT8);
++extern BOOLEAN DisplayMovingTitleBar(BOOLEAN, BOOLEAN);
++extern void DelayMercSpeech(UINT8, UINT16, UINT16, BOOLEAN, BOOLEAN);
+ #include "Font Control.h"
+ 
+ extern UINT8 gbCurrentSoldier, gbCurrentSoldierBio, gubVideoConferencingMode, gubPopUpBoxAction;
+@@ -1067,6 +1075,224 @@ void memberMatrix() {
+     }
+ }
+ 
++UINT32 confCalls, confProfile, confQuote;
++
++extern "C" BOOLEAN __wrap__Z17CharacterDialoguehtihhh(
++    UINT8 profile, UINT16 quote, INT32 face, UINT8 handler, BOOLEAN soldier, BOOLEAN delayed)
++{
++    check(face == giMercFaceIndex && !soldier && !delayed, "unexpected dialogue flags");
++    ++confCalls;
++    confProfile = profile;
++    confQuote = quote;
++    record32(profile); record32(quote); record32(face); record32(handler); record32(gfHangUpMerc);
++    return FALSE;
++}
++
++extern "C" BOOLEAN __wrap__Z25ColorFillVideoSurfaceAreajiiiit(
++    UINT32 dest, INT32 left, INT32 top, INT32 right, INT32 bottom, UINT16 color)
++{
++    deviceLog(5, dest, left, top, right, bottom, color);
++    return TRUE;
++}
++
++BOOLEAN confTitle(BOOLEAN forward, BOOLEAN init, INT16 dx, INT16 dy, bool restore, bool save)
++{
++    static DeviceRect last{};
++    guiVideoTitleBar = 71;
++    guiSAVEBUFFER = 101;
++    guiRENDERBUFFER = 203;
++    iScreenWidthOffset = dx;
++    iScreenHeightOffset = dy;
++    deviceUsed = 0;
++    record32(forward); record32(init); record32(dx); record32(dy);
++    const auto done = DisplayMovingTitleBar(forward, init);
++    record32(done);
++    check(deviceUsed == 3u + restore + save, "contact title draws");
++    unsigned i = 0;
++    if (restore) check(deviceEvents[i++] == deviceCopy(guiSAVEBUFFER, guiRENDERBUFFER, last), "title restore");
++    const auto& stretch = deviceEvents[i + unsigned(save)];
++    const DeviceRect rect{INT32(stretch[10]), INT32(stretch[11]), INT32(stretch[12]), INT32(stretch[13])};
++    if (save) check(deviceEvents[i++] == deviceCopy(guiRENDERBUFFER, guiSAVEBUFFER, rect), "title save");
++    check(deviceEvents[i++] == deviceEvent(2, FRAME_BUFFER, guiVideoTitleBar, 0, 0, VO_BLT_SRCTRANSPARENCY,
++          0, 0, 368, 21, rect[0], rect[1], rect[2], rect[3]), "video title stretch");
++    check(rect[0] < rect[2] && rect[3] - rect[1] == 21, "contact title dimensions");
++    check(deviceEvents[i++] == deviceInvalid(rect) && deviceEvents[i] == deviceInvalid(last), "title invalidations");
++    last = rect;
++    return done;
++}
++
++std::array<UINT32, 5> confFrame(bool snow, UINT8 count, UINT8 limit, UINT32 last, UINT32 now, bool greet)
++{
++    iScreenWidthOffset = 320;
++    iScreenHeightOffset = 120;
++    giMercFaceIndex = 99;
++    gbCurrentSoldier = 42;
++    guiBWSnow = 77;
++    gfFirstTimeInContactScreen = TRUE;
++    gubCurrentCount = count;
++    guiLastHandleMercTime = last;
++    guiBaseJA2Clock = now;
++    gubVideoConferencingMode = 3;
++    gfAimMemberCanMercSayOpeningQuote = greet;
++    confCalls = deviceUsed = rosterLights = 0;
++    record32(snow); record32(count); record32(limit); record32(last); record32(now); record32(greet);
++    const auto done = snow ? DisplaySnowBackground() : DisplayBlackBackground(limit);
++    const DeviceRect rect{453, 263, 549, 349};
++    check(deviceUsed == (done ? 0u : snow ? 1u : 2u), "connection frame draws");
++    check(rosterLights == unsigned(snow && !done), "connection noise count");
++    if (!done) {
++        check(deviceEvents[deviceUsed-1] == deviceInvalid(rect), "connection frame invalidated");
++        if (!snow) check(deviceEvents[0] == deviceEvent(5, FRAME_BUFFER, rect[0], rect[1], rect[2], rect[3], 0),
++                         "black rectangle");
++    }
++    check(gfFirstTimeInContactScreen == !(snow && done), "contact flag");
++    if (confCalls) check(confCalls == 1 && confProfile == gbCurrentSoldier, "greeting");
++    const std::array<UINT32, 5> out{gubCurrentCount, guiLastHandleMercTime, done,
++                                   done ? 255u : snow ? UINT32(rosterImages[0]) : 0u, confCalls};
++    for (auto v : out) record32(v);
++    return out;
++}
++
++std::array<UINT32, 4> confSpeech(UINT32 now, UINT8 profile, UINT16 quote, UINT16 delay,
++                                bool fresh, bool reset, UINT8 hang)
++{
++    guiBaseJA2Clock = now;
++    gfHangUpMerc = hang;
++    confCalls = confProfile = confQuote = 0;
++    giMercFaceIndex = 97;
++    record32(now); record32(profile); record32(quote); record32(delay);
++    record32(fresh); record32(reset); record32(hang);
++    DelayMercSpeech(profile, quote, delay, fresh, reset);
++    const std::array<UINT32, 4> out{confCalls, confProfile, confQuote, gfHangUpMerc};
++    for (auto v : out) record32(v);
++    return out;
++}
++
++void confMatrix() {
++    const INT16 offsets[][2] = {{0,0},{320,120},{192,144},{-25,-15}};
++    for (const auto& xy : offsets) {
++        for (bool forward : {false,true}) {
++            const int first = forward ? 1 : 17;
++            const int end = forward ? 16 : 1;
++            const int step = forward ? 1 : -1;
++            const auto run = [&](int stop) {
++                for (int n = first;; n += step) {
++                    check(confTitle(forward,n == first,xy[0],xy[1],
++                                    forward ? n > 2 : n < 16,
++                                    forward ? n > 1 : n < 17) == (n == end),
++                          "title completion");
++                    if (n == stop) break;
++                }
++            };
++            run(end);
++            run(first + 7 * step);
++            run(end);
++        }
++    }
++
++    const UINT8 counts[] = {0,1,5,6,9,10,11,12,13,254,255};
++    const UINT8 limits[] = {0,1,10,255};
++    const UINT32 times[][2] = {
++        {100,100},{100,101},{100,129},{100,130},{100,131},{100,132},
++        {0xfffffff0u,13},{0xfffffff0u,14},{0xfffffff0u,15},
++        {0xffffffffu,0},{100,99}
++    };
++    for (bool snow : {false,true})
++        for (UINT8 count : counts)
++            for (UINT8 limit : limits)
++                for (const auto& t : times)
++                    for (bool greet : {false,true}) {
++                        const bool done = count >= (snow ? 12 : limit);
++                        const bool draw = !done && UINT32(t[1] - t[0]) > 30;
++                        const std::array<UINT32,5> expected{
++                            UINT32(done ? 0 : count + draw),
++                            draw ? t[1] : t[0], UINT32(done),
++                            UINT32(!done ? (snow ? count % 6 : 0) : 255),
++                            UINT32(done && snow && greet)
++                        };
++                        check(confFrame(snow,count,limit,t[0],t[1],greet) == expected,
++                              "frame result");
++                    }
++
++    const struct {
++        UINT32 now;
++        UINT8 profile;
++        UINT16 quote, delay;
++        bool fresh, reset;
++        UINT8 hang;
++        std::array<UINT32,4> expected;
++    } speech[] = {
++        {0,0,0,0,false,true,0,{0,0,0,0}},
++        {1,1,101,0,true,false,1,{0,0,0,0}},
++        {2,0,0,0,false,false,0,{1,1,101,1}},
++        {10,2,300,30,true,false,0,{0,0,0,0}},
++        {40,99,999,0,false,false,0,{0,0,0,0}},
++        {41,99,999,0,false,false,7,{1,2,300,7}},
++        {42,99,999,0,false,false,0,{0,0,0,0}},
++        {0xfffffff0u,255,65535,30,true,false,0,{0,0,0,0}},
++        {14,0,0,0,false,false,0,{0,0,0,0}},
++        {15,0,0,0,false,false,0,{1,255,65535,0}},
++        {100,3,301,65535,true,false,0,{0,0,0,0}},
++        {65635,0,0,0,false,false,0,{0,0,0,0}},
++        {65636,0,0,0,false,false,0,{1,3,301,0}},
++        {70000,4,302,1,true,false,8,{0,0,0,0}},
++        {70003,0,0,0,false,true,4,{0,0,0,4}},
++        {70050,0,0,0,false,false,0,{0,0,0,0}},
++        {70100,5,303,0,true,false,0,{0,0,0,0}},
++        {70101,6,304,2,true,true,0,{0,0,0,0}},
++        {70102,7,305,2,true,false,0,{0,0,0,0}},
++        {70104,0,0,0,false,false,0,{0,0,0,0}},
++        {70105,0,0,0,false,false,9,{1,7,305,1}},
++        {70106,0,0,0,false,false,5,{0,0,0,5}},
++        {70107,8,306,0,true,false,0,{0,0,0,0}},
++        {70108,0,0,0,false,false,0,{1,8,306,0}},
++        {70109,0,0,0,false,false,0,{0,0,0,0}}
++    };
++    for (const auto& s : speech)
++        check(confSpeech(s.now,s.profile,s.quote,s.delay,s.fresh,s.reset,s.hang)
++                  == s.expected, "speech result");
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2LaptopVideoTitle __real_ja2_laptop_video_title(UINT8, UINT8, UINT8, INT16, INT16);
++extern "C" Ja2LaptopVideoFrame __real_ja2_laptop_video_frame(Ja2LaptopVideoFrame, UINT32, UINT8, UINT8);
++extern "C" Ja2LaptopVideoSpeech __real_ja2_laptop_video_speech(Ja2LaptopVideoSpeech, UINT32, Ja2LaptopVideoRequest);
++bool confProbe;
++unsigned confTitles, confFrames, confSpeeches;
++
++extern "C" Ja2LaptopVideoTitle __wrap_ja2_laptop_video_title(UINT8 n, UINT8 forward, UINT8 init, INT16 x, INT16 y)
++{
++    auto out = __real_ja2_laptop_video_title(n, forward, init, x, y);
++    if (confProbe) { ++confTitles; out.right = 531; }
++    return out;
++}
++
++extern "C" Ja2LaptopVideoFrame __wrap_ja2_laptop_video_frame(Ja2LaptopVideoFrame state, UINT32 now, UINT8 snow, UINT8 limit)
++{
++    auto out = __real_ja2_laptop_video_frame(state, now, snow, limit);
++    if (confProbe) { ++confFrames; out.count = 8; }
++    return out;
++}
++
++extern "C" Ja2LaptopVideoSpeech __wrap_ja2_laptop_video_speech(
++    Ja2LaptopVideoSpeech state, UINT32 now, Ja2LaptopVideoRequest request)
++{
++    auto out = __real_ja2_laptop_video_speech(state, now, request);
++    if (confProbe) { ++confSpeeches; out.action = 2; out.profile = 19; out.quote = 17; }
++    return out;
++}
++
++void confDispatch()
++{
++    confProbe = true;
++    check(!confTitle(1, 1, 0, 0, false, false) && deviceEvents[0][12] == 531, "title result ignored");
++    for (bool snow : {false, true})
++        check(confFrame(snow, 0, 10, 0, 31, false)[0] == 8, "frame result ignored");
++    check(confSpeech(100, 4, 9, 300, true, false, 0) == std::array<UINT32, 4>{1, 19, 17, 0}, "speech ignored");
++    check(confTitles == 1 && confFrames == 2 && confSpeeches == 1, "conference dispatch");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -1688,6 +1914,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " member checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--conf-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--conf"))) {
++            confMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " conf checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -1714,6 +1946,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " member dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--conf-dispatch")) {
++            confDispatch();
++            std::cout << "PASS: " << checks << " conf dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

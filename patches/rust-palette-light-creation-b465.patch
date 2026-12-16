@@ -1,0 +1,672 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 57df420..9fe0ecc 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -4177,6 +4177,7 @@ INT32 LightLoad(STR pFilename)
+ 
+ #endif
+ 
++#ifndef P710_RUST_PALETTE
+ /****************************************************************************************
+ 	LightLoadCachedTemplate
+ 
+@@ -4188,6 +4189,8 @@ static INT32 LightLoadCachedTemplate(STR pFilename)
+ {
+ INT32 iCount;
+ 
++	if (!pFilename) return -1;
++
+ 	for(iCount=0; iCount < MAX_LIGHT_TEMPLATES; iCount++)
+ 	{
+ 		if((pLightNames[iCount]!=NULL) && !(_stricmp(pFilename, pLightNames[iCount])))
+@@ -4197,6 +4200,8 @@ INT32 iCount;
+ 	return(LightLoad(pFilename));
+ }
+ 
++#endif
++
+ UINT8 LightGetColors(SGPPaletteEntry *pPal)
+ {
+ 	if(pPal!=NULL)
+@@ -4279,6 +4284,7 @@ BOOLEAN LightSetColors(SGPPaletteEntry *pPal, UINT8 ubNumColors)
+ // Light Manipulation Layer
+ //---------------------------------------------------------------------------------------
+ 
++#ifndef P710_RUST_PALETTE
+ /********************************************************************************
+ * LightSpriteGetFree
+ *
+@@ -4298,6 +4304,54 @@ INT32 iCount;
+ 	return(-1);
+ }
+ 
++#else
++static_assert(MAX_LIGHT_SPRITES == 4096 && MAX_LIGHT_TEMPLATES == 32 && LIGHT_SPR_ACTIVE == 1);
++static_assert(sizeof(Ja2LightCreationHost) == 5 * sizeof(void*));
++static_assert(sizeof(Ja2LightCreationPlan) == 20 && offsetof(Ja2LightCreationPlan, status) == 16);
++
++struct LightCreation
++{
++    STR name;
++    INT32 slot = -1;
++    std::exception_ptr error;
++
++    static UINT32 flags(void*, INT32 index) noexcept
++    {
++        if (UINT32(index) >= MAX_LIGHT_SPRITES) std::abort();
++        return LightSprites[index].uiFlags;
++    }
++
++    static void initialize(void* p, INT32 index, INT16 x, INT16 y, UINT32 type) noexcept
++    {
++        auto& ctx = *static_cast<LightCreation*>(p);
++        if (UINT32(index) >= MAX_LIGHT_SPRITES || ctx.slot != -1) std::abort();
++        ctx.slot = index;
++        auto& sprite = LightSprites[index];
++        memset(&sprite, 0, sizeof sprite);
++        sprite.iX = x;
++        sprite.iY = y;
++        sprite.iOldX = x;
++        sprite.iOldY = y;
++        sprite.uiLightType = type;
++    }
++
++    static UINT8 probe(void* p, INT32 index) noexcept
++    {
++        auto& ctx = *static_cast<LightCreation*>(p);
++        if (!ctx.name || UINT32(index) >= MAX_LIGHT_TEMPLATES) std::abort();
++        if (!pLightNames[index]) return 0;
++        return _stricmp(ctx.name, pLightNames[index]) ? 1 : 2;
++    }
++
++    static INT32 load(void* p) noexcept
++    {
++        auto& ctx = *static_cast<LightCreation*>(p);
++        try { return LightLoad(ctx.name); }
++        catch (...) { ctx.error = std::current_exception(); return -2; }
++    }
++};
++#endif
++
+ /********************************************************************************
+ * LightSpriteCreate
+ *
+@@ -4307,6 +4361,25 @@ INT32 iCount;
+ ********************************************************************************/
+ INT32 LightSpriteCreate(STR pName, UINT32 uiLightType)
+ {
++#ifdef P710_RUST_PALETTE
++    LightCreation ctx{pName, -1, {}};
++    Ja2LightCreationHost host{};
++    host.context = &ctx;
++    host.flags = LightCreation::flags;
++    host.initialize = LightCreation::initialize;
++    host.probe = LightCreation::probe;
++    host.load = LightCreation::load;
++    const auto plan = ja2_palette_light_create(host, pName != nullptr, uiLightType, WORLD_COLS, WORLD_ROWS);
++    if (ctx.error) std::rethrow_exception(ctx.error);
++    if (plan.status || plan.slot != ctx.slot) std::abort();
++    if (plan.slot >= 0)
++    {
++        auto& sprite = LightSprites[plan.slot];
++        sprite.iTemplate = plan.template_index;
++        if (plan.flags_or) sprite.uiFlags |= plan.flags_or;
++    }
++    return plan.answer;
++#else
+ 	INT32 iSprite;
+ 
+ 	iSprite = LightSpriteGetFree();
+@@ -4315,10 +4388,10 @@ INT32 LightSpriteCreate(STR pName, UINT32 uiLightType)
+ 	{
+ 		memset(&LightSprites[iSprite], 0, sizeof(LIGHT_SPRITE));
+ 
+-		LightSprites[iSprite].iX=WORLD_COLS+1;
+-		LightSprites[iSprite].iY=WORLD_ROWS+1;
+-		LightSprites[iSprite].iOldX=WORLD_COLS+1;
+-		LightSprites[iSprite].iOldY=WORLD_ROWS+1;
++		LightSprites[iSprite].iX=INT16(UINT32(WORLD_COLS)+1u);
++		LightSprites[iSprite].iY=INT16(UINT32(WORLD_ROWS)+1u);
++		LightSprites[iSprite].iOldX=INT16(UINT32(WORLD_COLS)+1u);
++		LightSprites[iSprite].iOldY=INT16(UINT32(WORLD_ROWS)+1u);
+ 		LightSprites[iSprite].uiLightType=uiLightType;
+ 
+ 		if((LightSprites[iSprite].iTemplate=LightLoadCachedTemplate( pName))==(-1))
+@@ -4328,6 +4401,7 @@ INT32 LightSpriteCreate(STR pName, UINT32 uiLightType)
+ 	}
+ 
+ 	return(iSprite);
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c6b191c..4b3f2ca 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2708,6 +2708,8 @@ endif()
+ add_test(NAME images.light_ray COMMAND p710_native_light_ray_tests --matrix)
+ add_test(NAME images.light_templates COMMAND p710_native_light_ray_tests --templates)
+ add_test(NAME images.light_templates_guard COMMAND p710_native_light_ray_tests --template-guard)
++add_test(NAME images.light_creation COMMAND p710_native_light_ray_tests --creation)
++add_test(NAME images.light_creation_guards COMMAND p710_native_light_ray_tests --creation-guards)
+ add_test(NAME images.light_ray_guards COMMAND p710_native_light_ray_tests --guards)
+ set_tests_properties(images.light_ray_guards PROPERTIES TIMEOUT 20)
+ if(P710_RUST_PALETTE)
+@@ -2715,11 +2717,14 @@ if(P710_RUST_PALETTE)
+   target_compile_definitions(p710_native_light_ray_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_light_ray_tests PRIVATE ja2_palette_ffi)
+   target_link_options(p710_native_light_ray_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_light_create"
+     "LINKER:--wrap=ja2_palette_light_template"
+     "LINKER:--wrap=ja2_palette_light_ray")
+   add_test(NAME images.light_ray_abi COMMAND p710_native_light_ray_tests --abi)
+   add_test(NAME images.light_templates_abi COMMAND p710_native_light_ray_tests --template-abi)
+   add_test(NAME images.light_templates_dispatch COMMAND p710_native_light_ray_tests --template-dispatch)
++  add_test(NAME images.light_creation_abi COMMAND p710_native_light_ray_tests --creation-abi)
++  add_test(NAME images.light_creation_dispatch COMMAND p710_native_light_ray_tests --creation-dispatch)
+   add_test(NAME images.light_ray_dispatch COMMAND p710_native_light_ray_tests --dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_light_ray_tests.cpp b/tests/native-core/native_light_ray_tests.cpp
+index de9a6b6..d4be121 100644
+--- a/tests/native-core/native_light_ray_tests.cpp
++++ b/tests/native-core/native_light_ray_tests.cpp
+@@ -10,6 +10,8 @@
+ #define P710_RUST_PALETTE
+ #endif
+ #include <new>
++#include <utility>
++#include "native_crt.h"
+ #include <tuple>
+ #include <vector>
+ #include "MemMan.h"
+@@ -22,6 +24,7 @@ inline void ck(bool ok, const char* what, int line)
+ #define LHT(e) ::loadtest::ck(bool(e), #e, __LINE__)
+ enum class Fault { Read, Close };
+ struct Script {
++    const char* expectedName = nullptr;
+     std::vector<unsigned char> data;
+     std::size_t pos = 0;
+     unsigned opens = 0, reads = 0, closes = 0, invalidated = 0;
+@@ -58,7 +61,10 @@ void free(void* p)
+ #undef MemFree
+ #define MemAlloc(n) ::loadtest::alloc(n)
+ #define MemFree(p)  ::loadtest::free(p)
++namespace creationtest { int compare(const char*, const char*); }
++#define _stricmp(a,b) ::creationtest::compare((a),(b))
+ #include "lighting.cpp"
++#undef _stricmp
+ #undef MemAlloc
+ #undef MemFree
+ 
+@@ -507,6 +513,7 @@ HWFILE FileOpen(STR path, UINT32 mode, BOOLEAN removeOnClose, STR profile)
+     using namespace loadtest;
+     tick();
+     LHT(path && mode == FILE_ACCESS_READ && !removeOnClose && !profile && !io.open);
++    if (io.expectedName) LHT(!std::strcmp(path, io.expectedName));
+     ++io.opens;
+     io.open = !io.missing;
+     return io.open ? HWFILE(1) : HWFILE(0);
+@@ -1056,10 +1063,461 @@ void exceptionalAllocation() {
+ }
+ } // namespace tpltest
+ 
++namespace creationtest {
++using raytest::row;
++using raytest::W;
++using Sprite = LIGHT_SPRITE;
++constexpr int ns = MAX_LIGHT_SPRITES, nt = MAX_LIGHT_TEMPLATES, tail = nt - 1;
++constexpr W kind = 0x81234567u, stale = 0xa5a501feu;
++enum class C { Full, Early, Last, LoadReuse, Missing, AllocThrow, ReadThrow, CloseThrow,
++               TemplatesFull, Dimensions, Alias, AliasLoad, Count, NullGuard, LimitGuard };
++constexpr unsigned cases = unsigned(C::Count);
++constexpr W bit(int i) { return W(1) << i; }
++constexpr W all = W((std::uint64_t(1) << nt) - 1);
++constexpr W changed = LIGHT_SPR_ERASE | MERC_LIGHT;
++static Sprite saved[ns], expected[ns], ready, first;
++static int target, order[nt + 1];
++static unsigned visits, ticks;
++static bool change, recording;
++
++int compare(const char* a, const char* b)
++{
++    if (!recording) return ::_stricmp(a, b);
++    LHT(a && b && visits < nt + 1);
++    if (!visits && target >= 0)
++        std::memcpy(&first, &LightSprites[target], sizeof first);
++    int i = 0;
++    while (i < nt && pLightNames[i] != b) ++i;
++    order[visits++] = i;
++    return ::_stricmp(a, b);
++}
++
++static void watchCreation()
++{
++    LHT(target >= 0);
++    if (ticks++ != 0) return;
++    auto& s = LightSprites[target];
++    LHT(!std::memcmp(&s, &ready, sizeof s));
++    if (change) { s.uiFlags = changed; s.iX = -1234; s.iTemplate = 24; }
++}
++
++static void spriteRows(W tag, const Sprite& s)
++{
++    row(tag, W(s.iX), W(s.iY), W(s.iOldX), W(s.iOldY), W(s.iAnimSpeed));
++    row(tag + 1, W(s.iTemplate), s.uiFlags, s.uiLightType);
++    unsigned char bytes[sizeof s], member[sizeof s]{};
++    std::memcpy(bytes, &s, sizeof s);
++#define CREATIONTEST_MARK(f) std::memset(member + offsetof(Sprite, f), 1, sizeof s.f)
++    CREATIONTEST_MARK(iX); CREATIONTEST_MARK(iY); CREATIONTEST_MARK(iOldX);
++    CREATIONTEST_MARK(iOldY); CREATIONTEST_MARK(iAnimSpeed); CREATIONTEST_MARK(iTemplate);
++    CREATIONTEST_MARK(uiFlags); CREATIONTEST_MARK(uiLightType);
++#undef CREATIONTEST_MARK
++    for (unsigned i = 0; i < sizeof s; ++i)
++        if (!member[i]) row(tag + 2, i, bytes[i]);
++}
++
++struct Fixture {
++    loadtest::Script prior;
++    void (*observer)() = loadtest::observe;
++    INT32 cols = guiWorldCols, rows = guiWorldRows;
++    char names[nt][24]{};
++    LIGHT_NODE dummy{};
++    int loaded = -1;
++
++    Fixture()
++    {
++        loadtest::clean();
++        std::swap(prior, loadtest::io);
++        loadtest::observe = nullptr;
++        loadtest::image(loadtest::paint);
++        guiWorldCols = 40; guiWorldRows = 24;
++        for (int i = 0; i < nt; ++i)
++            LHT(!pLightNames[i] && !pLightList[i] && !pLightRayList[i] &&
++                !usTemplateSize[i] && !usRaySize[i]);
++        std::memcpy(saved, LightSprites, sizeof saved);
++        for (auto& s : LightSprites) {
++            std::memset(&s, 0xa5, sizeof s);
++            s.uiFlags = stale | LIGHT_SPR_ACTIVE;
++        }
++    }
++    void name(int i, const char* text, bool occupied = false)
++    {
++        std::strcpy(names[i], text);
++        pLightNames[i] = names[i];
++        if (occupied) pLightList[i] = &dummy;
++    }
++    ~Fixture()
++    {
++        loadtest::observe = nullptr;
++        if (loaded >= 0) LHT(LightDelete(loaded) && loadtest::io.frees == 3);
++        loadtest::clean();
++        for (int i = 0; i < nt; ++i) {
++            pLightNames[i] = nullptr; pLightList[i] = nullptr; pLightRayList[i] = nullptr;
++            usTemplateSize[i] = usRaySize[i] = 0;
++            LightMapLeft[i] = LightMapTop[i] = LightMapRight[i] = LightMapBottom[i] = 0;
++            LightHeight[i] = LightWidth[i] = LightXOffset[i] = LightYOffset[i] = 0;
++        }
++        std::memcpy(LightSprites, saved, sizeof saved);
++        guiWorldCols = cols; guiWorldRows = rows;
++        std::swap(prior, loadtest::io);
++        loadtest::observe = observer;
++    }
++};
++
++// Die Stub-Zähler erfassen Öffnen, Lesen, Schließen, Invalidierung, Position und Speicher.
++using Stats = std::array<W, 7>;
++static Stats stats()
++{
++    const auto& io = loadtest::io;
++    return {io.opens, io.reads, io.closes, io.invalidated, W(io.pos), io.allocs, io.frees};
++}
++static W callbacks(const Stats& s) { return s[0] + s[1] + s[2] + s[5] + s[6]; }
++
++enum Error { Normal, BadAlloc, BadRead, Other };
++static void step(int dst, STR name, int tpl, W scan, Stats want = {},
++                 Error fault = Normal, bool mutate = false, W live = 0,
++                 INT16 x = 41, INT16 y = 25)
++{
++    target = dst; visits = ticks = 0; change = mutate;
++    std::memset(&ready, 0, sizeof ready);
++    ready.iX = ready.iOldX = x;
++    ready.iY = ready.iOldY = y;
++    ready.uiLightType = kind;
++    const int wantResult = fault == Normal && tpl >= 0 ? dst : -1;
++    row(1, W(dst), W(wantResult), W(tpl), W(fault), scan);
++    const auto before = stats();
++    recording = true;
++    loadtest::observe = watchCreation;
++    int result = -1;
++    Error caught = Normal;
++    try { result = LightSpriteCreate(name, kind); }
++    catch (const std::bad_alloc&) { caught = BadAlloc; }
++    catch (loadtest::Fault f) { caught = f == loadtest::Fault::Read ? BadRead : Other; }
++    catch (...) { caught = Other; }
++    recording = false;
++    loadtest::observe = nullptr;
++
++    if (dst >= 0) {
++        auto& s = expected[dst];
++        std::memcpy(&s, &ready, sizeof s);
++        if (mutate) { s.uiFlags = changed; s.iX = -1234; s.iTemplate = 24; }
++        if (fault == Normal) s.iTemplate = tpl;
++        if (wantResult >= 0) s.uiFlags |= LIGHT_SPR_ACTIVE;
++        if (visits) spriteRows(10, first);
++        spriteRows(20, LightSprites[dst]);
++    }
++    row(2, W(result), W(caught), visits, ticks);
++    for (unsigned j = 0; j < visits; ++j) row(30, j, W(order[j]));
++    const auto got = stats();
++    W liveCount = 0;
++    for (auto p : loadtest::live) liveCount += p != nullptr;
++    row(31, got[0], got[1], got[2], got[3], got[4]);
++    row(32, got[5], got[6], loadtest::io.open, liveCount, got[0] - before[0]);
++
++    LHT(result == wantResult && caught == fault);
++    LHT(!std::memcmp(LightSprites, expected, sizeof expected));
++    unsigned j = 0;
++    for (int i = 0; i < nt; ++i)
++        if (scan & bit(i)) { LHT(j < visits && order[j] == i); ++j; }
++    LHT(j == visits);
++    if (visits) LHT(dst >= 0 && !std::memcmp(&first, &ready, sizeof ready));
++    LHT(got == want && !loadtest::io.open && liveCount == live);
++    LHT(ticks == callbacks(want) - callbacks(before) && (!mutate || ticks));
++}
++
++static void run(C c)
++{
++    Fixture f;
++    auto& io = loadtest::io;
++    char query[] = "TaRgEt", reuse[] = "LOAD-TEST.LHT";
++    STR arg = query;
++    const int dst = c == C::Full ? -1 : c == C::Last ? ns - 1 : 2;
++    if (dst >= 0) LightSprites[dst].uiFlags = stale;
++    if (c == C::Early || c == C::LoadReuse) LightSprites[dst + 1].uiFlags = stale;
++    if (c == C::Alias || c == C::AliasLoad) {
++        arg = reinterpret_cast<char*>(&LightSprites[dst]) +
++              (c == C::Alias ? offsetof(Sprite, iAnimSpeed) : offsetof(Sprite, iX));
++        std::memcpy(arg, "X", 2);
++    }
++    std::memcpy(expected, LightSprites, sizeof expected);
++    row(0, W(c));
++
++    constexpr W ends = bit(0) | bit(tail);
++    constexpr W prefix = 4 + 3 * sizeof(LIGHT_NODE), payload = prefix + 5 * sizeof(UINT16);
++    switch (c) {
++    case C::Full:
++        f.name(0, "target"); step(-1, query, -1, 0); break;
++    case C::Early:
++        f.name(0, "other"); f.name(3, "tArGeT"); f.name(tail, "TARGET");
++        step(dst, query, 3, bit(0) | bit(3)); break;
++    case C::Last:
++        for (int i = 0; i < tail; ++i) f.name(i, "other");
++        f.name(tail, "TARGET"); step(dst, query, tail, all); break;
++    case C::LoadReuse:
++        f.name(0, "other", true); f.name(tail, "unused");
++        step(dst, loadtest::path, 1, ends, {1,4,1,0,payload,3,0}, Normal, true, 3);
++        LHT(pLightList[1] && pLightRayList[1] && pLightNames[1] &&
++            !std::strcmp(pLightNames[1], loadtest::path) &&
++            usTemplateSize[1] == loadtest::paint.nn && usRaySize[1] == loadtest::paint.nr);
++        f.loaded = 1;
++        step(dst + 1, reuse, 1, bit(0) | bit(1), {1,4,1,0,payload,3,0}, Normal, false, 3);
++        break;
++    case C::Missing:
++        f.name(tail, "other"); io.missing = true;
++        step(dst, query, -1, bit(tail), {1,0,0,0,0,0,0}, Normal, true); break;
++    case C::AllocThrow:
++        io.throwAt = 2;
++        step(dst, query, -1, 0, {1,3,1,0,prefix,2,1}, BadAlloc, true); break;
++    case C::ReadThrow:
++        io.readFault = 4;
++        step(dst, query, -1, 0, {1,4,0,1,prefix,2,2}, BadRead, true); break;
++    case C::CloseThrow:
++        io.closeFault = true;
++        step(dst, query, -1, 0, {1,4,1,0,payload,2,2}, Other, true); break;
++    case C::TemplatesFull:
++        for (int i = 0; i < nt; ++i) f.name(i, "other", true);
++        step(dst, query, -1, all); break;
++    case C::Dimensions:
++        guiWorldCols = -40001; guiWorldRows = 2147483646;
++        f.name(0, "target"); step(dst, query, 0, bit(0), {}, Normal, false, 0, 25536, -1); break;
++    case C::Alias:
++        f.name(0, "x"); f.name(tail, ""); step(dst, arg, tail, ends); break;
++    case C::AliasLoad:
++        guiWorldCols = 64;
++        f.name(0, "X", true);
++        io.expectedName = "A";
++        step(dst, arg, 1, bit(0), {1,4,1,0,payload,3,0}, Normal, false, 3, 65);
++        LHT(pLightNames[1] && !std::strcmp(pLightNames[1], "A"));
++        f.loaded = 1;
++        break;
++    case C::LimitGuard:
++        guiWorldCols = INT32_MAX; guiWorldRows = INT32_MAX;
++        f.name(0, "target"); step(dst, query, 0, bit(0), {}, Normal, false, 0, 0, 0); break;
++    case C::NullGuard:
++        f.name(0, "target", true); step(dst, nullptr, -1, 0); break;
++    default: LHT(false);
++    }
++}
++
++void matrix()
++{
++    const auto start = raytest::bytes;
++    for (unsigned i = 0; i < cases; ++i) run(C(i));
++    LHT(raytest::bytes - start <= 4u * 1024u * 1024u);
++}
++void guards() { run(C::NullGuard); run(C::LimitGuard); }
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++
++namespace createabi {
++using Plan = Ja2LightCreationPlan;
++using Host = Ja2LightCreationHost;
++using Entry = Plan(Host, uint8_t, uint32_t, int32_t, int32_t);
++extern "C" Entry __real_ja2_palette_light_create, __wrap_ja2_palette_light_create;
++static_assert(sizeof(Plan) == 20 && alignof(Plan) == 4);
++static_assert(offsetof(Plan, answer) == 0 && offsetof(Plan, slot) == 4 &&
++              offsetof(Plan, template_index) == 8 && offsetof(Plan, flags_or) == 12 &&
++              offsetof(Plan, status) == 16 && offsetof(Plan, reserved) == 17);
++static_assert(sizeof(Host) == 5 * sizeof(void*) && alignof(Host) == alignof(void*));
++static_assert(offsetof(Host, context) == 0 && offsetof(Host, flags) == sizeof(void*) &&
++              offsetof(Host, initialize) == 2 * sizeof(void*) &&
++              offsetof(Host, probe) == 3 * sizeof(void*) && offsetof(Host, load) == 4 * sizeof(void*));
++
++unsigned cases = 0;
++constexpr uint32_t active = LIGHT_SPR_ACTIVE, extra = 0x80000000u, kind = 0x89abcdefu;
++static_assert((active & extra) == 0);
++static void check(Plan p, unsigned status, int answer = -1, int slot = -1, int t = -1, uint32_t bits = 0)
++{
++    LHT(p.status == status && p.answer == answer && p.slot == slot);
++    LHT(p.template_index == t && p.flags_or == bits);
++    LHT(p.reserved[0] == 0 && p.reserved[1] == 0 && p.reserved[2] == 0);
++}
++
++void abi()
++{
++    struct Trace {
++        std::array<int, 4096 + 1 + 32 + 1> events{};
++        unsigned n = 0;
++        int freeAt = 0, hitAt = -1, badAt = -1, loaded = -1;
++        void push(int e) { LHT(n < events.size()); events[n++] = e; }
++    } tr;
++    Host cb{
++        &tr,
++        [](void* c, int32_t s) -> uint32_t {
++            auto& q = *static_cast<Trace*>(c); q.push(s);
++            return extra | (s == q.freeAt ? 0u : active);
++        },
++        [](void* c, int32_t s, int16_t x, int16_t y, uint32_t type) {
++            LHT(x == -32768 && y == -1 && type == kind);
++            static_cast<Trace*>(c)->push(4096 + s);
++        },
++        [](void* c, int32_t t) -> uint8_t {
++            auto& q = *static_cast<Trace*>(c); q.push(8192 + t);
++            return t == q.badAt ? 255 : t == q.hitAt ? 2 : t % 2;
++        },
++        [](void* c) -> int32_t {
++            auto& q = *static_cast<Trace*>(c); q.push(8224); return q.loaded;
++        }
++    };
++    auto call = [&](Host callbacks, uint8_t named) {
++        tr.n = 0; ++cases;
++        return __real_ja2_palette_light_create(callbacks, named, kind, 0x17fff, -65538);
++    };
++    auto reject = [&](Host callbacks, uint8_t named) {
++        check(call(callbacks, named), 1); LHT(tr.n == 0);
++    };
++    reject({}, 0);
++    auto missing = cb; missing.context = nullptr; reject(missing, 1);
++    missing = cb; missing.flags = nullptr; reject(missing, 1);
++    missing = cb; missing.initialize = nullptr; reject(missing, 1);
++    missing = cb; missing.probe = nullptr; reject(missing, 0);
++    missing = cb; missing.load = nullptr; reject(missing, 0);
++    reject(cb, 2); reject(cb, 255);
++
++    auto order = [&](int scanned, int initialized, int probes, bool loaded) {
++        unsigned i = 0;
++        LHT(tr.n == unsigned(scanned + (initialized >= 0) + probes + loaded));
++        for (int s = 0; s < scanned; ++s) { LHT(tr.events[i] == s); ++i; }
++        if (initialized >= 0) { LHT(tr.events[i] == 4096 + initialized); ++i; }
++        for (int t = 0; t < probes; ++t) { LHT(tr.events[i] == 8192 + t); ++i; }
++        if (loaded) LHT(tr.events[i] == 8224);
++    };
++    check(call(cb, 0), 0, -1, 0); order(1, 0, 0, false);
++    tr.freeAt = 4095; tr.hitAt = 31;
++    check(call(cb, 1), 0, 4095, 4095, 31, active); order(4096, 4095, 32, false);
++    tr.freeAt = -1;
++    check(call(cb, 1), 0); order(4096, -1, 0, false);
++    tr.freeAt = 2; tr.hitAt = -1; tr.badAt = 3;
++    check(call(cb, 1), 2); order(3, 2, 4, false);
++    tr.badAt = -1;
++    for (int r : {-3, -2, -1, 0, 31, 32, INT32_MAX}) {
++        tr.loaded = r; const auto p = call(cb, 1);
++        if (r < -1 || r >= 32) check(p, 2);
++        else check(p, 0, r < 0 ? -1 : 2, 2, r, r < 0 ? 0u : active);
++        order(3, 2, 32, true);
++    }
++}
++
++enum class Mode { Pass, Observe, Width, Match, Busy, KeepFlags, Throw };
++static Mode armed = Mode::Pass;
++static Plan observed{};
++static int32_t loadAnswer;
++extern "C" Plan __wrap_ja2_palette_light_create(Host cb, uint8_t named, uint32_t type,
++                                                int32_t cols, int32_t rows)
++{
++    const auto mode = armed;
++    if (mode == Mode::Pass) return __real_ja2_palette_light_create(cb, named, type, cols, rows);
++    armed = Mode::Pass;
++    struct Proxy { Host original; Mode mode; } px{cb, mode};
++    if (mode == Mode::Width) ++cols;
++    if (mode == Mode::Match || mode == Mode::Busy || mode == Mode::KeepFlags || mode == Mode::Throw)
++        cb = {&px,
++            [](void* c, int32_t s) -> uint32_t {
++                auto& p = *static_cast<Proxy*>(c); auto f = p.original.flags(p.original.context, s);
++                return p.mode == Mode::Busy && s == 0 ? f | active : f;
++            },
++            [](void* c, int32_t s, int16_t x, int16_t y, uint32_t t) {
++                auto& p = *static_cast<Proxy*>(c); p.original.initialize(p.original.context, s, x, y, t);
++                if (p.mode == Mode::KeepFlags) LightSprites[s].uiFlags |= extra;
++            },
++            [](void* c, int32_t t) -> uint8_t {
++                auto& p = *static_cast<Proxy*>(c); auto r = p.original.probe(p.original.context, t);
++                if (p.mode == Mode::Match && t == 0) { LHT(r == 1); return 2; }
++                return r;
++            },
++            [](void* c) -> int32_t {
++                auto& p = *static_cast<Proxy*>(c); auto r = p.original.load(p.original.context);
++                if (p.mode == Mode::Throw) loadAnswer = r;
++                return r;
++            }};
++    return observed = __real_ja2_palette_light_create(cb, named, type, cols, rows);
++}
++
++void dispatch()
++{
++    const auto s0 = LightSprites[0], s1 = LightSprites[1];
++    const auto n0 = pLightNames[0], n1 = pLightNames[1];
++    const auto cols = guiWorldCols, rows = guiWorldRows;
++    char different[] = "other.lht", cached[] = "CreateABI.lht", query[] = "createabi.LHT";
++    guiWorldCols = 40; guiWorldRows = 24;
++    auto reset = [&] {
++        LightSprites[0] = {}; LightSprites[1] = {};
++        LightSprites[0].iTemplate = LightSprites[1].iTemplate = -9;
++    };
++    auto position = [](int s, int x) {
++        const auto& v = LightSprites[s];
++        LHT(v.iX == x && v.iOldX == x && v.iY == 25 && v.iOldY == 25);
++        LHT(v.iAnimSpeed == 0 && v.uiLightType == kind);
++    };
++    pLightNames[0] = different; pLightNames[1] = cached;
++    for (auto mode : {Mode::Observe, Mode::Width, Mode::Match, Mode::Busy, Mode::KeepFlags}) {
++        reset(); armed = mode; ++cases;
++        const int s = mode == Mode::Busy, t = mode == Mode::Match ? 0 : 1;
++        LHT(LightSpriteCreate(query, kind) == s && armed == Mode::Pass);
++        check(observed, 0, s, s, t, active);
++        position(s, mode == Mode::Width ? 42 : 41);
++        LHT(LightSprites[s].iTemplate == t);
++        LHT(LightSprites[s].uiFlags == (active | (mode == Mode::KeepFlags ? extra : 0u)));
++        LHT(LightSprites[1-s].iTemplate == -9 && LightSprites[1-s].uiFlags == 0);
++    }
++    reset(); armed = Mode::Observe; ++cases;
++    LHT(LightSpriteCreate(nullptr, kind) == -1 && armed == Mode::Pass);
++    check(observed, 0, -1, 0); position(0, 41);
++    LHT(LightSprites[0].iTemplate == -1 && LightSprites[0].uiFlags == 0);
++
++    const auto savedIo = loadtest::io;
++    const auto savedLive = loadtest::live;
++    const auto savedObserver = loadtest::observe;
++    loadtest::io = {}; loadtest::observe = nullptr;
++    loadtest::io.data.assign(64, 0); loadtest::io.data[0] = 1;
++    loadtest::io.throwAt = 1;
++    pLightNames[1] = nullptr;
++    reset(); armed = Mode::Throw; loadAnswer = 0; ++cases;
++    bool caught = false;
++    try { (void)LightSpriteCreate(query, kind); }
++    catch (const std::bad_alloc&) { caught = true; }
++    LHT(caught && armed == Mode::Pass && loadAnswer == -2);
++    check(observed, 2); position(0, 41);
++    LHT(LightSprites[0].iTemplate == 0 && LightSprites[0].uiFlags == 0);
++    LHT(loadtest::io.allocs == 1 && loadtest::live == savedLive);
++    loadtest::io = savedIo; loadtest::observe = savedObserver;
++    pLightNames[0] = n0; pLightNames[1] = n1;
++    LightSprites[0] = s0; LightSprites[1] = s1;
++    guiWorldCols = cols; guiWorldRows = rows;
++}
++}
++#endif
++
+ int main(int argc, char** argv) {
+     using namespace raytest;
+     if (argc != 2) return 2;
+     const char* mode = argv[1];
++    if (!std::strcmp(mode,"--creation") || !std::strcmp(mode,"--creation-record")) {
++        snapshot = true;
++        binary = !std::strcmp(mode,"--creation-record");
++        creationtest::matrix();
++        if (binary) CHECK(std::fflush(stdout) == 0);
++        else std::printf("PASS: %u light creation cases digest=0x%016llx bytes=%zu\n", creationtest::cases, static_cast<unsigned long long>(digest), bytes);
++        return 0;
++    }
++    if (!std::strcmp(mode,"--creation-guards")) {
++        creationtest::guards();
++        std::puts("PASS: light creation null name and maximum dimensions");
++        return 0;
++    }
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(mode,"--creation-abi")) {
++        createabi::abi();
++        std::printf("PASS: %u light creation ABI checks\n", createabi::cases);
++        return 0;
++    }
++    if (!std::strcmp(mode,"--creation-dispatch")) {
++        createabi::dispatch();
++        std::printf("PASS: %u light creation dispatch checks\n", createabi::cases);
++        return 0;
++    }
++#endif
+     if (!std::strcmp(mode,"--templates") || !std::strcmp(mode,"--template-record")) {
+         snapshot = true;
+         binary = !std::strcmp(mode,"--template-record");

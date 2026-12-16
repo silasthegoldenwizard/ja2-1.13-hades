@@ -1,8 +1,8 @@
 # Source update status
 
-Updated December 13, 2026.
+Updated December 16, 2026.
 
-The published [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hades/releases/tag/v0.1.0-alpha.2)
+The published [v0.1.0-alpha.2 source prerelease](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.2)
 contains the native C++ checkpoint with the [November 21 transactional save-loader changes](CHANGELOG.md#november-21-transactional-save-loader-checkpoint)
 and the earlier [save-load and crash-report changes](CHANGELOG.md#november-21-save-load-and-crash-report-checkpoint).
 
@@ -11,8 +11,14 @@ Each report includes the exact ELF build ID. The reporter sends no reports or te
 
 ## Development focus
 
-Current development focuses on porting engine components to Rust on Linux
-x86-64. RISC-V development is paused.
+[Hades Core](../README.md) provides the common JA2 v1.13 engine for players
+and mod authors. The [December Rust source snapshot](RUST-PORT.md) covers
+parts of the engine and game logic on Linux x86-64, including lighting,
+audio, strategic events and save data. The game still uses C++.
+RISC-V development is paused.
+
+The following sections describe the native source preview. The Rust workspace
+has its own test commands and a separate integration baseline.
 
 ## Source changes
 

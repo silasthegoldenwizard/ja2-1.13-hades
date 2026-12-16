@@ -1,0 +1,458 @@
+diff --git a/Utils/WordWrap.cpp b/Utils/WordWrap.cpp
+index 69b5f7a..41fe4f3 100644
+--- a/Utils/WordWrap.cpp
++++ b/Utils/WordWrap.cpp
+@@ -6,6 +6,9 @@
+ 	#include "WinFont.h"
+ 
+ #include <language.hpp>
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#endif
+ 
+ #define		SINGLE_CHARACTER_WORD_FOR_WORDWRAP
+ 
+@@ -1819,6 +1822,11 @@ UINT16 IanWrappedStringHeight(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT
+ 
+ BOOLEAN WillThisStringGetCutOff( INT32 iTotalYPosition, INT32 iBottomOfPage, INT32 iWrapWidth, INT32 iFont, STR16 pString, INT32 iGap, INT32 iPage )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto height = IanWrappedStringHeight(0, 0, static_cast<UINT16>(iWrapWidth),
++		static_cast<UINT8>(iGap), iFont, 0, pString, 0, FALSE, 0);
++	return ja2_laptop_paper_height(0, iTotalYPosition, iBottomOfPage, iPage, height);
++#else
+ 	BOOLEAN fGetCutOff = FALSE;
+ 	INT32 iHeight;
+ 	// Will return if this string will get cut off
+@@ -1834,11 +1842,17 @@ BOOLEAN WillThisStringGetCutOff( INT32 iTotalYPosition, INT32 iBottomOfPage, INT
+ 	}
+ 
+ 	return( fGetCutOff );
++#endif
+ }
+ 
+ BOOLEAN IsThisStringBeforeTheCurrentPage( INT32 iTotalYPosition, INT32 iPageSize, INT32 iCurrentPage ,INT32 iWrapWidth, INT32 iFont, STR16 pString, INT32 iGap )
+ {
+ 	// check to see if the current string will appear on the current page
++#ifdef P710_RUST_LAPTOP
++	const auto height = IanWrappedStringHeight(0, 0, static_cast<UINT16>(iWrapWidth),
++		static_cast<UINT8>(iGap), iFont, 0, pString, 0, FALSE, 0);
++	return ja2_laptop_paper_height(1, iTotalYPosition, iPageSize, iCurrentPage, height);
++#else
+ 	BOOLEAN fBeforeCurrentPage = FALSE;
+ 
+ 	if( iTotalYPosition + IanWrappedStringHeight(0, 0,	( INT16 )iWrapWidth, ( UINT8 ) ( iGap ),
+@@ -1853,10 +1867,16 @@ BOOLEAN IsThisStringBeforeTheCurrentPage( INT32 iTotalYPosition, INT32 iPageSize
+ 	}
+ 
+ 	return ( fBeforeCurrentPage );
++#endif
+ }
+ 
+ INT32 GetNewTotalYPositionOfThisString( INT32 iTotalYPosition, INT32 iPageSize, INT32 iCurrentPage ,INT32 iWrapWidth, INT32 iFont, STR16 pString, INT32 iGap )
+ {
++#ifdef P710_RUST_LAPTOP
++	const auto height = IanWrappedStringHeight(0, 0, static_cast<UINT16>(iWrapWidth),
++		static_cast<UINT8>(iGap), iFont, 0, pString, 0, FALSE, 0);
++	return ja2_laptop_paper_height(2, iTotalYPosition, iPageSize, iCurrentPage, height);
++#else
+ 	INT32 iNewYPosition = 0;
+ 	// will returnt he new total y value of this string
+ 
+@@ -1865,6 +1885,7 @@ INT32 GetNewTotalYPositionOfThisString( INT32 iTotalYPosition, INT32 iPageSize,
+ 															0, FALSE , 0);
+ 
+ 	return( iNewYPosition );
++#endif
+ }
+ 
+ void ShadowText(UINT32 uiDestVSurface, const CHAR16* pString, INT32 iFont, UINT16 usPosX, UINT16 usPosY )
+@@ -1877,10 +1898,38 @@ void ShadowText(UINT32 uiDestVSurface, const CHAR16* pString, INT32 iFont, UINT1
+ 
+ 
+ // for email
++#ifdef P710_RUST_LAPTOP
++template<typename Row, typename Text>
++static Row* FirstPageRow(Row* row, INT32 font, UINT16 base, UINT8 gap, INT32 page, INT32 limit,
++                         FileRecordWidthPtr widths, BOOLEAN strict, Text text)
++{
++	Ja2PaperCursor state{0, 0, 0, base, 0};
++	while (row && state.page < page)
++	{
++		const auto measured = state.pending;
++		if (!measured)
++		{
++			for (auto* entry = widths; entry; entry = entry->Next)
++				state = ja2_laptop_paper_adjust(state, entry->iRecordNumber, entry->iRecordWidth,
++					entry->iRecordHeightAdjustment, limit);
++		}
++		const auto height = IanWrappedStringHeight(0, 0, state.width, gap, font, 0, text(row), 0, 0, 0);
++		state = ja2_laptop_paper_measure(state, height, limit, base, strict);
++		if (measured)
++			row = row->Next;
++	}
++	return row;
++}
++#endif
++
+ RecordPtr GetFirstRecordOnThisPage( RecordPtr RecordList, INT32 iFont, UINT16 usWidth, UINT8 ubGap, INT32 iPage, INT32 iPageSize )
+ {
+ 	// get the first record on this page - build pages up until this point
+ 
++#ifdef P710_RUST_LAPTOP
++	return FirstPageRow(RecordList, iFont, usWidth, ubGap, iPage, iPageSize, nullptr, FALSE,
++		[](RecordPtr row) { return row->pRecord; });
++#else
+ 	RecordPtr CurrentRecord = NULL;
+ 
+ 	INT32 iCurrentPositionOnThisPage = 0;
+@@ -1930,6 +1979,7 @@ RecordPtr GetFirstRecordOnThisPage( RecordPtr RecordList, INT32 iFont, UINT16 us
+ 	}
+ 
+ 	return ( CurrentRecord );
++#endif
+ }
+ 
+ 
+@@ -1939,6 +1989,10 @@ FileStringPtr GetFirstStringOnThisPage( FileStringPtr RecordList, INT32 iFont, U
+ {
+ 	// get the first record on this page - build pages up until this point
+ 
++#ifdef P710_RUST_LAPTOP
++	return FirstPageRow(RecordList, iFont, usWidth, ubGap, iPage, iPageSize, WidthList, TRUE,
++		[](FileStringPtr row) { return row->pString; });
++#else
+ 	FileStringPtr CurrentRecord = NULL;
+ 
+ 	INT32 iCurrentPositionOnThisPage = 0;
+@@ -2044,6 +2098,7 @@ FileStringPtr GetFirstStringOnThisPage( FileStringPtr RecordList, INT32 iFont, U
+ 	}
+ 
+ 	return ( CurrentRecord );
++#endif
+ }
+ 
+ #if !defined(_WIN32)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ce6f3b1..a9cddfd 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -292,6 +292,10 @@ if(P710_RUST_LAPTOP)
+     "${P710_ENGINE_ROOT}/Laptop/email.cpp" "${P710_ENGINE_ROOT}/Laptop/files.cpp"
+     APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/WordWrap.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_LAPTOP>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/WordWrap.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  add_dependencies(p710_engine_Utils p710_rust_laptop_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+@@ -861,6 +865,7 @@ add_test(NAME laptop.inbox COMMAND p710_native_laptop_state_tests --inbox)
+ add_test(NAME laptop.mail COMMAND p710_native_laptop_state_tests --mail)
+ add_test(NAME laptop.letter COMMAND p710_native_laptop_state_tests --letter)
+ add_test(NAME laptop.reader COMMAND p710_native_laptop_state_tests --reader)
++add_test(NAME laptop.paper COMMAND p710_native_laptop_state_tests --paper)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -869,7 +874,8 @@ if(P710_RUST_LAPTOP)
+       inbox_clear inbox_add inbox_page inbox_step
+       mail_swap mail_unread mail_notice mail_begin mail_first
+       letter_add letter_get letter_clear letter_fits letter_layout letter_buttons
+-      reader_select reader_turn reader_buttons)
++      reader_select reader_turn reader_buttons
++      paper_adjust paper_measure paper_height)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -890,6 +896,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.mail_dispatch COMMAND p710_native_laptop_state_tests --mail-dispatch)
+   add_test(NAME laptop.letter_dispatch COMMAND p710_native_laptop_state_tests --letter-dispatch)
+   add_test(NAME laptop.reader_dispatch COMMAND p710_native_laptop_state_tests --reader-dispatch)
++  add_test(NAME laptop.paper_dispatch COMMAND p710_native_laptop_state_tests --paper-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 5918e16..e4e598a 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -6,6 +6,7 @@
+ #include "GameSettings.h"
+ #include "email.h"
+ #include "files.h"
++#include "WordWrap.h"
+ #include <limits>
+ #include <vector>
+ extern INT32 giMessageId, giPrevMessageId, giMessagePage, giMailPageButtons[2];
+@@ -4361,7 +4362,8 @@ extern BOOLEAN fOnLastPageFlag;
+ static UINT16 letterFont = 10;
+ 
+ extern "C" UINT16 __wrap__Z13GetFontHeighti(INT32) { return letterFont; }
+-extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32) { return letterFont; }
++static unsigned paperFontReads;
++extern "C" UINT16 __wrap__Z15WFGetFontHeighti(INT32) { ++paperFontReads; return letterFont; }
+ extern "C" INT16 __wrap__Z17WFStringPixLengthPKwi(const CHAR16* s, INT32) {
+     return static_cast<INT16>(std::wcslen(s));
+ }
+@@ -4859,8 +4861,259 @@ void readerDispatch()
+ }
+ #endif
+ 
++static void paperEq(UINT32 actual, UINT32 expected, const char* name)
++{
++    record32(actual);
++    check(actual == expected, name);
++}
++
++template<class T, int N>
++static void paperNode(T* actual, T* expected, T (&nodes)[N])
++{
++    int index = actual ? -2 : -1;
++    for (int i = 0; i < N; ++i)
++        if (actual == &nodes[i]) index = i;
++    record32(static_cast<UINT32>(index));
++    check(actual == expected, "paper node");
++}
++
++template<int N>
++static void paperLink(Record (&records)[N], FileString (&strings)[N], wchar_t* text)
++{
++    for (int i = 0; i < N; ++i) {
++        std::copy_n(text, 3, records[i].pRecord);
++        records[i].Next = i + 1 < N ? &records[i + 1] : nullptr;
++        strings[i].pString = text;
++        strings[i].Next = i + 1 < N ? &strings[i + 1] : nullptr;
++    }
++}
++
++static INT32 paperScalar(int mode, int at, int size, int page, int width,
++                         wchar_t* text, int gap)
++{
++    if (mode == 0)
++        return !!WillThisStringGetCutOff(at, size, width, letterFont, text, gap, page);
++    if (mode == 1)
++        return !!IsThisStringBeforeTheCurrentPage(at, size, page, width, letterFont, text, gap);
++    return GetNewTotalYPositionOfThisString(at, size, page, width, letterFont, text, gap);
++}
++
++struct PaperTrace {
++    int row;
++    unsigned reads;
++};
++
++static PaperTrace paperOracle(int count, int target, int limit, bool strict,
++                              const FileRecordWidth* directives)
++{
++    PaperTrace t{};
++    int y = 0;
++    for (int page = 0; page < target && t.row < count;) {
++        for (auto d = directives; d; d = d->Next) {
++            if (d->iRecordNumber != t.row) continue;
++            const int delta = d->iRecordHeightAdjustment;
++            if (delta != limit) y += delta;
++            else if (y != 0) y = limit;
++        }
++        const int end = y + 12;
++        t.reads += 2;
++        if (strict ? end < limit : end <= limit) {
++            t.reads += 2;
++            y = end;
++            ++t.row;
++        } else {
++            ++page;
++            y = 0;
++        }
++    }
++    return t;
++}
++
++void paperMatrix()
++{
++    letterFont = 10;
++    wchar_t text[] = L"AB";
++    constexpr std::array<int, 8> limits{10, 11, 12, 23, 24, 25, 36, 37};
++    for (int size : limits)
++        for (int page = 0; page <= 4; ++page)
++            for (int width : {10, 80, 65546, -65516})
++                for (int gap : {0, 2, 7, 258, -254}) {
++                    const int h = 10 + static_cast<UINT8>(gap);
++                    const int lo = size * page, hi = lo + size;
++                    for (int edge : {-size, 0, lo, hi})
++                        for (int delta : {-1, 0, 1}) {
++                            const int end = edge + delta;
++                            const int expected[]{end >= hi, end <= lo, end};
++                            for (int mode = 0; mode < 3; ++mode) {
++                                paperFontReads = 0;
++                                const auto result = paperScalar(mode, end - h, size, page,
++                                                                width, text, gap);
++                                paperEq(result, expected[mode], "paper scalar");
++                                paperEq(paperFontReads, 2, "paper scalar reads");
++                            }
++                        }
++                }
++
++    Record records[48]{};
++    FileString strings[48]{};
++    paperLink(records, strings, text);
++    for (int limit : limits) {
++        FileRecordWidth d[]{
++            {0, 40, 4, 0, nullptr},
++            {0, 50, -7, 0, nullptr},
++            {1, 60, limit, 0, nullptr},
++            {1, 70, -2, 0, nullptr},
++            {3, 80, 9, 0, nullptr},
++            {3, 90, -5, 0, nullptr},
++            {0, 30, 1, 0, nullptr}
++        };
++        for (int i = 0; i < 6; ++i) d[i].Next = &d[i + 1];
++
++        for (int page = -1; page <= 4; ++page) {
++            for (int n : {0, 1, 48}) {
++                auto head = n ? records + 48 - n : nullptr;
++                const auto t = paperOracle(n, page, limit, false, nullptr);
++                paperFontReads = 0;
++                auto actual = GetFirstRecordOnThisPage(head, letterFont, 80, 2, page, limit);
++                paperNode(actual, t.row < n ? head + t.row : nullptr, records);
++                paperEq(paperFontReads, t.reads, "paper record reads");
++            }
++            if (page < 0) continue;
++            for (int kind = 0; kind < 3; ++kind) {
++                auto widths = kind == 0 ? nullptr : d;
++                const int n = kind == 2 ? 0 : 48;
++                const auto t = paperOracle(n, page, limit, true, widths);
++                check(n == 0 || t.row < n, "paper string fixture");
++                paperFontReads = 0;
++                auto actual = GetFirstStringOnThisPage(n ? strings : nullptr, letterFont,
++                                                       80, 2, page, limit, widths);
++                paperNode(actual, t.row < n ? strings + t.row : nullptr, strings);
++                paperEq(paperFontReads, t.reads, "paper string reads");
++            }
++        }
++    }
++    wchar_t words[] = L"AAA BBB";
++    strings[0].pString = words;
++    FileRecordWidth narrow{0, 65540, 0, 0, nullptr};
++    FileRecordWidth broad{0, 80, 0, 0, nullptr};
++    for (int mode = 0; mode < 3; ++mode) {
++        narrow.Next = mode == 2 ? &broad : nullptr;
++        auto row = GetFirstStringOnThisPage(strings, 10, 80, 2, 1, 23, mode ? &narrow : nullptr);
++        paperNode(row, &strings[mode == 1 ? 0 : 1], strings);
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2PaperCursor __real_ja2_laptop_paper_adjust(
++    Ja2PaperCursor, int32_t, int32_t, int32_t, int32_t);
++extern "C" Ja2PaperCursor __real_ja2_laptop_paper_measure(
++    Ja2PaperCursor, uint16_t, int32_t, uint16_t, uint8_t);
++extern "C" int32_t __real_ja2_laptop_paper_height(
++    uint8_t, int32_t, int32_t, int32_t, uint16_t);
++
++static std::array<UINT32, 6> paperCalls{};
++static int paperMutation;
++static constexpr int paperTarget = 1;
++
++extern "C" Ja2PaperCursor __wrap_ja2_laptop_paper_adjust(
++    Ja2PaperCursor cursor, int32_t record, int32_t width, int32_t delta, int32_t limit)
++{
++    ++paperCalls[0];
++    auto next = __real_ja2_laptop_paper_adjust(cursor, record, width, delta, limit);
++    if (paperMutation == 1) next.y = limit;
++    return next;
++}
++
++extern "C" Ja2PaperCursor __wrap_ja2_laptop_paper_measure(
++    Ja2PaperCursor cursor, uint16_t height, int32_t limit, uint16_t base, uint8_t strict)
++{
++    ++paperCalls[1];
++    auto next = __real_ja2_laptop_paper_measure(cursor, height, limit, base, strict);
++    if (paperMutation == 2 && !cursor.pending) next.page = paperTarget;
++    return next;
++}
++
++extern "C" int32_t __wrap_ja2_laptop_paper_height(
++    uint8_t mode, int32_t at, int32_t size, int32_t page, uint16_t height)
++{
++    ++paperCalls[mode < 3 ? 2 + mode : 5];
++    const auto result = __real_ja2_laptop_paper_height(mode, at, size, page, height);
++    if (paperMutation != 3) return result;
++    return mode == 2 ? result + 31 : !result;
++}
++
++static void paperDispatchReset(int mutation)
++{
++    paperMutation = mutation;
++    paperCalls = {};
++    paperFontReads = 0;
++}
++
++static void paperDispatchCounts(unsigned adjust, unsigned measure, int mode = -1)
++{
++    paperEq(paperCalls[0], adjust, "paper adjust calls");
++    paperEq(paperCalls[1], measure, "paper measure calls");
++    for (int i = 0; i < 3; ++i)
++        paperEq(paperCalls[2 + i], i == mode, "paper height calls");
++    paperEq(paperCalls[5], 0, "paper unexpected mode");
++    paperEq(paperFontReads, 2 * (measure + (mode >= 0)), "paper dispatch reads");
++}
++
++void paperDispatch()
++{
++    letterFont = 10;
++    wchar_t text[] = L"AB";
++    Record records[4]{};
++    FileString strings[4]{};
++    paperLink(records, strings, text);
++    FileRecordWidth width{0, 80, 0, 0, nullptr};
++
++    for (int mutation : {0, 1, 2}) {
++        const int row = mutation ? 0 : 2;
++        const unsigned measures = mutation ? 1 : 5;
++        if (mutation != 1) {
++            paperDispatchReset(mutation);
++            auto actual = GetFirstRecordOnThisPage(records, letterFont, 80, 2,
++                                                   paperTarget, 25);
++            paperNode(actual, &records[row], records);
++            paperDispatchCounts(0, measures);
++        }
++
++        paperDispatchReset(mutation);
++        auto actual = GetFirstStringOnThisPage(strings, letterFont, 80, 2,
++                                               paperTarget, 25, &width);
++        paperNode(actual, &strings[row], strings);
++        paperDispatchCounts(mutation ? 1 : 3, measures);
++    }
++
++    for (int mutation : {0, 3})
++        for (int mode = 0; mode < 3; ++mode) {
++            const int base[]{0, 1, 24};
++            const int changed[]{1, 0, 55};
++            paperDispatchReset(mutation);
++            const auto actual = paperScalar(mode, 12, 24, 1, 80, text, 2);
++            paperEq(actual, mutation ? changed[mode] : base[mode], "paper height response");
++            paperDispatchCounts(0, 0, mode);
++        }
++    paperDispatchReset(0);
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--paper-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--paper"))) {
++            paperMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " paper checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--paper-dispatch")) {
++            paperDispatch();
++            std::cout << "PASS: " << checks << " paper dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--reader-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--reader"))) {
+             readerMatrix();

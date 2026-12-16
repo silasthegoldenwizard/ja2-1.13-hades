@@ -1,0 +1,468 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 478e766..2408b9d 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -26,7 +26,7 @@ option(P710_RUST_VIEWPORT "Fit the game image and transform pointer coordinates
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+-option(P710_RUST_INPUT "Resolve keyboard events and binding codes in Rust" OFF)
++option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index 6dfb128..452386a 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -39,9 +39,42 @@ std::array<unsigned,256> heldCount{};
+ UINT32 position() { return static_cast<UINT16>(gusMouseXPos) | (static_cast<UINT32>(static_cast<UINT16>(gusMouseYPos))<<16); }
+ UINT32 translated(unsigned key) { return gsKeyTranslationTable[key+((modifiers & SHIFT_DOWN)==TRUE ? 256u : 0u)]; }
+ void discard() { head=tail=count=0; }
++#ifdef P710_RUST_INPUT
++static_assert(SDL_BUTTON_LEFT == 1 && SDL_BUTTON_MIDDLE == 2 && SDL_BUTTON_RIGHT == 3 &&
++              SDL_BUTTON_X1 == 4 && SDL_BUTTON_X2 == 5);
++static_assert(SHIFT == 16 && CTRL == 17 && ALT == 18);
++static_assert(LEFT_BUTTON_DOWN == 8 && LEFT_BUTTON_UP == 16 && LEFT_BUTTON_REPEAT == 64);
++static_assert(RIGHT_BUTTON_DOWN == 0x80 && RIGHT_BUTTON_UP == 0x100 && RIGHT_BUTTON_REPEAT == 0x200);
++static_assert(MOUSE_POS == 0x400 && MOUSE_WHEEL_UP == 0x800 && MOUSE_WHEEL_DOWN == 0x1000);
++static_assert(MIDDLE_BUTTON_DOWN == 0x2000 && MIDDLE_BUTTON_UP == 0x4000 && MIDDLE_BUTTON_REPEAT == 0x8000);
++static_assert(X1_BUTTON_DOWN == 0x8010 && X1_BUTTON_UP == 0x8020 && X1_BUTTON_REPEAT == 0x8030);
++static_assert(X2_BUTTON_DOWN == 0x8040 && X2_BUTTON_UP == 0x8050 && X2_BUTTON_REPEAT == 0x8060);
++UINT8 buttonMask()
++{
++    return static_cast<UINT8>((gfLeftButtonState != FALSE) | ((gfRightButtonState != FALSE) << 1) |
++        ((gfMiddleButtonState != FALSE) << 2) | ((x1Button != FALSE) << 3) | ((x2Button != FALSE) << 4));
++}
++#endif
+ void release(bool flush)
+ {
+     if (resetGeneration!=std::numeric_limits<std::uint64_t>::max()) ++resetGeneration;
++#ifdef P710_RUST_INPUT
++    Ja2InputReset state{};
++    static_assert(std::size(state.keys) == std::size(gfKeyState) && std::size(state.pending.events) == fifo.size());
++    std::copy_n(gfKeyState,std::size(state.keys),state.keys);
++    std::copy_n(gsKeyTranslationTable,std::size(state.translation),state.translation);
++    state.buttons = buttonMask();
++    state.flush = flush;
++    if (flush) {
++        state.pending.count = static_cast<UINT32>(count);
++        for (std::size_t i = 0; i < count; ++i) {
++            const auto& atom = fifo[(head+i)%fifo.size()];
++            state.pending.events[i] = atom.usEvent;
++            state.pending.params[i] = atom.usParam;
++        }
++        discard();
++    }
++#else
+     std::array<BOOLEAN,256> old{}; std::copy(std::begin(gfKeyState),std::end(gfKeyState),old.begin());
+     const BOOLEAN left=gfLeftButtonState, right=gfRightButtonState, middle=gfMiddleButtonState, x1=x1Button, x2=x2Button;
+     std::array<InputAtom,256> pending{};
+@@ -56,8 +89,15 @@ void release(bool flush)
+         }
+         discard();
+     }
++#endif
+     std::memset(gfKeyState,0,sizeof(gfKeyState)); sides.fill(false); heldScan.fill(0); heldCount.fill(0); modifiers=0;
+     gfLeftButtonState=gfRightButtonState=gfMiddleButtonState=x1Button=x2Button=FALSE; gsMouseWheelDeltaValue=0;
++#ifdef P710_RUST_INPUT
++    const auto releases = ja2_input_release(state);
++    if (releases.count > std::size(releases.events)) return;
++    for (std::size_t i = 0; i < releases.count; ++i)
++        QueueEvent(releases.events[i],releases.params[i],position());
++#else
+     struct Release { UINT16 event; UINT32 param; };
+     std::array<Release,256> emitted{};
+     std::size_t emittedCount=0;
+@@ -80,6 +120,7 @@ void release(bool flush)
+ 
+ 
+     for (std::size_t i=0; i<pendingCount; ++i) emit(pending[i].usEvent,pending[i].usParam);
++#endif
+ }
+ #ifdef P710_RUST_INPUT
+ static_assert(SDL_SCANCODE_0 == 39 && SDL_SCANCODE_1 == 30 && SDL_SCANCODE_9 == 38);
+@@ -201,24 +242,47 @@ void sink(void*, const SDL_Event* e)
+     }
+     if (e->type==SDL_EVENT_MOUSE_MOTION) { if (move(e->motion.x,e->motion.y)) { gfSGPInputReceived=TRUE; if (gfTrackMousePos) QueueEvent(MOUSE_POS,0,position()); } return; }
+     if (e->type==SDL_EVENT_MOUSE_BUTTON_DOWN || e->type==SDL_EVENT_MOUSE_BUTTON_UP) {
++#ifdef P710_RUST_INPUT
++        BOOLEAN* const states[] = {&gfLeftButtonState,&gfMiddleButtonState,&gfRightButtonState,&x1Button,&x2Button};
++        const auto id = e->button.button;
++        if (!id || id > std::size(states)) return;
++        auto* state = states[id-1];
++#else
+         BOOLEAN* state=nullptr; UINT16 down=0,up=0;
+         switch(e->button.button) { case SDL_BUTTON_LEFT:state=&gfLeftButtonState;down=LEFT_BUTTON_DOWN;up=LEFT_BUTTON_UP;break; case SDL_BUTTON_RIGHT:state=&gfRightButtonState;down=RIGHT_BUTTON_DOWN;up=RIGHT_BUTTON_UP;break; case SDL_BUTTON_MIDDLE:state=&gfMiddleButtonState;down=MIDDLE_BUTTON_DOWN;up=MIDDLE_BUTTON_UP;break; case SDL_BUTTON_X1:state=&x1Button;down=X1_BUTTON_DOWN;up=X1_BUTTON_UP;break; case SDL_BUTTON_X2:state=&x2Button;down=X2_BUTTON_DOWN;up=X2_BUTTON_UP;break; default:return; }
++#endif
+         bool inside=false;
+         if (!move(e->button.x,e->button.y,&inside)) return;
+         const bool pressed=e->type==SDL_EVENT_MOUSE_BUTTON_DOWN; const bool was=*state!=FALSE;
+ 
+ 
++#ifdef P710_RUST_INPUT
++        const auto action = ja2_input_button(id,pressed,was,inside);
++        if (!action.accepted) return;
++        *state = static_cast<BOOLEAN>(action.pressed);
++        gfSGPInputReceived = TRUE;
++        if (action.event) QueueEvent(static_cast<UINT16>(action.event),0,position());
++#else
+         if (!inside && (pressed || !was)) return;
+         *state=static_cast<BOOLEAN>(pressed); gfSGPInputReceived=TRUE;
+         if (pressed || was) QueueEvent(pressed?down:up,0,position());
++#endif
+         return;
+     }
+     if (e->type==SDL_EVENT_MOUSE_WHEEL) {
+         bool inside=false;
++#ifdef P710_RUST_INPUT
++        const auto action = ja2_input_wheel(e->wheel.y,e->wheel.direction==SDL_MOUSEWHEEL_FLIPPED);
++        if (!action.accepted || !move(e->wheel.mouse_x,e->wheel.mouse_y,&inside) || !inside) return;
++        gsMouseWheelDeltaValue = static_cast<INT16>(action.delta);
++        gfSGPInputReceived = TRUE;
++        if (action.event) QueueEvent(static_cast<UINT16>(action.event),0,position());
++#else
+         if (!std::isfinite(e->wheel.y) || !move(e->wheel.mouse_x,e->wheel.mouse_y,&inside) || !inside) return;
+         const double delta=static_cast<double>(e->wheel.y)*(e->wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0);
+         gsMouseWheelDeltaValue=static_cast<INT16>(std::clamp(delta,-32768.0,32767.0)); gfSGPInputReceived=TRUE;
+         if (delta!=0) QueueEvent(delta>0?MOUSE_WHEEL_UP:MOUSE_WHEEL_DOWN,0,position());
++#endif
+     }
+ }
+ void pump() { if (active && bound) sgp::PumpNativeVideoEvents(); }
+@@ -231,9 +295,7 @@ bool NativeBindingKeyDown(UINT8 code)
+ {
+     if (!SDL_IsMainThread() || !active || !focused || terminal || !bound) return false;
+ #ifdef P710_RUST_INPUT
+-    const auto buttons = static_cast<UINT8>((gfLeftButtonState != FALSE) | ((gfRightButtonState != FALSE) << 1) |
+-        ((gfMiddleButtonState != FALSE) << 2) | ((x1Button != FALSE) << 3) | ((x2Button != FALSE) << 4));
+-    const auto direct = ja2_input_direct(code,buttons,sideMask());
++    const auto direct = ja2_input_direct(code,buttonMask(),sideMask());
+     if (direct >= 0) return direct != 0;
+     for (const int held : heldScan) {
+         if (held && ja2_input_binding(static_cast<UINT8>(held - 1)) == code) return true;
+@@ -274,6 +336,9 @@ bool NativeBindingKeyDown(UINT8 code)
+     return false;
+ }
+ bool IsNativeGameMouseEvent(UINT16 type) {
++#ifdef P710_RUST_INPUT
++    return ja2_input_is_mouse(type) != 0;
++#else
+     switch (type) {
+     case MOUSE_POS: case LEFT_BUTTON_DOWN: case LEFT_BUTTON_UP:
+     case LEFT_BUTTON_REPEAT: case RIGHT_BUTTON_DOWN: case RIGHT_BUTTON_UP:
+@@ -283,6 +348,7 @@ bool IsNativeGameMouseEvent(UINT16 type) {
+     case X2_BUTTON_REPEAT: case MOUSE_WHEEL_UP: case MOUSE_WHEEL_DOWN: return true;
+     default: return false;
+     }
++#endif
+ }
+ bool DequeueNativeGameMouseEvent(InputAtom* out) {
+     if (!active || !out) return false;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 285a152..5d617ba 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -17,7 +17,7 @@ option(P710_RUST_VIEWPORT "Fit the game image and transform pointer coordinates
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+-option(P710_RUST_INPUT "Resolve keyboard events and binding codes in Rust" OFF)
++option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
+ option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+@@ -822,17 +822,22 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_keyboard_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_keyboard_tests)
+     add_test(NAME input.keyboard_matrix COMMAND p710_native_keyboard_tests --matrix)
++    target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
++      "LINKER:--wrap=_ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE")
++    add_test(NAME input.mouse_matrix COMMAND p710_native_keyboard_tests --mouse)
+     if(P710_RUST_INPUT)
+       foreach(target IN ITEMS p710_input p710_native_keyboard_tests)
+         add_dependencies(${target} p710_rust_input_header)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS decode modifiers step direct binding)
++      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+       add_test(NAME input.keyboard_dispatch COMMAND p710_native_keyboard_tests --dispatch)
++      add_test(NAME input.mouse_abi COMMAND p710_native_keyboard_tests --mouse-abi)
++      add_test(NAME input.mouse_dispatch COMMAND p710_native_keyboard_tests --mouse-dispatch)
+     endif()
+     foreach(kind tests viewer)
+       add_executable(p710_native_input_${kind} native_input_${kind}.cpp)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index 9717484..79aac02 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -239,23 +239,262 @@ void dispatch() {
+ }
+ }
+ #endif
++extern "C" bool __wrap__ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_(
++    SDL_WindowID& id, int& w, int& h, int& ww, int& wh)
++{
++    id=1; w=32; h=20; ww=52; wh=40;
++    return true;
++}
++extern "C" bool __wrap__ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE(
++    sgp::NativePresentationGeometry& g)
++{
++    g={32,20,52,40,52,40,10,10,32,20};
++    return true;
++}
++
++namespace input_test {
++void mouseMatrix()
++{
++    constexpr UINT16 down[]={LEFT_BUTTON_DOWN,RIGHT_BUTTON_DOWN,MIDDLE_BUTTON_DOWN,X1_BUTTON_DOWN,X2_BUTTON_DOWN};
++    constexpr UINT16 up[]={LEFT_BUTTON_UP,RIGHT_BUTTON_UP,MIDDLE_BUTTON_UP,X1_BUTTON_UP,X2_BUTTON_UP};
++    constexpr UINT16 repeat[]={LEFT_BUTTON_REPEAT,RIGHT_BUTTON_REPEAT,MIDDLE_BUTTON_REPEAT,X1_BUTTON_REPEAT,X2_BUTTON_REPEAT};
++    constexpr Uint8 ids[]={SDL_BUTTON_LEFT,SDL_BUTTON_RIGHT,SDL_BUTTON_MIDDLE,SDL_BUTTON_X1,SDL_BUTTON_X2,255};
++    BOOLEAN* const buttons[]={&gfLeftButtonState,&gfRightButtonState,&gfMiddleButtonState,&x1Button,&x2Button};
++    unsigned classified=0;
++    for (unsigned i=0;i<65536u;++i) {
++        bool expected=i==MOUSE_POS || i==MOUSE_WHEEL_UP || i==MOUSE_WHEEL_DOWN;
++        for (unsigned b=0;b<5;++b) expected=expected || i==down[b] || i==up[b] || i==repeat[b];
++        const bool actual=sgp::IsNativeGameMouseEvent(static_cast<UINT16>(i));
++        check(actual==expected);
++        if (actual) { ++classified; mix(i); }
++    }
++    check(classified==18 && !sgp::IsNativeGameMouseEvent(LEFT_BUTTON_DBL_CLK));
++
++    const auto atom=[&](std::size_t i, UINT16 event, UINT32 param, UINT16 mods, UINT32 pos) {
++        check(i<count);
++        const auto& a=fifo[(head+i)%fifo.size()];
++        check(a.usEvent==event && a.usParam==param && a.usKeyState==mods && a.uiParam==pos);
++    };
++    constexpr UINT16 mods=SHIFT_DOWN | CTRL_DOWN | ALT_DOWN;
++    constexpr UINT32 mapped[]={0x0002ffffu,0x00020001u,0x00020020u};
++    for (unsigned b=0;b<6;++b) for (bool pressed:{false,true}) for (bool was:{false,true})
++        for (unsigned p=0;p<3;++p) {
++            reset(); modifiers=mods; gsMouseWheelDeltaValue=17;
++            if (was) *buttons[b%5]=TRUE;
++            SDL_Event e{};
++            e.type=pressed?SDL_EVENT_MOUSE_BUTTON_DOWN:SDL_EVENT_MOUSE_BUTTON_UP;
++            e.button.windowID=1; e.button.button=ids[b];
++            e.button.x=p==0?9.f:p==1?11.f:42.f; e.button.y=12.f;
++            sink(nullptr,&e);
++            const bool accepted=b<5 && (p==1 || (!pressed && was));
++            const bool queued=accepted && (pressed || was);
++            check(position()==(b<5?mapped[p]:xy));
++            check(gfSGPInputReceived==accepted && modifiers==mods && gsMouseWheelDeltaValue==17);
++            for (unsigned j=0;j<5;++j) check(*buttons[j]==(j==b%5 && (accepted?pressed:was)));
++            check(count==static_cast<unsigned>(queued));
++            if (queued) atom(0,pressed?down[b]:up[b],0,mods,mapped[p]);
++            snapshot();
++        }
++
++    const float inf=std::numeric_limits<float>::infinity();
++    const float values[]={0.f,-0.f,.5f,-.5f,65536.f,-65536.f,inf,-inf,std::numeric_limits<float>::quiet_NaN()};
++    for (unsigned i=0;i<9;++i) for (bool flip:{false,true}) for (unsigned p=0;p<3;++p) {
++        reset(); modifiers=mods; gsMouseWheelDeltaValue=17;
++        SDL_Event e{};
++        e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.windowID=1;
++        e.wheel.mouse_x=p==0?9.f:p==1?11.f:42.f; e.wheel.mouse_y=12.f;
++        e.wheel.y=values[i]; e.wheel.direction=flip?SDL_MOUSEWHEEL_FLIPPED:SDL_MOUSEWHEEL_NORMAL;
++        sink(nullptr,&e);
++        const bool accepted=i<6 && p==1, queued=accepted && i>=2;
++        const bool positive=(i%2==0)!=flip;
++        check(position()==(i<6?mapped[p]:xy) && gfSGPInputReceived==accepted && modifiers==mods);
++        check(gsMouseWheelDeltaValue==(accepted?(i<4?0:positive?32767:-32768):17));
++        for (auto state:buttons) check(*state==FALSE);
++        check(count==static_cast<unsigned>(queued));
++        if (queued) atom(0,positive?MOUSE_WHEEL_UP:MOUSE_WHEEL_DOWN,0,mods,mapped[p]);
++        mix(static_cast<UINT16>(gsMouseWheelDeltaValue)); snapshot();
++    }
++
++    struct Pair { UINT16 event; UINT32 param; };
++    constexpr UINT32 hi=0xf1234567u, maxParam=0xffffffffu;
++    constexpr auto maxGen=std::numeric_limits<std::uint64_t>::max();
++    const auto setup=[&] {
++        reset(); head=tail=251; modifiers=mods; gsMouseWheelDeltaValue=-17;
++        sides.fill(true); heldScan[SDL_SCANCODE_LSHIFT]=SHIFT; heldCount[SHIFT]=2;
++        gfKeyState[SHIFT]=gfKeyState[CTRL]=gfKeyState[ALT]=TRUE;
++    };
++    const auto cleared=[&](std::uint64_t gen) {
++        check(resetGeneration==gen && modifiers==0 && gsMouseWheelDeltaValue==0 && position()==xy);
++        for (auto v:gfKeyState) check(v==FALSE);
++        for (auto v:buttons) check(*v==FALSE);
++        for (auto v:sides) check(!v);
++        for (auto v:heldScan) check(v==0);
++        for (auto v:heldCount) check(v==0);
++        snapshot();
++    };
++    const auto regular=[](unsigned k) { return k!=SHIFT && k!=CTRL && k!=ALT; };
++    for (unsigned mode=0;mode<5;++mode) {
++        setup();
++        const bool flush=mode!=0 && mode!=3, dense=mode>=3, held=mode!=2;
++        if (mode==2) resetGeneration=maxGen;
++        if (held) for (auto v:buttons) *v=TRUE;
++        for (unsigned k=0;k<256;++k) if (held && (dense || k==65 || k==66)) gfKeyState[k]=TRUE;
++        std::array<Pair,256> expected{};
++        std::size_t n=0;
++        const auto append=[&](UINT16 event, UINT32 param, bool unique) {
++            if (unique) for (std::size_t i=0;i<n;++i)
++                if (expected[i].event==event && expected[i].param==param) return;
++            if (n<expected.size()) expected[n++]={event,param};
++        };
++        const auto put=[&](UINT16 event, UINT32 param) { QueueEvent(event,param,xy^1u); };
++        put(KEY_UP,hi); put(MOUSE_POS,hi); put(KEY_UP,gsKeyTranslationTable[65]);
++        put(KEY_UP,hi); put(KEY_UP,maxParam);
++        for (int b=4;b>=0;--b) {
++            put(up[b],hi); put(up[b],0); put(up[b],hi); put(up[b],0);
++        }
++        if (dense) for (unsigned i=25;i<256;++i) put(KEY_UP,maxParam-i);
++        const auto oldCount=count;
++        check(head==251 && oldCount==(dense?256u:25u) && tail==(251+oldCount)%256);
++        const auto pending=fifo;
++        if (!flush) for (std::size_t i=0;i<oldCount;++i) {
++            const auto& a=pending[(251+i)%256]; append(a.usEvent,a.usParam,false);
++        }
++        if (held) {
++            for (unsigned k=0;k<256;++k) if (regular(k) && (dense || k==65 || k==66))
++                append(KEY_UP,gsKeyTranslationTable[k],flush);
++            for (auto event:up) append(event,0,flush);
++        }
++        if (flush) for (std::size_t i=0;i<oldCount;++i) {
++            const auto& a=pending[(251+i)%256];
++            if (a.usEvent!=MOUSE_POS) append(a.usEvent,a.usParam,true);
++        }
++        if (dense) check(n==256);
++        release(flush);
++        const unsigned keep=flush?0u:static_cast<unsigned>(oldCount);
++        check(count==n && head==(flush?0u:251u) && tail==(head+n)%256);
++        for (std::size_t i=0;i<n;++i)
++            atom(i,expected[i].event,expected[i].param,i<keep?mods:0,i<keep?xy^1u:xy);
++        cleared(mode==2?maxGen:1);
++    }
++}
++}
++
++#ifdef P710_RUST_INPUT
++namespace input_test {
++unsigned mouseChange = 0;
++std::array<unsigned,4> mouseCalls{};
++extern "C" Ja2InputButton __real_ja2_input_button(UINT8,UINT8,UINT8,UINT8);
++extern "C" Ja2InputWheel __real_ja2_input_wheel(float,UINT8);
++extern "C" UINT32 __real_ja2_input_is_mouse(UINT16);
++extern "C" Ja2InputReleases __real_ja2_input_release(Ja2InputReset);
++extern "C" Ja2InputButton __wrap_ja2_input_button(UINT8 id,UINT8 pressed,UINT8 was,UINT8 inside) {
++    ++mouseCalls[0];
++    auto action = __real_ja2_input_button(id,pressed,was,inside);
++    if (mouseChange == 1) action = {1,0,X2_BUTTON_UP};
++    if (mouseChange == 2) action.accepted = 0;
++    return action;
++}
++extern "C" Ja2InputWheel __wrap_ja2_input_wheel(float y,UINT8 flipped) {
++    ++mouseCalls[1];
++    auto action = __real_ja2_input_wheel(y,flipped);
++    if (mouseChange == 3) action = {1,-17,MOUSE_WHEEL_DOWN};
++    if (mouseChange == 4) action.accepted = 0;
++    return action;
++}
++extern "C" UINT32 __wrap_ja2_input_is_mouse(UINT16 event) {
++    ++mouseCalls[2];
++    return __real_ja2_input_is_mouse(event) ^ UINT32(mouseChange == 5);
++}
++extern "C" Ja2InputReleases __wrap_ja2_input_release(Ja2InputReset state) {
++    ++mouseCalls[3];
++    auto out = __real_ja2_input_release(state);
++    if (mouseChange == 6) { out.events[0] = X1_BUTTON_UP; out.params[0] = UINT32_MAX; }
++    if (mouseChange == 7) out.count = 257;
++    return out;
++}
++void mouseAbi() {
++    static_assert(sizeof(Ja2InputReleases) == 1540 && sizeof(Ja2InputReset) == 2312);
++    check(!ja2_input_button(0,1,1,1).accepted);
++    check(!ja2_input_button(255,1,1,1).accepted);
++    const auto middle = ja2_input_button(2,0,1,0);
++    check(middle.accepted == 1 && !middle.pressed && middle.event == MIDDLE_BUTTON_UP);
++    const auto wheel = ja2_input_wheel(-.25f,1);
++    check(wheel.accepted && !wheel.delta && wheel.event == MOUSE_WHEEL_UP);
++    check(!ja2_input_wheel(std::numeric_limits<float>::infinity(),1).accepted);
++    check(ja2_input_is_mouse(X2_BUTTON_REPEAT) && !ja2_input_is_mouse(LEFT_BUTTON_DBL_CLK));
++    Ja2InputReset state{};
++    state.flush = 1;
++    state.pending.count = 256;
++    state.keys[0] = state.keys[255] = 1;
++    state.translation[0] = state.translation[255] = UINT16_MAX;
++    state.buttons = 16;
++    for (UINT32 i = 0; i < 256; ++i) {
++        state.pending.events[i] = KEY_UP;
++        state.pending.params[i] = 0x80000000u+i;
++    }
++    const auto all = ja2_input_release(state);
++    check(all.count == 256 && all.events[0] == KEY_UP && all.params[0] == UINT16_MAX);
++    check(all.events[1] == X2_BUTTON_UP && !all.params[1]);
++    for (UINT32 i = 2; i < 256; ++i)
++        check(all.events[i] == KEY_UP && all.params[i] == 0x80000000u+i-2);
++    state.pending.count = 257;
++    check(!ja2_input_release(state).count);
++    state.flush = 0;
++    const auto keep = ja2_input_release(state);
++    check(keep.count == 3 && keep.params[0] == UINT16_MAX && keep.params[1] == UINT16_MAX);
++}
++void mouseDispatch() {
++    reset(); mouseChange = 1;
++    SDL_Event e{};
++    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN; e.button.button = SDL_BUTTON_LEFT;
++    e.button.x = 11; e.button.y = 12;
++    sink(nullptr,&e);
++    check(gfSGPInputReceived && !gfLeftButtonState && count == 1 && fifo[0].usEvent == X2_BUTTON_UP);
++    reset(); mouseChange = 2;
++    sink(nullptr,&e);
++    check(!gfSGPInputReceived && !count && position() == 0x00020001u);
++    reset(); mouseChange = 3;
++    e = {}; e.type = SDL_EVENT_MOUSE_WHEEL; e.wheel.y = 1; e.wheel.mouse_x = 11; e.wheel.mouse_y = 12;
++    sink(nullptr,&e);
++    check(gsMouseWheelDeltaValue == -17 && count == 1 && fifo[0].usEvent == MOUSE_WHEEL_DOWN);
++    reset(); mouseChange = 4;
++    sink(nullptr,&e);
++    check(!gfSGPInputReceived && !count && position() == xy);
++    mouseChange = 5;
++    check(!sgp::IsNativeGameMouseEvent(MOUSE_POS) && sgp::IsNativeGameMouseEvent(KEY_UP));
++    reset(); mouseChange = 6;
++    gfKeyState[65] = TRUE;
++    release(true);
++    check(count == 1 && fifo[0].usEvent == X1_BUTTON_UP && fifo[0].usParam == UINT32_MAX);
++    mouseChange = 7;
++    release(true);
++    check(!count);
++    check(mouseCalls == std::array<unsigned,4>{2,2,2,2});
++}
++}
++#endif
++
+ int main(int argc,char** argv) {
+     if (argc!=2) return 2;
+     try {
+         if (!SDL_Init(0)) throw std::runtime_error(SDL_GetError());
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
++        const bool mouse = !std::strcmp(argv[1],"--mouse");
+         if (matrix) input_test::matrix();
++        else if (mouse) input_test::mouseMatrix();
+ #ifdef P710_RUST_INPUT
+         else if (!std::strcmp(argv[1],"--abi")) input_test::abi();
+         else if (!std::strcmp(argv[1],"--dispatch")) input_test::dispatch();
++        else if (!std::strcmp(argv[1],"--mouse-abi")) input_test::mouseAbi();
++        else if (!std::strcmp(argv[1],"--mouse-dispatch")) input_test::mouseDispatch();
+ #endif
+         else { SDL_Quit(); return 2; }
+         SDL_Quit();
+-        if (!matrix) {
+-            std::cout<<"PASS: "<<input_test::checks<<" keyboard "<<argv[1]<<" checks\n";
++        if (!matrix && !mouse) {
++            std::cout<<"PASS: "<<input_test::checks<<(!std::strncmp(argv[1],"--mouse-",8)?" mouse ":" keyboard ")<<argv[1]<<" checks\n";
+             return 0;
+         }
+-        std::cout<<"PASS: "<<input_test::checks<<" keyboard checks digest=0x"
++        std::cout<<"PASS: "<<input_test::checks<<(mouse ? " mouse" : " keyboard")<<" checks digest=0x"
+                  <<std::hex<<input_test::digest<<'\n';
+         return 0;
+     } catch (const std::exception& e) {

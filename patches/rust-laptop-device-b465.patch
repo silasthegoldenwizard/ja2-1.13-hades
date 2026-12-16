@@ -1,0 +1,471 @@
+diff --git a/Laptop/laptop.cpp b/Laptop/laptop.cpp
+index ac04307..300043c 100644
+--- a/Laptop/laptop.cpp
++++ b/Laptop/laptop.cpp
+@@ -5598,6 +5598,31 @@ BOOLEAN InitTitleBarMaximizeGraphics( UINT32 uiBackgroundGraphic, STR16 pTitle,
+ 
+ BOOLEAN DisplayTitleBarMaximizeGraphic(BOOLEAN fForward, BOOLEAN fInit, UINT16 usTopLeftX, UINT16 usTopLeftY, UINT16 usTopRightX )
+ {
++#ifdef P710_RUST_LAPTOP
++	static INT8 count;
++	static SGPRect last;
++	static_assert(NUMBER_OF_LAPTOP_TITLEBAR_ITERATIONS == 9 && LAPTOP_TITLE_BAR_HEIGHT == 24);
++	const auto next = ja2_laptop_title(Ja2LaptopTitleInput{
++		usTopLeftX, usTopLeftY, usTopRightX, iScreenWidthOffset, iScreenHeightOffset,
++		count, gfTitleBarSurfaceAlreadyActive, fForward, fInit, 0});
++	if (!next.draw) return FALSE;
++	if (fInit) gfTitleBarSurfaceAlreadyActive = TRUE;
++	SGPRect src{0, 0, LAPTOP_TITLE_BAR_WIDTH, LAPTOP_TITLE_BAR_HEIGHT};
++	SGPRect dest{next.left, next.top, next.right, next.bottom};
++	const auto copy = [](UINT32 from, UINT32 to, const SGPRect& rect) {
++		BlitBufferToBuffer(from, to, static_cast<UINT16>(rect.iLeft), static_cast<UINT16>(rect.iTop),
++			static_cast<UINT16>(rect.iRight - rect.iLeft), static_cast<UINT16>(rect.iBottom - rect.iTop));
++	};
++	if (next.restore) copy(guiSAVEBUFFER, guiRENDERBUFFER, last);
++	if (next.save) copy(guiRENDERBUFFER, guiSAVEBUFFER, dest);
++	BltStretchVideoSurface(FRAME_BUFFER, guiTitleBarSurface, 0, 0, VO_BLT_SRCTRANSPARENCY, &src, &dest);
++	InvalidateRegion(dest.iLeft, dest.iTop, dest.iRight, dest.iBottom);
++	InvalidateRegion(last.iLeft, last.iTop, last.iRight, last.iBottom);
++	last = dest;
++	count = next.count;
++	gfTitleBarSurfaceAlreadyActive = next.active;
++	return next.done;
++#else
+ 	static 	INT8			ubCount;
+ 	INT16		sPosX, sPosY, sPosRightX, sPosBottomY, sWidth, sHeight;
+ 	SGPRect		SrcRect;
+@@ -5730,6 +5755,7 @@ BOOLEAN DisplayTitleBarMaximizeGraphic(BOOLEAN fForward, BOOLEAN fInit, UINT16 u
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void RemoveTitleBarMaximizeGraphics()
+@@ -5943,6 +5969,17 @@ void ShowLights( void )
+ 
+ void FlickerHDLight( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	static Ja2LaptopDisk disk{};
++	static_assert(HD_FLICKER_TIME == 3000 && FLICKER_TIME == 50);
++	disk.flicker = fFlickerHD;
++	disk = ja2_laptop_disk(disk, GetJA2Clock(), fLoadPendingFlag);
++	fFlickerHD = disk.flicker;
++	if (!disk.action) return;
++	fHardDriveLightOn = disk.action == 2 && Random(2) == 0;
++	InvalidateRegion(iScreenWidthOffset + 88, iScreenHeightOffset + 466,
++		iScreenWidthOffset + 102, iScreenHeightOffset + 477);
++#else
+ 	static INT32 iBaseTime = 0;
+ 	static INT32 iTotalDifference = 0;
+ 	INT32 iDifference = 0;
+@@ -5995,11 +6032,21 @@ void FlickerHDLight( void )
+ 
+ 		InvalidateRegion(iScreenWidthOffset + 88, iScreenHeightOffset + 466, iScreenWidthOffset + 102, iScreenHeightOffset + 477 );
+ 	}
++#endif
+ }
+ 
+ 
+ BOOLEAN ExitLaptopDone( void )
+ {
++#ifdef P710_RUST_LAPTOP
++	static Ja2LaptopExit state{};
++	static_assert(EXIT_LAPTOP_DELAY_TIME == 100);
++	state = ja2_laptop_exit(state, GetJA2Clock());
++	fPowerLightOn = FALSE;
++	InvalidateRegion(iScreenWidthOffset + 44, iScreenHeightOffset + 466,
++		iScreenWidthOffset + 58, iScreenHeightOffset + 477);
++	return state.done;
++#else
+ 	// check if this is the first time, to reset counter
+ 
+ 	static BOOLEAN fOldLeaveLaptopState = FALSE;
+@@ -6028,6 +6075,7 @@ BOOLEAN ExitLaptopDone( void )
+ 	}
+ 	
+ 	return FALSE;
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6e998af..89d5136 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -609,17 +609,24 @@ add_executable(p710_native_laptop_state_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_laptop_state_tests.cpp")
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z18BlitBufferToBufferjjtttt"
++  "LINKER:--wrap=_Z22BltStretchVideoSurfacejjiijP7SGPRectS0_"
++  "LINKER:--wrap=_Z16InvalidateRegioniiii"
++  "LINKER:--wrap=_Z9NewRandomj")
+ add_test(NAME laptop.state COMMAND p710_native_laptop_state_tests)
+ add_test(NAME laptop.web COMMAND p710_native_laptop_state_tests --web)
++add_test(NAME laptop.device COMMAND p710_native_laptop_state_tests --device)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load)
++      visit subpage show hint load title disk exit)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+   add_test(NAME laptop.web_dispatch COMMAND p710_native_laptop_state_tests --web-dispatch)
++  add_test(NAME laptop.device_dispatch COMMAND p710_native_laptop_state_tests --device-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index f71106b..ff6af68 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -1,4 +1,6 @@
+ #include "laptop.h"
++#include "native_surface.h"
++#include "vobject_types.h"
+ #include "LaptopSave.h"
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+@@ -29,6 +31,12 @@ extern void HandleWWWSubSites();
+ extern void UpdateStatusOfDisplayingBookMarks();
+ extern void HandleWebBookMarkNotifyTimer();
+ extern BOOLEAN DisplayLoadPending();
++extern INT16 iScreenWidthOffset, iScreenHeightOffset;
++extern UINT32 guiTitleBarSurface, guiRENDERBUFFER, guiSAVEBUFFER;
++extern BOOLEAN gfTitleBarSurfaceAlreadyActive, fPowerLightOn, fHardDriveLightOn, fFlickerHD;
++extern BOOLEAN DisplayTitleBarMaximizeGraphic(BOOLEAN, BOOLEAN, UINT16, UINT16, UINT16);
++extern void FlickerHDLight();
++extern BOOLEAN ExitLaptopDone();
+ 
+ namespace {
+ bool recording = false;
+@@ -45,6 +53,300 @@ void record32(UINT32 value) {
+     if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof(value));
+ }
+ 
++using DeviceEvent = std::array<UINT32, 14>;
++using DeviceRect = std::array<INT32, 4>;
++
++DeviceEvent deviceEvents[5];
++unsigned deviceUsed, deviceRandomCalls;
++
++template<class... T>
++DeviceEvent deviceEvent(T... v)
++{
++    return {static_cast<UINT32>(v)...};
++}
++
++template<class... T>
++void deviceLog(T... v)
++{
++    check(deviceUsed < std::size(deviceEvents), "extra side effect");
++    deviceEvents[deviceUsed++] = deviceEvent(v...);
++    (record32(static_cast<UINT32>(v)), ...);
++}
++
++DeviceEvent deviceCopy(UINT32 from, UINT32 to, const DeviceRect& r)
++{
++    return deviceEvent(1, from, to, UINT16(r[0]), UINT16(r[1]),
++                       UINT16(r[2] - r[0]), UINT16(r[3] - r[1]));
++}
++
++DeviceEvent deviceInvalid(const DeviceRect& r)
++{
++    return deviceEvent(3, r[0], r[1], r[2], r[3]);
++}
++
++#ifdef P710_RUST_LAPTOP
++bool deviceProbe;
++unsigned deviceTitleHits, deviceDiskHits, deviceExitHits;
++constexpr INT32 deviceProbeRight = 527;
++#endif
++
++}
++
++extern "C" BOOLEAN __wrap__Z18BlitBufferToBufferjjtttt(
++    UINT32 from, UINT32 to, UINT16 x, UINT16 y, UINT16 w, UINT16 h)
++{
++    deviceLog(1, from, to, x, y, w, h);
++    return 1;
++}
++
++extern "C" BOOLEAN __wrap__Z22BltStretchVideoSurfacejjiijP7SGPRectS0_(
++    UINT32 to, UINT32 from, INT32 x, INT32 y, UINT32 flags, SGPRect* s, SGPRect* d)
++{
++    deviceLog(2, to, from, x, y, flags,
++              s->iLeft, s->iTop, s->iRight, s->iBottom,
++              d->iLeft, d->iTop, d->iRight, d->iBottom);
++    return 1;
++}
++
++extern "C" void __wrap__Z16InvalidateRegioniiii(INT32 l, INT32 t, INT32 r, INT32 b)
++{
++    deviceLog(3, l, t, r, b);
++}
++
++extern "C" UINT32 __wrap__Z9NewRandomj(UINT32 range)
++{
++    const UINT32 result = deviceRandomCalls++ & 1u;
++    deviceLog(4, range, result);
++    return result;
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2LaptopTitle __real_ja2_laptop_title(Ja2LaptopTitleInput);
++extern "C" Ja2LaptopDisk __real_ja2_laptop_disk(Ja2LaptopDisk, UINT32, BOOLEAN);
++extern "C" Ja2LaptopExit __real_ja2_laptop_exit(Ja2LaptopExit, UINT32);
++
++extern "C" Ja2LaptopTitle __wrap_ja2_laptop_title(Ja2LaptopTitleInput in)
++{
++    auto out = __real_ja2_laptop_title(in);
++    if (deviceProbe) {
++        ++deviceTitleHits;
++        out.right = deviceProbeRight;
++    }
++    return out;
++}
++
++extern "C" Ja2LaptopDisk __wrap_ja2_laptop_disk(Ja2LaptopDisk in, UINT32 now, BOOLEAN pending)
++{
++    auto out = __real_ja2_laptop_disk(in, now, pending);
++    if (deviceProbe) {
++        ++deviceDiskHits;
++        out.action = 1;
++    }
++    return out;
++}
++
++extern "C" Ja2LaptopExit __wrap_ja2_laptop_exit(Ja2LaptopExit in, UINT32 now)
++{
++    auto out = __real_ja2_laptop_exit(in, now);
++    if (deviceProbe) {
++        ++deviceExitHits;
++        out.done = 1;
++    }
++    return out;
++}
++#endif
++
++namespace {
++
++void deviceSetup()
++{
++    gGameExternalOptions.fNewRandom = TRUE;
++    guiSAVEBUFFER = 0x12345671;
++    guiRENDERBUFFER = 0x12345672;
++    guiTitleBarSurface = 0x12345673;
++    gfTitleBarSurfaceAlreadyActive = 0;
++    fLoadPendingFlag = fFlickerHD = 0;
++    fHardDriveLightOn = fPowerLightOn = 1;
++    deviceUsed = deviceRandomCalls = 0;
++}
++
++BOOLEAN deviceTitleCall(BOOLEAN forward, BOOLEAN init, UINT16 l, UINT16 t, UINT16 r)
++{
++    deviceUsed = 0;
++    record32(10);
++    for (UINT32 v : std::array<UINT32, 8>{
++             UINT32(iScreenWidthOffset), UINT32(iScreenHeightOffset),
++             forward, init, l, t, r, gfTitleBarSurfaceAlreadyActive})
++        record32(v);
++    const auto done = DisplayTitleBarMaximizeGraphic(forward, init, l, t, r);
++    record32(done);
++    record32(gfTitleBarSurfaceAlreadyActive);
++    return done;
++}
++
++DeviceRect deviceTitleEffects(DeviceRect& last, bool restore)
++{
++    check(deviceUsed == 4u + restore, "title effect count");
++    unsigned i = 0;
++    if (restore)
++        check(deviceEvents[i++] == deviceCopy(guiSAVEBUFFER, guiRENDERBUFFER, last),
++              "title restore");
++    const auto& stretch = deviceEvents[i + 1];
++    const DeviceRect r{INT32(stretch[10]), INT32(stretch[11]),
++                       INT32(stretch[12]), INT32(stretch[13])};
++    check(deviceEvents[i++] == deviceCopy(guiRENDERBUFFER, guiSAVEBUFFER, r), "title save");
++    check(deviceEvents[i++] == deviceEvent(2, FRAME_BUFFER, guiTitleBarSurface, 0, 0,
++                                           VO_BLT_SRCTRANSPARENCY, 0, 0,
++                                           500, 24,
++                                           r[0], r[1], r[2], r[3]), "title stretch");
++    check(deviceEvents[i++] == deviceInvalid(r), "title invalidate new");
++    check(deviceEvents[i] == deviceInvalid(last), "title invalidate old");
++    check(r[0] < r[2] && r[3] == r[1] + 24, "title dimensions");
++    last = r;
++    return r;
++}
++
++void deviceTitleLayout(DeviceRect& last, INT32 x, INT32 y, INT32 l, INT32 t, INT32 r)
++{
++    iScreenWidthOffset = x;
++    iScreenHeightOffset = y;
++    const DeviceRect start{l, t, r, t + 24}, end{x + 111, y + 25, x + 610, y + 49};
++    for (BOOLEAN forward : std::array<BOOLEAN, 2>{UINT8(1 + (x == 0)), 0}) {
++        check(gfTitleBarSurfaceAlreadyActive == 0, "title ready for init");
++        auto prev = forward ? start : end;
++        const auto& goal = forward ? end : start;
++        for (unsigned frame = 1; frame <= 9; ++frame) {
++            if (frame == 2) {
++                gfTitleBarSurfaceAlreadyActive = 2;
++                const auto rejected = deviceTitleCall(forward ? 0 : 2, 2, l + 1, t + 1, r + 1);
++                check(rejected == 0 && deviceUsed == 0 &&
++                          gfTitleBarSurfaceAlreadyActive == 2, "title refused init");
++            }
++            const auto done = deviceTitleCall(forward, frame == 1 ? UINT8(1 + (x == 0)) : 0, l, t, r);
++            check(done == (frame == 9), "title completion");
++            check(gfTitleBarSurfaceAlreadyActive == (frame == 9 ? 0 : frame == 1 ? 1 : 2),
++                  "title active");
++            const auto dest = deviceTitleEffects(last, frame != 1);
++            for (unsigned j = 0; j < 3; ++j)
++                check(dest[j] >= std::min(prev[j], goal[j]) &&
++                          dest[j] <= std::max(prev[j], goal[j]) &&
++                          dest[j] != prev[j], "title progression");
++            if (frame == 9)
++                check(dest == goal, "title endpoint");
++            prev = dest;
++        }
++    }
++}
++
++void deviceDiskCall(UINT32 now, BOOLEAN pending, unsigned action, BOOLEAN flicker, BOOLEAN light)
++{
++    deviceUsed = 0;
++    const auto calls = deviceRandomCalls;
++    guiBaseJA2Clock = now;
++    fLoadPendingFlag = pending;
++    record32(11);
++    record32(now);
++    record32(pending);
++    record32(fFlickerHD);
++    record32(fHardDriveLightOn);
++    FlickerHDLight();
++    record32(fFlickerHD);
++    record32(fHardDriveLightOn);
++    check(fLoadPendingFlag == pending && fFlickerHD == flicker &&
++              fHardDriveLightOn == light, "disk state");
++    check(deviceRandomCalls == calls + (action == 2), "disk RNG count");
++    check(deviceUsed == action, "disk effect count");
++    if (action == 2)
++        check(deviceEvents[0] == deviceEvent(4, 2, calls & 1u), "disk RNG arguments");
++    if (action)
++        check(deviceEvents[action - 1] ==
++                  deviceInvalid({iScreenWidthOffset + 88, iScreenHeightOffset + 466,
++                                 iScreenWidthOffset + 102, iScreenHeightOffset + 477}),
++              "disk invalidate");
++}
++
++void deviceExitCall(UINT32 now, BOOLEAN expected)
++{
++    deviceUsed = 0;
++    guiBaseJA2Clock = now;
++    fPowerLightOn = 1;
++    record32(12);
++    record32(now);
++    const auto done = ExitLaptopDone();
++    record32(done);
++    record32(fPowerLightOn);
++    check(done == expected && fPowerLightOn == 0, "exit state");
++    check(deviceUsed == 1 &&
++              deviceEvents[0] ==
++                  deviceInvalid({iScreenWidthOffset + 44, iScreenHeightOffset + 466,
++                                 iScreenWidthOffset + 58, iScreenHeightOffset + 477}),
++          "exit invalidate");
++}
++
++void deviceMatrix()
++{
++    deviceSetup();
++    DeviceRect last{};
++    for (const auto& offset : std::array<std::array<INT32, 2>, 3>{
++             {{0, 0}, {320, 120}, {640, 300}}}) {
++        const auto [x, y] = offset;
++        for (INT32 t : {66, 99, 120, 130, 162, 194, 226})
++            deviceTitleLayout(last, x, y, x + 29, y + t, x + 49);
++    }
++    deviceTitleLayout(last, 0, 0, 155, 100, 625);
++
++    iScreenWidthOffset = 320;
++    iScreenHeightOffset = 120;
++    deviceDiskCall(1000, 2, 0, 0, 1);
++    deviceDiskCall(1000, 1, 0, 1, 1);
++    deviceDiskCall(1050, 0, 0, 1, 1);
++    deviceDiskCall(1051, 1, 2, 1, 1);
++    deviceDiskCall(1100, 0, 2, 1, 0);
++    deviceDiskCall(1100, 0, 2, 1, 1);
++    deviceDiskCall(3800, 0, 2, 1, 0);
++    deviceDiskCall(1050, 0, 0, 1, 0);
++    deviceDiskCall(1051, 0, 2, 1, 1);
++    deviceDiskCall(1050, 2, 0, 1, 1);
++    deviceDiskCall(1050, 0, 1, 0, 0);
++
++    fFlickerHD = 2;
++    deviceDiskCall(0xffffffcdu, 2, 0, 2, 0);
++    deviceDiskCall(0xffffffccu, 0, 0, 2, 0);
++    deviceDiskCall(0xffffffffu, 0, 0, 2, 0);
++    deviceDiskCall(0, 0, 2, 2, 0);
++    deviceDiskCall(2949, 0, 2, 2, 1);
++    deviceDiskCall(2949, 0, 1, 0, 0);
++    deviceDiskCall(0, 1, 0, 1, 0);
++    deviceDiskCall(10000, 0, 0, 1, 0);
++    deviceDiskCall(10051, 0, 2, 1, 0);
++    deviceDiskCall(14000, 1, 2, 1, 1);
++    deviceDiskCall(14000, 0, 2, 1, 0);
++    deviceDiskCall(14001, 0, 1, 0, 0);
++
++    for (UINT32 start : std::array<UINT32, 3>{0, 7000, 0xffffffcdu}) {
++        deviceExitCall(start, 0);
++        deviceExitCall(start - 1, 0);
++        deviceExitCall(start + 100, 0);
++        deviceExitCall(start + 101, 1);
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++void deviceDispatch()
++{
++    deviceSetup();
++    deviceProbe = true;
++    iScreenWidthOffset = 0;
++    iScreenHeightOffset = 0;
++    DeviceRect last{};
++    check(!deviceTitleCall(1, 1, 29, 66, 49), "title dispatch");
++    check(deviceTitleEffects(last, false)[2] == deviceProbeRight, "title result ignored");
++    deviceDiskCall(51, 0, 1, 0, 0);
++    deviceExitCall(71, 1);
++    check(deviceTitleHits == 1 && deviceDiskHits == 1 && deviceExitHits == 1, "device dispatch counts");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -642,12 +944,23 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " web checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--device-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--device"))) {
++            deviceMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " device checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+             std::cout << "PASS: " << checks << " web dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--device-dispatch")) {
++            deviceDispatch();
++            std::cout << "PASS: " << checks << " device dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

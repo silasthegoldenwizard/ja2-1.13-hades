@@ -1,0 +1,371 @@
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+index 1b6a804..889e383 100644
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -2,6 +2,9 @@
+ 
+ 
+ #include "native_mousesystem.h"
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++#endif
+ #include "native_font.h"
+ #include "native_video.h"
+ #include "NativeTooltipText.h"
+@@ -239,6 +242,9 @@ bool drawHelp(MOUSE_REGION* region) {
+     region->FastHelpRect=0;
+     return true;
+ }
++#ifdef P710_RUST_INPUT
++Ja2InputAction buttonEvent(UINT16 type) { return ja2_input_action(type); }
++#else
+ struct ButtonEvent { UINT16 mask; int direction; INT32 reason; };
+ ButtonEvent buttonEvent(UINT16 type) {
+     switch (type) {
+@@ -262,6 +268,7 @@ ButtonEvent buttonEvent(UINT16 type) {
+     default: return {};
+     }
+ }
++#endif
+ auto find(const MOUSE_REGION* p) { return std::find_if(regions.begin(),regions.end(),[p](const Entry& e){return e.region==p;}); }
+ bool valid(const MOUSE_REGION* p, std::uint64_t generation) { const auto it=find(p); return generation && it!=regions.end() && it->generation==generation; }
+ void changed() { ++mutations; refresh=true; }
+@@ -415,10 +422,16 @@ bool DispatchNativeMouseEvent(const InputAtom& event) {
+ 
+     if (NativeInputTerminated()) { CancelNativeMouseInput(); return true; }
+     const UINT16 type=event.usEvent;
++#ifdef P710_RUST_INPUT
++    const auto replay=ja2_input_replay(type,replayButtons);
++    if (!replay.forward) return true;
++    replayButtons=replay.buttons;
++#else
+     const auto action=buttonEvent(type);
+     if (action.direction<0 && !(replayButtons & action.mask)) return true;
+     if (action.direction>0) replayButtons=static_cast<UINT16>(replayButtons|action.mask);
+     if (action.direction<0) replayButtons=static_cast<UINT16>(replayButtons & ~action.mask);
++#endif
+     MSYS_SGP_Mouse_Handler_Hook(type,GETXPOS(&event),GETYPOS(&event),
+         static_cast<BOOLEAN>((replayButtons & MSYS_LEFT_BUTTON)!=0),
+         static_cast<BOOLEAN>((replayButtons & MSYS_RIGHT_BUTTON)!=0));
+@@ -432,11 +445,15 @@ void DispatchQueuedNativeGameMouseEvents(BOOLEAN extendedMouseEnabled) {
+     InputAtom event{};
+     while (DequeueNativeGameMouseEvent(&event)) {
+         if (observedReset!=NativeInputResetGeneration()) CancelNativeMouseInput();
++#ifdef P710_RUST_INPUT
++        const bool extended=buttonEvent(event.usEvent).extended!=0;
++#else
+         const auto action=buttonEvent(event.usEvent);
+ 
+         const bool extended=((action.mask & (MSYS_MIDDLE_BUTTON|MSYS_X1_BUTTON|MSYS_X2_BUTTON))!=0 &&
+             event.usEvent!=MIDDLE_BUTTON_REPEAT) ||
+             event.usEvent==MOUSE_WHEEL_UP || event.usEvent==MOUSE_WHEEL_DOWN;
++#endif
+         if (extendedMouseEnabled || !extended) (void)DispatchNativeMouseEvent(event);
+         if (!initialized) break;
+     }
+@@ -455,6 +472,14 @@ void DispatchQueuedNativeGameMouseEvents(BOOLEAN extendedMouseEnabled) {
+ extern "C" void MSYS_SGP_Mouse_Handler_Hook(UINT16 type,UINT16 x,UINT16 y,BOOLEAN left,BOOLEAN right) {
+     if (!initialized || dispatching || !supported(type)) return;
+     DispatchScope scope;
++#ifdef P710_RUST_INPUT
++    const auto motion=ja2_input_motion(type,{MSYS_CurrentMX,MSYS_CurrentMY,buttons,wheel},x,y,left,right,refresh);
++    MSYS_CurrentMX=motion.pointer.x; MSYS_CurrentMY=motion.pointer.y;
++    buttons=motion.pointer.buttons; wheel=motion.pointer.wheel;
++    if (motion.release_anchor) ReleaseAnchorMode();
++    if (!motion.update) return;
++    const bool moved=motion.moved!=0;
++#else
+     const bool moved=MSYS_CurrentMX!=static_cast<INT16>(x) || MSYS_CurrentMY!=static_cast<INT16>(y) || (type==MOUSE_POS && refresh);
+     MSYS_CurrentMX=static_cast<INT16>(x); MSYS_CurrentMY=static_cast<INT16>(y);
+     const auto action=buttonEvent(type);
+@@ -469,6 +494,7 @@ extern "C" void MSYS_SGP_Mouse_Handler_Hook(UINT16 type,UINT16 x,UINT16 y,BOOLEA
+     if (type==MOUSE_WHEEL_DOWN && wheel>std::numeric_limits<INT16>::min()) --wheel;
+     if (type==LEFT_BUTTON_UP) ReleaseAnchorMode();
+     if (type==MOUSE_POS && !moved) return;
++#endif
+     refresh=false; update(moved,type);
+ }
+ INT32 MSYS_Init() {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 5d617ba..a758583 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -868,6 +868,10 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/NativeButtons.cpp"
+       "${P710_SOURCE_ROOT}/sgp/NativeButtonSounds.cpp")
+     target_link_libraries(p710_ui PUBLIC p710_input p710_video p710_render bfVFS)
++    if(P710_RUST_INPUT)
++      add_dependencies(p710_ui p710_rust_input_header)
++      target_compile_definitions(p710_ui PRIVATE P710_RUST_INPUT)
++    endif()
+     if(P710_RUST_FONT)
+       add_dependencies(p710_ui p710_rust_text_header)
+       target_compile_definitions(p710_ui PRIVATE P710_RUST_FONT)
+@@ -924,6 +928,16 @@ if(P710_IMAGES)
+       p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_native_game_mouse_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_mouse_tests)
++    add_test(NAME input.pointer_matrix COMMAND p710_native_game_mouse_tests --pointer)
++    if(P710_RUST_INPUT)
++      add_dependencies(p710_native_game_mouse_tests p710_rust_input_header)
++      target_compile_definitions(p710_native_game_mouse_tests PRIVATE P710_RUST_INPUT)
++      foreach(symbol IN ITEMS action replay motion)
++        target_link_options(p710_native_game_mouse_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
++      endforeach()
++      add_test(NAME input.pointer_abi COMMAND p710_native_game_mouse_tests --pointer-abi)
++      add_test(NAME input.pointer_dispatch COMMAND p710_native_game_mouse_tests --pointer-dispatch)
++    endif()
+     add_test(NAME input.original_game_mouse_bridge COMMAND p710_native_game_mouse_tests)
+     set_tests_properties(input.original_game_mouse_bridge PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=x11")
+     add_executable(p710_native_button_image_tests native_button_image_tests.cpp)
+diff --git a/tests/native-core/native_game_mouse_tests.cpp b/tests/native-core/native_game_mouse_tests.cpp
+index f1916a7..26f0b97 100644
+--- a/tests/native-core/native_game_mouse_tests.cpp
++++ b/tests/native-core/native_game_mouse_tests.cpp
+@@ -10,6 +10,38 @@
+ #include <iostream>
+ #include <stdexcept>
+ #include <vector>
++#include <cstdint>
++#include <limits>
++#ifdef P710_RUST_INPUT
++#include "ja2_input.h"
++namespace {
++enum class Override { none, action, replay, motion };
++Override inject=Override::none;
++unsigned actions=0, replays=0, motions=0;
++}
++extern "C" Ja2InputAction __real_ja2_input_action(UINT16);
++extern "C" Ja2InputReplay __real_ja2_input_replay(UINT16,UINT16);
++extern "C" Ja2InputMotion __real_ja2_input_motion(UINT16,Ja2InputPointer,UINT16,UINT16,UINT8,UINT8,UINT8);
++extern "C" Ja2InputAction __wrap_ja2_input_action(UINT16 type) {
++    auto a=__real_ja2_input_action(type);
++    ++actions;
++    if (inject==Override::action) a.reason=MSYS_CALLBACK_REASON_RBUTTON_REPEAT;
++    return a;
++}
++extern "C" Ja2InputReplay __wrap_ja2_input_replay(UINT16 type,UINT16 state) {
++    auto r=__real_ja2_input_replay(type,state);
++    ++replays;
++    if (inject==Override::replay) r.forward=0;
++    return r;
++}
++extern "C" Ja2InputMotion __wrap_ja2_input_motion(UINT16 type,Ja2InputPointer p,UINT16 x,UINT16 y,
++                                                 UINT8 left,UINT8 right,UINT8 refresh) {
++    auto m=__real_ja2_input_motion(type,p,x,y,left,right,refresh);
++    ++motions;
++    if (inject==Override::motion) { m.pointer.x=15; m.pointer.wheel=17; m.pointer.buttons=23; }
++    return m;
++}
++#endif
+ namespace {
+ unsigned checks=0;
+ void check(bool value,const char* why) { ++checks; if (!value) throw std::runtime_error(why); }
+@@ -55,6 +87,175 @@ std::vector<Observation> clicks() {
+     for (const auto& o:trace) if (o.reason & (MSYS_CALLBACK_REASON_BUTTONS|MSYS_CALLBACK_REASON_LBUTTON_REPEAT|MSYS_CALLBACK_REASON_RBUTTON_REPEAT)) out.push_back(o);
+     return out;
+ }
++bool replay(UINT16 type,UINT16 x,UINT16 y) {
++    InputAtom e{};
++    e.usEvent=type;
++    e.uiParam=x|(static_cast<UINT32>(y)<<16);
++    return sgp::DispatchNativeMouseEvent(e);
++}
++
++void pointerMatrix() {
++    constexpr UINT16 events[]={
++        LEFT_BUTTON_DOWN, LEFT_BUTTON_UP, LEFT_BUTTON_REPEAT,
++        RIGHT_BUTTON_DOWN, RIGHT_BUTTON_UP, RIGHT_BUTTON_REPEAT,
++        MIDDLE_BUTTON_DOWN, MIDDLE_BUTTON_UP, MIDDLE_BUTTON_REPEAT,
++        X1_BUTTON_DOWN, X1_BUTTON_UP, X1_BUTTON_REPEAT,
++        X2_BUTTON_DOWN, X2_BUTTON_UP, X2_BUTTON_REPEAT,
++        MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN, MOUSE_POS
++    };
++    constexpr INT32 reasons[]={4,8,256,16,32,512};
++    Region r;
++    define(r,42);
++    std::uint64_t digest=14695981039346656037ULL;
++    auto mix=[&](std::uint32_t x){digest=(digest^x)*1099511628211ULL;};
++    for (unsigned state=0;state<32;++state) {
++        for (unsigned i=0;i<18;++i) {
++            sgp::CancelNativeMouseInput();
++            check(replay(MOUSE_POS,4,5),"establish region");
++            for (unsigned k=0;k<5;++k)
++                if (state&(1u<<k)) check(replay(events[3*k],4,5),"initial press");
++            check(r.ButtonState==state,"initial button state");
++            trace.clear();
++            check(replay(events[i],5,5),"supported replay");
++            const unsigned mask=i<15 ? 1u<<(i/3) : 0;
++            const bool dropped=i%3==1 && mask && !(state&mask);
++            const unsigned next=i%3==0 ? state|mask : i%3==1 ? state&~mask : state;
++            const INT32 reason=i<6 && !dropped ? reasons[i] : 0;
++            check(r.ButtonState==next && r.MouseXPos==(dropped?4:5) && r.MouseYPos==5,"replayed region state");
++            check(r.WheelState==(i==15?1:i==16?-1:0),"wheel publication");
++            check(trace.size()==(dropped?0u:reason?2u:1u),"callback count");
++            if (!dropped) check(trace.front().reason==MSYS_CALLBACK_REASON_MOVE,"move before button");
++            if (reason) check(trace.back().reason==reason && trace.back().buttons==next,"button callback");
++            mix(r.ButtonState); mix(r.MouseXPos); mix(r.WheelState);
++            for (const auto& o:trace) { mix(o.reason); mix(o.buttons); mix(o.wheel); }
++            for (unsigned lr=0;lr<4;++lr) {
++                MSYS_SGP_Mouse_Handler_Hook(events[i],static_cast<UINT16>(6+lr),4,lr&1,lr&2);
++                check(r.ButtonState==((next&~3u)|lr) && r.MouseXPos==static_cast<INT16>(6+lr) && r.MouseYPos==4,
++                      "hook uses sampled left and right");
++                mix(r.ButtonState); mix(r.WheelState);
++            }
++        }
++    }
++    trace.clear();
++    MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS,9,4,0,0);
++    check(trace.empty() && r.ButtonState==31,"unchanged position skips publication");
++    MSYS_SGP_Mouse_Handler_Hook(MOUSE_POS,0x8000,0xffff,0,0);
++    check(MSYS_CurrentMX==-32768 && MSYS_CurrentMY==-1,"signed position");
++    check(!replay(0xffff,0,0) && MSYS_CurrentMX==-32768 && MSYS_CurrentMY==-1,"unsupported event");
++    std::cout<<"PASS: "<<checks<<" pointer checks digest=0x"<<std::hex<<digest<<"\n";
++}
++#ifdef P710_RUST_INPUT
++static_assert(sizeof(Ja2InputAction) == 12 && alignof(Ja2InputAction) == 4);
++static_assert(offsetof(Ja2InputAction, mask) == 0 &&
++              offsetof(Ja2InputAction, direction) == 2 &&
++              offsetof(Ja2InputAction, reason) == 4 &&
++              offsetof(Ja2InputAction, extended) == 8);
++static_assert(sizeof(Ja2InputReplay) == 4 && alignof(Ja2InputReplay) == 2);
++static_assert(offsetof(Ja2InputReplay, buttons) == 0 &&
++              offsetof(Ja2InputReplay, forward) == 2);
++static_assert(sizeof(Ja2InputPointer) == 8 && alignof(Ja2InputPointer) == 2);
++static_assert(offsetof(Ja2InputPointer, x) == 0 &&
++              offsetof(Ja2InputPointer, y) == 2 &&
++              offsetof(Ja2InputPointer, buttons) == 4 &&
++              offsetof(Ja2InputPointer, wheel) == 6);
++static_assert(sizeof(Ja2InputMotion) == 20 && alignof(Ja2InputMotion) == 4);
++static_assert(offsetof(Ja2InputMotion, pointer) == 0 &&
++              offsetof(Ja2InputMotion, moved) == 8 &&
++              offsetof(Ja2InputMotion, update) == 12 &&
++              offsetof(Ja2InputMotion, release_anchor) == 16);
++
++void pointerAbi() {
++    struct Event {
++        std::uint16_t code, mask;
++        std::int16_t direction;
++        std::int32_t reason;
++        std::uint32_t extended;
++    };
++    constexpr std::array<Event, 19> events{{
++        {8, 1, 1, 4, 0}, {16, 1, -1, 8, 0}, {64, 1, 0, 256, 0},
++        {128, 2, 1, 16, 0}, {256, 2, -1, 32, 0}, {512, 2, 0, 512, 0},
++        {8192, 4, 1, 0, 1}, {16384, 4, -1, 0, 1}, {32768, 4, 0, 0, 0},
++        {0x8010, 8, 1, 0, 1}, {0x8020, 8, -1, 0, 1}, {0x8030, 8, 0, 0, 1},
++        {0x8040, 16, 1, 0, 1}, {0x8050, 16, -1, 0, 1}, {0x8060, 16, 0, 0, 1},
++        {0x0800, 0, 0, 0, 1}, {0x1000, 0, 0, 0, 1},
++        {0x0400, 0, 0, 0, 0}, {0xffff, 0, 0, 0, 0}
++    }};
++    for (std::uint32_t n = 0; n <= std::numeric_limits<std::uint16_t>::max(); ++n) {
++        const auto code = static_cast<std::uint16_t>(n);
++        Event expected{};
++        for (const auto& e : events) {
++            if (e.code == code) {
++                expected = e;
++                break;
++            }
++        }
++        const auto a = __real_ja2_input_action(code);
++        check(a.mask == expected.mask && a.direction == expected.direction &&
++              a.reason == expected.reason && a.extended == expected.extended, "action");
++    }
++
++    struct Sample {
++        std::int16_t old_x, old_y, wheel;
++        std::uint16_t raw_x, raw_y;
++        std::int16_t x, y;
++        std::uint8_t left, right, refresh;
++        std::int16_t wheel_up, wheel_down;
++    };
++    constexpr std::array<Sample, 4> samples{{
++        {-32768, 32767, 32767, 0x8000, 0x7fff, -32768, 32767, 0, 0xff, 0, 32767, 32766},
++        {-1, 0, -32768, 0xffff, 0, -1, 0, 0xfe, 0, 0xff, -32767, -32768},
++        {32767, -32768, 32766, 0x8001, 0x8000, -32767, -32768, 0xff, 0xff, 0, 32767, 32765},
++        {-32768, 32767, -32767, 0x8000, 0xffff, -32768, -1, 0, 0, 0x80, -32766, -32768}
++    }};
++    for (const auto& e : events) {
++        for (int state = 0; state < 32; ++state) {
++            const auto buttons = static_cast<std::uint16_t>(0xa5e0 | state);
++            const int next = e.direction > 0 ? (buttons | e.mask) :
++                             e.direction < 0 ? (buttons & ~e.mask) : buttons;
++            const int forward = e.direction < 0 && (buttons & e.mask) == 0 ? 0 : 1;
++            const auto r = __real_ja2_input_replay(e.code, buttons);
++            check(r.buttons == next && r.forward == forward, "replay");
++            for (const auto& s : samples) {
++                const Ja2InputPointer prior{s.old_x, s.old_y, buttons, s.wheel};
++                const auto m = __real_ja2_input_motion(e.code, prior, s.raw_x, s.raw_y,
++                                                       s.left, s.right, s.refresh);
++                const int motion_buttons = (next & ~3) | (s.left != 0 ? 1 : 0) |
++                                           (s.right != 0 ? 2 : 0);
++                const bool position = e.code == 0x0400;
++                const std::uint32_t moved =
++                    s.x != s.old_x || s.y != s.old_y || (position && s.refresh != 0) ? 1u : 0u;
++                const std::uint32_t update = !position || moved != 0 ? 1u : 0u;
++                const std::uint32_t release_anchor = e.code == 16 ? 1u : 0u;
++                const auto wheel = e.code == 0x0800 ? s.wheel_up :
++                                   e.code == 0x1000 ? s.wheel_down : s.wheel;
++                check(m.pointer.x == s.x && m.pointer.y == s.y &&
++                      m.pointer.buttons == motion_buttons && m.pointer.wheel == wheel &&
++                      m.moved == moved && m.update == update &&
++                      m.release_anchor == release_anchor, "motion");
++            }
++        }
++    }
++}
++void pointerDispatch() {
++    Region r;
++    define(r,42);
++    check(replay(MOUSE_POS,4,5) && r.MouseXPos==4,"establish region");
++    actions=replays=motions=0;
++    inject=Override::replay;
++    check(replay(LEFT_BUTTON_DOWN,5,5) && !r.ButtonState && r.MouseXPos==4,"suppress press");
++    check(replays==1 && motions==0 && actions==0,"suppressed before hook");
++    inject=Override::action;
++    trace.clear();
++    check(replay(LEFT_BUTTON_DOWN,5,5) && r.ButtonState==1 && trace.size()==2 &&
++          trace.back().reason==MSYS_CALLBACK_REASON_RBUTTON_REPEAT,"replacement reason");
++    check(replays==2 && motions==1 && actions==1,"dispatch through hook");
++    inject=Override::motion;
++    check(replay(MOUSE_POS,6,5) && r.MouseXPos==15 && r.WheelState==17 &&
++          r.ButtonState==23,"publish motion result");
++    check(replays==3 && motions==2 && actions==2,"three transitions");
++    inject=Override::none;
++}
++#endif
+ void queuedHistory() {
+     fresh(); Region r; define(r,1); gfTrackMousePos=TRUE;
+     motion(2,3); button(SDL_BUTTON_LEFT,true,4,5); button(SDL_BUTTON_RIGHT,true,6,7);
+@@ -340,8 +541,30 @@ void cleanup() {
+     ShutdownVideoSurfaceManager(); SDL_Quit();
+ }
+ }
+-int main() {
++int main(int argc,char** argv) {
+     try {
++        if (argc==2) {
++#ifdef P710_RUST_INPUT
++            if (std::strcmp(argv[1],"--pointer-abi")==0) {
++                pointerAbi();
++                std::cout<<"PASS: "<<checks<<" pointer ABI checks\n";
++                return 0;
++            }
++            if (std::strcmp(argv[1],"--pointer-dispatch")==0) {
++                check(MSYS_Init()!=0,"init mouse system");
++                pointerDispatch();
++                MSYS_Shutdown();
++                std::cout<<"PASS: "<<checks<<" pointer dispatch checks\n";
++                return 0;
++            }
++#endif
++            if (std::strcmp(argv[1],"--pointer")!=0) return 2;
++            check(MSYS_Init()!=0,"init mouse system");
++            pointerMatrix();
++            MSYS_Shutdown();
++            return 0;
++        }
++        if (argc!=1) return 2;
+         check(sgp::ConfigureNativeVideo(32,20,16,8,"P710 original GameLoop mouse contracts") && InitializeVideoManager(nullptr,0,nullptr),"open native owned window");
+         check(std::strcmp(sgp::NativeVideoDriver(),"x11")==0,"real X11 window required");
+         check(InitializeInputManager(),"bind actual input service");

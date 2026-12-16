@@ -1,0 +1,177 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+index b7459a6..947c6f2 100644
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -552,7 +552,7 @@ void ScrollString( )
+ 		}
+ 
+ 		//check if new meesage we have not seen since mapscreen..if so, beep
+-			if( ( fOkToBeepNewMessage == TRUE ) && ( gpDisplayList[ ubLines - 2 ] == NULL ) && ( ( guiCurrentScreen == GAME_SCREEN ) || ( guiCurrentScreen == MAP_SCREEN ) ) && ( gfFacePanelActive == FALSE ) )
++			if( ( fOkToBeepNewMessage == TRUE ) && ( ubLines == 1 || gpDisplayList[ ubLines - 2 ] == NULL ) && ( ( guiCurrentScreen == GAME_SCREEN ) || ( guiCurrentScreen == MAP_SCREEN ) ) && ( gfFacePanelActive == FALSE ) )
+ 			{
+ 				PlayNewMessageSound( );
+ 			}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index da77315..4f9f72b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1087,6 +1087,8 @@ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+ add_test(NAME saves.original_map_message_utf16 COMMAND p710_native_map_message_save_tests)
+ target_link_options(p710_native_map_message_save_tests PRIVATE
++  "LINKER:--wrap=_Z21PlayJA2SampleFromFilePKcjjjj"
++  "LINKER:--wrap=_Z14SoundIsPlayingj"
+   "LINKER:--wrap=_Z14isWidescreenUIv"
+   "LINKER:--wrap=_Z17SetFontDestBufferjiiiih"
+   "LINKER:--wrap=_Z7SetFonti"
+@@ -1108,6 +1110,7 @@ target_link_options(p710_native_map_message_save_tests PRIVATE
+   "LINKER:--wrap=_ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag")
+ add_test(NAME save.display_matrix COMMAND p710_native_map_message_save_tests --display)
+ add_test(NAME save.scroll_matrix COMMAND p710_native_map_message_save_tests --scroll)
++add_test(NAME save.tone_matrix COMMAND p710_native_map_message_save_tests --tone)
+ add_test(NAME save.route_matrix COMMAND p710_native_map_message_save_tests --route)
+ add_test(NAME save.message_matrix COMMAND p710_native_map_message_save_tests --msg)
+ add_test(NAME save.message_written COMMAND p710_native_map_message_save_tests --written)
+diff --git a/tests/native-core/native_map_message_save_tests.cpp b/tests/native-core/native_map_message_save_tests.cpp
+index c2cd642..2a81d2f 100644
+--- a/tests/native-core/native_map_message_save_tests.cpp
++++ b/tests/native-core/native_map_message_save_tests.cpp
+@@ -894,6 +894,8 @@ void routeDispatch() {
+ #include "screenids.h"
+ #include "GameSettings.h"
+ #include "Render Dirty.h"
++#include "Sound Control.h"
++extern BOOLEAN gfFacePanelActive;
+ extern UINT16 SCREEN_HEIGHT;
+ extern UINT32 guiBaseJA2Clock, guiDialogueLastQuoteTime, guiDialogueLastQuoteDelay;
+ extern BOOLEAN fTextBoxMouseRegionCreated, fDialogueBoxDueToLastMessage;
+@@ -903,7 +905,7 @@ extern ScrollStringStPtr AddString(STR16, UINT16, UINT32, BOOLEAN, UINT8);
+ 
+ namespace {
+ namespace scroll_test {
+-enum Kind { Reg = 1, Pos, Disabled, Removed, Restored, Quote, Other };
++enum Kind { Reg = 1, Pos, Disabled, Removed, Restored, Quote, Other, Beep, Playing };
+ struct Event { Kind kind; INT32 id, x, y, left, top; UINT32 flags, arg; };
+ Event events[128];
+ unsigned used, read;
+@@ -1074,6 +1076,106 @@ extern "C" void __wrap__Z32ShutDownLastQuoteTacticalTextBoxv() {
+     scroll_test::emit({scroll_test::Quote, 0, 0, 0, 0, 0, 0, 0});
+ }
+ 
++namespace {
++namespace scroll_test {
++ScrollStringStPtr expectedHead;
++bool simulatePlaying, busy;
++
++void soundEvent(Kind kind) {
++    check(pStringS == expectedHead && (!pStringS || !pStringS->pPrev), "Ton vor dem Kopfwechsel");
++    emit({kind, nextId - 1, INT32(guiCurrentScreen), 0, 0, 0, 0, 0});
++}
++
++void toneMatrix() {
++    for (UINT8 lines : {1, 2, 3, 36}) {
++        // Pro Durchlauf nur eine Sperre. Auf der Karte bleibt die Meldung in der Warteschlange.
++        for (int mode = 0; mode < 5; ++mode) {
++            Case c(lines);
++            const UINT32 screen = mode == 1 ? MAP_SCREEN : mode == 2 ? LAPTOP_SCREEN : GAME_SCREEN;
++            guiCurrentScreen = screen;
++            gfFacePanelActive = mode == 3;
++            fOkToBeepNewMessage = mode != 4;
++            record32(guiCurrentScreen);
++            record32(gfFacePanelActive);
++            record32(fOkToBeepNewMessage);
++            auto head = enqueue(1);
++            if (screen == MAP_SCREEN) {
++                tick(99);
++                check(guiCurrentScreen == MAP_SCREEN && pStringS == head, "Meldung auf der Karte verbraucht");
++                done(1);
++                guiCurrentScreen = GAME_SCREEN;
++            }
++            const int count = mode == 0 ? std::max<int>(2, lines) : 1;
++            for (int i = 0; i < count; ++i) {
++                expectedHead = i + 1 < count ? enqueue(1) : nullptr;
++                check(pStringS == head && head->pNext == expectedHead, "Meldungsreihenfolge vor Anzeige");
++                const UINT32 before = guiCurrentScreen;
++                tick(100 + i);
++                if (lines == 1 && i == 1) take(Removed, 0);
++                reg(i, 330);
++                for (int slot = 0; slot <= i && slot < lines; ++slot) pos(i - slot, 330 - 11 * slot);
++                if (mode <= 1 && (lines == 1 || i + 2 < lines)) {
++                    const auto e = take(Beep, i);
++                    check(e.x == GAME_SCREEN, "Ton auf falschem Bildschirm");
++                }
++                check(guiCurrentScreen == before && pStringS == expectedHead, "Bildschirm oder Restliste verändert");
++                record32(guiCurrentScreen);
++                stamp(head, i, 100 + i);
++                check(head->iVideoOverlay == i, "Falsche Meldung angezeigt");
++                done(expectedHead ? 1 : 0);
++                head = expectedHead;
++            }
++            tick(200);
++            check(guiCurrentScreen == (mode == 2 ? LAPTOP_SCREEN : GAME_SCREEN), "Bildschirm nach Leeraufruf");
++            done(0);
++            c.finish();
++        }
++        if (lines != 1 && lines != 36) continue;
++        // Beim zweiten Einfügen läuft der erste Ton noch. Erst der dritte Aufruf startet erneut.
++        Case c(lines);
++        gfFacePanelActive = FALSE;
++        fOkToBeepNewMessage = TRUE;
++        for (int i = 0; i < 3; ++i) {
++            simulatePlaying = i == 0;
++            busy = i == 1;
++            const auto head = enqueue(1);
++            tick(100 + i);
++            if (lines == 1 && i > 0) take(Removed, i - 1);
++            reg(i, 330);
++            for (int slot = 0; slot <= i && slot < lines; ++slot) pos(i - slot, 330 - 11 * slot);
++            if (i > 0) take(Playing, i);
++            if (!busy) take(Beep, i);
++            check(guiCurrentScreen == GAME_SCREEN && !pStringS, "Tonfolge oder Restliste verändert");
++            stamp(head, i, 100 + i);
++            check(head->iVideoOverlay == i, "Falsche Meldung bei laufendem Ton");
++            done(0);
++        }
++        c.finish();
++    }
++}
++}
++}
++
++extern "C" UINT32 __real__Z21PlayJA2SampleFromFilePKcjjjj(const char*, UINT32, UINT32, UINT32, UINT32);
++extern "C" UINT32 __wrap__Z21PlayJA2SampleFromFilePKcjjjj(
++    const char* file, UINT32 rate, UINT32 volume, UINT32 loops, UINT32 pan) {
++    using namespace scroll_test;
++    if (!active) return __real__Z21PlayJA2SampleFromFilePKcjjjj(file, rate, volume, loops, pan);
++    check(file && !std::strcmp(file, "Sounds\\newbeep.wav") && rate == RATE_11025 &&
++          volume == MIDVOLUME && loops == 1 && pan == MIDDLEPAN, "Falscher Meldungston");
++    soundEvent(Beep);
++    return simulatePlaying ? 7u : NO_SAMPLE;
++}
++
++extern "C" BOOLEAN __real__Z14SoundIsPlayingj(UINT32);
++extern "C" BOOLEAN __wrap__Z14SoundIsPlayingj(UINT32 id) {
++    using namespace scroll_test;
++    if (!active) return __real__Z14SoundIsPlayingj(id);
++    check(id == 7, "Falsche Tonkennung");
++    soundEvent(Playing);
++    return busy;
++}
++
+ void scrollMatrix() {
+     using namespace scroll_test;
+     for (unsigned limit = 1; limit <= 36; ++limit) {
+@@ -1610,6 +1712,13 @@ int main(int argc, char** argv) {
+             return 0;
+         }
+ #endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--tone-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--tone"))) {
++            scroll_test::toneMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " tone checks digest=0x" << std::hex << digest << "\n";
++            return 0;
++        }
+         recording = argc == 2 && !std::strcmp(argv[1], "--scroll-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--scroll"))) {
+             scrollMatrix();

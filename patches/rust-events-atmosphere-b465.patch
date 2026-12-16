@@ -1,0 +1,809 @@
+diff --git a/TileEngine/environment.cpp b/TileEngine/environment.cpp
+index 557178c..522aafc 100644
+--- a/TileEngine/environment.cpp
++++ b/TileEngine/environment.cpp
+@@ -164,6 +164,29 @@ UINT8		gubGlobalTemperature = 0;
+ // local prototypes
+ void EnvDoLightning(void);
+ 
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++static bool ApplyWeatherLoop(UINT32 weather)
++{
++    static_assert(WEATHER_FORECAST_NORMAL == 0 && WEATHER_FORECAST_RAIN == 1 &&
++                  WEATHER_FORECAST_THUNDERSHOWERS == 2 && WEATHER_FORECAST_SANDSTORM == 3 &&
++                  WEATHER_FORECAST_SNOW == 4 && WEATHER_FORECAST_MAX == 5 && TRUE == 1);
++    const auto loop = ja2_event_weather_loop(weather, gGameSettings.fOptions[TOPTION_RAIN_SOUND],
++                                             guiRainLoop != NO_SAMPLE);
++    switch (loop.action)
++    {
++        case 0: break;
++        case 1:
++            SoundStop(guiRainLoop);
++            guiRainLoop = NO_SAMPLE;
++            break;
++        case 2: guiRainLoop = PlayJA2Ambient(RAIN_1, loop.volume, 0); break;
++        case 3: guiRainLoop = PlayJA2Ambient(WIND, loop.volume, 0); break;
++        default: std::abort();
++    }
++    return loop.check_lightning != 0;
++}
++#endif
++
+ // polled by the game to handle time/atmosphere changes from gamescreen
+ void EnvironmentController( BOOLEAN fCheckForLights )
+ {
+@@ -173,6 +196,9 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 	// do none of this stuff in the basement or caves
+ 	if( gfBasement || gfCaves )
+ 	{
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++        ApplyWeatherLoop(WEATHER_FORECAST_NORMAL);
++#else
+ 		if (gGameSettings.fOptions[ TOPTION_RAIN_SOUND ] == TRUE)
+ 		{
+ 			if ( guiRainLoop != NO_SAMPLE )
+@@ -181,6 +207,7 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 				guiRainLoop = NO_SAMPLE;
+ 			}
+ 		}
++#endif
+ 
+ 		return;
+ 	}
+@@ -202,6 +229,11 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 		// ONly do indooors
+ 		if( !gfBasement && !gfCaves )
+ 		{
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++            if (ApplyWeatherLoop(SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather) &&
++                SectorInfo[SECTOR(gWorldSectorX, gWorldSectorY)].usWeather == WEATHER_FORECAST_THUNDERSHOWERS)
++                EnvDoLightning();
++#else
+ 			if ( SectorInfo[SECTOR( gWorldSectorX, gWorldSectorY )].usWeather == WEATHER_FORECAST_RAIN 
+ 				 || SectorInfo[SECTOR( gWorldSectorX, gWorldSectorY )].usWeather == WEATHER_FORECAST_THUNDERSHOWERS 
+ 				 || SectorInfo[SECTOR( gWorldSectorX, gWorldSectorY )].usWeather == WEATHER_FORECAST_SANDSTORM )
+@@ -242,6 +274,7 @@ void EnvironmentController( BOOLEAN fCheckForLights )
+ 					}
+ 				}
+ 			}
++#endif
+ 		}
+ 
+ 		if ( gfDoLighting && fCheckForLights )
+@@ -410,6 +443,9 @@ void BuildDayAmbientSounds( )
+ 	//guiRainLoop = NO_SAMPLE;
+ 
+ 	//rain
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++    ApplyWeatherLoop(WEATHER_FORECAST_NORMAL);
++#else
+ 	if (gGameSettings.fOptions[ TOPTION_RAIN_SOUND ] == TRUE)
+ 	{
+ 		if ( guiRainLoop != NO_SAMPLE )
+@@ -418,6 +454,7 @@ void BuildDayAmbientSounds( )
+ 			guiRainLoop = NO_SAMPLE;
+ 		}
+ 	}
++#endif
+ 	//end rain
+ }
+ 
+@@ -1014,23 +1051,41 @@ UINT8 GetTimeOfDayAmbientLightLevel()
+ 
+ void	ChangeWeather( UINT8 aSector, UINT8 aType )
+ {
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++    const auto current = ja2_event_weather_sector(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++    const auto previous = aType < WEATHER_FORECAST_MAX ? SectorInfo[aSector].usWeather : 0u;
++    const auto change = ja2_event_change_weather(previous, aType, aSector, current, gfBasement || gfCaves);
++    if (change.invalid)
++#else
+ 	if ( aType >= WEATHER_FORECAST_MAX )
++#endif
+ 	{
+ 		ScreenMsg( FONT_MCOLOR_LTYELLOW, MSG_TESTVERSION, L"Error in ChangeWeather(): Invalid weather" );
+ 		return;
+ 	}
+ 
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++    if (change.write)
++    {
++        if (change.notify)
++        {
++            if (change.relight)
++#else
+ 	if ( SectorInfo[aSector].usWeather != aType )
+ 	{
+ 		if ( SECTOR( gWorldSectorX, gWorldSectorY ) == aSector && !gbWorldSectorZ )
+ 		{
+ 			if ( !gfBasement && !gfCaves )
++#endif
+ 				gfDoLighting = TRUE;
+ 
+ 			CHAR16 pStrSectorName[128];
+ 			GetSectorIDString( SECTORX( aSector ), SECTORY( aSector ), 0, pStrSectorName, TRUE );
+ 
+-			ScreenMsg( FONT_MCOLOR_LTYELLOW, MSG_INTERFACE, L"%s: Changed weather from %s to %s", pStrSectorName, szWeatherTypeText[SectorInfo[aSector].usWeather], szWeatherTypeText[aType] );
++            const auto prior = SectorInfo[aSector].usWeather;
++            if (prior < WEATHER_FORECAST_MAX)
++                ScreenMsg(FONT_MCOLOR_LTYELLOW, MSG_INTERFACE, L"%s: Changed weather from %s to %s",
++                          pStrSectorName, szWeatherTypeText[prior], szWeatherTypeText[aType]);
+ 		}
+ 
+ 		// Flugente: additional dialogue
+@@ -1043,11 +1098,17 @@ void	ChangeWeather( UINT8 aSector, UINT8 aType )
+ 
+ UINT8	GetWeatherInCurrentSector()
+ {
++#if defined(P710_RUST_EVENTS) && !defined(USE_AGGRESSIVE_ASSERTIONS)
++    const auto current = ja2_event_weather_sector(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++    return current < 256 ? static_cast<UINT8>(SectorInfo[current].usWeather)
++                         : static_cast<UINT8>(WEATHER_FORECAST_NORMAL);
++#else
+ 	// no weather underground!
+ 	if ( gbWorldSectorZ )
+ 		return WEATHER_FORECAST_NORMAL;
+ 	
+ 	return SectorInfo[SECTOR( gWorldSectorX, gWorldSectorY )].usWeather;
++#endif
+ }
+ 
+ //end rain
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 90e370a..f6d4efe 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2550,12 +2550,40 @@ if(P710_RUST_EVENTS)
+   add_test(NAME events.forecast_dispatch COMMAND p710_native_forecast_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_atmosphere_tests "${P710_ENGINE_ROOT}/tests/native-core/native_atmosphere_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
++target_link_libraries(p710_native_atmosphere_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_atmosphere_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_atmosphere_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_atmosphere_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_atmosphere_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME events.atmosphere COMMAND p710_native_atmosphere_tests --matrix)
++add_test(NAME events.atmosphere_bounds COMMAND p710_native_atmosphere_tests --bounds)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_atmosphere_tests p710_rust_audio_header)
++endif()
++if(P710_RUST_EVENTS)
++  add_dependencies(p710_native_atmosphere_tests p710_rust_event_header)
++  target_compile_definitions(p710_native_atmosphere_tests PRIVATE P710_RUST_EVENTS)
++  target_link_libraries(p710_native_atmosphere_tests PRIVATE ja2_event_ffi)
++  target_link_options(p710_native_atmosphere_tests PRIVATE
++    "LINKER:--wrap=ja2_event_weather_sector" "LINKER:--wrap=ja2_event_change_weather"
++    "LINKER:--wrap=ja2_event_weather_loop")
++  add_test(NAME events.atmosphere_abi COMMAND p710_native_atmosphere_tests --abi)
++  add_test(NAME events.atmosphere_dispatch COMMAND p710_native_atmosphere_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+ target_link_libraries(p710_native_ambient_tests PRIVATE p710_engine_contract)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_ambient_tests p710_rust_event_header)
++  target_link_libraries(p710_native_ambient_tests PRIVATE ja2_event_ffi)
+ endif()
+ target_compile_options(p710_native_ambient_tests PRIVATE -ffunction-sections -fdata-sections)
+ target_link_options(p710_native_ambient_tests PRIVATE -Wl,--gc-sections)
+diff --git a/tests/native-core/native_ambient_tests.cpp b/tests/native-core/native_ambient_tests.cpp
+index 477d411..bd2340f 100644
+--- a/tests/native-core/native_ambient_tests.cpp
++++ b/tests/native-core/native_ambient_tests.cpp
+@@ -173,6 +173,7 @@ void FileClose(HWFILE h) {
+     if (closeFault) throw Fault::Close;
+ }
+ BOOLEAN SoundStopAllRandom(void) { observe({StopRandom}); return FALSE; }
++UINT32 PlayJA2Ambient(UINT32, UINT32, UINT32) { check(false, "Unerwarteter Klangstart beim Tagesaufbau"); return NO_SAMPLE; }
+ BOOLEAN SoundStop(UINT32 id) {
+     check(guiRainLoop == id, "Regenloop vor dem Stoppen verändert");
+     observe({Stop, id}); return FALSE;
+diff --git a/tests/native-core/native_atmosphere_tests.cpp b/tests/native-core/native_atmosphere_tests.cpp
+new file mode 100644
+index 0000000..b426ed2
+--- /dev/null
++++ b/tests/native-core/native_atmosphere_tests.cpp
+@@ -0,0 +1,571 @@
++#include <array>
++#include <cstdarg>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cwchar>
++#include <initializer_list>
++#include <string_view>
++#include <type_traits>
++#include <vector>
++
++#include "sgp.h"
++#include "environment.h"
++#include "lighting.h"
++#include "renderworld.h"
++#include "Game Clock.h"
++#include "Game Events.h"
++#include "GameSettings.h"
++#include "Campaign Types.h"
++#include "Campaign.h"
++#include "Overhead.h"
++#include "Ambient Control.h"
++#include "Sound Control.h"
++#include "connect.h"
++#include "random.h"
++#include "opplist.h"
++#include "strategicmap.h"
++#include "Dialogue Control.h"
++#include "message.h"
++#include "Text.h"
++
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#endif
++
++std::vector<SECTORINFO> SectorInfo(256);
++SECTOR_EXT_DATA SectorExternalData[256][4]{};
++INT16 gWorldSectorX = 2, gWorldSectorY = 3;
++INT8 gbWorldSectorZ = 0;
++bool is_networked = false;
++BOOLEAN gfPauseDueToPlayerGamePause = FALSE;
++UINT8 ubAmbientLightLevel = 0;
++GAME_SETTINGS gGameSettings{};
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++TacticalStatusType gTacticalStatus{};
++UINT32 guiBaseJA2Clock = 0;
++LIGHT_SPRITE LightSprites[MAX_LIGHT_SPRITES]{};
++AMBIENTDATA_STRUCT gAmbData[MAX_AMBIENT_SOUNDS]{};
++INT16 gsNumAmbData = 0;
++
++extern BOOLEAN gfDoLighting, gfBasement, gfCaves, fTimeOfDayControls;
++extern UINT32 guiRainLoop, guiEnvTime, guiEnvDay;
++
++namespace {
++using U = std::uint32_t;
++using B = std::uint8_t;
++using Row = std::array<U, 6>;
++constexpr U local = 33, remote = 34, nil = NO_SAMPLE, big = UINT32_MAX;
++constexpr B clear = WEATHER_FORECAST_NORMAL, rain = WEATHER_FORECAST_RAIN,
++    thunder = WEATHER_FORECAST_THUNDERSHOWERS, wind = WEATHER_FORECAST_SANDSTORM,
++    snow = WEATHER_FORECAST_SNOW;
++constexpr U handle = 0x12345678;
++enum Tag : U { Before = 1, After, Position, Audio, Weather, Result,
++               Name, WeatherMessage, Error, Dialogue, Hour, Play, Stop, Ranged, Strike };
++enum class Mode { Matrix, Record, Bounds, Abi, Dispatch };
++Mode mode = Mode::Matrix;
++U checks, step, hour = 8, startResult = handle;
++std::uint64_t digest = 0xcbf29ce484222325ULL;
++std::vector<Row> expected;
++std::size_t cursor;
++bool editName, editDialogue, editHour, editStop;
++U nameWeather, dialogueWeather, target = local, onPlay = big;
++const CHAR16* nameBuffer;
++CHAR16 w0[] = L"klar", w1[] = L"Regen", w2[] = L"Gewitter",
++       w3[] = L"Wind", w4[] = L"Schnee";
++constexpr CHAR16 name[] = L"Testsektor";
++constexpr CHAR16 format[] = L"%s: Changed weather from %s to %s";
++constexpr CHAR16 error[] = L"Error in ChangeWeather(): Invalid weather";
++
++void check(bool ok, const char* expr, int line)
++{
++    if (!ok) {
++        std::fprintf(stderr, "FAIL atmosphere step=%u callback=%zu line=%d: %s\n",
++                     unsigned(step), cursor, line, expr);
++        std::exit(1);
++    }
++    ++checks;
++}
++#define CHECK(x) check(bool(x), #x, __LINE__)
++
++void emit(Row r)
++{
++    unsigned char bytes[24];
++    unsigned i = 0;
++    for (U v : r)
++        for (unsigned shift = 0; shift < 32; shift += 8) {
++            const auto b = static_cast<unsigned char>(v >> shift);
++            bytes[i++] = b;
++            digest = (digest ^ b) * 0x100000001b3ULL;
++        }
++    if (mode == Mode::Record && std::fwrite(bytes, 1, sizeof bytes, stdout) != sizeof bytes)
++        std::exit(1);
++}
++
++U raw(U sector)
++{
++    CHECK(sector < SectorInfo.size());
++    return SectorInfo[sector].usWeather;
++}
++
++void state()
++{
++    emit({Position, U(gWorldSectorX), U(gWorldSectorY), U(gbWorldSectorZ),
++          U(gfBasement), U(gfCaves)});
++    emit({Audio, U(gGameSettings.fOptions[TOPTION_RAIN_SOUND]), guiRainLoop,
++          guiEnvTime, guiEnvDay, U(fTimeOfDayControls)});
++    emit({Weather, U(SectorInfo.size()), SectorInfo.empty() ? 0 : raw(local),
++          SectorInfo.empty() ? 0 : raw(remote), U(gfDoLighting), ubAmbientLightLevel});
++}
++
++void observe(Row r)
++{
++    emit(r);
++    state();
++    CHECK(cursor < expected.size());
++    CHECK(r == expected[cursor]);
++    ++cursor;
++}
++
++template<class F>
++void run(U op, U a, U b, std::initializer_list<Row> rows, F call)
++{
++    ++step;
++    expected.assign(rows);
++    cursor = 0;
++    nameBuffer = nullptr;
++    emit({Before, step, op, a, b, 0});
++    state();
++    call();
++    emit({After, step, op, a, b, 0});
++    state();
++    CHECK(cursor == expected.size());
++}
++
++void current(B value)
++{
++    run(1, 0, 0, {}, [&] {
++        const auto got = GetWeatherInCurrentSector();
++        emit({Result, got, 0, 0, 0, 0});
++        CHECK(got == value);
++    });
++}
++
++void change(B sector, B request, U weather, U light, std::initializer_list<Row> rows)
++{
++    target = sector;
++    const auto audio = guiRainLoop;
++    run(2, sector, request, rows, [&] { ChangeWeather(sector, request); });
++    if (!SectorInfo.empty()) CHECK(raw(sector) == weather);
++    CHECK(U(gfDoLighting) == light && guiRainLoop == audio);
++}
++
++void poll(U audio, std::initializer_list<Row> rows)
++{
++    const auto a = raw(local), b = raw(remote);
++    const auto light = gfDoLighting;
++    run(3, 0, 0, rows, [] { EnvironmentController(FALSE); });
++    CHECK(guiRainLoop == audio && gfDoLighting == light);
++    CHECK(raw(local) == a && raw(remote) == b);
++}
++
++Row named(U old, U light) { return {Name, local % 16 + 1, local / 16 + 1, old, light, 128}; }
++Row msg(U old, U next) { return {WeatherMessage, FONT_MCOLOR_LTYELLOW, MSG_INTERFACE, old, next, old}; }
++Row speech(U sector, U request, U old, U light)
++{
++    return {Dialogue, sector % 16 + 1, sector / 16 + 1, request, old, light};
++}
++Row bad() { return {Error, FONT_MCOLOR_LTYELLOW, MSG_TESTVERSION, 0, 0, 0}; }
++Row tick() { return {Hour, hour, guiEnvTime, 0, 0, 0}; }
++Row play(U sound, U volume) { return {Play, sound, volume, 0, startResult, 0}; }
++Row stop(U audio) { return {Stop, audio, 0, 0, 0, 0}; }
++Row ranged(U start, U length, U index) { return {Ranged, EVENT_AMBIENT, start, length, index, 0}; }
++}
++
++static STR16 descriptions[] = {w0, w1, w2, w3, w4};
++STR16* szWeatherTypeText = descriptions;
++
++void GetSectorIDString(INT16 x, INT16 y, INT8 z, STR16 out, BOOLEAN detailed,
++                       std::size_t capacity)
++{
++    CHECK(z == 0 && detailed == TRUE && capacity == 128);
++    observe({Name, U(x), U(y), raw(target), U(gfDoLighting), U(capacity)});
++    std::wmemcpy(out, name, sizeof name / sizeof *name);
++    nameBuffer = out;
++    if (editName) SectorInfo[target].usWeather = nameWeather;
++}
++
++void ScreenMsg(UINT16 color, UINT8 priority, const CHAR16* fmt, ...)
++{
++    if (priority == MSG_TESTVERSION) {
++        CHECK(std::wcscmp(fmt, error) == 0);
++        observe({Error, color, priority, 0, 0, 0});
++        return;
++    }
++    CHECK(priority == MSG_INTERFACE && std::wcscmp(fmt, format) == 0);
++    using TextPtr = std::remove_cv_t<std::remove_reference_t<decltype(szWeatherTypeText[0])>>;
++    va_list args;
++    va_start(args, fmt);
++    const auto s = va_arg(args, CHAR16*);
++    const auto from = va_arg(args, TextPtr);
++    const auto to = va_arg(args, TextPtr);
++    va_end(args);
++    CHECK(nameBuffer && s == nameBuffer && std::wcscmp(s, name) == 0);
++    const auto index = [](const CHAR16* p) -> U {
++        for (U i = 0; i < WEATHER_FORECAST_MAX; ++i)
++            if (p == szWeatherTypeText[i]) return i;
++        return big;
++    };
++    observe({WeatherMessage, color, priority, index(from), index(to), raw(target)});
++}
++
++void AdditionalTacticalCharacterDialogue_AllInSector(INT16 x, INT16 y, INT8 z,
++    UINT8 ignore, UINT16 event, UINT32 a, UINT32 b, UINT32 c, INT32 grid, INT32 radius)
++{
++    CHECK(z == 0 && ignore == NO_PROFILE && event == ADE_WEATHERCHANGE);
++    CHECK(b == 0 && c == 0 && grid == -1 && radius == 0);
++    observe({Dialogue, U(x), U(y), a, raw(target), U(gfDoLighting)});
++    if (editDialogue) SectorInfo[target].usWeather = dialogueWeather;
++}
++
++UINT32 GetWorldHour()
++{
++    observe(tick());
++    if (editHour) {
++        gWorldSectorX = 3;
++        SectorInfo[remote].usWeather = thunder;
++        gGameSettings.fOptions[TOPTION_RAIN_SOUND] = TRUE;
++    }
++    return hour;
++}
++
++UINT32 PlayJA2Ambient(UINT32 a, UINT32 b, UINT32 c)
++{
++    observe({Play, a, b, c, startResult, 0});
++    if (onPlay != big) SectorInfo[remote].usWeather = onPlay;
++    return startResult;
++}
++BOOLEAN SoundStop(UINT32 id)
++{
++    observe(stop(id));
++    if (editStop) {
++        SectorInfo[remote].usWeather = thunder;
++        guiRainLoop = handle + 1;
++    }
++    return TRUE;
++}
++BOOLEAN AddSameDayRangedStrategicEvent(UINT8 id, UINT32 start, UINT32 length, UINT32 index)
++{
++    observe({Ranged, id, start, length, index, 0});
++    return TRUE;
++}
++
++UINT32 GetWorldMinutesInDay() { CHECK(false); return 0; }
++BOOLEAN IsSectorDesert(INT16, INT16) { CHECK(false); return FALSE; }
++BOOLEAN LightSpritePower(INT32, BOOLEAN) { CHECK(false); return FALSE; }
++BOOLEAN LightSetBaseLevel(UINT8) { CHECK(false); return FALSE; }
++void HandlePlayerTogglingLightEffects(BOOLEAN) { CHECK(false); }
++void SetRenderFlags(UINT32) { CHECK(false); }
++UINT32 NewRandom(UINT32) { CHECK(false); return 0; }
++UINT32 GetRndNum(UINT32 n) { observe({Strike, n, guiRainLoop, 0, 0, 0}); return 0; }
++void RenderSetShadows(BOOLEAN) { CHECK(false); }
++BOOLEAN LightAddBaseLevel(UINT32, UINT8) { CHECK(false); return FALSE; }
++void AllTeamsLookForAll(UINT8) { CHECK(false); }
++void BeginTeamTurn(UINT8) { CHECK(false); }
++
++namespace {
++void matrix()
++{
++    auto& option = gGameSettings.fOptions[TOPTION_RAIN_SOUND];
++    current(clear);
++    change(local, clear, clear, FALSE, {});
++    editName = editDialogue = true;
++    nameWeather = snow;
++    dialogueWeather = wind;
++    change(local, rain, rain, TRUE, {named(clear, TRUE), msg(snow, rain),
++                                    speech(local, rain, snow, TRUE)});
++    editName = editDialogue = false;
++    current(rain);
++    gfDoLighting = FALSE;
++    gfBasement = 2;
++    change(local, thunder, thunder, FALSE, {named(rain, FALSE), msg(rain, thunder),
++                                           speech(local, thunder, rain, FALSE)});
++    gfBasement = FALSE;
++    gfCaves = TRUE;
++    change(local, wind, wind, FALSE, {named(thunder, FALSE), msg(thunder, wind),
++                                     speech(local, wind, thunder, FALSE)});
++    gfCaves = FALSE;
++    SectorInfo[remote].usWeather = 0x101;
++    change(remote, rain, rain, FALSE, {speech(remote, rain, 0x101, FALSE)});
++    gbWorldSectorZ = -1;
++    change(local, snow, snow, FALSE, {speech(local, snow, wind, FALSE)});
++    std::vector<SECTORINFO> table;
++    table.swap(SectorInfo);
++    current(clear);
++    gbWorldSectorZ = 1;
++    current(clear);
++    gbWorldSectorZ = 0;
++    change(local, WEATHER_FORECAST_MAX, 0, FALSE, {bad()});
++    change(255, 255, 0, FALSE, {bad()});
++    table.swap(SectorInfo);
++    current(snow);
++    for (const auto& xy : std::array<std::array<INT16, 2>, 8>{{
++        {1,1}, {16,16}, {0,1}, {-1,-1}, {INT16_MIN,INT16_MAX}, {INT16_MAX,INT16_MIN},
++        {0,0}, {2,3}
++    }}) {
++        gWorldSectorX = xy[0];
++        gWorldSectorY = xy[1];
++        const auto id = B((int(xy[1])-1)*16+int(xy[0])-1);
++        SectorInfo[id].usWeather = 0x100u + id;
++        current(id);
++    }
++    for (U rawValue : {5U, 0x101U, big}) {
++        SectorInfo[local].usWeather = rawValue;
++        current(static_cast<B>(rawValue));
++    }
++
++    guiRainLoop = nil;
++    fTimeOfDayControls = FALSE;
++    SectorInfo[local].usWeather = rain;
++    option = TRUE;
++    poll(nil, {});
++    fTimeOfDayControls = TRUE;
++    option = FALSE;
++    poll(nil, {tick()});
++    CHECK(guiEnvTime == hour);
++    option = 2;
++    poll(nil, {tick()});
++    option = TRUE;
++    startResult = nil;
++    poll(nil, {tick(), play(RAIN_1, 70)});
++    startResult = handle;
++    poll(handle, {tick(), play(RAIN_1, 70)});
++    SectorInfo[local].usWeather = thunder;
++    poll(handle, {tick()});
++    SectorInfo[local].usWeather = snow;
++    option = 2;
++    poll(handle, {tick()});
++    option = TRUE;
++    poll(nil, {tick(), stop(handle)});
++    SectorInfo[local].usWeather = wind;
++    poll(handle, {tick(), play(WIND, 105)});
++    gfCaves = 2;
++    option = 2;
++    poll(handle, {});
++    option = TRUE;
++    poll(nil, {stop(handle)});
++    gfCaves = FALSE;
++    gfBasement = TRUE;
++    poll(nil, {});
++    gfBasement = FALSE;
++    option = FALSE;
++    hour = 0;
++    editHour = true;
++    run(3, 0, 0, {tick(), play(RAIN_1, 140)}, [] { EnvironmentController(FALSE); });
++    CHECK(guiRainLoop == handle && guiEnvTime == 0 && gWorldSectorX == 3);
++    CHECK(raw(local) == wind && raw(remote) == thunder && gfDoLighting == FALSE);
++    editHour = false;
++    SectorInfo[remote].usWeather = 0x101;
++    poll(nil, {tick(), stop(handle)});
++
++    static_assert(MAX_AMBIENT_SOUNDS >= 5);
++    gsNumAmbData = MAX_AMBIENT_SOUNDS + 1;
++    for (auto& a : gAmbData) a.ubTimeCatagory = 0xff;
++    gAmbData[0].ubTimeCatagory = AMB_TOD_NIGHT;
++    gAmbData[2].ubTimeCatagory = AMB_TOD_DAWN;
++    gAmbData[3].ubTimeCatagory = AMB_TOD_DAY;
++    gAmbData[4].ubTimeCatagory = AMB_TOD_DUSK;
++    guiEnvDay = 7;
++    guiRainLoop = handle;
++    option = 2;
++    run(4, 0, 0, {ranged(1275, 572, 0), ranged(407, 18, 2),
++                  ranged(425, 832, 3), ranged(1257, 18, 4)}, BuildDayAmbientSounds);
++    CHECK(guiRainLoop == handle && guiEnvDay == 7);
++    ++guiEnvDay;
++    option = TRUE;
++    run(4, 0, 0, {ranged(1275, 572, 0), ranged(407, 18, 2),
++                  ranged(425, 832, 3), ranged(1257, 18, 4), stop(handle)}, BuildDayAmbientSounds);
++    CHECK(guiRainLoop == nil && guiEnvDay == 8 && raw(remote) == 0x101);
++    gsNumAmbData = 0;
++    run(4, 0, 0, {}, BuildDayAmbientSounds);
++    CHECK(guiRainLoop == nil);
++
++    guiBaseJA2Clock = 16;
++    SectorInfo[remote].usWeather = snow;
++    guiRainLoop = handle;
++    editStop = true;
++    run(3, 0, 0, {tick(), stop(handle)}, [] { EnvironmentController(FALSE); });
++    CHECK(guiRainLoop == nil && raw(remote) == thunder);
++    editStop = false;
++    onPlay = rain;
++    run(3, 0, 0, {tick(), play(RAIN_1, 140)}, [] { EnvironmentController(FALSE); });
++    CHECK(guiRainLoop == handle && raw(remote) == rain);
++    guiRainLoop = nil;
++    onPlay = thunder;
++    run(3, 0, 0, {tick(), play(RAIN_1, 70), {Strike, 3, handle, 0, 0, 0},
++                   {Strike, 600, handle, 0, 0, 0}}, [] { EnvironmentController(FALSE); });
++    CHECK(guiRainLoop == handle && raw(remote) == thunder);
++}
++
++void bounds()
++{
++    guiRainLoop = nil;
++    editName = true;
++    for (U invalid : {5U, 0x101U, big}) {
++        SectorInfo[local].usWeather = clear;
++        gfDoLighting = FALSE;
++        nameWeather = invalid;
++        change(local, rain, rain, TRUE, {named(clear, TRUE), speech(local, rain, invalid, TRUE)});
++        current(rain);
++        SectorInfo[local].usWeather = invalid;
++        gfDoLighting = FALSE;
++        editName = false;
++        change(local, snow, snow, TRUE, {named(invalid, TRUE), speech(local, snow, invalid, TRUE)});
++        SectorInfo[local].usWeather = invalid;
++        editName = true;
++        nameWeather = wind;
++        change(local, rain, rain, TRUE, {named(invalid, TRUE), msg(wind, rain),
++                                         speech(local, rain, wind, TRUE)});
++    }
++    editName = false;
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2WeatherChange) == 4 && alignof(Ja2WeatherChange) == 1);
++static_assert(offsetof(Ja2WeatherChange, invalid) == 0 && offsetof(Ja2WeatherChange, write) == 1 &&
++              offsetof(Ja2WeatherChange, notify) == 2 && offsetof(Ja2WeatherChange, relight) == 3);
++static_assert(sizeof(Ja2WeatherLoop) == 3 && alignof(Ja2WeatherLoop) == 1);
++static_assert(offsetof(Ja2WeatherLoop, action) == 0 && offsetof(Ja2WeatherLoop, volume) == 1 &&
++              offsetof(Ja2WeatherLoop, check_lightning) == 2);
++enum Patch { None, Sector, Quiet, Dark, NoWrite, Invalid, Wind, Hold };
++Patch patch;
++U intercepted;
++#endif
++}
++
++#ifdef P710_RUST_EVENTS
++extern "C" {
++std::uint16_t __real_ja2_event_weather_sector(std::int16_t, std::int16_t, std::int8_t);
++Ja2WeatherChange __real_ja2_event_change_weather(U, B, B, std::uint16_t, B);
++Ja2WeatherLoop __real_ja2_event_weather_loop(U, B, B);
++
++std::uint16_t __wrap_ja2_event_weather_sector(std::int16_t x, std::int16_t y, std::int8_t z)
++{
++    const auto r = __real_ja2_event_weather_sector(x, y, z);
++    if (patch != Sector) return r;
++    CHECK(x == 2 && y == 3 && z == 0 && r == local);
++    ++intercepted;
++    return remote;
++}
++Ja2WeatherChange __wrap_ja2_event_change_weather(U old, B request, B sector,
++                                                std::uint16_t here, B covered)
++{
++    auto r = __real_ja2_event_change_weather(old, request, sector, here, covered);
++    if (patch != Quiet && patch != Dark && patch != NoWrite && patch != Invalid) return r;
++    CHECK(old == clear && request == rain && sector == target && here == local && !covered);
++    CHECK(r.write == 1 && r.invalid == 0);
++    ++intercepted;
++    if (patch == Quiet) r.notify = r.relight = 0;
++    if (patch == Dark) r.relight = 0;
++    if (patch == NoWrite) r.write = 0;
++    if (patch == Invalid) r = {1, 0, 0, 0};
++    return r;
++}
++Ja2WeatherLoop __wrap_ja2_event_weather_loop(U weather, B enabled, B active)
++{
++    auto r = __real_ja2_event_weather_loop(weather, enabled, active);
++    if (patch == Wind) {
++        CHECK(weather == rain && enabled == TRUE && !active && r.action == 2 && r.volume == 70);
++        ++intercepted;
++        r.action = 3;
++        r.volume = 93;
++    } else if (patch == Hold) {
++        CHECK(weather == snow && enabled == TRUE && active == TRUE && r.action == 1);
++        ++intercepted;
++        r.action = 0;
++    }
++    return r;
++}
++}
++
++namespace {
++void abi()
++{
++    for (U i = 0; i < 256; ++i)
++        for (INT8 z : {INT8(0), INT8(1), INT8(-1), INT8(-128)}) {
++            const auto r = __real_ja2_event_weather_sector(i % 16 + 1, i / 16 + 1, z);
++            CHECK(r == (z ? 256 : i));
++            emit({1, i, U(z), r, 0, 0});
++        }
++    const auto c = [](U old, B next, B sector, std::uint16_t here, B covered,
++                      B invalid, B write, B notify, B relight) {
++        const auto r = __real_ja2_event_change_weather(old, next, sector, here, covered);
++        CHECK(r.invalid == invalid && r.write == write && r.notify == notify && r.relight == relight);
++        emit({2, old, next, U(sector) | U(here) << 8 | U(covered) << 24,
++              U(r.invalid) | U(r.write) << 8 | U(r.notify) << 16 | U(r.relight) << 24, 0});
++    };
++    c(clear, 255, 255, 256, 0, 1, 0, 0, 0);
++    c(rain, rain, 255, 255, 0, 0, 0, 0, 0);
++    c(clear, rain, 255, 255, 0, 0, 1, 1, 1);
++    c(clear, rain, 255, 255, 2, 0, 1, 1, 0);
++    c(0x101, rain, 255, 256, 0, 0, 1, 0, 0);
++    c(big, snow, 0, 255, 0, 0, 1, 0, 0);
++    for (U weather : {U(clear), U(rain), U(thunder), U(wind), U(snow), 5U, 0x101U, big})
++        for (B enabled : {B(0), B(1), B(2), B(255)})
++            for (B active : {B(0), B(1)}) {
++                const auto r = __real_ja2_event_weather_loop(weather, enabled, active);
++                const bool wet = weather == rain || weather == thunder || weather == wind;
++                const B action = enabled != TRUE ? 0 : wet ? (active ? 0 : weather == wind ? 3 : 2)
++                                                                : (active ? 1 : 0);
++                CHECK(r.action == action && r.check_lightning == wet);
++                CHECK(r.volume == (action < 2 ? 0 : weather == thunder ? 140 : weather == wind ? 105 : 70));
++                emit({3, weather, enabled, active, r.action, U(r.volume) | U(r.check_lightning) << 8});
++            }
++}
++
++void dispatch()
++{
++    const auto arm = [](Patch p) { intercepted = 0; patch = p; };
++    const auto hit = [] { CHECK(intercepted == 1); patch = None; };
++    SectorInfo[remote].usWeather = snow;
++    arm(Sector); current(snow); hit();
++    arm(Quiet); change(local, rain, rain, FALSE, {speech(local, rain, clear, FALSE)}); hit();
++    SectorInfo[local].usWeather = clear;
++    arm(Dark); change(local, rain, rain, FALSE, {named(clear, FALSE), msg(clear, rain),
++                                               speech(local, rain, clear, FALSE)}); hit();
++    SectorInfo[remote].usWeather = clear;
++    arm(NoWrite); change(remote, rain, clear, FALSE, {}); hit();
++    arm(Invalid); change(remote, rain, clear, FALSE, {bad()}); hit();
++    guiRainLoop = nil;
++    fTimeOfDayControls = TRUE;
++    gGameSettings.fOptions[TOPTION_RAIN_SOUND] = TRUE;
++    arm(Wind); poll(handle, {tick(), play(WIND, 93)}); hit();
++    SectorInfo[local].usWeather = snow;
++    arm(Hold); poll(handle, {tick()}); hit();
++}
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    CHECK(argc == 2);
++    const std::string_view arg(argv[1]);
++    const char* suffix = "";
++    if (arg == "--matrix") matrix();
++    else if (arg == "--record") {
++        mode = Mode::Record;
++        matrix();
++        return std::fflush(stdout) == 0 ? 0 : 1;
++    } else if (arg == "--bounds") {
++        mode = Mode::Bounds; suffix = " bounds"; bounds();
++#ifdef P710_RUST_EVENTS
++    } else if (arg == "--abi") {
++        mode = Mode::Abi; suffix = " ABI"; abi();
++    } else if (arg == "--dispatch") {
++        mode = Mode::Dispatch; suffix = " dispatch"; dispatch();
++#endif
++    } else CHECK(false);
++    std::printf("PASS: %u atmosphere%s checks digest=0x%016llx\n",
++                unsigned(checks), suffix, static_cast<unsigned long long>(digest));
++}
+diff --git a/tests/native-core/native_forecast_tests.cpp b/tests/native-core/native_forecast_tests.cpp
+index 1c13033..6ea140c 100644
+--- a/tests/native-core/native_forecast_tests.cpp
++++ b/tests/native-core/native_forecast_tests.cpp
+@@ -278,6 +278,7 @@ BOOLEAN AddSameDayRangedStrategicEvent(UINT8 t, UINT32 atMinute, UINT32 len, UIN
+     observe({Ranged,t,atMinute,len,p,TRUE});
+     return TRUE;
+ }
++UINT32 PlayJA2Ambient(UINT32, UINT32, UINT32) { CHECK(false); return NO_SAMPLE; }
+ BOOLEAN SoundStop(UINT32 id) {
+     if (soundOptions) { rain(1,0,7,11); snow(0,100); }
+     observe({Stop,id,TRUE,0,0,0});
+diff --git a/tests/native-core/native_weather_tests.cpp b/tests/native-core/native_weather_tests.cpp
+index 418ace4..f8873e4 100644
+--- a/tests/native-core/native_weather_tests.cpp
++++ b/tests/native-core/native_weather_tests.cpp
+@@ -201,6 +201,7 @@ UINT32 GetWorldDay() { cb(Day,day); return day; }
+ UINT32 GetWorldTotalMin() { cb(Minute,minute); return minute; }
+ UINT32 GetRndNum(UINT32 n) { return draw(OldRng,n); }
+ UINT32 NewRandom(UINT32 n) { return draw(NewRng,n); }
++UINT32 PlayJA2Ambient(UINT32, UINT32, UINT32) { CHECK(false); return NO_SAMPLE; }
+ BOOLEAN SoundStop(UINT32 id) { cb(Stop,id,TRUE); return TRUE; }
+ BOOLEAN AddStrategicEvent(UINT8 type, UINT32 when, UINT32 param) {
+     cb(Event,type,when,param,TRUE); return TRUE;

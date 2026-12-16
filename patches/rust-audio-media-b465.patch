@@ -1,0 +1,658 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index a748046..979707e 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -145,6 +145,11 @@ add_library(p710_native_runtime STATIC
+   "${P710_ENGINE_ROOT}/sgp/NativeFontTranslation.cpp")
+ target_link_libraries(p710_native_runtime PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_runtime PRIVATE -ffunction-sections -fdata-sections)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_movies p710_rust_audio_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/NativeVideoDecoder.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
++  target_link_libraries(p710_movies PRIVATE ja2_audio_ffi)
++endif()
+ if(P710_RUST_SURFACE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/NativeCinematicsBink.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SURFACE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SURFACE)
+diff --git a/sgp/NativeAudioDecoder.cpp b/sgp/NativeAudioDecoder.cpp
+index b987ef6..23163f1 100644
+--- a/sgp/NativeAudioDecoder.cpp
++++ b/sgp/NativeAudioDecoder.cpp
+@@ -23,6 +23,10 @@ extern "C" {
+ #include <utility>
+ #include <vector>
+ 
++#ifdef P710_RUST_AUDIO
++#include "NativeMediaIO.h"
++#endif
++
+ namespace {
+ constexpr int IOBytes=32768;
+ constexpr int MaxInputSamples=32768;
+@@ -78,43 +82,7 @@ struct NativeAudioDecoder::Impl {
+         }
+         return false;
+     }
+-    static int read(void* opaque, UINT8* dest, int requested) {
+-        auto& self=*static_cast<Impl*>(opaque);
+-        if(requested<=0 || !dest) return AVERROR(EINVAL);
+-        if(self.position>=self.size) return AVERROR_EOF;
+-        const auto count=static_cast<UINT32>(std::min<std::uint64_t>(requested,self.size-self.position));
+-        if(self.memory) std::memcpy(dest,self.memory+self.position,count);
+-        else {
+-            std::lock_guard<std::mutex> lock(sourceGuard);
+-            try {
+-
+-
+-                const auto first=static_cast<UINT32>(std::min<std::uint64_t>(self.position,INT32_MAX));
+-                if(!FileSeek(self.file,first,FILE_SEEK_FROM_START)) { self.callbackError=true; return AVERROR(EIO); }
+-                auto remaining=self.position-first;
+-                while(remaining) {
+-                    const auto step=static_cast<UINT32>(std::min<std::uint64_t>(remaining,INT32_MAX));
+-                    if(!FileSeek(self.file,step,FILE_SEEK_FROM_CURRENT)) { self.callbackError=true; return AVERROR(EIO); }
+-                    remaining-=step;
+-                }
+-                UINT32 got=0;
+-                if(!FileRead(self.file,dest,count,&got) || got!=count) { self.callbackError=true; return AVERROR(EIO); }
+-            } catch(...) { self.callbackError=true; return AVERROR(EIO); }
+-        }
+-        self.position+=count; self.bytesRead+=count; return static_cast<int>(count);
+-    }
+-    static int64_t seek(void* opaque, int64_t offset, int whence) {
+-        auto& self=*static_cast<Impl*>(opaque);
+-        if(whence&AVSEEK_SIZE) return static_cast<int64_t>(self.size);
+-        whence&=~AVSEEK_FORCE;
+-        int64_t base=0;
+-        if(whence==SEEK_CUR) base=static_cast<int64_t>(self.position);
+-        else if(whence==SEEK_END) base=static_cast<int64_t>(self.size);
+-        else if(whence!=SEEK_SET) return AVERROR(EINVAL);
+-        if(offset>static_cast<int64_t>(self.size)-base || offset < -base) return AVERROR(EINVAL);
+-        self.position=static_cast<std::uint64_t>(base+offset);
+-        return static_cast<int64_t>(self.position);
+-    }
++#include "NativeAudioIO.inc"
+     bool open() {
+         closeContexts();
+         position=0; callbackError=false; packetPending=inputEof=flushSent=codecEof=finished=false;
+diff --git b/sgp/NativeAudioIO.inc b/sgp/NativeAudioIO.inc
+new file mode 100644
+index 0000000..3a282ab
+--- /dev/null
++++ b/sgp/NativeAudioIO.inc
+@@ -0,0 +1,48 @@
++#ifdef P710_RUST_AUDIO
++    static int read(void* opaque, UINT8* dest, int requested)
++    {
++        return sgp::media_io::read<true>(*static_cast<Impl*>(opaque), dest, requested, sourceGuard);
++    }
++    static int64_t seek(void* opaque, int64_t offset, int whence)
++    {
++        return sgp::media_io::seek(*static_cast<Impl*>(opaque), offset, whence);
++    }
++#else
++    static int read(void* opaque, UINT8* dest, int requested) {
++        auto& self=*static_cast<Impl*>(opaque);
++        if(requested<=0 || !dest) return AVERROR(EINVAL);
++        if(self.position>=self.size) return AVERROR_EOF;
++        const auto count=static_cast<UINT32>(std::min<std::uint64_t>(requested,self.size-self.position));
++        if(self.memory) std::memcpy(dest,self.memory+self.position,count);
++        else {
++            std::lock_guard<std::mutex> lock(sourceGuard);
++            try {
++
++
++                const auto first=static_cast<UINT32>(std::min<std::uint64_t>(self.position,INT32_MAX));
++                if(!FileSeek(self.file,first,FILE_SEEK_FROM_START)) { self.callbackError=true; return AVERROR(EIO); }
++                auto remaining=self.position-first;
++                while(remaining) {
++                    const auto step=static_cast<UINT32>(std::min<std::uint64_t>(remaining,INT32_MAX));
++                    if(!FileSeek(self.file,step,FILE_SEEK_FROM_CURRENT)) { self.callbackError=true; return AVERROR(EIO); }
++                    remaining-=step;
++                }
++                UINT32 got=0;
++                if(!FileRead(self.file,dest,count,&got) || got!=count) { self.callbackError=true; return AVERROR(EIO); }
++            } catch(...) { self.callbackError=true; return AVERROR(EIO); }
++        }
++        self.position+=count; self.bytesRead+=count; return static_cast<int>(count);
++    }
++    static int64_t seek(void* opaque, int64_t offset, int whence) {
++        auto& self=*static_cast<Impl*>(opaque);
++        if(whence&AVSEEK_SIZE) return static_cast<int64_t>(self.size);
++        whence&=~AVSEEK_FORCE;
++        int64_t base=0;
++        if(whence==SEEK_CUR) base=static_cast<int64_t>(self.position);
++        else if(whence==SEEK_END) base=static_cast<int64_t>(self.size);
++        else if(whence!=SEEK_SET) return AVERROR(EINVAL);
++        if(offset>static_cast<int64_t>(self.size)-base || offset < -base) return AVERROR(EINVAL);
++        self.position=static_cast<std::uint64_t>(base+offset);
++        return static_cast<int64_t>(self.position);
++    }
++#endif
+diff --git b/sgp/NativeMediaIO.h b/sgp/NativeMediaIO.h
+new file mode 100644
+index 0000000..742dde1
+--- /dev/null
++++ b/sgp/NativeMediaIO.h
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include "ja2_audio.h"
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++
++namespace sgp::media_io
++{
++static_assert(AVSEEK_SIZE == 0x10000 && AVSEEK_FORCE == 0x20000);
++static_assert(SEEK_SET == 0 && SEEK_CUR == 1 && SEEK_END == 2);
++static_assert(sizeof(Ja2MediaSeek) == 16 && sizeof(Ja2MediaRead) == 32);
++
++template<class T>
++bool readFile(T& s, UINT8* destination, const Ja2MediaRead& plan)
++{
++    try {
++        if (!FileSeek(s.file, plan.first, FILE_SEEK_FROM_START))
++            return false;
++        if (plan.following && !FileSeek(s.file, plan.following, FILE_SEEK_FROM_CURRENT))
++            return false;
++        UINT32 got = 0;
++        return FileRead(s.file, destination, plan.count, &got) && got == plan.count;
++    } catch (...) {
++        return false;
++    }
++}
++
++template<bool Audio, class T>
++int read(T& s, UINT8* destination, int requested, std::mutex& guard)
++{
++    // FileGetSize und OpenMemory liefern UINT32. Die Position liegt zwischen 0 und Groesse.
++    const auto plan = ja2_audio_media_read(static_cast<UINT32>(s.size), static_cast<UINT32>(s.position),
++                                          s.bytesRead, requested, destination != nullptr);
++    if (plan.status != 0)
++        return plan.status == 2 ? AVERROR_EOF : AVERROR(EINVAL);
++
++    auto complete = [&] {
++        s.position = plan.position;
++        s.bytesRead = plan.total;
++        return static_cast<int>(plan.count);
++    };
++    if constexpr (Audio) {
++        if (s.memory) {
++            std::memcpy(destination, s.memory + s.position, plan.count);
++            return complete();
++        }
++    }
++    {
++        std::lock_guard<std::mutex> lock(guard);
++        if (!readFile(s, destination, plan)) {
++            s.callbackError = true;
++            return AVERROR(EIO);
++        }
++        // Beim Videodecoder bleibt die Sperre bis nach der Uebernahme der Zaehler bestehen.
++        if constexpr (!Audio) return complete();
++    }
++    return complete();
++}
++
++template<class T>
++std::int64_t seek(T& s, std::int64_t offset, int whence)
++{
++    const auto result = ja2_audio_media_seek(static_cast<UINT32>(s.size), static_cast<UINT32>(s.position),
++                                             offset, whence);
++    if (result.status == 0)
++        s.position = result.position;
++    else if (result.status != 2)
++        return AVERROR(EINVAL);
++    return result.value;
++}
++}
+diff --git a/sgp/NativeVideoDecoder.cpp b/sgp/NativeVideoDecoder.cpp
+index 48870da..5f35867 100644
+--- a/sgp/NativeVideoDecoder.cpp
++++ b/sgp/NativeVideoDecoder.cpp
+@@ -19,6 +19,10 @@ extern "C" {
+ #include <mutex>
+ #include <utility>
+ #include <vector>
++#ifdef P710_RUST_AUDIO
++#include "NativeMediaIO.h"
++#endif
++
+ namespace {
+ constexpr int IOBytes=32768, MaxDimension=4096, MaxPixels=4096*2160;
+ constexpr int MaxPacketBytes=sgp::NativeCodecContainerPacketLimit;
+@@ -57,37 +61,7 @@ struct NativeVideoDecoder::Impl {
+         if(error.empty()) { error=text; if(code<0) error+=": "+describe(code); if(callbackError) error+=" (FileMan/VFS callback failed)"; }
+         return false;
+     }
+-    static int read(void* opaque,UINT8* dest,int requested) {
+-        auto& s=*static_cast<Impl*>(opaque);
+-        if(requested<=0 || !dest) return AVERROR(EINVAL);
+-        if(s.position>=s.size) return AVERROR_EOF;
+-        const auto count=static_cast<UINT32>(std::min<std::uint64_t>(requested,s.size-s.position));
+-        std::lock_guard<std::mutex> lock(sourceGuard);
+-        try {
+-            const auto first=static_cast<UINT32>(std::min<std::uint64_t>(s.position,INT32_MAX));
+-            if(!FileSeek(s.file,first,FILE_SEEK_FROM_START)) { s.callbackError=true; return AVERROR(EIO); }
+-            auto remaining=s.position-first;
+-            while(remaining) {
+-                const auto step=static_cast<UINT32>(std::min<std::uint64_t>(remaining,INT32_MAX));
+-                if(!FileSeek(s.file,step,FILE_SEEK_FROM_CURRENT)) { s.callbackError=true; return AVERROR(EIO); }
+-                remaining-=step;
+-            }
+-            UINT32 got=0;
+-            if(!FileRead(s.file,dest,count,&got) || got!=count) { s.callbackError=true; return AVERROR(EIO); }
+-        } catch(...) { s.callbackError=true; return AVERROR(EIO); }
+-        s.position+=count; s.bytesRead+=count; return static_cast<int>(count);
+-    }
+-    static int64_t seek(void* opaque,int64_t offset,int whence) {
+-        auto& s=*static_cast<Impl*>(opaque);
+-        if(whence&AVSEEK_SIZE) return static_cast<int64_t>(s.size);
+-        whence&=~AVSEEK_FORCE;
+-        int64_t base=0;
+-        if(whence==SEEK_CUR) base=static_cast<int64_t>(s.position);
+-        else if(whence==SEEK_END) base=static_cast<int64_t>(s.size);
+-        else if(whence!=SEEK_SET) return AVERROR(EINVAL);
+-        if(offset>static_cast<int64_t>(s.size)-base || offset < -base) return AVERROR(EINVAL);
+-        s.position=static_cast<std::uint64_t>(base+offset); return static_cast<int64_t>(s.position);
+-    }
++#include "NativeVideoIO.inc"
+     bool open() {
+         close(); error.clear(); position=0; stream=-1; firstPts=AV_NOPTS_VALUE; nextTime=lastTime=0;
+         audio=inputEof=flushSent=finished=callbackError=false;
+diff --git b/sgp/NativeVideoIO.inc b/sgp/NativeVideoIO.inc
+new file mode 100644
+index 0000000..5deefea
+--- /dev/null
++++ b/sgp/NativeVideoIO.inc
+@@ -0,0 +1,42 @@
++#ifdef P710_RUST_AUDIO
++    static int read(void* opaque, UINT8* dest, int requested)
++    {
++        return sgp::media_io::read<false>(*static_cast<Impl*>(opaque), dest, requested, sourceGuard);
++    }
++    static int64_t seek(void* opaque, int64_t offset, int whence)
++    {
++        return sgp::media_io::seek(*static_cast<Impl*>(opaque), offset, whence);
++    }
++#else
++    static int read(void* opaque,UINT8* dest,int requested) {
++        auto& s=*static_cast<Impl*>(opaque);
++        if(requested<=0 || !dest) return AVERROR(EINVAL);
++        if(s.position>=s.size) return AVERROR_EOF;
++        const auto count=static_cast<UINT32>(std::min<std::uint64_t>(requested,s.size-s.position));
++        std::lock_guard<std::mutex> lock(sourceGuard);
++        try {
++            const auto first=static_cast<UINT32>(std::min<std::uint64_t>(s.position,INT32_MAX));
++            if(!FileSeek(s.file,first,FILE_SEEK_FROM_START)) { s.callbackError=true; return AVERROR(EIO); }
++            auto remaining=s.position-first;
++            while(remaining) {
++                const auto step=static_cast<UINT32>(std::min<std::uint64_t>(remaining,INT32_MAX));
++                if(!FileSeek(s.file,step,FILE_SEEK_FROM_CURRENT)) { s.callbackError=true; return AVERROR(EIO); }
++                remaining-=step;
++            }
++            UINT32 got=0;
++            if(!FileRead(s.file,dest,count,&got) || got!=count) { s.callbackError=true; return AVERROR(EIO); }
++        } catch(...) { s.callbackError=true; return AVERROR(EIO); }
++        s.position+=count; s.bytesRead+=count; return static_cast<int>(count);
++    }
++    static int64_t seek(void* opaque,int64_t offset,int whence) {
++        auto& s=*static_cast<Impl*>(opaque);
++        if(whence&AVSEEK_SIZE) return static_cast<int64_t>(s.size);
++        whence&=~AVSEEK_FORCE;
++        int64_t base=0;
++        if(whence==SEEK_CUR) base=static_cast<int64_t>(s.position);
++        else if(whence==SEEK_END) base=static_cast<int64_t>(s.size);
++        else if(whence!=SEEK_SET) return AVERROR(EINVAL);
++        if(offset>static_cast<int64_t>(s.size)-base || offset < -base) return AVERROR(EINVAL);
++        s.position=static_cast<std::uint64_t>(base+offset); return static_cast<int64_t>(s.position);
++    }
++#endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 354e40d..05c86c4 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -889,6 +889,24 @@ static UINT32 fold(UINT32 ScrollFlags)
+       add_test(NAME audio.mixer_abi COMMAND p710_native_mixer_tests --abi)
+       add_test(NAME audio.mixer_dispatch COMMAND p710_native_mixer_tests --dispatch)
+     endif()
++    add_executable(p710_native_media_tests native_media_tests.cpp)
++    target_include_directories(p710_native_media_tests PRIVATE "${P710_SOURCE_ROOT}/sgp")
++    target_link_libraries(p710_native_media_tests PRIVATE FFmpeg::avformat FFmpeg::avutil Threads::Threads)
++    list(APPEND P710_NATIVE_TARGETS p710_native_media_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_media_tests)
++    add_test(NAME audio.media_matrix COMMAND p710_native_media_tests --matrix)
++    if(P710_RUST_AUDIO)
++      foreach(target IN ITEMS p710_audio_decoder p710_native_media_tests)
++        add_dependencies(${target} p710_rust_audio_header)
++        target_compile_definitions(${target} PRIVATE P710_RUST_AUDIO)
++        target_link_libraries(${target} PUBLIC ja2_audio_ffi)
++      endforeach()
++      target_include_directories(p710_native_media_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++      target_link_options(p710_native_media_tests PRIVATE "LINKER:--wrap=ja2_audio_media_read"
++        "LINKER:--wrap=ja2_audio_media_seek")
++      add_test(NAME audio.media_abi COMMAND p710_native_media_tests --abi)
++      add_test(NAME audio.media_dispatch COMMAND p710_native_media_tests --dispatch)
++    endif()
+     add_executable(p710_native_audio_decoder_tests native_audio_decoder_tests.cpp)
+     target_link_libraries(p710_native_audio_decoder_tests PRIVATE p710_sound p710_audio_decoder
+       p710_fileman p710_fileman_vfs p710_fileman_services bfVFS Threads::Threads)
+diff --git b/tests/native-core/native_media_tests.cpp b/tests/native-core/native_media_tests.cpp
+new file mode 100644
+index 0000000..601d9b6
+--- /dev/null
++++ b/tests/native-core/native_media_tests.cpp
+@@ -0,0 +1,313 @@
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <climits>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <limits>
++#include <mutex>
++#include <string>
++#include <tuple>
++#include <type_traits>
++#include <vector>
++
++extern "C" {
++#include <libavformat/avio.h>
++#include <libavutil/error.h>
++}
++
++using UINT8 = std::uint8_t;
++using UINT32 = std::uint32_t;
++using HWFILE = std::uint32_t;
++using U64 = std::uint64_t;
++using I64 = std::int64_t;
++constexpr UINT32 FILE_SEEK_FROM_START = 17, FILE_SEEK_FROM_CURRENT = 23;
++static std::mutex sourceGuard;
++
++enum Effect : UINT32 { Ok, False, Short, Throw };
++enum Kind : UINT32 { FileSeekOp = 1, FileReadOp };
++struct Op {
++    Kind kind;
++    HWFILE file;
++    UINT32 amount, origin;
++    Effect effect;
++    UINT32 got;
++    bool operator==(const Op& b) const {
++        return std::tie(kind, file, amount, origin, effect, got) ==
++               std::tie(b.kind, b.file, b.amount, b.origin, b.effect, b.got);
++    }
++};
++
++static std::size_t checks = 0, faultAt = 0;
++static Effect fault = Ok;
++static U64 cursor = 0;
++static std::vector<Op> logOps;
++static std::array<UINT8, 16> target;
++
++[[noreturn]] static void fail(const char* message) {
++    std::fprintf(stderr, "media check %zu: %s\n", checks, message);
++    std::exit(EXIT_FAILURE);
++}
++static Effect nextEffect() { return logOps.size() + 1 == faultAt ? fault : Ok; }
++static UINT8 fileByte(U64 p) { return static_cast<UINT8>(p ^ (p >> 16)); }
++
++bool FileSeek(HWFILE file, UINT32 amount, UINT32 origin) {
++    const auto effect = nextEffect();
++    logOps.push_back({FileSeekOp, file, amount, origin, effect, 0});
++    if (effect == Throw) throw effect;
++    if (effect == False) return false;
++    if (origin == FILE_SEEK_FROM_START) cursor = amount;
++    else if (origin == FILE_SEEK_FROM_CURRENT) cursor += amount;
++    else fail("unbekannter FileSeek-Ursprung");
++    return true;
++}
++bool FileRead(HWFILE file, UINT8* dest, UINT32 amount, UINT32* got) {
++    if (dest != target.data() + 1 || !got || !amount || amount > target.size() - 2)
++        fail("ungültige FileRead-Argumente");
++    const auto effect = nextEffect();
++    const UINT32 n = effect == Ok ? amount : effect == Short ? amount - 1 : 0;
++    logOps.push_back({FileReadOp, file, amount, 0, effect, n});
++    if (effect == Throw) throw effect;
++    *got = n;
++    for (UINT32 i = 0; i < n; ++i) dest[i] = fileByte(cursor++);
++    return effect != False;
++}
++
++#ifdef P710_RUST_AUDIO
++#include "NativeMediaIO.h"
++#endif
++
++namespace audio {
++struct Impl {
++    U64 size = 0, position = 0, bytesRead = 0;
++    bool callbackError = false;
++    const UINT8* memory = nullptr;
++    HWFILE file = 1;
++#include "NativeAudioIO.inc"
++};
++}
++namespace video {
++struct Impl {
++    U64 size = 0, position = 0, bytesRead = 0;
++    bool callbackError = false;
++    HWFILE file = 1;
++#include "NativeVideoIO.inc"
++};
++}
++
++#ifdef P710_RUST_AUDIO
++#include "media_check.h"
++#endif
++
++namespace {
++constexpr UINT32 M = INT32_MAX, U = UINT32_MAX;
++constexpr int invalid = AVERROR(EINVAL), io = AVERROR(EIO), eof = AVERROR_EOF;
++constexpr I64 lo = std::numeric_limits<I64>::min(), hi = std::numeric_limits<I64>::max();
++constexpr std::array<UINT8, 8> memoryData{{0x28, 0x00, 0xf1, 0x09, 0xbd, 0x11, 0x79, 0xfe}};
++bool recording = false;
++std::vector<UINT8> bytes;
++
++void put(U64 v, unsigned width) {
++    for (unsigned i = 0; i < width; ++i, v >>= 8)
++        bytes.push_back(static_cast<UINT8>(v));
++}
++Op fs(UINT32 n, Effect e = Ok) { return {FileSeekOp, 1, n, FILE_SEEK_FROM_START, e, 0}; }
++Op fc(UINT32 n, Effect e = Ok) { return {FileSeekOp, 1, n, FILE_SEEK_FROM_CURRENT, e, 0}; }
++Op rd(UINT32 n, Effect e = Ok) {
++    return {FileReadOp, 1, n, 0, e, e == Ok ? n : e == Short ? n - 1 : 0};
++}
++
++template<class Impl>
++struct Scenario {
++    static constexpr bool audioType = std::is_same_v<Impl, audio::Impl>;
++    Impl obj{};
++    const UINT32 size;
++    const bool mem;
++    UINT32 pos;
++    U64 total, expectedCursor = 17;
++    bool sticky = false;
++
++    Scenario(UINT32 s, UINT32 p = 0, U64 t = 0, bool memory = false)
++        : size(s), mem(memory), pos(p), total(t) {
++        obj.size = s;
++        obj.position = p;
++        obj.bytesRead = t;
++        if constexpr (audioType) obj.memory = mem ? memoryData.data() : nullptr;
++        cursor = expectedCursor;
++    }
++
++    void snapshot() const {
++        put(obj.size, 8); put(obj.position, 8); put(obj.bytesRead, 8);
++        put(obj.callbackError, 1); put(obj.file, 4); put(cursor, 8);
++    }
++
++    void step(bool seek, I64 input, int whence, bool dest, I64 rc, UINT32 next,
++              std::initializer_list<Op> ops) {
++        ++checks;
++        target.fill(0xa5);
++        auto want = target;
++        logOps.clear();
++        faultAt = 0;
++        fault = Ok;
++        std::size_t i = 0;
++        // Die Sollspur legt Fehlerstelle und zulässige Pufferänderungen fest.
++        for (const auto& op : ops) {
++            ++i;
++            if (op.effect != Ok) {
++                faultAt = i;
++                fault = op.effect;
++                sticky = true;
++            }
++            if (op.kind == FileSeekOp && op.effect == Ok) {
++                if (op.origin == FILE_SEEK_FROM_START) expectedCursor = op.amount;
++                else expectedCursor += op.amount;
++            } else if (op.kind == FileReadOp) {
++                for (UINT32 j = 0; j < op.got; ++j)
++                    want.at(j + 1) = fileByte(expectedCursor + j);
++                expectedCursor += op.got;
++            }
++        }
++        if (!seek && rc > 0) {
++            if (mem)
++                for (I64 j = 0; j < rc; ++j)
++                    want.at(static_cast<std::size_t>(j) + 1) =
++                        memoryData.at(pos + static_cast<std::size_t>(j));
++            total += static_cast<U64>(rc);
++        }
++        pos = next;
++
++        if (recording) {
++            put(audioType ? 1 : 2, 1); put(mem, 1); put(seek, 1); put(dest, 1);
++            put(static_cast<U64>(input), 8); put(static_cast<UINT32>(whence), 4);
++            snapshot();
++        }
++        const I64 actual = seek
++            ? Impl::seek(&obj, input, whence)
++            : Impl::read(&obj, dest ? target.data() + 1 : nullptr, static_cast<int>(input));
++        if (actual != rc) fail("Rückgabewert");
++        if (obj.size != size || obj.position != pos || obj.bytesRead != total ||
++            obj.callbackError != sticky || obj.file != 1) fail("Impl-Zustand");
++        if constexpr (audioType)
++            if (obj.memory != (mem ? memoryData.data() : nullptr)) fail("Speicherquelle");
++        if (!std::equal(logOps.begin(), logOps.end(), ops.begin(), ops.end()) ||
++            cursor != expectedCursor) fail("Dateispur");
++        if (target != want) fail("Zielpuffer");
++
++        if (recording) {
++            put(static_cast<U64>(actual), 8);
++            snapshot();
++            put(logOps.size(), 4);
++            for (const auto& op : logOps) {
++                put(op.kind, 4); put(op.file, 4); put(op.amount, 4);
++                put(op.origin, 4); put(op.effect, 4); put(op.got, 4);
++            }
++            bytes.insert(bytes.end(), target.begin(), target.end());
++        }
++    }
++
++    void r(int n, int rc, UINT32 next, std::initializer_list<Op> ops = {}, bool dest = true) {
++        step(false, n, 0, dest, rc, next, ops);
++    }
++    void s(I64 offset, int flags, I64 rc, UINT32 next) {
++        step(true, offset, flags, false, rc, next, {});
++    }
++};
++
++template<class Impl>
++void suite() {
++    constexpr int force = AVSEEK_FORCE, query = AVSEEK_SIZE, foreign = 0x40000;
++    Scenario<Impl> a(8, 0, 7);
++    a.s(lo, query | force | foreign | 3, 8, 0);
++    a.s(2, SEEK_SET | force, 2, 2);
++    a.r(3, 3, 5, {fs(2), rd(3)});
++    a.s(-4, SEEK_CUR, 1, 1);
++    a.r(2, 2, 3, {fs(1), rd(2)});
++    a.s(-2, SEEK_END | force, 6, 6);
++    a.r(INT32_MAX, 2, 8, {fs(6), rd(2)});
++    a.r(1, eof, 8);
++    a.r(1, invalid, 8, {}, false);
++    a.r(0, invalid, 8);
++    a.r(INT32_MIN, invalid, 8);
++    a.s(0, force | 3, invalid, 8);
++    a.s(0, foreign | SEEK_SET, invalid, 8);
++    a.s(lo, SEEK_CUR, invalid, 8);
++    a.s(hi, SEEK_END, invalid, 8);
++    a.s(-8, SEEK_CUR | force, 0, 0);
++    a.s(8, SEEK_SET, 8, 8);
++    a.s(9, SEEK_SET, invalid, 8);
++
++    Scenario<Impl> b(U, M - 1, UINT64_MAX - 1);
++    b.r(2, 2, M + 1, {fs(M - 1), rd(2)});
++    b.s(-1, SEEK_CUR, M, M);
++    b.r(1, 1, M + 1, {fs(M), rd(1)});
++    b.r(1, 1, M + 2, {fs(M), fc(1), rd(1)});
++    b.s(-3, SEEK_END, U - 3, U - 3);
++    b.r(INT32_MAX, 3, U, {fs(M), fc(M - 2), rd(3)});
++    b.s(-1, SEEK_END, U - 1, U - 1);
++    b.r(INT32_MAX, 1, U, {fs(M), fc(M), rd(1)});
++    b.r(1, eof, U);
++    b.s(hi, query | foreign, U, U);
++
++    Scenario<Impl> c(3, U, 9);
++    c.s(hi, query | force, 3, U);
++    c.r(1, eof, U);
++    c.s(0, SEEK_CUR, invalid, U);
++    c.s(4 - static_cast<I64>(U), SEEK_CUR, invalid, U);
++    c.s(-static_cast<I64>(U) - 1, SEEK_CUR, invalid, U);
++    c.s(3 - static_cast<I64>(U), SEEK_CUR | force, 3, 3);
++    Scenario<Impl> empty(0);
++    empty.s(0, SEEK_END, 0, 0);
++    empty.r(1, eof, 0);
++    empty.r(0, invalid, 0, {}, false);
++
++    const auto error = [](std::initializer_list<Op> ops) {
++        Scenario<Impl> x(U, M + 2, 123);
++        x.r(3, io, M + 2, ops);
++        x.s(hi, SEEK_CUR, invalid, M + 2);
++        x.s(0, SEEK_SET, 0, 0);
++        x.r(2, 2, 2, {fs(0), rd(2)});
++    };
++    error({fs(M, False)});
++    error({fs(M, Throw)});
++    error({fs(M), fc(2, False)});
++    error({fs(M), fc(2, Throw)});
++    error({fs(M), fc(2), rd(3, False)});
++    error({fs(M), fc(2), rd(3, Short)});
++    error({fs(M), fc(2), rd(3, Throw)});
++
++    if constexpr (std::is_same_v<Impl, audio::Impl>) {
++        Scenario<Impl> m(static_cast<UINT32>(memoryData.size()), 0, UINT64_MAX, true);
++        m.r(2, invalid, 0, {}, false);
++        m.r(-1, invalid, 0);
++        m.r(3, 3, 3);
++        m.s(-2, SEEK_CUR | force, 1, 1);
++        m.r(2, 2, 3);
++        m.s(-2, SEEK_END, 6, 6);
++        m.r(INT32_MAX, 2, 8);
++        m.r(1, eof, 8);
++        m.s(lo, query | foreign, 8, 8);
++    }
++}
++}
++
++int main(int argc, char** argv) {
++    const std::string mode = argc == 2 ? argv[1] : "";
++#ifdef P710_RUST_AUDIO
++    if (mode == "--dispatch" || mode == "--abi") return run_media_check(mode);
++#endif
++    if (mode != "--matrix" && mode != "--record") fail("Erwartet wird --matrix oder --record");
++    recording = mode == "--record";
++    suite<audio::Impl>();
++    suite<video::Impl>();
++    if (recording) {
++        if (std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size())
++            fail("Schreiben auf stdout");
++    } else if (std::printf("PASS: %zu media matrix checks\n", checks) < 0) {
++        fail("Schreiben auf stdout");
++    }
++    if (std::fflush(stdout) != 0) fail("Schreiben auf stdout");
++    return EXIT_SUCCESS;
++}

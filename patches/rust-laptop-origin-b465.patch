@@ -1,0 +1,421 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index 3e141bf..c815f2c 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -6063,6 +6063,51 @@ static void AppendLetterPage(INT32 index, MailCursor first, MailCursor last)
+ }
+ #endif
+ 
++#if defined(P710_RUST_LAPTOP) && !defined(JA2UB)
++static bool PrepareOrdinaryMail(EmailPtr mail)
++{
++	enum Source : UINT8 { Edt = 1, Xml, MercText, Blank, AimText };
++	const UINT16 length = mail->usLength;
++	const auto plan = ja2_laptop_origin_plan(mail->EmailVersion, length);
++	if (!plan.supported) return false;
++
++	mail->usLength = plan.count;
++	if (pMessageRecordList) return true;
++
++	CHAR16 text[MAIL_STRING_SIZE]{};
++	try
++	{
++		for (UINT16 i = 0; i < plan.count; ++i)
++		{
++			const auto line = ja2_laptop_origin_row(mail->EmailVersion, length, mail->usOffset, i);
++			if (line.kind == Xml)
++			{
++				AddEmailRecordToList(gEmails.at(mail->usOffset).Messages.at(line.slot).data());
++				continue;
++			}
++			LoadEncryptedDataFromFile("BINARYDATA\\Email.edt", text, line.seek, MAIL_STRING_SIZE);
++			switch (line.kind)
++			{
++				case Edt: AddEmailRecordToList(text); break;
++				case MercText: AddEmailRecordToList(New113MERCMercMailTexts[line.slot]); break;
++				case Blank: text[0] = 0; AddEmailRecordToList(text); break;
++				case AimText: AddEmailRecordToList(New113AIMMercMailTexts[line.slot]); break;
++				default: throw std::logic_error("Invalid email text source");
++			}
++		}
++	}
++	catch (...)
++	{
++		mail->usLength = length;
++		ClearOutEmailMessageRecordsList();
++		throw;
++	}
++	mail->usLength = length;
++	giPrevMessageId = giMessageId;
++	return true;
++}
++#endif
++
+ void PreProcessEmail( EmailPtr pMail )
+ {
+ #ifdef P710_RUST_LAPTOP
+@@ -6092,6 +6137,10 @@ void PreProcessEmail( EmailPtr pMail )
+ 		return;
+ 	}
+ 
++#if defined(P710_RUST_LAPTOP) && !defined(JA2UB)
++	if (!PrepareOrdinaryMail(pMail))
++	{
++#endif
+ 	// WANNE: Get the text and replace name!
+ 	int iNew113MERCMerc = 0;
+ 	int iNew113AIMMerc = 0;
+@@ -6332,6 +6381,9 @@ void PreProcessEmail( EmailPtr pMail )
+ 			
+ 		giPrevMessageId = giMessageId;
+ 	}
++#if defined(P710_RUST_LAPTOP) && !defined(JA2UB)
++	}
++#endif
+ 
+ 	// set record ptr to head of list
+ #ifdef P710_RUST_LAPTOP
+diff --git a/Utils/WordWrap.cpp b/Utils/WordWrap.cpp
+index 41fe4f3..2e8a7ab 100644
+--- a/Utils/WordWrap.cpp
++++ b/Utils/WordWrap.cpp
+@@ -575,7 +575,11 @@ UINT16 IanDisplayWrappedString(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UIN
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
+ 
++#ifdef P710_RUST_LAPTOP
++	CHAR16 zLineString[641]{}, zWordString[641]{};
++#else
+ 	CHAR16	zLineString[128] = L"",zWordString[64]= L"";
++#endif
+ 
+ 	usHeight = WFGetFontHeight( iFont );
+ 
+@@ -1135,7 +1139,11 @@ INT16 IanDisplayWrappedStringToPages(UINT16 usPosX, UINT16 usPosY, UINT16 usWidt
+ 	UINT16	usJustification = LEFT_JUSTIFIED,usLocalPosX=usPosX;
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
++#ifdef P710_RUST_LAPTOP
++	CHAR16 zLineString[641]{}, zWordString[641]{};
++#else
+ 	CHAR16	zLineString[640] = L"",zWordString[640]= L"";
++#endif
+ 
+ 	usHeight = WFGetFontHeight(iFont);
+ 
+@@ -1500,7 +1508,11 @@ UINT16 IanWrappedStringHeight(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT
+ 	UINT16	usJustification = LEFT_JUSTIFIED,usLocalPosX=usPosX;
+ 	UINT8		ubLocalColor = ubColor;
+ 	BOOLEAN fBoldOn=FALSE;
++#ifdef P710_RUST_LAPTOP
++	CHAR16 zLineString[641]{}, zWordString[641]{};
++#else
+ 	CHAR16	zLineString[640] = L"",zWordString[640]= L"";
++#endif
+ 
+ 	usHeight = WFGetFontHeight(iFont);
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index d5ab869..6871350 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -834,6 +834,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z17RemoveAimDefaultsv"
+   "LINKER:--wrap=_Z22MSYS_GetRegionUserDataP13_MOUSE_REGIONi"
+   "LINKER:--wrap=_Z37CreateFileAndNewEmailIconFastHelpTextjh"
++  "LINKER:--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
+   "LINKER:--wrap=_Z15StringPixLengthPKwi"
+   "LINKER:--wrap=_Z17SetFontBackgroundh"
+   "LINKER:--wrap=_Z17SetFontDestBufferjiiiih"
+@@ -883,6 +884,7 @@ add_test(NAME laptop.post COMMAND p710_native_laptop_state_tests --post)
+ add_test(NAME laptop.controls COMMAND p710_native_laptop_state_tests --controls)
+ add_test(NAME laptop.envelope COMMAND p710_native_laptop_state_tests --envelope)
+ add_test(NAME laptop.folio COMMAND p710_native_laptop_state_tests --folio)
++add_test(NAME laptop.origin COMMAND p710_native_laptop_state_tests --origin)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -900,7 +902,8 @@ if(P710_RUST_LAPTOP)
+       post_scan post_header post_remove
+       controls_sort controls_pointer controls_button controls_page
+       envelope_row envelope_reduce
+-      folio_append folio_get)
++      folio_append folio_get
++      origin_plan origin_row)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -930,6 +933,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.controls_dispatch COMMAND p710_native_laptop_state_tests --controls-dispatch)
+   add_test(NAME laptop.envelope_dispatch COMMAND p710_native_laptop_state_tests --envelope-dispatch)
+   add_test(NAME laptop.folio_dispatch COMMAND p710_native_laptop_state_tests --folio-dispatch)
++  add_test(NAME laptop.origin_dispatch COMMAND p710_native_laptop_state_tests --origin-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 8a0d7c9..87edf68 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -6582,8 +6582,261 @@ void folioDispatch()
+ }
+ #endif
+ 
++struct OriginTrace {
++    Email* mail{};
++    std::vector<UINT32> seeks, lengths;
++#ifdef P710_RUST_LAPTOP
++    UINT32 plans{}, rows{};
++    bool mutate{};
++#endif
++};
++static OriginTrace* originTrace{};
++
++struct OriginFixture {
++    std::vector<EMAIL_XML> emails;
++    STR16* aim = New113AIMMercMailTexts;
++    STR16* merc = New113MERCMercMailTexts;
++    OriginTrace* savedTrace = originTrace;
++    OriginTrace trace;
++    wchar_t aimBuf[18][24]{}, mercBuf[4][24]{};
++    STR16 aimNames[18]{}, mercNames[4]{};
++
++    explicit OriginFixture(Email& mail) {
++        std::vector<EMAIL_XML> xml(3);
++        for (UINT32 i = 0; i < 255; ++i)
++            xml[2].Messages.push_back(L"xml:" + std::to_wstring(i));
++        for (UINT32 i = 0; i < 18; ++i) {
++            std::wcscpy(aimBuf[i], (L"aim:" + std::to_wstring(i)).c_str());
++            aimNames[i] = aimBuf[i];
++        }
++        for (UINT32 i = 0; i < 4; ++i) {
++            std::wcscpy(mercBuf[i], (L"merc:" + std::to_wstring(i)).c_str());
++            mercNames[i] = mercBuf[i];
++        }
++        emails.swap(gEmails);
++        gEmails.swap(xml);
++        New113AIMMercMailTexts = aimNames;
++        New113MERCMercMailTexts = mercNames;
++        trace.mail = &mail;
++        originTrace = &trace;
++    }
++
++    ~OriginFixture() {
++        originTrace = savedTrace;
++        gEmails.swap(emails);
++        New113AIMMercMailTexts = aim;
++        New113MERCMercMailTexts = merc;
++    }
++};
++
++static std::wstring originEdt(UINT32 seek) { return L"edt:" + std::to_wstring(seek); }
++
++extern "C" BOOLEAN __wrap__Z25LoadEncryptedDataFromFilePcPwjj(
++    char* name, STR16 dest, UINT32 seek, UINT32 amount) {
++    check(name && std::string(name) == "BINARYDATA\\Email.edt", "EDT filename");
++    check(amount == 640, "EDT amount");
++    check(originTrace && originTrace->mail, "EDT trace");
++    if (!originTrace || !originTrace->mail) return 0;
++    originTrace->seeks.push_back(seek);
++    originTrace->lengths.push_back(originTrace->mail->usLength);
++    std::wcscpy(dest, originEdt(seek).c_str());
++    return 1;
++}
++
++static std::vector<std::wstring> originRows() {
++    std::vector<std::wstring> out;
++#ifdef P710_RUST_LAPTOP
++    UINT32 cursor = 1;
++#else
++    RecordPtr cursor = pMessageRecordList;
++#endif
++    for (UINT32 i = 0; cursor && i < 255; ++i) {
++#ifdef P710_RUST_LAPTOP
++        const auto row = ja2_laptop_letter_get(cursor);
++        if (!row.valid) break;
++        const auto& units = row.text.units;
++        cursor = row.next;
++#else
++        const auto& units = cursor->pRecord;
++        cursor = cursor->Next;
++#endif
++        std::wstring text;
++        UINT32 j = 0;
++        for (; j < 640 && units[j]; ++j) text.push_back(static_cast<wchar_t>(units[j]));
++        check(j < 640, "terminated letter row");
++        out.push_back(text);
++    }
++    check(!cursor, "letter list ended");
++    return out;
++}
++
++static void originVerify(const OriginTrace& tr, const std::vector<UINT32>& seeks,
++                         UINT16 count, const std::vector<std::wstring>& expected) {
++    check(tr.seeks == seeks, "EDT seeks");
++    check(tr.lengths == std::vector<UINT32>(seeks.size(), count), "length during EDT reads");
++    const auto actual = originRows();
++    check(actual == expected, "letter text sequence");
++    record32(static_cast<UINT32>(tr.seeks.size()));
++    for (auto x : tr.seeks) record32(x);
++    for (auto x : tr.lengths) record32(x);
++    record32(static_cast<UINT32>(actual.size()));
++    for (const auto& text : actual) {
++        record32(static_cast<UINT32>(text.size()));
++        for (wchar_t ch : text) record32(static_cast<UINT32>(ch));
++    }
++    record32(tr.mail->usLength);
++    record32(static_cast<UINT32>(giPrevMessageId));
++}
++
++void originMatrix() {
++    for (UINT8 version : {0, 1, 18})
++        for (UINT16 len : {2, 3, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
++                           174, 175, 176, 177, 178, 179, 254, 255}) {
++            Email mail{};
++            OriginFixture f(mail);
++            LetterTestScope scope;
++            letterFont = 10;
++            giMessageId = 1000 + 256 * version + len;
++            giPrevMessageId = -7;
++            mail.EmailVersion = version;
++            mail.usOffset = version == 18 ? 2 : 65535;
++            mail.usLength = len;
++            const bool merc = version == 0 && len >= 165 && len <= 168;
++            const bool aim = version == 0 && len >= 170 && len <= 177;
++            const UINT16 count = merc || (version == 0 && len >= 170 && len <= 254) ? 2 : len;
++            std::vector<UINT32> seeks;
++            std::vector<std::wstring> text;
++            for (UINT32 i = 0; i < count; ++i) {
++                if (version == 18) text.push_back(gEmails[2].Messages[i]);
++                else {
++                    seeks.push_back((mail.usOffset + i) * 640u);
++                    text.push_back(originEdt(seeks.back()));
++                }
++            }
++            if (merc) text[1] = f.mercNames[len - 165];
++            if (aim) { text[0].clear(); text[1] = f.aimNames[2 * (len - 170) + 1]; }
++            PreProcessEmail(&mail);
++            check(mail.usLength == len && giPrevMessageId == giMessageId, "restored length and ID");
++            record32(version); record32(len); record32(mail.usOffset);
++            originVerify(f.trace, seeks, count, text);
++            PreProcessEmail(&mail);
++            check(f.trace.seeks == seeks && f.trace.lengths.size() == seeks.size(), "no EDT rereads");
++            check(originRows() == text, "cached letter text");
++        }
++    Email mail{};
++    OriginFixture f(mail);
++    LetterTestScope scope;
++    letterFont = 10;
++    letterRows(3);
++    const auto before = originRows();
++    check(before.size() == 3, "prepopulated row count");
++    mail.EmailVersion = 0; mail.usLength = 170; mail.usOffset = 65535;
++    giMessageId = 84; giPrevMessageId = 83;
++    PreProcessEmail(&mail);
++    check(mail.usLength == 2 && giPrevMessageId == 83, "prepopulated length and ID");
++    originVerify(f.trace, {}, 0, before);
++
++    for (UINT8 version : {2, 3, 4}) {
++        ClearOutEmailMessageRecordsList();
++        letterRows(3);
++        mail.EmailVersion = version;
++        mail.usLength = 9;
++        PreProcessEmail(&mail);
++        check(mail.usLength == (version == 4 ? 4 : 2) && giPrevMessageId == 83, "native prepared rows");
++        originVerify(f.trace, {}, 0, before);
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2MailPlan __real_ja2_laptop_origin_plan(UINT8, UINT16);
++extern "C" Ja2MailLine __real_ja2_laptop_origin_row(UINT8, UINT16, UINT16, UINT16);
++
++extern "C" Ja2MailPlan __wrap_ja2_laptop_origin_plan(UINT8 v, UINT16 n) {
++    auto plan = __real_ja2_laptop_origin_plan(v, n);
++    if (originTrace) ++originTrace->plans;
++    if (originTrace && originTrace->mutate && v == 0 && n == 3) {
++        check(plan.supported && plan.count == 3, "original Rust plan");
++        plan.count = 2;
++    }
++    return plan;
++}
++
++extern "C" Ja2MailLine __wrap_ja2_laptop_origin_row(UINT8 v, UINT16 a, UINT16 b, UINT16 c) {
++    auto line = __real_ja2_laptop_origin_row(v, a, b, c);
++    if (originTrace) ++originTrace->rows;
++    if (originTrace && originTrace->rows == 2 && originTrace->mutate) line.seek += 640;
++    return line;
++}
++
++extern "C" UINT16 __real__Z23IanDisplayWrappedStringttthihPwhhj(
++    UINT16, UINT16, UINT16, UINT8, INT32, UINT8, STR16, UINT8, BOOLEAN, UINT32);
++
++void originDispatch() {
++    Email mail{};
++    OriginFixture f(mail);
++    LetterTestScope scope;
++    letterFont = 10;
++    mail.EmailVersion = 0; mail.usLength = 3; mail.usOffset = 65535;
++    giMessageId = 91; giPrevMessageId = 90;
++    f.trace.mutate = true;
++    PreProcessEmail(&mail);
++    f.trace.mutate = false;
++    check(f.trace.plans == 1 && f.trace.rows == 2, "Rust origin dispatch calls");
++    check(mail.usLength == 3 && giPrevMessageId == 91, "dispatch restored length and ID");
++    const UINT32 base = 65535u * 640u;
++    record32(f.trace.plans); record32(f.trace.rows);
++    originVerify(f.trace, {base, base + 1280}, 2, {originEdt(base), originEdt(base + 1280)});
++
++    ClearOutEmailMessageRecordsList();
++    mail.EmailVersion = TYPE_EMAIL_XML;
++    mail.usOffset = 2;
++    mail.usLength = 3;
++    gEmails[2].Messages.resize(2);
++    giPrevMessageId = 90;
++    bool caught = false;
++    try { PreProcessEmail(&mail); }
++    catch (const std::out_of_range&) { caught = true; }
++    check(caught && mail.usLength == 3 && giPrevMessageId == 90 && GetNumberOfPagesToEmail() == 0,
++          "incomplete XML rolled back");
++    gEmails[2].Messages.emplace_back(640, L'Z');
++    caught = false;
++    try { PreProcessEmail(&mail); }
++    catch (const std::length_error&) { caught = true; }
++    check(caught && mail.usLength == 3 && giPrevMessageId == 90 && GetNumberOfPagesToEmail() == 0,
++          "long XML rolled back");
++    auto& edge = gEmails[2].Messages.back();
++    edge.resize(639);
++    PreProcessEmail(&mail);
++    check(originRows() == gEmails[2].Messages && giPrevMessageId == 91, "XML at limit");
++    const auto expected = edge + L" ";
++    check(IanWrappedStringHeight(0, 0, 403, 2, 0, 0, edge.data(), 0, 0, 0) == 24, "long word height");
++    archivePrints.clear();
++    check(__real__Z23IanDisplayWrappedStringttthihPwhhj(
++        0, 0, 403, 2, 0, 0, edge.data(), 0, 0, 0) == 24, "long word display height");
++    check(!archivePrints.empty() && archivePrints.back().s == expected, "long word display");
++    archivePrints.clear();
++    BOOLEAN last = FALSE;
++    check(IanDisplayWrappedStringToPages(0, 0, 403, 240, 24, 0, 2, 0, 0, edge.data(),
++          0, 0, 0, &last) == 24, "long word pages height");
++    check(!archivePrints.empty() && archivePrints.back().s == expected, "long word pages");
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--origin-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--origin"))) {
++            originMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " origin checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--origin-dispatch")) {
++            originDispatch();
++            std::cout << "PASS: " << checks << " origin dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--folio-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--folio"))) {
+             folioMatrix();

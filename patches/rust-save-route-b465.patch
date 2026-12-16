@@ -1,0 +1,564 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+index a69899c..d2d579b 100644
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -620,6 +620,66 @@ void UnHideMessagesDuringNPCDialogue( void )
+ 	return;
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace
++{
++enum class P710MessageChannel : UINT8
++{
++	Screen = 0,
++	Tactical = 1,
++	Map = 2,
++};
++
++enum class P710MessageBefore : UINT8
++{
++	Stop = 0,
++	Continue = 1,
++	FormatStop = 2,
++	FormatFileContinue = 3,
++	FormatUiStop = 4,
++	FormatSkullStop = 5,
++	FormatErrorStop = 6,
++	FormatMapPositionStop = 7,
++};
++
++enum class P710MessageAfter : UINT8
++{
++	Continue = 0,
++	Stop = 1,
++	DebugPrefix = 2,
++};
++
++static_assert(MSG_INTERFACE == 0 && MSG_DIALOG == 1 && MSG_MPSYSTEM == 2);
++static_assert(MSG_DEBUG == 3 && MSG_UI_FEEDBACK == 4 && MSG_ERROR == 5);
++static_assert(MSG_BETAVERSION == 6 && MSG_TESTVERSION == 7);
++static_assert(MSG_MAP_UI_POSITION_MIDDLE == 8 && MSG_MAP_UI_POSITION_UPPER == 9
++	&& MSG_MAP_UI_POSITION_LOWER == 10);
++static_assert(MSG_SKULL_UI_FEEDBACK == 11 && MSG_CHAT == 12);
++static_assert(TRUE == 1);
++
++Ja2MessagePlan P710PlanMessage(P710MessageChannel channel, UINT8 priority,
++	UINT16 color, bool compressed = false, INT16 filter = -1)
++{
++	constexpr UINT8 build = 0
++#ifdef _DEBUG
++		| 1
++#endif
++#ifdef JA2BETAVERSION
++		| 2
++#endif
++#ifdef JA2TESTVERSION
++		| 4
++#endif
++		;
++
++	// Die Engine liefert die Farben aus der aktuellen Palette.
++	return ja2_save_message_plan(static_cast<UINT8>(channel), priority,
++		fDisableJustForIan, static_cast<UINT8>(compressed), filter, build,
++		color, DEBUG_COLOR, DIALOGUE_COLOR, BETAVERSION_COLOR, TESTVERSION_COLOR);
++}
++}
++#endif
++
+ void ScreenMsg( UINT16 usColor, UINT8 ubPriority, const CHAR16* pStringA, ...)
+ {
+ 	//__try
+@@ -627,6 +687,15 @@ void ScreenMsg( UINT16 usColor, UINT8 ubPriority, const CHAR16* pStringA, ...)
+ 		CHAR16	DestString[512];
+ 		va_list argptr;
+ 
++#ifdef P710_RUST_SAVE
++		const auto plan = P710PlanMessage(P710MessageChannel::Screen, ubPriority, usColor);
++		if (plan.before != static_cast<UINT8>(P710MessageBefore::Continue)
++			|| plan.after != static_cast<UINT8>(P710MessageAfter::Continue))
++		{
++			return;
++		}
++		usColor = plan.color;
++#else
+ 		if( fDisableJustForIan == TRUE )
+ 		{
+ 			if( ubPriority == MSG_BETAVERSION )
+@@ -672,6 +741,7 @@ void ScreenMsg( UINT16 usColor, UINT8 ubPriority, const CHAR16* pStringA, ...)
+ 
+ 		}
+ 
++#endif
+ 		va_start(argptr, pStringA);
+ 		vswprintf(DestString, pStringA, argptr);
+ 		va_end(argptr);
+@@ -763,6 +833,24 @@ void TacticalScreenMsg( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	UINT16	usLineWidthIfWordIsWiderThenWidth=0;
+ 
+ 
++#ifdef P710_RUST_SAVE
++	const auto plan = P710PlanMessage(P710MessageChannel::Tactical, ubPriority,
++		usColor, giTimeCompressMode > TIME_COMPRESS_X1, gTacticalMsgFilterPriority);
++	switch (static_cast<P710MessageBefore>(plan.before))
++	{
++		case P710MessageBefore::Continue:
++			break;
++		case P710MessageBefore::FormatFileContinue:
++			usColor = plan.color;
++			va_start(argptr, pStringA);
++			vswprintf(DestString, pStringA, argptr);
++			va_end(argptr);
++			WriteMessageToFile( DestString );
++			break;
++		default:
++			return;
++	}
++#else
+ 	if( giTimeCompressMode > TIME_COMPRESS_X1 )
+ 	{
+ 		return;
+@@ -807,6 +895,7 @@ void TacticalScreenMsg( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	}
+ 
+ 
++#endif
+ 	if ( fFirstTimeInMessageSystem )
+ 	{
+ 		// Init display array!
+@@ -823,6 +912,13 @@ void TacticalScreenMsg( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	vswprintf(DestString, pStringA, argptr);	// process gprintf string (get output str)
+ 	va_end(argptr);
+ 
++#ifdef P710_RUST_SAVE
++	if (plan.after != static_cast<UINT8>(P710MessageAfter::Continue))
++	{
++		return;
++	}
++	usColor = plan.color;
++#else
+ 	if ( ubPriority == MSG_DEBUG )
+ 	{
+ 		#ifndef _DEBUG
+@@ -847,6 +943,7 @@ void TacticalScreenMsg( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	}*/
+ 
+ 	// HEADROCK HAM 3.6: Allow for longer lines.
++#endif
+ 	LINE_WIDTH = (SCREEN_WIDTH - 320);
+ 
+ 	pStringWrapperHead=LineWrap(uiFont, LINE_WIDTH, &usLineWidthIfWordIsWiderThenWidth, DestString);
+@@ -914,6 +1011,50 @@ void MapScreenMessage( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	BOOLEAN fNewString = FALSE;
+ 	UINT16	usLineWidthIfWordIsWiderThenWidth;
+ 
++#ifdef P710_RUST_SAVE
++	const auto plan = P710PlanMessage(P710MessageChannel::Map, ubPriority, usColor);
++	const auto before = static_cast<P710MessageBefore>(plan.before);
++	switch (before)
++	{
++		case P710MessageBefore::Continue:
++			break;
++		case P710MessageBefore::FormatStop:
++		case P710MessageBefore::FormatFileContinue:
++		case P710MessageBefore::FormatUiStop:
++		case P710MessageBefore::FormatSkullStop:
++		case P710MessageBefore::FormatErrorStop:
++		case P710MessageBefore::FormatMapPositionStop:
++			va_start(argptr, pStringA);
++			vswprintf(DestString, pStringA, argptr);
++			va_end(argptr);
++
++			switch (before)
++			{
++				case P710MessageBefore::FormatFileContinue:
++					WriteMessageToFile( DestString );
++					break;
++				case P710MessageBefore::FormatUiStop:
++					BeginUIMessage( DestString );
++					return;
++				case P710MessageBefore::FormatSkullStop:
++					InternalBeginUIMessage( TRUE, DestString );
++					return;
++				case P710MessageBefore::FormatErrorStop:
++					swprintf( DestStringA, L"DEBUG: %s", DestString );
++					BeginUIMessage( DestStringA );
++					WriteMessageToFile( DestStringA );
++					return;
++				case P710MessageBefore::FormatMapPositionStop:
++					BeginMapUIMessage( ubPriority, DestString );
++					return;
++				default:
++					return;
++			}
++			break;
++		default:
++			return;
++	}
++#else
+ 	if( fDisableJustForIan == TRUE )
+ 	{
+ 		if( ubPriority == MSG_BETAVERSION )
+@@ -1008,6 +1149,7 @@ void MapScreenMessage( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	}
+ 
+ 
++#endif
+ 	if ( fFirstTimeInMessageSystem )
+ 	{
+ 		// Init display array!
+@@ -1024,6 +1166,19 @@ void MapScreenMessage( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 	vswprintf(DestString, pStringA, argptr);	// process gprintf string (get output str)
+ 	va_end(argptr);
+ 
++#ifdef P710_RUST_SAVE
++	const auto after = static_cast<P710MessageAfter>(plan.after);
++	if (after != P710MessageAfter::Continue && after != P710MessageAfter::DebugPrefix)
++	{
++		return;
++	}
++	usColor = plan.color;
++	if (after == P710MessageAfter::DebugPrefix)
++	{
++		wcscpy( DestStringA, DestString );
++		swprintf( DestString, L"Debug: %s", DestStringA );
++	}
++#else
+ 	if ( ubPriority == MSG_DEBUG )
+ 	{
+ 		#ifndef _DEBUG
+@@ -1047,6 +1202,7 @@ void MapScreenMessage( UINT16 usColor, UINT8 ubPriority, STR16 pStringA, ... )
+ 
+ 	// HEADROCK HAM 3.6: Allow for longer lines.
+ 	// Lejardo ARSProject
++#endif
+ 	MAP_LINE_WIDTH = (INTERFACE_WIDTH - 330);
+ 	if (isWidescreenUI())
+ 	{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 1ef43d6..f5ee729 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1006,13 +1006,21 @@ if(P710_RUST_SAVE)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+ add_test(NAME saves.original_map_message_utf16 COMMAND p710_native_map_message_save_tests)
++target_link_options(p710_native_map_message_save_tests PRIVATE
++  "LINKER:--wrap=_Z8LineWrapitPtPwz"
++  "LINKER:--wrap=_Z14BeginUIMessagePwz"
++  "LINKER:--wrap=_Z17BeginMapUIMessagehPwz"
++  "LINKER:--wrap=_Z22InternalBeginUIMessagehPwz"
++  "LINKER:--wrap=_ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag")
++add_test(NAME save.route_matrix COMMAND p710_native_map_message_save_tests --route)
+ add_test(NAME save.message_matrix COMMAND p710_native_map_message_save_tests --msg)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_message_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_message_save_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS length decode push range scroll)
++  foreach(symbol IN ITEMS length decode push range scroll plan)
+     target_link_options(p710_native_map_message_save_tests PRIVATE "LINKER:--wrap=ja2_save_message_${symbol}")
+   endforeach()
++  add_test(NAME save.route_dispatch COMMAND p710_native_map_message_save_tests --route-dispatch)
+   add_test(NAME save.message_dispatch COMMAND p710_native_map_message_save_tests --msg-dispatch)
+ endif()
+ add_test(NAME saves.original_vehicle_path_lifecycle COMMAND p710_native_vehicle_save_tests)
+diff --git a/tests/native-core/native_map_message_save_tests.cpp b/tests/native-core/native_map_message_save_tests.cpp
+index 3d9d0c9..070e079 100644
+--- a/tests/native-core/native_map_message_save_tests.cpp
++++ b/tests/native-core/native_map_message_save_tests.cpp
+@@ -1,5 +1,9 @@
+ 
+ #include "message.h"
++#include "WordWrap.h"
++#include "native_format.h"
++#include <cstdarg>
++#include <cwchar>
+ #include "FileMan.h"
+ #include "BufferMan.h"
+ #include <language.hpp>
+@@ -455,11 +459,285 @@ void messageDispatch() {
+ #endif
+ 
+ }
++extern void TacticalScreenMsg(UINT16, UINT8, STR16, ...);
++extern BOOLEAN fFirstTimeInMessageSystem;
++extern INT32 giTimeCompressMode;
++extern UINT32 guiCurrentScreen;
++extern INT16 gTacticalMsgFilterPriority;
++
++namespace routeTest {
++constexpr UINT8 build = 0
++#ifdef _DEBUG
++    | 1
++#endif
++#ifdef JA2BETAVERSION
++    | 2
++#endif
++#ifdef JA2TESTVERSION
++    | 4
++#endif
++    ;
++constexpr bool debug = (build & 1) != 0, beta = (build & 6) != 0, test = (build & 4) != 0;
++enum Kind : UINT32 { Wrap = 1, UI, Skull, Position };
++struct Hit {
++    UINT32 kind, arg, font, width, first, beep, formats;
++    wchar_t text[512];
++};
++struct Trace {
++    UINT32 n, formats, first, beep, sameList;
++    Hit hits[4];
++};
++static Trace trace{};
++static bool active = false, storeLines = false;
++static void hit(Kind kind, UINT32 arg, UINT32 font, UINT32 width, const wchar_t* text) noexcept {
++    if (!active) return;
++    const auto i = trace.n++;
++    if (i >= 4) return;
++    auto& h = trace.hits[i];
++    h.kind = kind; h.arg = arg; h.font = font; h.width = width;
++    h.first = fFirstTimeInMessageSystem; h.beep = fOkToBeepNewMessage; h.formats = trace.formats;
++    if (text) {
++        unsigned j = 0;
++        for (; j < 511 && text[j]; ++j) h.text[j] = text[j];
++        h.text[j] = L'\0';
++    }
++}
++struct Scope {
++    decltype(fDisableJustForIan) disabled = fDisableJustForIan;
++    decltype(fOkToBeepNewMessage) beep = fOkToBeepNewMessage;
++    BOOLEAN first = fFirstTimeInMessageSystem;
++    INT32 time = giTimeCompressMode;
++    UINT32 screen = guiCurrentScreen;
++    INT16 filter = gTacticalMsgFilterPriority;
++    Scope(UINT8 d, INT32 t, INT16 f) {
++        trace = {}; fDisableJustForIan = d; fOkToBeepNewMessage = 0;
++        fFirstTimeInMessageSystem = 1; giTimeCompressMode = t;
++        guiCurrentScreen = 0xffffffffu; gTacticalMsgFilterPriority = f; active = true;
++    }
++    ~Scope() {
++        active = false; fDisableJustForIan = disabled; fOkToBeepNewMessage = beep;
++        fFirstTimeInMessageSystem = first; giTimeCompressMode = time;
++        guiCurrentScreen = screen; gTacticalMsgFilterPriority = filter;
++    }
++};
++static void run(UINT8 ch, UINT8 p, UINT8 d, INT32 t, UINT16 filterBits) {
++    const INT16 f = static_cast<INT16>(static_cast<long>(filterBits) - (filterBits > 0x7fffu ? 65536L : 0L));
++    const auto list = pStringS;
++    {
++        Scope scope(d, t, f);
++        wchar_t text[] = L"Q%d";
++        if (ch == 0) ScreenMsg(42, p, text, 42);
++        else if (ch == 1) TacticalScreenMsg(42, p, text, 42);
++        else MapScreenMessage(42, p, text, 42);
++        trace.first = fFirstTimeInMessageSystem; trace.beep = fOkToBeepNewMessage;
++        trace.sameList = pStringS == list;
++    }
++    record32(ch); record32(p); record32(d); record32(static_cast<UINT32>(t)); record32(filterBits);
++    record32(trace.n); record32(trace.formats); record32(trace.first); record32(trace.beep); record32(trace.sameList);
++    for (UINT32 i = 0; i < trace.n && i < 4; ++i) {
++        const auto& h = trace.hits[i];
++        record32(h.kind); record32(h.arg); record32(h.font); record32(h.width);
++        record32(h.first); record32(h.beep); record32(h.formats);
++        for (const auto c : h.text) { record32(static_cast<UINT32>(c)); if (!c) break; }
++    }
++}
++struct Expect {
++    UINT32 n = 0, formats = 0, first = 1, beep = 0;
++    void emit(Kind kind, UINT32 arg = 0, const wchar_t* text = L"Q42", bool prefix = false) {
++        check(n < trace.n && n < 4, "route: missing UI/wrap");
++        const auto& h = trace.hits[n++];
++        check(h.kind == kind && h.arg == arg, "route: wrong UI/wrap branch or argument");
++        check(std::wcscmp(h.text, text) == 0, "route: wrong UI/wrap text");
++        check(h.first == first && h.beep == beep, "route: wrong flag timing");
++        // Die Präfixformatierung kann innerhalb desselben Objekts erfolgen.
++        check(h.formats == formats || (prefix && h.formats == formats + 1), "route: format count at UI/wrap");
++        formats = h.formats;
++    }
++    void finish() const {
++        check(trace.n == n && trace.formats == formats, "route: unexpected UI/wrap or formatting");
++        check(trace.first == first && trace.beep == beep && trace.sameList, "route: wrong final state");
++    }
++};
++static bool special(UINT8 p) { return p == 3 || p == 6 || p == 7; }
++static void tactical(Expect& e, UINT8 p, UINT8 d, INT32 t, UINT16 f) {
++    if (t > 1 || (d == 1 && p != 0 && p != 5) || (f != 0xffffu && f != p)) return;
++    if ((p == 6 && !beta) || (p == 7 && !test)) return;
++    if (p == 6 || p == 7) ++e.formats;
++    e.first = 0; ++e.formats;
++    if (p != 3 || debug) e.emit(Wrap);
++}
++static void map(Expect& e, UINT8 p, UINT8 d) {
++    if ((d == 1 && special(p)) || (p == 6 && !beta)) return;
++    ++e.formats;
++    if (p == 7 && !test) return;
++    if (p == 4) { e.emit(UI); return; }
++    if (p == 5) { e.emit(UI, 0, L"DEBUG: Q42", true); return; }
++    if (p >= 8 && p <= 10) { e.emit(Position, p); return; }
++    if (p == 11) { e.emit(Skull, 1); return; }
++    if (p == 6 || p == 7) ++e.formats;
++    e.first = 0;
++    if (p == 3) { if (debug) e.emit(Wrap, 0, L"Debug: Q42", true); }
++    else e.emit(Wrap);
++}
++static void matrixCase(UINT8 ch, UINT8 p, UINT8 d, INT32 t, UINT16 f) {
++    run(ch, p, d, t, f);
++    Expect e;
++    if (ch == 1) tactical(e, p, d, t, f);
++    else if (ch == 2) map(e, p, d);
++    else if (!(d == 1 && special(p)) && (p != 3 || debug) && (p != 6 || beta) && (p != 7 || test)) {
++        ++e.formats; tactical(e, p, d, t, f); map(e, p, d); e.beep = 1;
++    }
++    e.finish();
++}
++}
++extern "C" WRAPPED_STRING* __real__Z8LineWrapitPtPwz(INT32, UINT16, UINT16*, STR16, ...);
++extern "C" WRAPPED_STRING* __wrap__Z8LineWrapitPtPwz(INT32 font, UINT16 width, UINT16* reported, STR16 text, ...) {
++    if (routeTest::storeLines)
++        return __real__Z8LineWrapitPtPwz(font, 512, reported, text);
++    routeTest::hit(routeTest::Wrap, 0, static_cast<UINT32>(font), width, text);
++    return nullptr;
++}
++extern "C" void __wrap__Z14BeginUIMessagePwz(STR16 text, ...) { routeTest::hit(routeTest::UI, 0, 0, 0, text); }
++extern "C" void __wrap__Z17BeginMapUIMessagehPwz(UINT8 p, STR16 text, ...) {
++    routeTest::hit(routeTest::Position, p, 0, 0, text);
++}
++extern "C" void __wrap__Z22InternalBeginUIMessagehPwz(BOOLEAN skull, STR16 text, ...) {
++    routeTest::hit(routeTest::Skull, skull, 0, 0, text);
++}
++extern "C" int __real__ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag(
++    wchar_t*, std::size_t, const wchar_t*, va_list) noexcept;
++extern "C" int __wrap__ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag(
++    wchar_t* dst, std::size_t cap, const wchar_t* fmt, va_list args) noexcept {
++    if (routeTest::active) ++routeTest::trace.formats;
++    return __real__ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag(dst, cap, fmt, args);
++}
++namespace routeTest {
++void colors(UINT8 priority, UINT16 expected) {
++    Scope scope(0, 1, -1);
++    check(pStringS == nullptr && !gubEndOfMapScreenMessageList, "empty queues");
++    storeLines = true;
++    ScreenMsg(0xf135, priority, L"Q%d", 42);
++    storeLines = false;
++    check(pStringS && !pStringS->pNext && pStringS->usColor == expected &&
++          pStringS->uiFlags == priority && !std::wcscmp(pStringS->pString16, L"Q42"),
++          "tactical text and color");
++    check(gubEndOfMapScreenMessageList == 1, "one map message");
++    const auto records = parse(save());
++    const auto& row = records.at(0);
++    check(row.text == wire(u"Q42") && row.color == expected && row.flags == priority &&
++          row.begin == 1, "persisted map message");
++    record32(pStringS->usColor); record32(row.color); record32(row.flags); record32(row.begin);
++    ClearTacticalMessageQueue();
++    FreeGlobalMessageList();
++}
++}
++
++void routeMatrix() {
++    using namespace routeTest;
++    colors(MSG_INTERFACE, 0xf135);
++    colors(MSG_DIALOG, FONT_WHITE);
++    colors(255, 0xf135);
++    for (UINT8 ch = 0; ch < 3; ++ch) {
++        for (unsigned p = 0; p < 256; ++p) matrixCase(ch, static_cast<UINT8>(p), 0, 1, 0xffffu);
++        for (UINT8 p = 0; p <= 12; ++p)
++            for (UINT8 d = 0; d <= 2; ++d)
++                for (INT32 t = 1; t <= 2; ++t)
++                    for (UINT16 f : std::array<UINT16, 3>{0xffffu, p, static_cast<UINT16>(p + 1)})
++                        matrixCase(ch, p, d, t, f);
++    }
++}
++
++#ifdef P710_RUST_SAVE
++namespace routeTest {
++struct Probe {
++    UINT8 change = 0, target = 0, priority = 0;
++    UINT32 n = 0;
++    UINT8 channels[4]{};
++    Ja2MessagePlan original{};
++};
++static Probe* probe = nullptr;
++struct ProbeScope {
++    explicit ProbeScope(Probe& p) { probe = &p; }
++    ~ProbeScope() { probe = nullptr; }
++};
++}
++extern "C" Ja2MessagePlan __real_ja2_save_message_plan(
++    uint8_t, uint8_t, uint8_t, uint8_t, int16_t, uint8_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t);
++extern "C" Ja2MessagePlan __wrap_ja2_save_message_plan(
++    uint8_t ch, uint8_t p, uint8_t d, uint8_t c, int16_t f, uint8_t b,
++    uint16_t color, uint16_t dc, uint16_t dialogue, uint16_t bc, uint16_t tc) {
++    auto plan = __real_ja2_save_message_plan(ch, p, d, c, f, b, color, dc, dialogue, bc, tc);
++    if (auto* q = routeTest::probe) {
++        const auto i = q->n++;
++        if (i < 4) q->channels[i] = ch;
++        if (i == 0 && ch == q->target && p == q->priority) {
++            q->original = plan;
++            switch (q->change) {
++            case 1: plan.before = 0; break;
++            case 2: plan.after = 1; break;
++            case 3: plan.before = 5; break;
++            case 4: plan.after = 2; break;
++            case 5: plan.color = 0xabcd; break;
++            }
++        }
++    }
++    return plan;
++}
++void routeDispatch() {
++    using namespace routeTest;
++    {
++        Probe q;
++        q.change = 5;
++        q.target = 0;
++        q.priority = MSG_INTERFACE;
++        ProbeScope scope(q);
++        colors(MSG_INTERFACE, 0xabcd);
++        check(q.original.color == 0xf135 && q.n == 3, "routed color consumed by both lists");
++    }
++    for (UINT8 mode = 1; mode <= 4; ++mode) for (unsigned changed = 0; changed <= 1; ++changed) {
++        Probe q;
++        q.change = changed ? mode : 0;
++        q.target = mode <= 2 ? static_cast<UINT8>(mode - 1) : 2;
++        q.priority = mode == 3 ? 4 : 0;
++        { ProbeScope scope(q); run(q.target, q.priority, 0, 1, 0xffffu); }
++        const bool nested = mode == 1 && !changed;
++        check(q.n == (nested ? 3u : 1u) && q.channels[0] == q.target, "dispatch: root/entry count");
++        if (nested) check(q.channels[1] == 1 && q.channels[2] == 2, "dispatch: nested channel order");
++        check(q.original.before == (mode == 3 ? 4 : 1) && q.original.after == 0, "dispatch: real Rust baseline");
++        Expect e;
++        if (!changed) {
++            if (mode == 1) { e.formats = 2; e.first = 0; e.emit(Wrap); ++e.formats; e.emit(Wrap); e.beep = 1; }
++            else if (mode == 2) tactical(e, 0, 0, 1, 0xffffu);
++            else map(e, q.priority, 0);
++        } else if (mode == 2) { e.formats = 1; e.first = 0; }
++        else if (mode == 3) { e.formats = 1; e.emit(Skull, 1); }
++        else if (mode == 4) { e.formats = 1; e.first = 0; e.emit(Wrap, 0, L"Debug: Q42", true); }
++        e.finish();
++    }
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide boundary");
+         Temporary temporary; mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
++        recording = argc == 2 && !std::strcmp(argv[1], "--route-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--route"))) {
++            routeMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " route checks digest=0x" << std::hex << digest << "\n";
++            ShutdownFileManager();
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--route-dispatch")) {
++            routeDispatch();
++            std::cout << "PASS: " << checks << " route dispatch checks\n";
++            ShutdownFileManager();
++            return std::cout ? 0 : 1;
++        }
++#endif
+         if (argc != 1) {
+             recording = argc == 2 && !std::strcmp(argv[1], "--msg-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--msg"))) {

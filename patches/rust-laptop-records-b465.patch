@@ -1,0 +1,626 @@
+diff --git a/Laptop/finances.cpp b/Laptop/finances.cpp
+index e64f0dd..ed77ee1 100644
+--- a/Laptop/finances.cpp
++++ b/Laptop/finances.cpp
+@@ -37,6 +37,43 @@
+ #define TITLE_X									iScreenWidthOffset + 140
+ #define TITLE_Y									iScreenHeightOffset + 33
+ #define TEXT_X									iScreenWidthOffset + 140
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++
++namespace
++{
++constexpr UINT32 financeWidths[]{1, 1, 4, 4, 4};
++static_assert(sizeof(Ja2SaveFinanceBytes) == 14 && sizeof(Ja2SaveFinance) == 16);
++
++Ja2SaveFinance ReadFinanceItem(HWFILE file, Ja2SaveFinanceBytes& data, INT32& bytesRead, bool fullFile)
++{
++	UINT32 pos = 0, count = 0;
++	for (const UINT32 width : financeWidths)
++	{
++		FileRead(file, data.bytes + pos, width, &count);
++		pos += width;
++	}
++	bytesRead = static_cast<INT32>(count);
++	const auto item = ja2_save_finance_decode(data, fullFile);
++	if (fullFile) memcpy(data.bytes + 2, &item.date, sizeof(item.date));
++	return item;
++}
++
++void WriteFinanceItem(HWFILE file, const FinanceUnit& item)
++{
++	const Ja2SaveFinance record{item.uiDate, item.iAmount, item.iBalanceToDate,
++	                           item.ubCode, item.ubSecondCode, {}};
++	const auto data = ja2_save_finance_encode(record);
++	UINT32 pos = 0;
++	for (const UINT32 width : financeWidths)
++	{
++		FileWrite(file, data.bytes + pos, width, nullptr);
++		pos += width;
++	}
++}
++}
++#endif
++
+ #define PAGE_SIZE 17
+ 
+ // yesterdyas/todays income and balance text positions
+@@ -1101,19 +1138,33 @@ void OpenAndReadFinancesFile( void )
+ 	AssertMsg( iBytesRead, "Failed To Read Data Entry");
+ 
+ 	// file exists, read in data, continue until file end
++#ifdef P710_RUST_SAVE
++	Ja2SaveFinanceBytes data{};
++#endif
+ 	while( FileGetSize( hFileHandle ) > uiByteCount)
+ 	{
+ 		// read in other data
++#ifdef P710_RUST_SAVE
++		const auto item = ReadFinanceItem(hFileHandle, data, iBytesRead, true);
++		ubCode = item.code;
++		ubSecondCode = item.secondary;
++		uiDate = item.date;
++		iAmount = item.amount;
++		iBalanceToDate = item.balance;
++#else
+ 		FileRead( hFileHandle, &ubCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubSecondCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &uiDate, sizeof(UINT32), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &iAmount, sizeof(INT32), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &iBalanceToDate, sizeof(INT32), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 		AssertMsg( iBytesRead, "Failed To Read Data Entry");
+ 
++#ifndef P710_RUST_SAVE
+ 		// WANNE: Fix uiDate (add 1 day!)!
+ 		uiDate += 1500;
++#endif
+ 
+ 		// add transaction
+ 		ProcessAndEnterAFinacialRecord(ubCode, uiDate, iAmount, ubSecondCode, iBalanceToDate);
+@@ -1670,11 +1721,15 @@ BOOLEAN AppendFinanceToEndOfFile( FinanceUnitPtr pFinance )
+ 
+ 	// write finance to disk
+ 	// now write date and amount, and code
++#ifdef P710_RUST_SAVE
++	WriteFinanceItem(hFileHandle, *pFinanceList);
++#else
+ 	FileWrite( hFileHandle, &(pFinanceList->ubCode),	sizeof ( UINT8 ), NULL );
+ 	FileWrite( hFileHandle, &(pFinanceList->ubSecondCode),	sizeof ( UINT8 ), NULL );
+ 	FileWrite( hFileHandle, &(pFinanceList->uiDate),	sizeof ( UINT32 ), NULL );
+ 	FileWrite( hFileHandle, &(pFinanceList->iAmount),	sizeof ( INT32 ), NULL );
+ 	FileWrite( hFileHandle, &(pFinanceList->iBalanceToDate),	sizeof ( INT32 ), NULL );
++#endif
+ 
+ 		// close file
+ 	FileClose( hFileHandle );
+@@ -1865,15 +1920,27 @@ BOOLEAN LoadInRecords( UINT32 uiPage )
+ 
+ 	uiByteCount = sizeof( INT32 )+( uiPage - 1 ) * NUM_RECORDS_PER_PAGE * ( sizeof( INT32 ) + sizeof( UINT32 ) + sizeof( UINT8 )+ sizeof(UINT8)	+ sizeof( INT32 ) );
+ 	// file exists, read in data, continue until end of page
++#ifdef P710_RUST_SAVE
++	Ja2SaveFinanceBytes data{};
++#endif
+ 	while( ( iCount < NUM_RECORDS_PER_PAGE )&&( fOkToContinue ) &&( uiByteCount < FileGetSize( hFileHandle ) ) )
+ 	{
+ 
+ 		// read in data
++#ifdef P710_RUST_SAVE
++		const auto item = ReadFinanceItem(hFileHandle, data, iBytesRead, false);
++		ubCode = item.code;
++		ubSecondCode = item.secondary;
++		uiDate = item.date;
++		iAmount = item.amount;
++		iBalanceToDate = item.balance;
++#else
+ 		FileRead( hFileHandle, &ubCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubSecondCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &uiDate, sizeof(UINT32), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &iAmount, sizeof(INT32), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &iBalanceToDate, sizeof(INT32), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 		AssertMsg( iBytesRead, "Failed To Read Data Entry");
+ 
+diff --git a/Laptop/history.cpp b/Laptop/history.cpp
+index 9881a59..e23a5f4 100644
+--- a/Laptop/history.cpp
++++ b/Laptop/history.cpp
+@@ -28,6 +28,41 @@
+ #define TITLE_X											iScreenWidthOffset + 140
+ #define TITLE_Y											iScreenHeightOffset + 33
+ #define TEXT_X											iScreenWidthOffset + 140
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++
++namespace
++{
++constexpr UINT32 historyWidths[]{1, 1, 4, 2, 2, 1, 1};
++static_assert(sizeof(Ja2SaveHistoryBytes) == 12 && sizeof(Ja2SaveHistory) == 12);
++
++Ja2SaveHistory ReadHistoryItem(HWFILE file, Ja2SaveHistoryBytes& data, INT32& bytesRead)
++{
++	UINT32 pos = 0, count = 0;
++	for (const UINT32 width : historyWidths)
++	{
++		FileRead(file, data.bytes + pos, width, &count);
++		pos += width;
++	}
++	bytesRead = static_cast<INT32>(count);
++	return ja2_save_history_decode(data);
++}
++
++void WriteHistoryItem(HWFILE file, const HistoryUnit& item)
++{
++	const Ja2SaveHistory record{item.uiDate, item.sSectorX, item.sSectorY, item.ubCode,
++	                           item.ubSecondCode, item.bSectorZ, item.ubColor};
++	const auto data = ja2_save_history_encode(record);
++	UINT32 pos = 0;
++	for (const UINT32 width : historyWidths)
++	{
++		FileWrite(file, data.bytes + pos, width, nullptr);
++		pos += width;
++	}
++}
++}
++#endif
++
+ #define PAGE_SIZE									22
+ #define RECORD_Y									TOP_DIVLINE_Y
+ #define RECORD_HISTORY_WIDTH			200
+@@ -722,9 +757,22 @@ void OpenAndReadHistoryFile( void )
+ 	}
+ 
+ 	// file exists, read in data, continue until file end
++#ifdef P710_RUST_SAVE
++	Ja2SaveHistoryBytes data{};
++#endif
+ 	while( FileGetSize( hFileHandle ) > uiByteCount)
+ 	{
+ 		// read in other data
++#ifdef P710_RUST_SAVE
++		const auto item = ReadHistoryItem(hFileHandle, data, iBytesRead);
++		ubCode = item.code;
++		ubSecondCode = item.secondary;
++		uiDate = item.date;
++		sSectorX = item.x;
++		sSectorY = item.y;
++		bSectorZ = item.z;
++		ubColor = item.color;
++#else
+ 	FileRead( hFileHandle, &ubCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubSecondCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &uiDate, sizeof(UINT32), (UINT32 *)&iBytesRead );
+@@ -732,6 +780,7 @@ void OpenAndReadHistoryFile( void )
+ 	FileRead( hFileHandle, &sSectorY, sizeof(INT16), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &bSectorZ, sizeof(INT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubColor, sizeof( UINT8 ), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 		#ifdef JA2TESTVERSION
+ 		//perform a check on the data to see if it is pooched
+@@ -777,6 +826,9 @@ BOOLEAN OpenAndWriteHistoryFile( void )
+ 		#endif
+ 
+ 		// now write date and amount, and code
++#ifdef P710_RUST_SAVE
++		WriteHistoryItem(hFileHandle, *pHistoryList);
++#else
+ 	FileWrite( hFileHandle, &(pHistoryList->ubCode ),	sizeof ( UINT8 ), NULL );
+ 	FileWrite( hFileHandle, &(pHistoryList->ubSecondCode ),	sizeof ( UINT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->uiDate ),	sizeof ( UINT32 ), NULL );
+@@ -784,6 +836,7 @@ BOOLEAN OpenAndWriteHistoryFile( void )
+ 		FileWrite( hFileHandle, &(pHistoryList->sSectorY ),	sizeof ( INT16 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->bSectorZ ),	sizeof ( INT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->ubColor ),	sizeof ( UINT8 ), NULL );
++#endif
+ 
+ 		// next element in list
+ 		pHistoryList = pHistoryList->Next;
+@@ -1373,10 +1426,23 @@ BOOLEAN LoadInHistoryRecords( UINT32 uiPage )
+ 
+ 	uiByteCount = ( uiPage	- 1 ) * NUM_RECORDS_PER_PAGE * (SIZE_OF_HISTORY_FILE_RECORD );
+ 	// file exists, read in data, continue until end of page
++#ifdef P710_RUST_SAVE
++	Ja2SaveHistoryBytes data{};
++#endif
+ 	while( ( iCount < NUM_RECORDS_PER_PAGE )&&( fOkToContinue ) )
+ 	{
+ 
+ 		// read in other data
++#ifdef P710_RUST_SAVE
++		const auto item = ReadHistoryItem(hFileHandle, data, iBytesRead);
++		ubCode = item.code;
++		ubSecondCode = item.secondary;
++		uiDate = item.date;
++		sSectorX = item.x;
++		sSectorY = item.y;
++		bSectorZ = item.z;
++		ubColor = item.color;
++#else
+ 	FileRead( hFileHandle, &ubCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubSecondCode, sizeof(UINT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &uiDate, sizeof(UINT32), (UINT32 *)&iBytesRead );
+@@ -1384,6 +1450,7 @@ BOOLEAN LoadInHistoryRecords( UINT32 uiPage )
+ 	FileRead( hFileHandle, &sSectorY, sizeof(INT16), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &bSectorZ, sizeof(INT8), (UINT32 *)&iBytesRead );
+ 		FileRead( hFileHandle, &ubColor, sizeof(UINT8), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 		#ifdef JA2TESTVERSION
+ 		//perform a check on the data to see if it is pooched
+@@ -1486,6 +1553,9 @@ BOOLEAN WriteOutHistoryRecords( UINT32 uiPage )
+ 		PerformCheckOnHistoryRecord( 4, pList->sSectorX, pList->sSectorY, pList->bSectorZ );
+ 		#endif
+ 
++#ifdef P710_RUST_SAVE
++		WriteHistoryItem(hFileHandle, *pList);
++#else
+ 		FileWrite( hFileHandle, &(pList->ubCode ),	sizeof ( UINT8 ), NULL );
+ 	FileWrite( hFileHandle, &(pList->ubSecondCode ),	sizeof ( UINT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pList->uiDate ),	sizeof ( UINT32 ), NULL );
+@@ -1493,6 +1563,7 @@ BOOLEAN WriteOutHistoryRecords( UINT32 uiPage )
+ 		FileWrite( hFileHandle, &(pList->sSectorY ),	sizeof ( INT16 ), NULL );
+ 		FileWrite( hFileHandle, &(pList->bSectorZ ),	sizeof ( INT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pList->ubColor ),	sizeof ( UINT8 ), NULL );
++#endif
+ 
+ 		pList = pList->Next;
+ 
+@@ -1668,6 +1739,9 @@ BOOLEAN AppendHistoryToEndOfFile( HistoryUnitPtr pHistory )
+ 
+ 
+ 		// now write date and amount, and code
++#ifdef P710_RUST_SAVE
++	WriteHistoryItem(hFileHandle, *pHistoryList);
++#else
+ 	FileWrite( hFileHandle, &(pHistoryList->ubCode ),	sizeof ( UINT8 ), NULL );
+ 	FileWrite( hFileHandle, &(pHistoryList->ubSecondCode ),	sizeof ( UINT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->uiDate ),	sizeof ( UINT32 ), NULL );
+@@ -1675,6 +1749,7 @@ BOOLEAN AppendHistoryToEndOfFile( HistoryUnitPtr pHistory )
+ 		FileWrite( hFileHandle, &(pHistoryList->sSectorY ),	sizeof ( INT16 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->bSectorZ ),	sizeof ( INT8 ), NULL );
+ 		FileWrite( hFileHandle, &(pHistoryList->ubColor ),	sizeof ( UINT8 ), NULL );
++#endif
+ 
+ 
+ 		// close file
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6811770..9661b4c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -275,6 +275,12 @@ if(P710_RUST_SAVE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_SAVE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_sgp p710_rust_save_header)
++  foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp")
++    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
++      "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Laptop>:P710_RUST_SAVE>")
++    set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  endforeach()
++  add_dependencies(p710_engine_Laptop p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Utils/message.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -500,14 +506,17 @@ target_link_libraries(p710_native_save_header_tests PRIVATE
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
++add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot filename header version field read elements)
++  foreach(symbol IN ITEMS slot filename header version field read elements
++      history_encode history_decode finance_encode finance_decode)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
++  add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 1b658c0..1cc4aa4 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1,6 +1,21 @@
+ 
+ 
+ #include "FileMan.h"
++#include "types.h"
++#include "history.h"
++#include "finances.h"
++#include <vector>
++
++extern void OpenAndReadHistoryFile();
++extern void OpenAndReadFinancesFile();
++extern BOOLEAN OpenAndWriteHistoryFile();
++extern BOOLEAN LoadInHistoryRecords(UINT32);
++extern BOOLEAN LoadInRecords(UINT32);
++extern void ClearHistoryList();
++extern void ClearFinanceList();
++extern BOOLEAN AppendHistoryToEndOfFile(HistoryUnitPtr);
++extern BOOLEAN AppendFinanceToEndOfFile(FinanceUnitPtr);
++extern BOOLEAN WriteOutHistoryRecords(UINT32);
+ #include "BufferMan.h"
+ #include <limits>
+ #include "SaveLoadGame.h"
+@@ -698,6 +713,245 @@ void bufferDispatch() {
+ }
+ #endif
+ 
++using LedgerBytes = std::vector<UINT8>;
++void writeLedger(const char* path, const LedgerBytes& bytes) {
++    auto* name = const_cast<char*>(path);
++    FileDelete(name);
++    HWFILE file = FileOpen(name, FILE_CREATE_ALWAYS | FILE_ACCESS_WRITE, FALSE);
++    check(file != 0, "create ledger");
++    UINT32 written = 0;
++    const bool ok = FileWrite(file, bytes.data(), static_cast<UINT32>(bytes.size()), &written);
++    FileClose(file);
++    check(ok && written == bytes.size(), "write ledger");
++}
++
++LedgerBytes readLedger(const char* path) {
++    HWFILE file = FileOpen(const_cast<char*>(path), FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(file != 0, "open ledger");
++    LedgerBytes bytes(FileGetSize(file));
++    UINT32 read = 0;
++    const bool ok = FileRead(file, bytes.data(), static_cast<UINT32>(bytes.size()), &read);
++    FileClose(file);
++    check(ok && read == bytes.size(), "read ledger");
++    return bytes;
++}
++
++void ledgerPut32(UINT8* out, UINT32 value) {
++    for (UINT32 j = 0; j < 4; ++j) out[j] = static_cast<UINT8>(value >> (8u * j));
++}
++
++LedgerBytes ledgerFixture(UINT32 rows, UINT32 width, UINT32 header, UINT32 wrapRow) {
++    LedgerBytes bytes(header + rows * width);
++    for (UINT32 j = 0; j < header; ++j) bytes[j] = static_cast<UINT8>(0xD3u ^ (37u * j));
++    for (UINT32 i = 0; i < rows; ++i) {
++        UINT8* row = bytes.data() + header + i * width;
++        for (UINT32 j = 0; j < width; ++j)
++            row[j] = static_cast<UINT8>((31u + 73u * i + 53u * j) ^ (i * j + 11u * j));
++        ledgerPut32(row + 2, i == wrapRow ? 0xFFFFFF80u : 0x10203040u + i * 0x01030507u);
++    }
++    return bytes;
++}
++
++template<class T>
++void ledgerPack(UINT8* out, const T& member) {
++    std::memcpy(out, &member, sizeof(T));
++}
++
++void ledgerBytesEqual(const UINT8* actual, const UINT8* expected, UINT32 count) {
++    for (UINT32 j = 0; j < count; ++j) {
++        check(actual[j] == expected[j], "ledger byte");
++        record32(actual[j]);
++    }
++}
++
++void ledgerCheckHistory(const LedgerBytes& bytes, UINT32 first, UINT32 count) {
++    auto* node = pHistoryListHead;
++    for (UINT32 i = 0; i < count; ++i, node = node->Next) {
++        check(node != nullptr, "short history list");
++        UINT8 actual[12], expected[12];
++        std::memcpy(expected, bytes.data() + (first + i) * 12u, 12);
++        ledgerPack(actual + 0, node->ubCode);
++        ledgerPack(actual + 1, node->ubSecondCode);
++        ledgerPack(actual + 2, node->uiDate);
++        ledgerPack(actual + 6, node->sSectorX);
++        ledgerPack(actual + 8, node->sSectorY);
++        ledgerPack(actual + 10, node->bSectorZ);
++        ledgerPack(actual + 11, node->ubColor);
++        ledgerBytesEqual(actual, expected, 12);
++        check(node->uiIdNumber == i, "history id");
++        record32(node->uiIdNumber);
++    }
++    check(node == nullptr, "long history list");
++}
++
++void ledgerCheckFinance(const LedgerBytes& bytes, UINT32 first, UINT32 count, bool full) {
++    auto* node = pFinanceListHead;
++    for (UINT32 i = 0; i < count; ++i, node = node->Next) {
++        check(node != nullptr, "short finance list");
++        UINT8 actual[14], expected[14];
++        std::memcpy(expected, bytes.data() + 4u + (first + i) * 14u, 14);
++        if (full) {
++            UINT32 date = 0;
++            for (UINT32 j = 0; j < 4; ++j) date |= UINT32(expected[2 + j]) << (8u * j);
++            ledgerPut32(expected + 2, date + 1500u);
++        }
++        ledgerPack(actual + 0, node->ubCode);
++        ledgerPack(actual + 1, node->ubSecondCode);
++        ledgerPack(actual + 2, node->uiDate);
++        ledgerPack(actual + 6, node->iAmount);
++        ledgerPack(actual + 10, node->iBalanceToDate);
++        ledgerBytesEqual(actual, expected, 14);
++        check(node->uiIdNumber == i, "finance id");
++        record32(node->uiIdNumber);
++    }
++    check(node == nullptr, "long finance list");
++}
++
++void ledgerCheckFile(const char* name, const LedgerBytes& expected) {
++    const LedgerBytes actual = readLedger(name);
++    check(actual.size() == expected.size(), "ledger file size");
++    ledgerBytesEqual(actual.data(), expected.data(), static_cast<UINT32>(expected.size()));
++}
++
++void ledgerMatrix() {
++    const LedgerBytes history = ledgerFixture(45, 12, 0, 22);
++    const LedgerBytes finance = ledgerFixture(35, 14, 4, 17);
++    writeLedger(HISTORY_DATA_FILE, history);
++    writeLedger(FINANCES_DATA_FILE, finance);
++    ClearHistoryList();
++    OpenAndReadHistoryFile();
++    ledgerCheckHistory(history, 0, 45);
++    check(OpenAndWriteHistoryFile(), "save history");
++    ledgerCheckFile(HISTORY_DATA_FILE, history);
++    ClearFinanceList();
++    OpenAndReadFinancesFile();
++    ledgerCheckFinance(finance, 0, 35, true);
++    for (UINT32 page = 0; page <= 4; ++page) {
++        const bool valid = page >= 1 && page <= 3;
++        ClearHistoryList();
++        check(LoadInHistoryRecords(page) == valid, "history page result");
++        ledgerCheckHistory(history, valid ? (page - 1) * 22u : 0u, valid ? (page == 3 ? 1u : 22u) : 0u);
++        ClearFinanceList();
++        check(LoadInRecords(page) == valid, "finance page result");
++        ledgerCheckFinance(finance, valid ? (page - 1) * 17u : 0u, valid ? (page == 3 ? 1u : 17u) : 0u, false);
++    }
++    ClearHistoryList();
++    check(LoadInHistoryRecords(2), "reload history page two");
++    ledgerCheckHistory(history, 22, 22);
++    check(AppendHistoryToEndOfFile(pHistoryListHead), "append history");
++    LedgerBytes historyAppended = history;
++    historyAppended.insert(historyAppended.end(), history.begin() + 22 * 12, history.begin() + 23 * 12);
++    ledgerCheckFile(HISTORY_DATA_FILE, historyAppended);
++    ClearFinanceList();
++    check(LoadInRecords(2), "reload finance page two");
++    ledgerCheckFinance(finance, 17, 17, false);
++    check(AppendFinanceToEndOfFile(pFinanceListHead), "append finance");
++    LedgerBytes financeAppended = finance;
++    financeAppended.insert(financeAppended.end(), finance.begin() + 4 + 17 * 14, finance.begin() + 4 + 18 * 14);
++    ledgerCheckFile(FINANCES_DATA_FILE, financeAppended);
++    ClearHistoryList();
++    ClearFinanceList();
++    check(LoadInHistoryRecords(1), "overwrite history page");
++    pHistoryListHead->ubColor ^= 0xa5;
++    check(WriteOutHistoryRecords(1), "rewrite history page");
++    auto rewritten = historyAppended;
++    std::copy_n(history.begin(), 22 * 12, rewritten.begin() + 4);
++    rewritten[4 + 11] ^= 0xa5;
++    ledgerCheckFile(HISTORY_DATA_FILE, rewritten);
++    for (unsigned tail = 1; tail < 12; ++tail) {
++        writeLedger(HISTORY_DATA_FILE, LedgerBytes(history.begin(), history.begin() + 12 + tail));
++        auto expected = LedgerBytes(history.begin(), history.begin() + 24);
++        std::copy(history.begin() + tail, history.begin() + 12, expected.begin() + 12 + tail);
++        OpenAndReadHistoryFile();
++        ledgerCheckHistory(expected, 0, 2);
++        ClearHistoryList();
++        check(LoadInHistoryRecords(1), "history partial page");
++        ledgerCheckHistory(expected, 0, 2);
++        ClearHistoryList();
++    }
++    for (unsigned tail = 11; tail < 14; ++tail) {
++        writeLedger(FINANCES_DATA_FILE, LedgerBytes(finance.begin(), finance.begin() + 18 + tail));
++        auto expected = LedgerBytes(finance.begin(), finance.begin() + 32);
++        std::copy(finance.begin() + 4 + tail, finance.begin() + 18, expected.begin() + 18 + tail);
++        OpenAndReadFinancesFile();
++        ledgerCheckFinance(expected, 0, 2, true);
++        ClearFinanceList();
++        check(LoadInRecords(1), "finance partial page");
++        ledgerCheckFinance(expected, 0, 2, false);
++        ClearFinanceList();
++    }
++}
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2SaveHistoryBytes) == 12 && sizeof(Ja2SaveHistory) == 12);
++static_assert(sizeof(Ja2SaveFinanceBytes) == 14 && sizeof(Ja2SaveFinance) == 16);
++unsigned historyReads = 0, historyWrites = 0, financeReads = 0, financeWrites = 0;
++bool changeLedger = false;
++extern "C" {
++Ja2SaveHistory __real_ja2_save_history_decode(Ja2SaveHistoryBytes);
++Ja2SaveHistory __wrap_ja2_save_history_decode(Ja2SaveHistoryBytes data) {
++    ++historyReads;
++    auto item = __real_ja2_save_history_decode(data);
++    if (changeLedger) { item.date = 0x11223344; item.z = -4; }
++    return item;
++}
++Ja2SaveHistoryBytes __real_ja2_save_history_encode(Ja2SaveHistory);
++Ja2SaveHistoryBytes __wrap_ja2_save_history_encode(Ja2SaveHistory record) {
++    ++historyWrites;
++    auto data = __real_ja2_save_history_encode(record);
++    if (changeLedger) data.bytes[11] = 0x77;
++    return data;
++}
++Ja2SaveFinance __real_ja2_save_finance_decode(Ja2SaveFinanceBytes, uint8_t);
++Ja2SaveFinance __wrap_ja2_save_finance_decode(Ja2SaveFinanceBytes data, uint8_t full) {
++    ++financeReads;
++    auto item = __real_ja2_save_finance_decode(data, full);
++    if (changeLedger) { item.date = 0x55667788; item.amount = -5; }
++    return item;
++}
++Ja2SaveFinanceBytes __real_ja2_save_finance_encode(Ja2SaveFinance);
++Ja2SaveFinanceBytes __wrap_ja2_save_finance_encode(Ja2SaveFinance record) {
++    ++financeWrites;
++    auto data = __real_ja2_save_finance_encode(record);
++    if (changeLedger) data.bytes[13] = 0x99;
++    return data;
++}
++}
++
++void ledgerDispatch() {
++    changeLedger = true;
++    writeLedger(HISTORY_DATA_FILE, LedgerBytes(12));
++    writeLedger(FINANCES_DATA_FILE, LedgerBytes(18));
++    OpenAndReadHistoryFile();
++    OpenAndReadFinancesFile();
++    check(historyReads == 1 && pHistoryListHead && pHistoryListHead->uiDate == 0x11223344 &&
++          pHistoryListHead->bSectorZ == -4, "history dispatch");
++    check(financeReads == 1 && pFinanceListHead && pFinanceListHead->uiDate == 0x55667788 &&
++          pFinanceListHead->iAmount == -5, "finance dispatch");
++    check(OpenAndWriteHistoryFile() && historyWrites == 1, "full write dispatch");
++    auto saved = readLedger(HISTORY_DATA_FILE);
++    check(saved.size() == 12 && saved[11] == 0x77, "history write publication");
++    ClearHistoryList();
++    ClearFinanceList();
++    check(LoadInHistoryRecords(1) && historyReads == 2 && pHistoryListHead->bSectorZ == -4,
++          "paged history dispatch");
++    check(LoadInRecords(1) && financeReads == 2 && pFinanceListHead->iAmount == -5,
++          "paged finance dispatch");
++    check(AppendHistoryToEndOfFile(pHistoryListHead) && historyWrites == 2, "append history dispatch");
++    check(AppendFinanceToEndOfFile(pFinanceListHead) && financeWrites == 1, "append finance dispatch");
++    auto history = readLedger(HISTORY_DATA_FILE);
++    auto finance = readLedger(FINANCES_DATA_FILE);
++    check(history.size() == 24 && history.back() == 0x77, "append history publication");
++    check(finance.size() == 32 && finance.back() == 0x99, "append finance publication");
++    check(WriteOutHistoryRecords(1) && historyWrites == 3, "page write dispatch");
++    history = readLedger(HISTORY_DATA_FILE);
++    check(history.size() >= 16 && history[15] == 0x77, "page write offset");
++    changeLedger = false;
++    ClearHistoryList();
++    ClearFinanceList();
++}
++#endif
++
+ void cleanup() {
+     ShutdownFileManager();
+     vfs::Log::flushDeleteAll();
+@@ -709,11 +963,28 @@ void cleanup() {
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
++        if (argc == 2 && !std::strncmp(argv[1], "--ledger", 8)) fs::create_directories(temporary.root / "TEMP");
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
+         if (argc != 1) {
++            recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
++                ledgerMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " ledger checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--ledger-dispatch")) {
++                ledgerDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " ledger dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
+             const bool buffers = argc == 2 && !std::strcmp(argv[1], "--buffers");
+             recording = argc == 2 && !std::strcmp(argv[1], "--buffers-record");
+             if (buffers || recording) {

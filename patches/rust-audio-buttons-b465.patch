@@ -1,0 +1,328 @@
+diff --git a/sgp/NativeButtonSounds.cpp b/sgp/NativeButtonSounds.cpp
+index 35e36b6..93b0ca7 100644
+--- a/sgp/NativeButtonSounds.cpp
++++ b/sgp/NativeButtonSounds.cpp
+@@ -5,6 +5,21 @@
+ #include "native_button_sounds.h"
+ #include "native_buttons.h"
+ #include "../Ja2/screenids.h"
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++
++static_assert(INIT_SCREEN==4 && GAME_SCREEN==5 && MAP_SCREEN==9 && LAPTOP_SCREEN==10 &&
++              LOADSAVE_SCREEN==11 && MAINMENU_SCREEN==15 && AUTORESOLVE_SCREEN==16 &&
++              SAVE_LOAD_SCREEN==17 && OPTIONS_SCREEN==18 && SHOPKEEPER_SCREEN==19 && GAME_INIT_OPTIONS_SCREEN==21);
++static_assert(BUTTON_SOUND_SCHEME_NONE==0 && BUTTON_SOUND_SCHEME_GENERIC==1 &&
++              BUTTON_SOUND_SCHEME_VERYSMALLSWITCH1==2 && BUTTON_SOUND_SCHEME_VERYSMALLSWITCH2==3 &&
++              BUTTON_SOUND_SCHEME_SMALLSWITCH2==5 && BUTTON_SOUND_SCHEME_BIGSWITCH3==7 &&
++              BUTTON_SOUND_SCHEME_COMPUTERBEEP2==8 && BUTTON_SOUND_SCHEME_COMPUTERSWITCH1==9);
++static_assert(BUTTON_SOUND_NONE==0 && BUTTON_SOUND_CLICKED_ON==1 && BUTTON_SOUND_CLICKED_OFF==2 &&
++              BUTTON_SOUND_MOVED_ONTO==4 && BUTTON_SOUND_MOVED_OFF_OF==8 && BUTTON_SOUND_DISABLED_CLICK==16 &&
++              BUTTON_SOUND_DISABLED_MOVED_ONTO==32 && BUTTON_SOUND_DISABLED_MOVED_OFF_OF==64 &&
++              BUTTON_SOUND_ALREADY_PLAYED==128);
++#endif
+ 
+ namespace {
+ NativeButtonSoundServices services;
+@@ -15,6 +30,7 @@ GUI_BUTTON* live(INT32 id) {
+     GUI_BUTTON* b = GetButtonPtr(id);
+     return b && !(b->uiFlags & BUTTON_DELETION_PENDING) ? b : nullptr;
+ }
++#ifndef P710_RUST_AUDIO
+ UINT8 genericScheme(UINT32 screen) {
+     switch (screen) {
+     case MAINMENU_SCREEN: case OPTIONS_SCREEN: case LOADSAVE_SCREEN:
+@@ -32,6 +48,7 @@ UINT8 genericScheme(UINT32 screen) {
+         return BUTTON_SOUND_SCHEME_GENERIC;
+     }
+ }
++#endif
+ struct DispatchScope {
+     DispatchScope() { dispatching = true; }
+     ~DispatchScope() { dispatching = false; }
+@@ -47,10 +64,16 @@ UINT32 NativeButtonSoundLastPlaybackID() { return lastPlayback; }
+ void SpecifyButtonSoundScheme(INT32 id, INT8 scheme) {
+     GUI_BUTTON* b = live(id);
+     if (!b) return;
++#ifdef P710_RUST_AUDIO
++    const auto screen=scheme==BUTTON_SOUND_SCHEME_GENERIC && services.currentScreen ? *services.currentScreen : 0xffffffffu;
++    const auto selected=ja2_audio_scheme(scheme,screen);
++    if(selected<=BUTTON_SOUND_SCHEME_COMPUTERSWITCH1) b->ubSoundSchemeID=static_cast<UINT8>(selected);
++#else
+     if (scheme < BUTTON_SOUND_SCHEME_NONE || scheme > BUTTON_SOUND_SCHEME_COMPUTERSWITCH1) return;
+     b->ubSoundSchemeID = static_cast<UINT8>(scheme);
+     if (scheme == BUTTON_SOUND_SCHEME_GENERIC && services.currentScreen)
+         b->ubSoundSchemeID = genericScheme(*services.currentScreen);
++#endif
+ }
+ 
+ void PlayButtonSound(INT32 id, INT32 event) {
+@@ -59,6 +82,32 @@ void PlayButtonSound(INT32 id, INT32 event) {
+     const GUI_BUTTON* b = live(id);
+     if (!b) { lastResult = NativeButtonSoundResult::InvalidButton; return; }
+     const UINT8 scheme = b->ubSoundSchemeID;
++#ifdef P710_RUST_AUDIO
++    using Result=NativeButtonSoundResult;
++    static_assert(unsigned(Result::Silent)==0 && unsigned(Result::InvalidEvent)==2 && unsigned(Result::Unbound)==3 &&
++                  unsigned(Result::MissingSample)==4 && unsigned(Result::PlaybackFailed)==6 && unsigned(Result::Submitted)==7);
++    const NativeButtonSoundServices bound=services;
++    Ja2AudioPairs pairs{};
++    static_assert(sizeof bound.samples/sizeof *bound.samples==8);
++    for(unsigned i=0;i<8;++i) {
++        pairs.on[i]=bound.samples[i].clickedOn;
++        pairs.off[i]=bound.samples[i].clickedOff;
++    }
++    const auto request=ja2_audio_button(scheme,event,bound.playSample!=nullptr,bound.playFile!=nullptr,pairs);
++    if(request.action!=8 && request.action!=9) {
++        lastResult=static_cast<Result>(request.action);
++        return;
++    }
++    DispatchScope scope;
++    if(request.action==9) {
++        if(!bound.playFile) { lastResult=Result::Unbound; return; }
++        lastPlayback=bound.playFile("Sounds\\Disabled Button.wav",0xffffffffu,15,1,128);
++    } else {
++        if(!bound.playSample) { lastResult=Result::Unbound; return; }
++        lastPlayback=bound.playSample(request.sample,0xffffffffu,15,1,128);
++    }
++    lastResult=static_cast<Result>(ja2_audio_button_result(lastPlayback));
++#else
+     if (scheme == BUTTON_SOUND_SCHEME_NONE || scheme == BUTTON_SOUND_SCHEME_GENERIC) {
+         lastResult = NativeButtonSoundResult::Silent;
+         return;
+@@ -94,4 +143,5 @@ void PlayButtonSound(INT32 id, INT32 event) {
+     }
+     lastResult = lastPlayback == 0xffffffffu ? NativeButtonSoundResult::PlaybackFailed :
+         NativeButtonSoundResult::Submitted;
++#endif
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 86b7b87..e0077b5 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -904,6 +904,11 @@ if(P710_IMAGES)
+       "${P710_SOURCE_ROOT}/sgp/NativeButtons.cpp"
+       "${P710_SOURCE_ROOT}/sgp/NativeButtonSounds.cpp")
+     target_link_libraries(p710_ui PUBLIC p710_input p710_video p710_render bfVFS)
++    if(P710_RUST_AUDIO)
++      add_dependencies(p710_ui p710_rust_audio_header)
++      target_compile_definitions(p710_ui PRIVATE P710_RUST_AUDIO)
++      target_link_libraries(p710_ui PUBLIC ja2_audio_ffi)
++    endif()
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_ui p710_rust_input_header)
+       target_compile_definitions(p710_ui PRIVATE P710_RUST_INPUT)
+@@ -935,6 +940,15 @@ if(P710_IMAGES)
+       p710_fileman p710_fileman_vfs bfVFS)
+     list(APPEND P710_NATIVE_TARGETS p710_native_button_sound_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_button_sound_tests)
++    add_test(NAME audio.button_route COMMAND p710_native_button_sound_tests --route)
++    if(P710_RUST_AUDIO)
++      add_dependencies(p710_native_button_sound_tests p710_rust_audio_header)
++      target_compile_definitions(p710_native_button_sound_tests PRIVATE P710_RUST_AUDIO)
++      foreach(symbol IN ITEMS scheme button button_result)
++        target_link_options(p710_native_button_sound_tests PRIVATE "LINKER:--wrap=ja2_audio_${symbol}")
++      endforeach()
++      add_test(NAME audio.button_dispatch COMMAND p710_native_button_sound_tests --route-dispatch)
++    endif()
+     add_test(NAME ui.button_sound_contracts COMMAND p710_native_button_sound_tests)
+     set_tests_properties(ui.button_sound_contracts PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+     add_executable(p710_native_font_layout_tests native_font_layout_tests.cpp)
+diff --git a/tests/native-core/native_button_sound_tests.cpp b/tests/native-core/native_button_sound_tests.cpp
+index a411b3c..de66755 100644
+--- a/tests/native-core/native_button_sound_tests.cpp
++++ b/tests/native-core/native_button_sound_tests.cpp
+@@ -7,6 +7,10 @@
+ #include "input.h"
+ #include "../../Ja2/screenids.h"
+ #include <array>
++#include <cstdint>
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#endif
+ #include <cmath>
+ #include <cstring>
+ #include <iostream>
+@@ -191,10 +195,181 @@ void actualPCM() {
+     SoundServiceStreams(); check(NativeSoundActiveVoices() == 0, "one-loop button sample ends and is reclaimed");
+     ShutdownSoundManager(); NativeSoundSetManualRendering(FALSE);
+ }
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void record32(UINT32 value) {
++    digest=(digest^value)*1099511628211ULL;
++    if(recording) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++
++void routeMatrix() {
++    fresh();
++    const INT32 id = button();
++    auto* const b = GetButtonPtr(id);
++    check(b != nullptr, "hotspot is live");
++    constexpr UINT32 error = 0xffffffffu;
++    using Result = NativeButtonSoundResult;
++
++    for (UINT32 row = 0; row < 34; ++row) {
++        auto s = bindings();
++        screen = row < 32 ? row : error;
++        if (row == 33) s.currentScreen = nullptr;
++        NativeBindButtonSoundServices(s);
++
++        UINT32 generic = 1;
++        if (s.currentScreen) {
++            switch (screen) {
++            case 4: case 11: case 15: case 17: case 18:
++                generic = 7; break;
++            case 10:
++                generic = 8; break;
++            case 16: case 9: case 5: case 19:
++                generic = 5; break;
++            case 21:
++                generic = 3; break;
++            }
++        }
++
++        for (int scheme = -128; scheme <= 127; ++scheme) {
++            b->ubSoundSchemeID = 88;
++            SpecifyButtonSoundScheme(id, static_cast<INT8>(scheme));
++            const UINT32 expected = scheme < 0 || scheme > 9 ? 88u :
++                scheme == 1 ? generic : static_cast<UINT32>(scheme);
++            check(b->ubSoundSchemeID == expected, "scheme assignment");
++            record32(b->ubSoundSchemeID);
++        }
++    }
++
++    screen = MAINMENU_SCREEN;
++    for (UINT32 scheme = 0; scheme < 256; ++scheme) {
++        const bool routed = scheme >= 2 && scheme <= 9;
++        for (unsigned mode = 0; mode < (routed ? 32u : 1u); ++mode) {
++            auto s = bindings();
++            if (mode & 1) s.playSample = nullptr;
++            if (mode & 2) s.playFile = nullptr;
++            if (mode & 4) s.samples[scheme - 2].clickedOn = error;
++            if (mode & 8) s.samples[scheme - 2].clickedOff = error;
++            answer = (mode & 16) ? error : 123u;
++            NativeBindButtonSoundServices(s);
++
++            for (INT32 col = 0; col < 259; ++col) {
++                const INT32 event = col < 256 ? col :
++                    col == 256 ? -1 :
++                    col == 257 ? (-2147483647 - 1) : 2147483647;
++                b->ubSoundSchemeID = static_cast<UINT8>(scheme);
++                requests.clear();
++
++                Result expected = Result::Silent;
++                bool called = false;
++                UINT32 expectedId = error;
++                UINT32 expectedSample = 0;
++                const bool disabled = event == 16;
++                if (routed) {
++                    switch (event) {
++                    case 0: case 4: case 8: case 32: case 64: case 128:
++                        break;
++                    case 1: case 2: case 16:
++                        if (mode & (disabled ? 2u : 1u)) {
++                            expected = Result::Unbound;
++                        } else if (!disabled && (mode & (event == 1 ? 4u : 8u))) {
++                            expected = Result::MissingSample;
++                        } else {
++                            called = true;
++                            expectedId = answer;
++                            expected = answer == error ? Result::PlaybackFailed
++                                                       : Result::Submitted;
++                            if (!disabled)
++                                expectedSample = 100 + 2 * (scheme - 2) + (event == 2);
++                        }
++                        break;
++                    default:
++                        expected = Result::InvalidEvent;
++                    }
++                }
++
++                PlayButtonSound(id, event);
++                check(NativeButtonSoundLastResult() == expected, "playback result and precedence");
++                check(NativeButtonSoundLastPlaybackID() == expectedId, "playback ID");
++                check(requests.size() == (called ? 1u : 0u), "callback count");
++                record32(static_cast<UINT32>(requests.size()));
++                if (called) {
++                    const auto& r = requests.front();
++                    parameters(r);
++                    record32(r.sample); record32(r.rate); record32(r.volume);
++                    record32(r.loops); record32(r.pan);
++                    record32(static_cast<UINT32>(r.file.size()));
++                    for(char ch:r.file) record32(static_cast<unsigned char>(ch));
++                    check(r.sample == expectedSample, "submitted sample");
++                    check(r.file == (disabled ? "Sounds\\Disabled Button.wav" : ""),
++                          "submitted filename");
++                }
++                record32(static_cast<UINT32>(NativeButtonSoundLastResult()));
++                record32(NativeButtonSoundLastPlaybackID());
++                requests.clear();
++            }
++        }
++    }
++    answer = 123;
++    NativeBindButtonSoundServices(bindings());
++}
++
++#ifdef P710_RUST_AUDIO
++static_assert(sizeof(Ja2AudioPairs)==64 && sizeof(Ja2AudioRequest)==8);
++extern "C" UINT32 __real_ja2_audio_scheme(std::int8_t,UINT32);
++extern "C" Ja2AudioRequest __real_ja2_audio_button(UINT8,INT32,UINT8,UINT8,Ja2AudioPairs);
++extern "C" UINT32 __real_ja2_audio_button_result(UINT32);
++bool alterRoute=false;
++std::array<unsigned,3> routeCalls{};
++extern "C" UINT32 __wrap_ja2_audio_scheme(std::int8_t scheme,UINT32 current) {
++    auto result=__real_ja2_audio_scheme(scheme,current);
++    ++routeCalls[0];
++    return alterRoute ? 9 : result;
++}
++extern "C" Ja2AudioRequest __wrap_ja2_audio_button(UINT8 scheme,INT32 event,UINT8 bound,UINT8 fileBound,Ja2AudioPairs pairs) {
++    auto r=__real_ja2_audio_button(scheme,event,bound,fileBound,pairs);
++    ++routeCalls[1];
++    if(alterRoute && r.action==8) r.sample+=17;
++    return r;
++}
++extern "C" UINT32 __wrap_ja2_audio_button_result(UINT32 playback) {
++    auto r=__real_ja2_audio_button_result(playback);
++    ++routeCalls[2];
++    return alterRoute && r==7 ? 6 : r;
++}
++void routeDispatch() {
++    fresh();
++    const auto id=button();
++    routeCalls={};
++    alterRoute=true;
++    SpecifyButtonSoundScheme(id,BUTTON_SOUND_SCHEME_GENERIC);
++    check(GetButtonPtr(id)->ubSoundSchemeID==9,"modified button scheme");
++    PlayButtonSound(id,BUTTON_SOUND_CLICKED_OFF);
++    check(requests.size()==1 && requests[0].sample==132,"modified request");
++    check(NativeButtonSoundLastPlaybackID()==123 &&
++          NativeButtonSoundLastResult()==NativeButtonSoundResult::PlaybackFailed,"modified playback result");
++    check(routeCalls==std::array<unsigned,3>{1,1,1},"button dispatch counts");
++    alterRoute=false;
++}
++#endif
++
+ void cleanup() { NativeBindButtonSoundServices({}); ShutdownButtonSystem(); MSYS_Shutdown(); ShutdownSoundManager(); }
+ }
+-int main() {
++int main(int argc,char** argv) {
+     try {
++        if(argc==2 && (!std::strcmp(argv[1],"--route") || !std::strcmp(argv[1],"--route-record"))) {
++            recording=!std::strcmp(argv[1],"--route-record");
++            routeMatrix(); cleanup();
++            if(!recording) std::cout<<"PASS: "<<checks<<" button routing checks digest=0x"<<std::hex<<digest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_AUDIO
++        if(argc==2 && !std::strcmp(argv[1],"--route-dispatch")) {
++            routeDispatch(); cleanup();
++            std::cout<<"PASS: "<<checks<<" button routing dispatch checks\n";
++            return 0;
++        }
++#endif
++        if(argc!=1) return 2;
+         schemes(); mapping(); lifecycle(); lifetime(); actualPCM(); cleanup();
+         std::cout << "PASS: " << checks << " native button sound routing/lifecycle/PCM assertions; authored assets, dummy device only\n";
+         return 0;

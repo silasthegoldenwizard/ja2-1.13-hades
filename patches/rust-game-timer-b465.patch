@@ -1,0 +1,636 @@
+diff --git a/Utils/native_game_timer.cpp b/Utils/native_game_timer.cpp
+index db7d15c..38bbb74 100644
+--- a/Utils/native_game_timer.cpp
++++ b/Utils/native_game_timer.cpp
+@@ -1,4 +1,8 @@
+ #include "native_game_timer.h"
++#ifdef P710_RUST_GAME_TIMER
++#include "ja2_clock.h"
++#include <cstddef>
++#endif
+ #include <algorithm>
+ #include <chrono>
+ #include <limits>
+@@ -28,28 +32,52 @@ std::uint64_t MonotonicMicroseconds()
+     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+         std::chrono::steady_clock::now().time_since_epoch()).count());
+ }
++#ifdef P710_RUST_GAME_TIMER
++static Decision AcceptedTickCpp(const Configuration& c)
++#else
+ Decision AcceptedTick(const Configuration& c)
++#endif
+ {
+     return {true, c.highSpeed ? c.fastForward : !c.fastForward,
+         c.highSpeed ? static_cast<std::int32_t>(c.fastForward ? c.fastForwardMicroseconds : c.updateMicroseconds) : 0};
+ }
++#ifdef P710_RUST_GAME_TIMER
++static Decision DecideTickCpp(const Configuration& c, std::uint64_t now, std::uint64_t& deadline)
++#else
+ Decision DecideTick(const Configuration& c, std::uint64_t now, std::uint64_t& deadline)
++#endif
+ {
+     if (c.highSpeed) {
+         if (now <= deadline) return {};
+         const std::uint32_t next = c.fastForward ? c.fastForwardMicroseconds : c.updateMicroseconds;
+         deadline = now + next;
++#ifdef P710_RUST_GAME_TIMER
++        return AcceptedTickCpp(c);
++#else
+         return AcceptedTick(c);
++#endif
+     }
++#ifdef P710_RUST_GAME_TIMER
++    return AcceptedTickCpp(c);
++#else
+     return AcceptedTick(c);
++#endif
+ }
++#ifdef P710_RUST_GAME_TIMER
++static std::uint32_t NextWaitCpp(std::uint64_t now, std::uint64_t& deadline)
++#else
+ std::uint32_t NextWait(std::uint64_t now, std::uint64_t& deadline)
++#endif
+ {
+     const std::int64_t wait = deadline > now ? static_cast<std::int64_t>(deadline - now) : -static_cast<std::int64_t>(now - deadline);
+     if (wait > 15000 || wait < -15000) { deadline = now + 125; return 125; }
+     return wait > 0 ? static_cast<std::uint32_t>(wait) : 0;
+ }
++#ifdef P710_RUST_GAME_TIMER
++static bool AdvanceClocksCpp(std::uint32_t& game, std::uint32_t& noPause, bool paused)
++#else
+ bool AdvanceClocks(std::uint32_t& game, std::uint32_t& noPause, bool paused)
++#endif
+ {
+     noPause += BaseSlice;
+     if (paused) return false;
+@@ -59,7 +87,11 @@ bool AdvanceClocks(std::uint32_t& game, std::uint32_t& noPause, bool paused)
+     if (game > static_cast<std::uint32_t>(INT32_MAX)) game = 0;
+     return before > game;
+ }
++#ifdef P710_RUST_GAME_TIMER
++static bool UpdateCountdownCpp(std::int32_t& counter, std::int32_t& timeLeft)
++#else
+ bool UpdateCountdown(std::int32_t& counter, std::int32_t& timeLeft)
++#endif
+ {
+     if (counter == 0) return false;
+ 
+@@ -70,6 +102,89 @@ bool UpdateCountdown(std::int32_t& counter, std::int32_t& timeLeft)
+ 
+     return false;
+ }
++#ifdef P710_RUST_GAME_TIMER
++static_assert(sizeof(Ja2GameTimerDecisionResult) == 16, "unexpected Rust timer decision size");
++static_assert(alignof(Ja2GameTimerDecisionResult) == 4, "unexpected Rust timer decision alignment");
++static_assert(offsetof(Ja2GameTimerDecisionResult, status) == 0, "unexpected decision status offset");
++static_assert(offsetof(Ja2GameTimerDecisionResult, tick) == 4, "unexpected decision tick offset");
++static_assert(offsetof(Ja2GameTimerDecisionResult, notify) == 8, "unexpected decision notify offset");
++static_assert(offsetof(Ja2GameTimerDecisionResult, time_left) == 12, "unexpected decision time offset");
++static_assert(sizeof(Ja2GameTimerTickResult) == 24, "unexpected Rust timer tick size");
++static_assert(alignof(Ja2GameTimerTickResult) == 8, "unexpected Rust timer tick alignment");
++static_assert(offsetof(Ja2GameTimerTickResult, status) == 0, "unexpected tick status offset");
++static_assert(offsetof(Ja2GameTimerTickResult, tick) == 4, "unexpected tick flag offset");
++static_assert(offsetof(Ja2GameTimerTickResult, notify) == 8, "unexpected tick notify offset");
++static_assert(offsetof(Ja2GameTimerTickResult, time_left) == 12, "unexpected tick time offset");
++static_assert(offsetof(Ja2GameTimerTickResult, deadline) == 16, "unexpected tick deadline offset");
++static_assert(sizeof(Ja2GameTimerWaitResult) == 16, "unexpected Rust timer wait size");
++static_assert(alignof(Ja2GameTimerWaitResult) == 8, "unexpected Rust timer wait alignment");
++static_assert(offsetof(Ja2GameTimerWaitResult, status) == 0, "unexpected wait status offset");
++static_assert(offsetof(Ja2GameTimerWaitResult, wait_microseconds) == 4, "unexpected wait duration offset");
++static_assert(offsetof(Ja2GameTimerWaitResult, deadline) == 8, "unexpected wait deadline offset");
++static_assert(sizeof(Ja2GameTimerClocksResult) == 16, "unexpected Rust timer clocks size");
++static_assert(alignof(Ja2GameTimerClocksResult) == 4, "unexpected Rust timer clocks alignment");
++static_assert(offsetof(Ja2GameTimerClocksResult, status) == 0, "unexpected clocks status offset");
++static_assert(offsetof(Ja2GameTimerClocksResult, game_clock) == 4, "unexpected game-clock offset");
++static_assert(offsetof(Ja2GameTimerClocksResult, no_pause_clock) == 8, "unexpected no-pause offset");
++static_assert(offsetof(Ja2GameTimerClocksResult, overflow) == 12, "unexpected overflow offset");
++static_assert(sizeof(Ja2GameTimerCountdownResult) == 16, "unexpected Rust timer countdown size");
++static_assert(alignof(Ja2GameTimerCountdownResult) == 4, "unexpected Rust timer countdown alignment");
++static_assert(offsetof(Ja2GameTimerCountdownResult, status) == 0, "unexpected countdown status offset");
++static_assert(offsetof(Ja2GameTimerCountdownResult, counter) == 4, "unexpected countdown counter offset");
++static_assert(offsetof(Ja2GameTimerCountdownResult, time_left) == 8, "unexpected countdown time offset");
++static_assert(offsetof(Ja2GameTimerCountdownResult, notify) == 12, "unexpected countdown notify offset");
++
++Decision AcceptedTick(const Configuration& c)
++{
++    const Ja2GameTimerDecisionResult result = ja2_game_timer_accepted_tick(
++        static_cast<std::uint8_t>(c.highSpeed), static_cast<std::uint8_t>(c.fastForward),
++        c.updateMicroseconds, c.fastForwardMicroseconds);
++    if (result.status == JA2_GAME_TIMER_OK)
++        return {result.tick != 0, result.notify != 0, result.time_left};
++    return AcceptedTickCpp(c);
++}
++Decision DecideTick(const Configuration& c, std::uint64_t now, std::uint64_t& deadline)
++{
++    const Ja2GameTimerTickResult result = ja2_game_timer_decide_tick(
++        static_cast<std::uint8_t>(c.highSpeed), static_cast<std::uint8_t>(c.fastForward),
++        c.updateMicroseconds, c.fastForwardMicroseconds, now, deadline);
++    if (result.status == JA2_GAME_TIMER_OK) {
++        deadline = result.deadline;
++        return {result.tick != 0, result.notify != 0, result.time_left};
++    }
++    return DecideTickCpp(c, now, deadline);
++}
++std::uint32_t NextWait(std::uint64_t now, std::uint64_t& deadline)
++{
++    const Ja2GameTimerWaitResult result = ja2_game_timer_next_wait(now, deadline);
++    if (result.status == JA2_GAME_TIMER_OK) {
++        deadline = result.deadline;
++        return result.wait_microseconds;
++    }
++    return NextWaitCpp(now, deadline);
++}
++bool AdvanceClocks(std::uint32_t& game, std::uint32_t& noPause, bool paused)
++{
++    const Ja2GameTimerClocksResult result = ja2_game_timer_advance_clocks(
++        game, noPause, static_cast<std::uint8_t>(paused));
++    if (result.status == JA2_GAME_TIMER_OK) {
++        game = result.game_clock;
++        noPause = result.no_pause_clock;
++        return result.overflow != 0;
++    }
++    return AdvanceClocksCpp(game, noPause, paused);
++}
++bool UpdateCountdown(std::int32_t& counter, std::int32_t& timeLeft)
++{
++    const Ja2GameTimerCountdownResult result = ja2_game_timer_update_countdown(counter, timeLeft);
++    if (result.status == JA2_GAME_TIMER_OK) {
++        counter = result.counter;
++        timeLeft = result.time_left;
++        return result.notify != 0;
++    }
++    return UpdateCountdownCpp(counter, timeLeft);
++}
++#endif
+ Driver::~Driver() { Stop(); }
+ bool Driver::Start(const Configuration& c, Wake wake, void* state)
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 225000d..66ca215 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -11,6 +11,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_MULTIPLAYER "Build the native multiplayer client/server and RakNet" OFF)
+ option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
++option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
+ option(P710_RUST_RECOIL "Calculate NCTH counter force in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+@@ -18,8 +19,8 @@ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY OR P710_RUST_RECOIL OR
+-    P710_RUST_ENCRYPTED_TEXT)
++if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
++    P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index fafce27..1e6cb56 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -12,6 +12,7 @@ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF)
+ option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
++option(P710_RUST_GAME_TIMER "Evaluate gameplay timer transitions in Rust" OFF)
+ option(P710_RUST_ENCRYPTED_TEXT "Decode encrypted UTF-16LE text in Rust" OFF)
+ option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+@@ -30,14 +31,14 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_STCI OR P710_RUST_CLOCK OR
+-    P710_RUST_ENCRYPTED_TEXT OR P710_STCI_DEFLATE_COMPARE)
++    P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+ if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT)
+   include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+ endif()
+-if(P710_RUST_CLOCK)
++if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+   include("${P710_RUST_WORKSPACE}/cmake/Clock.cmake")
+ endif()
+ if(P710_RUST_ENCRYPTED_TEXT)
+@@ -100,11 +101,32 @@ list(APPEND P710_NATIVE_EXECUTABLES p710_native_legacy_math_tests)
+ add_library(p710_game_timer OBJECT "${P710_SOURCE_ROOT}/Utils/native_game_timer.cpp")
+ target_include_directories(p710_game_timer PUBLIC "${P710_SOURCE_ROOT}/Utils")
+ target_link_libraries(p710_game_timer PUBLIC Threads::Threads)
++if(P710_RUST_GAME_TIMER)
++  add_dependencies(p710_game_timer p710_rust_clock_header)
++  target_compile_definitions(p710_game_timer PRIVATE P710_RUST_GAME_TIMER)
++  target_link_libraries(p710_game_timer PUBLIC ja2_clock_ffi)
++endif()
+ add_executable(p710_native_game_timer_tests native_game_timer_tests.cpp)
+ target_link_libraries(p710_native_game_timer_tests PRIVATE p710_game_timer Threads::Threads)
++if(P710_RUST_GAME_TIMER)
++  add_dependencies(p710_native_game_timer_tests p710_rust_clock_header)
++  target_compile_definitions(p710_native_game_timer_tests PRIVATE P710_RUST_GAME_TIMER)
++  target_link_libraries(p710_native_game_timer_tests PRIVATE ja2_clock_ffi)
++  target_link_options(p710_native_game_timer_tests PRIVATE
++    "LINKER:--wrap=ja2_game_timer_accepted_tick"
++    "LINKER:--wrap=ja2_game_timer_decide_tick"
++    "LINKER:--wrap=ja2_game_timer_next_wait"
++    "LINKER:--wrap=ja2_game_timer_advance_clocks"
++    "LINKER:--wrap=ja2_game_timer_update_countdown")
++endif()
+ list(APPEND P710_NATIVE_TARGETS p710_game_timer p710_native_game_timer_tests)
+ list(APPEND P710_NATIVE_EXECUTABLES p710_native_game_timer_tests)
+ add_test(NAME clock.original_gameplay_core COMMAND p710_native_game_timer_tests)
++add_test(NAME clock.gameplay_countdown_stress
++  COMMAND p710_native_game_timer_tests --throughput)
++if(P710_RUST_GAME_TIMER)
++  add_test(NAME clock.gameplay_rust_dispatch COMMAND p710_native_game_timer_tests --dispatch)
++endif()
+ if(P710_VFS)
+   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+   find_program(P710_7Z_EXECUTABLE NAMES 7z 7zz REQUIRED)
+diff --git a/tests/native-core/native_game_timer_tests.cpp b/tests/native-core/native_game_timer_tests.cpp
+index 65d4ab5..fbed01a 100644
+--- a/tests/native-core/native_game_timer_tests.cpp
++++ b/tests/native-core/native_game_timer_tests.cpp
+@@ -1,15 +1,42 @@
+ #include "native_game_timer.h"
++#ifdef P710_RUST_GAME_TIMER
++#include "ja2_clock.h"
++#endif
++#include <array>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdint>
++#include <iomanip>
++#include <initializer_list>
+ #include <iostream>
+ #include <limits>
+ #include <stdexcept>
++#include <string_view>
+ #include <thread>
+ using namespace ja2::game_timer;
+ namespace {
+ unsigned checks = 0;
++std::uint64_t matrixDigest = UINT64_C(1469598103934665603);
++std::uint64_t matrixCases = 0;
+ void check(bool result, const char* message) { ++checks; if (!result) throw std::runtime_error(message); }
++void hash(std::uint64_t value)
++{
++    for (unsigned shift = 0; shift < 64; shift += 8) {
++        matrixDigest ^= (value >> shift) & 0xff;
++        matrixDigest *= UINT64_C(1099511628211);
++    }
++}
++void record(std::uint64_t tag, std::initializer_list<std::uint64_t> values)
++{
++    hash(tag);
++    for (const auto value : values) hash(value);
++    hash(UINT64_MAX);
++    ++matrixCases;
++}
++std::uint64_t signedValue(std::int32_t value)
++{
++    return static_cast<std::uint32_t>(value);
++}
+ void core()
+ {
+     Configuration c; c.highSpeed = true;
+@@ -44,6 +71,220 @@ void core()
+     check(!UpdateCountdown(counter, left) && counter == 25 && left == 25, "countdown and minimum wait hint");
+     counter = INT32_MIN; check(UpdateCountdown(counter, left) && counter == 0, "invalid negative counter safely finishes without signed overflow");
+ }
++void matrix()
++{
++    constexpr std::array<std::uint32_t, 5> updates{1, 10, 1000, 10000, INT32_MAX};
++    constexpr std::array<std::uint32_t, 4> fastForwards{1, 10, 1000, INT32_MAX};
++    constexpr std::array<std::array<std::uint64_t, 2>, 3> deadlines{{
++        {{100, 100}}, {{101, 100}}, {{99, 100}}
++    }};
++    for (std::uint32_t flags = 0; flags < 16; ++flags) {
++        Configuration configuration;
++        configuration.highSpeed = flags & 1;
++        configuration.fastForward = flags & 2;
++        configuration.explicitFastForward = flags & 4;
++        configuration.paused = flags & 8;
++        configuration.updateMicroseconds = updates[flags % updates.size()];
++        configuration.fastForwardMicroseconds =
++            fastForwards[(flags / updates.size()) % fastForwards.size()];
++        const auto accepted = AcceptedTick(configuration);
++        record(1, {flags, configuration.updateMicroseconds,
++                   configuration.fastForwardMicroseconds, accepted.tick,
++                   accepted.notify, signedValue(accepted.timeLeft)});
++        for (const auto& pair : deadlines) {
++            auto deadline = pair[1];
++            const auto decision = DecideTick(configuration, pair[0], deadline);
++            record(2, {flags, pair[0], pair[1], decision.tick, decision.notify,
++                       signedValue(decision.timeLeft), deadline});
++        }
++    }
++
++    for (const bool fastForward : {false, true}) {
++        Configuration configuration;
++        configuration.highSpeed = true;
++        configuration.fastForward = fastForward;
++        configuration.updateMicroseconds = 10;
++        configuration.fastForwardMicroseconds = 10;
++        constexpr auto now = UINT64_MAX - 5;
++        auto deadline = now - 1;
++        const auto decision = DecideTick(configuration, now, deadline);
++        record(3, {fastForward, now, decision.tick, decision.notify,
++                   signedValue(decision.timeLeft), deadline});
++    }
++
++    constexpr std::array<std::array<std::uint64_t, 2>, 9> waitCases{{
++        {{100000, 100000}},
++        {{100000, 115000}},
++        {{100000, 115001}},
++        {{100000, 85000}},
++        {{100000, 84999}},
++        {{UINT64_MAX - 15000, UINT64_MAX}},
++        {{UINT64_MAX - 15001, UINT64_MAX}},
++        {{UINT64_MAX, UINT64_MAX - 15000}},
++        {{UINT64_MAX, UINT64_MAX - 15001}},
++    }};
++    for (const auto& pair : waitCases) {
++        auto deadline = pair[1];
++        const auto wait = NextWait(pair[0], deadline);
++        record(4, {pair[0], pair[1], wait, deadline});
++    }
++
++    constexpr std::array<std::uint32_t, 6> clocks{
++        0, INT32_MAX - 10U, INT32_MAX - 9U, INT32_MAX,
++        UINT32_MAX - 9U, UINT32_MAX
++    };
++    constexpr std::array<std::uint32_t, 2> noPauseClocks{0, UINT32_MAX - 5U};
++    for (const auto gameBefore : clocks) {
++        for (const auto noPauseBefore : noPauseClocks) {
++            for (const bool paused : {false, true}) {
++                auto game = gameBefore;
++                auto noPause = noPauseBefore;
++                const bool overflow = AdvanceClocks(game, noPause, paused);
++                record(5, {gameBefore, noPauseBefore, paused, overflow, game, noPause});
++            }
++        }
++    }
++
++    constexpr std::array<std::int32_t, 13> counters{
++        INT32_MIN, -11, -10, -1, 0, 1, 9, 10, 11, 19, 20,
++        INT32_MAX - 1, INT32_MAX
++    };
++    constexpr std::array<std::int32_t, 9> timeLeftValues{
++        INT32_MIN, -1, 0, 1, 9, 10, 11, 100, INT32_MAX
++    };
++    for (const auto counterBefore : counters) {
++        for (const auto timeLeftBefore : timeLeftValues) {
++            auto counter = counterBefore;
++            auto timeLeft = timeLeftBefore;
++            const bool done = UpdateCountdown(counter, timeLeft);
++            record(6, {signedValue(counterBefore), signedValue(timeLeftBefore), done,
++                       signedValue(counter), signedValue(timeLeft)});
++        }
++    }
++
++    check(matrixCases == 216, "complete deterministic gameplay timer matrix");
++    check(matrixDigest == UINT64_C(0xcd384180025b66fc),
++          "stable gameplay timer matrix digest");
++}
++void throughput()
++{
++    constexpr std::uint32_t iterations = 5'000'000;
++    std::uint64_t digest = UINT64_C(1469598103934665603);
++    std::int32_t counter = 1000;
++    std::int32_t timeLeft = INT32_MAX;
++    for (std::uint32_t index = 0; index < iterations; ++index) {
++        const bool done = UpdateCountdown(counter, timeLeft);
++        digest ^= static_cast<std::uint32_t>(counter);
++        digest *= UINT64_C(1099511628211);
++        digest ^= static_cast<std::uint32_t>(timeLeft);
++        digest *= UINT64_C(1099511628211);
++        digest ^= done;
++        digest *= UINT64_C(1099511628211);
++        if (counter == 0) {
++            counter = static_cast<std::int32_t>(11 + index % 997);
++            timeLeft = static_cast<std::int32_t>(1000 + index % 65521);
++        }
++    }
++    check(digest == UINT64_C(0xa9cd4bedfa3f21f7),
++          "stable gameplay countdown stress digest");
++    std::cout << "PASS: throughput iterations=" << iterations << " digest=0x"
++              << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
++}
++#ifdef P710_RUST_GAME_TIMER
++enum class RustDispatch { Forward, Sentinel, Invalid };
++std::atomic<RustDispatch> rustDispatch{RustDispatch::Forward};
++std::array<std::atomic<unsigned>, 5> rustCalls{};
++struct TickInput {
++    std::uint8_t highSpeed{}, fastForward{};
++    std::uint32_t updateMicroseconds{}, fastForwardMicroseconds{};
++    std::uint64_t now{}, deadline{};
++};
++struct WaitInput { std::uint64_t now{}, deadline{}; };
++struct ClocksInput { std::uint32_t game{}, noPause{}; std::uint8_t paused{}; };
++struct CountdownInput { std::int32_t counter{}, timeLeft{}; };
++TickInput rustAcceptedInput, rustTickInput;
++WaitInput rustWaitInput;
++ClocksInput rustClocksInput;
++CountdownInput rustCountdownInput;
++
++void dispatchChecks()
++{
++    Configuration configuration;
++    configuration.highSpeed = true;
++    configuration.fastForward = false;
++    configuration.updateMicroseconds = 123;
++    configuration.fastForwardMicroseconds = 456;
++    rustDispatch.store(RustDispatch::Sentinel, std::memory_order_relaxed);
++
++    auto accepted = AcceptedTick(configuration);
++    check(accepted.tick && accepted.notify && accepted.timeLeft == -7001,
++          "AcceptedTick publishes the complete Rust sentinel");
++    check(rustAcceptedInput.highSpeed == 1 && rustAcceptedInput.fastForward == 0 &&
++          rustAcceptedInput.updateMicroseconds == 123 &&
++          rustAcceptedInput.fastForwardMicroseconds == 456,
++          "AcceptedTick forwards the exact configuration");
++
++    std::uint64_t deadline = 99;
++    const auto tick = DecideTick(configuration, 100, deadline);
++    check(tick.tick && !tick.notify && tick.timeLeft == -7002 &&
++          deadline == UINT64_C(0x1122334455667788),
++          "DecideTick publishes the complete Rust sentinel");
++    check(rustTickInput.highSpeed == 1 && rustTickInput.fastForward == 0 &&
++          rustTickInput.updateMicroseconds == 123 &&
++          rustTickInput.fastForwardMicroseconds == 456 && rustTickInput.now == 100 &&
++          rustTickInput.deadline == 99,
++          "DecideTick forwards configuration and deadline inputs");
++
++    deadline = 11000;
++    check(NextWait(1000, deadline) == 7777 &&
++          deadline == UINT64_C(0x2233445566778899),
++          "NextWait publishes the Rust wait and deadline sentinels");
++    check(rustWaitInput.now == 1000 && rustWaitInput.deadline == 11000,
++          "NextWait forwards both timestamps");
++
++    std::uint32_t game = 20, noPause = 50;
++    check(AdvanceClocks(game, noPause, false) && game == UINT32_C(0x33445566) &&
++          noPause == UINT32_C(0x778899aa),
++          "AdvanceClocks publishes all Rust clock sentinels");
++    check(rustClocksInput.game == 20 && rustClocksInput.noPause == 50 &&
++          rustClocksInput.paused == 0,
++          "AdvanceClocks forwards both clocks and pause state");
++
++    std::int32_t counter = 35, timeLeft = 100;
++    check(UpdateCountdown(counter, timeLeft) && counter == -7005 && timeLeft == 7005,
++          "UpdateCountdown publishes all Rust countdown sentinels");
++    check(rustCountdownInput.counter == 35 && rustCountdownInput.timeLeft == 100,
++          "UpdateCountdown forwards counter and wait hint");
++    for (const auto& calls : rustCalls)
++        check(calls.load(std::memory_order_relaxed) == 1,
++              "each gameplay timer operation dispatches exactly once");
++
++    rustDispatch.store(RustDispatch::Invalid, std::memory_order_relaxed);
++    configuration.updateMicroseconds = 10;
++    configuration.fastForwardMicroseconds = 10;
++    accepted = AcceptedTick(configuration);
++    check(accepted.tick && !accepted.notify && accepted.timeLeft == 10,
++          "invalid AcceptedTick status falls back to C++");
++    deadline = 100;
++    const auto fallbackTick = DecideTick(configuration, 101, deadline);
++    check(fallbackTick.tick && !fallbackTick.notify && fallbackTick.timeLeft == 10 &&
++          deadline == 111,
++          "invalid DecideTick status falls back to C++");
++    deadline = 11000;
++    check(NextWait(1000, deadline) == 10000 && deadline == 11000,
++          "invalid NextWait status falls back to C++");
++    game = 20; noPause = 50;
++    check(!AdvanceClocks(game, noPause, false) && game == 30 && noPause == 60,
++          "invalid AdvanceClocks status falls back to C++");
++    counter = 35; timeLeft = 100;
++    check(!UpdateCountdown(counter, timeLeft) && counter == 25 && timeLeft == 25,
++          "invalid UpdateCountdown status falls back to C++");
++    for (const auto& calls : rustCalls)
++        check(calls.load(std::memory_order_relaxed) == 2,
++              "each rejected Rust result is observed exactly once");
++    rustDispatch.store(RustDispatch::Forward, std::memory_order_relaxed);
++}
++#endif
+ struct NotifyState { Notifications* registry{}; int first{}, second{}, third{}; };
+ void third(std::int32_t timer, void* pointer) { check(timer == -1, "notify identifier"); ++static_cast<NotifyState*>(pointer)->third; }
+ void second(std::int32_t, void* pointer) { ++static_cast<NotifyState*>(pointer)->second; }
+@@ -105,8 +346,112 @@ void lifecycle()
+     check(!driver.Healthy() && driver.Stop(), "wake exception becomes observable failed lifecycle rather than escaping thread");
+ }
+ }
+-int main()
++#ifdef P710_RUST_GAME_TIMER
++extern "C" Ja2GameTimerDecisionResult __real_ja2_game_timer_accepted_tick(
++    std::uint8_t, std::uint8_t, std::uint32_t, std::uint32_t);
++extern "C" Ja2GameTimerTickResult __real_ja2_game_timer_decide_tick(
++    std::uint8_t, std::uint8_t, std::uint32_t, std::uint32_t,
++    std::uint64_t, std::uint64_t);
++extern "C" Ja2GameTimerWaitResult __real_ja2_game_timer_next_wait(
++    std::uint64_t, std::uint64_t);
++extern "C" Ja2GameTimerClocksResult __real_ja2_game_timer_advance_clocks(
++    std::uint32_t, std::uint32_t, std::uint8_t);
++extern "C" Ja2GameTimerCountdownResult __real_ja2_game_timer_update_countdown(
++    std::int32_t, std::int32_t);
++
++extern "C" Ja2GameTimerDecisionResult __wrap_ja2_game_timer_accepted_tick(
++    std::uint8_t highSpeed, std::uint8_t fastForward,
++    std::uint32_t updateMicroseconds, std::uint32_t fastForwardMicroseconds)
++{
++    const auto mode = rustDispatch.load(std::memory_order_relaxed);
++    if (mode == RustDispatch::Forward)
++        return __real_ja2_game_timer_accepted_tick(
++            highSpeed, fastForward, updateMicroseconds, fastForwardMicroseconds);
++    rustCalls[0].fetch_add(1, std::memory_order_relaxed);
++    rustAcceptedInput = {highSpeed, fastForward, updateMicroseconds,
++                         fastForwardMicroseconds, 0, 0};
++    if (mode == RustDispatch::Invalid)
++        return {JA2_GAME_TIMER_INVALID, 1, 1, -1};
++    return {JA2_GAME_TIMER_OK, 1, 1, -7001};
++}
++
++extern "C" Ja2GameTimerTickResult __wrap_ja2_game_timer_decide_tick(
++    std::uint8_t highSpeed, std::uint8_t fastForward,
++    std::uint32_t updateMicroseconds, std::uint32_t fastForwardMicroseconds,
++    std::uint64_t now, std::uint64_t deadline)
++{
++    const auto mode = rustDispatch.load(std::memory_order_relaxed);
++    if (mode == RustDispatch::Forward)
++        return __real_ja2_game_timer_decide_tick(
++            highSpeed, fastForward, updateMicroseconds, fastForwardMicroseconds,
++            now, deadline);
++    rustCalls[1].fetch_add(1, std::memory_order_relaxed);
++    rustTickInput = {highSpeed, fastForward, updateMicroseconds,
++                     fastForwardMicroseconds, now, deadline};
++    if (mode == RustDispatch::Invalid)
++        return {JA2_GAME_TIMER_INVALID, 1, 1, -1, UINT64_MAX};
++    return {JA2_GAME_TIMER_OK, 1, 0, -7002, UINT64_C(0x1122334455667788)};
++}
++
++extern "C" Ja2GameTimerWaitResult __wrap_ja2_game_timer_next_wait(
++    std::uint64_t now, std::uint64_t deadline)
+ {
+-    try { core(); notifications(); lifecycle(); std::cout << checks << " production gameplay timer checks passed\n"; return 0; }
++    const auto mode = rustDispatch.load(std::memory_order_relaxed);
++    if (mode == RustDispatch::Forward)
++        return __real_ja2_game_timer_next_wait(now, deadline);
++    rustCalls[2].fetch_add(1, std::memory_order_relaxed);
++    rustWaitInput = {now, deadline};
++    if (mode == RustDispatch::Invalid)
++        return {JA2_GAME_TIMER_INVALID, UINT32_MAX, UINT64_MAX};
++    return {JA2_GAME_TIMER_OK, 7777, UINT64_C(0x2233445566778899)};
++}
++
++extern "C" Ja2GameTimerClocksResult __wrap_ja2_game_timer_advance_clocks(
++    std::uint32_t game, std::uint32_t noPause, std::uint8_t paused)
++{
++    const auto mode = rustDispatch.load(std::memory_order_relaxed);
++    if (mode == RustDispatch::Forward)
++        return __real_ja2_game_timer_advance_clocks(game, noPause, paused);
++    rustCalls[3].fetch_add(1, std::memory_order_relaxed);
++    rustClocksInput = {game, noPause, paused};
++    if (mode == RustDispatch::Invalid)
++        return {JA2_GAME_TIMER_INVALID, UINT32_MAX, UINT32_MAX, 1};
++    return {JA2_GAME_TIMER_OK, UINT32_C(0x33445566), UINT32_C(0x778899aa), 1};
++}
++
++extern "C" Ja2GameTimerCountdownResult __wrap_ja2_game_timer_update_countdown(
++    std::int32_t counter, std::int32_t timeLeft)
++{
++    const auto mode = rustDispatch.load(std::memory_order_relaxed);
++    if (mode == RustDispatch::Forward)
++        return __real_ja2_game_timer_update_countdown(counter, timeLeft);
++    rustCalls[4].fetch_add(1, std::memory_order_relaxed);
++    rustCountdownInput = {counter, timeLeft};
++    if (mode == RustDispatch::Invalid)
++        return {JA2_GAME_TIMER_INVALID, INT32_MIN, INT32_MAX, 1};
++    return {JA2_GAME_TIMER_OK, -7005, 7005, 1};
++}
++#endif
++int main(int argc, char** argv)
++{
++    try {
++        if (argc == 2 && std::string_view(argv[1]) == "--throughput") {
++            throughput();
++            return 0;
++        }
++#ifdef P710_RUST_GAME_TIMER
++        if (argc == 2 && std::string_view(argv[1]) == "--dispatch") {
++            dispatchChecks();
++            std::cout << "PASS: " << checks << " Rust gameplay timer dispatch assertions\n";
++            return 0;
++        }
++#endif
++        check(argc == 1, "known gameplay timer test mode");
++        core(); matrix(); notifications(); lifecycle();
++        std::cout << "PASS: " << checks << " production gameplay timer checks; matrix_cases="
++                  << matrixCases << " digest=0x" << std::hex << std::setw(16)
++                  << std::setfill('0') << matrixDigest << '\n';
++        return 0;
++    }
+     catch (const std::exception& e) { std::cerr << "Gameplay timer fixture failed: " << e.what() << '\n'; return 1; }
+ }

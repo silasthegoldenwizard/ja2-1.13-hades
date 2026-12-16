@@ -1,0 +1,437 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index 35232af..6abdf1a 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -5,7 +5,9 @@
+ #include <new>
+ #include <stdexcept>
+ static_assert(MAIL_STRING_SIZE == 640 && sizeof(CHAR16) == sizeof(int32_t));
++#include <algorithm>
+ static_assert(MAX_MESSAGES_PAGE == 18);
++static_assert(EMAIL_VAL == 4000);
+ #endif
+ #include "BufferMan.h"
+ #include "Utilities.h"
+@@ -1024,9 +1026,51 @@ void AddPreReadEmail(INT32 iMessageOffset, INT32 iMessageLength, UINT8 ubSender,
+     return;
+ }
+ 
++#ifdef P710_RUST_LAPTOP
++static EmailPtr ScanPost(INT32 wanted, EmailPtr& tail, INT32& highest)
++{
++	for (auto* message = pEmailList; message;)
++	{
++		Ja2PostIds block{};
++		EmailPtr nodes[32]{};
++		while (message && block.count < 32)
++		{
++			nodes[block.count] = message;
++			block.ids[block.count++] = message->iId;
++			tail = message;
++			message = message->Next;
++		}
++		const auto result = ja2_laptop_post_scan(block, wanted, highest);
++		highest = result.highest;
++		if (result.found >= 0 && static_cast<UINT32>(result.found) < block.count)
++			return nodes[result.found];
++	}
++	return nullptr;
++}
++#endif
++
+ void AddEmailMessage(INT32 iMessageOffset, INT32 iMessageLength,STR16 pSubject, INT32 iDate, UINT8 ubSender, BOOLEAN fAlreadyRead, INT32 iFirstData, UINT32 uiSecondData, INT32 iThirdData, INT32 iFourthData, UINT32 uiFifthData, UINT32 uiSixData, INT32 iCurrentIMPPosition, INT16 iCurrentShipmentDestinationID, UINT8 EmailType, UINT32 EmailAIM )
+ {
+ 	// will add a message to the list of messages
++#ifdef P710_RUST_LAPTOP
++	if (!pSubject) return;
++	EmailPtr pEmail = nullptr;
++	EmailPtr pTempEmail = nullptr;
++	Ja2PostInput input{};
++	ScanPost(-1, pEmail, input.highest);
++	input.nonempty = pEmail != nullptr;
++	input.offset = iMessageOffset;
++	input.length = iMessageLength;
++	input.date = iDate;
++	input.read = fAlreadyRead;
++	for (unsigned i = 0; i < 128; ++i)
++	{
++		input.subject[i] = pSubject[i];
++		if (!pSubject[i]) break;
++	}
++	const auto header = ja2_laptop_post_header(input);
++	if (header.id < 0 || header.id >= EMAIL_VAL) return;
++#else
+ 	EmailPtr pEmail=pEmailList;
+ 	EmailPtr pTempEmail=NULL;
+ 	INT32 iId=0;
+@@ -1051,6 +1095,7 @@ void AddEmailMessage(INT32 iMessageOffset, INT32 iMessageLength,STR16 pSubject,
+ 	while( pEmail->Next)
+ 		pEmail = pEmail->Next;
+ 	}
++#endif
+ 
+ 	// add new element onto list
+ 	pTempEmail = (EmailPtr) MemAlloc(sizeof(Email));
+@@ -1079,19 +1124,28 @@ void AddEmailMessage(INT32 iMessageOffset, INT32 iMessageLength,STR16 pSubject,
+ 	
+ 	// copy subject
+ 	pTempEmail->pSubject = (STR16) MemAlloc( 128 * sizeof(CHAR16) );
++#ifdef P710_RUST_LAPTOP
++	std::copy_n(header.subject, 128, pTempEmail->pSubject);
++#else
+ 	memset( pTempEmail->pSubject, 0, sizeof( CHAR16 ) * 128 );
+ 	wcscpy(pTempEmail->pSubject,pSubject);
++#endif
+ 	
+ 	pTempEmail->EmailVersion = EmailType;
+ 	
+ 	pTempEmail->EmailType = EmailAIM;
+ 
+ 	// copy offset and length of the actual message in email.edt
++#ifdef P710_RUST_LAPTOP
++	pTempEmail->usOffset = header.offset;
++	pTempEmail->usLength = header.length;
++#else
+ 	pTempEmail->usOffset =(UINT16)iMessageOffset;
+ 	pTempEmail->usLength =(UINT16)iMessageLength;
+ 
+ 	// null out last byte of subject
+ 	pTempEmail->pSubject[wcslen(pSubject)+1]=0;
++#endif
+ 
+ 	pTempEmail->iCurrentIMPPosition = iCurrentIMPPosition;
+ 
+@@ -1100,15 +1154,23 @@ void AddEmailMessage(INT32 iMessageOffset, INT32 iMessageLength,STR16 pSubject,
+ 
+ 
+ 	// set date and sender, Id
++#ifdef P710_RUST_LAPTOP
++	pTempEmail->iId = header.id;
++#else
+ 	if(pEmail)
+ 	pTempEmail->iId=iId+1;
+ 	else
+ 		pTempEmail->iId=0;
++#endif
+ 	gEmailT[ (UINT32)pTempEmail->iId ].EmailVersion = EmailType;		
+ 	gEmailT[ (UINT32)pTempEmail->iId ].EmailType = EmailAIM;
+ 
+ 	// copy date and sender id's
++#ifdef P710_RUST_LAPTOP
++	pTempEmail->iDate = header.date;
++#else
+ 	pTempEmail->iDate=iDate;
++#endif
+ 	pTempEmail->ubSender=ubSender;
+ 
+ 	// the special data
+@@ -1144,16 +1206,35 @@ void AddEmailMessage(INT32 iMessageOffset, INT32 iMessageLength,STR16 pSubject,
+ 	AddMessageToPages(pTempEmail->iId);
+ 
+ 	// reset read flag of this particular message
++#ifdef P710_RUST_LAPTOP
++	pTempEmail->fRead = header.read;
++	pTempEmail->fNew = header.fresh;
++#else
+ 	pTempEmail->fRead=fAlreadyRead;
+ 
+ 	// set fact this message is new
+ 	pTempEmail->fNew=TRUE;
++#endif
+ 	return;
+ }
+ 
+ 
+ void RemoveEmailMessage(INT32 iId)
+ {
++#ifdef P710_RUST_LAPTOP
++	auto* message = GetEmailMessage(iId);
++	const auto action = ja2_laptop_post_remove(iId, pEmailList != nullptr, message != nullptr,
++		message && message->Prev, message && message->Next);
++	if ((action & 1) && iId >= 0 && iId < EMAIL_VAL)
++		gEmailT[iId].EmailType = 0;
++	if (!(action & 2) || !message) return;
++	if (action & 4) message->Prev->Next = message->Next;
++	if (action & 8) pEmailList = message->Next;
++	if (action & 16) message->Next->Prev = message->Prev;
++	if (message->pOrderBody) MemFree(message->pOrderBody);
++	MemFree(message->pSubject);
++	MemFree(message);
++#else
+ 	// run through list and remove message, update everyone afterwards
+ 	EmailPtr pEmail=pEmailList;
+ 	EmailPtr pTempEmail=NULL;
+@@ -1244,10 +1325,17 @@ void RemoveEmailMessage(INT32 iId)
+ 	MemFree(pEmail);
+ 	pEmailList=NULL;
+ 	}
++#endif
+ }
+ 
+ EmailPtr GetEmailMessage(INT32 iId)
+ {
++#ifdef P710_RUST_LAPTOP
++	if (iId == -1) return nullptr;
++	EmailPtr tail = nullptr;
++	INT32 highest = 0;
++	return ScanPost(iId, tail, highest);
++#else
+ 	EmailPtr pEmail=pEmailList;
+ 	// return pointer to message with iId
+ 
+@@ -1275,6 +1363,7 @@ EmailPtr GetEmailMessage(INT32 iId)
+ 		return NULL;
+ 	else
+ 		return pEmail;
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c2382c9..28e91cb 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -872,6 +872,7 @@ add_test(NAME laptop.document COMMAND p710_native_laptop_state_tests --document)
+ add_test(NAME laptop.catalog COMMAND p710_native_laptop_state_tests --catalog)
+ add_test(NAME laptop.archive COMMAND p710_native_laptop_state_tests --archive)
+ add_test(NAME laptop.shelf COMMAND p710_native_laptop_state_tests --shelf)
++add_test(NAME laptop.post COMMAND p710_native_laptop_state_tests --post)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -885,7 +886,8 @@ if(P710_RUST_LAPTOP)
+       document_add document_read document_clear document_head document_next
+       catalog_event catalog_valid
+       archive_insert archive_row archive_region
+-      shelf_push shelf_find shelf_initial shelf_clear)
++      shelf_push shelf_find shelf_initial shelf_clear
++      post_scan post_header post_remove)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -911,6 +913,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.catalog_dispatch COMMAND p710_native_laptop_state_tests --catalog-dispatch)
+   add_test(NAME laptop.archive_dispatch COMMAND p710_native_laptop_state_tests --archive-dispatch)
+   add_test(NAME laptop.shelf_dispatch COMMAND p710_native_laptop_state_tests --shelf-dispatch)
++  add_test(NAME laptop.post_dispatch COMMAND p710_native_laptop_state_tests --post-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index d2babc2..a75e423 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5858,8 +5858,213 @@ void shelfDispatch() {
+ }
+ #endif
+ 
++static void postLinks(const std::vector<EmailPtr>& nodes)
++{
++    EmailPtr p = pEmailList;
++    for (auto expected : nodes) {
++        check(p && p == expected, "forward link");
++        if (!p || p != expected) return;
++        p = p->Next;
++    }
++    check(!p, "forward terminator");
++    p = nodes.empty() ? nullptr : nodes.back();
++    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
++        check(p && p == *it, "backward link");
++        if (!p || p != *it) return;
++        p = p->Prev;
++    }
++    check(!p, "backward terminator");
++}
++
++static EmailPtr postAdd(INT32 id, INT32 n)
++{
++    std::array<wchar_t, 128> subject{};
++    const int len = n % 4 == 0 ? 0 : n % 4 == 2 ? 126 : 2;
++    for (int i = 0; i < len; ++i) subject[i] = wchar_t(L'A' + (n + i) % 26);
++    if (n % 4 == 3) { subject[0] = L'\u03A9'; subject[1] = L'\u6C34'; }
++    auto source = subject;
++    std::fill(source.begin() + len + 1, source.end(), L'!');
++    const INT32 offset = -65539 + n * 1031, length = n % 2 ? -70000 - n : 70000 + n;
++    const INT32 date = n % 2 ? -2000000000 + n : 2000000000 - n;
++    const UINT8 sender = UINT8(190 + n), read = UINT8(n % 3 == 2 ? 165 : n % 3);
++    const INT32 first = -100 - n, third = 200 + n, fourth = -300 - n, pos = 400 + n;
++    const UINT32 second = 0xf1000000u + n, fifth = 0xe2000000u + n, sixth = 0xd3000000u + n;
++    const INT16 dest = INT16(-500 - n);
++    const UINT8 version = UINT8(17 + n);
++    const UINT32 type = 0xc4000000u + n;
++    AddEmailMessage(offset, length, source.data(), date, sender, read, first, second,
++                    third, fourth, fifth, sixth, pos, dest, version, type);
++    auto p = GetEmailMessage(id);
++    check(p && p->iId == id, "assigned id and lookup");
++    if (!p) return nullptr;
++    check(std::equal(p->pSubject, p->pSubject + 128, subject.begin()), "full subject");
++    check(p->usOffset == UINT16(offset) && p->usLength == UINT16(length) &&
++          p->iDate == UINT32(date) && p->ubSender == sender &&
++          p->fRead == read && p->fNew == 1, "header fields");
++    check(p->iFirstData == first && p->uiSecondData == second && p->iThirdData == third &&
++          p->iFourthData == fourth && p->uiFifthData == fifth && p->uiSixData == sixth &&
++          p->iCurrentIMPPosition == pos && p->iCurrentShipmentDestinationID == dest, "payload fields");
++    check(p->EmailVersion == version && p->EmailType == type &&
++          gEmailT[id].EmailVersion == version && gEmailT[id].EmailType == type, "metadata");
++    for (int i = 0; i < 128; ++i) record32(UINT32(p->pSubject[i]));
++    for (auto v : std::array<UINT32, 17>{UINT32(p->iId), p->usOffset, p->usLength, p->iDate,
++         p->ubSender, p->fRead, p->fNew, UINT32(p->iFirstData), p->uiSecondData,
++         UINT32(p->iThirdData), UINT32(p->iFourthData), p->uiFifthData, p->uiSixData,
++         UINT32(p->iCurrentIMPPosition), UINT32(p->iCurrentShipmentDestinationID),
++         p->EmailVersion, p->EmailType}) record32(v);
++    return p;
++}
++
++static void postDrop(INT32 id)
++{
++    const auto version = gEmailT[id].EmailVersion;
++    RemoveEmailMessage(id);
++    check(!GetEmailMessage(id), "removed id absent");
++    check(!gEmailT[id].EmailType && gEmailT[id].EmailVersion == version, "only type cleared");
++}
++
++void postMatrix()
++{
++    GameInitEmail();
++    check(!pEmailList && !GetEmailMessage(0) && !GetEmailMessage(-1), "empty lookup");
++    std::vector<EmailPtr> nodes;
++    for (INT32 i = 0; i < 67; ++i) nodes.push_back(postAdd(i, i));
++    postLinks(nodes);
++    for (INT32 i = 0; i < 67; ++i) check(GetEmailMessage(i) == nodes[i], "lookup hit");
++    check(!GetEmailMessage(-1) && !GetEmailMessage(67), "lookup misses");
++    nodes[2]->iId = 64;
++    check(GetEmailMessage(64) == nodes[2] && !GetEmailMessage(2), "first duplicate wins");
++    nodes[2]->iId = 2;
++    std::swap(nodes[5]->iId, nodes[66]->iId);
++    nodes.push_back(postAdd(67, 67));
++    std::swap(nodes[5]->iId, nodes[66]->iId);
++    postLinks(nodes);
++    nodes.pop_back();
++    postDrop(67);
++    postLinks(nodes);
++    nodes.push_back(postAdd(67, 68));
++    postLinks(nodes);
++    nodes.erase(nodes.begin());
++    postDrop(0);
++    postLinks(nodes);
++    nodes[31]->pOrderBody = static_cast<STR16>(MemAlloc(2 * sizeof(CHAR16)));
++    nodes[31]->pOrderBody[0] = L'A';
++    nodes[31]->pOrderBody[1] = 0;
++    nodes[31]->uiOrderBodyLen = 1;
++    nodes.erase(nodes.begin() + 31);
++    postDrop(32);
++    postLinks(nodes);
++    gEmailT[3999].EmailVersion = 91;
++    gEmailT[3999].EmailType = 12345;
++    postDrop(3999);
++    postLinks(nodes);
++    nodes.clear();
++    ShutDownEmailList();
++    GameInitEmail();
++    postLinks({postAdd(0, 69)});
++    postDrop(0);
++    postLinks({});
++    gEmailT[3999].EmailVersion = 92;
++    gEmailT[3999].EmailType = 54321;
++    RemoveEmailMessage(3999);
++    check(gEmailT[3999].EmailVersion == 92 && gEmailT[3999].EmailType == 54321, "empty removal");
++    postLinks({});
++    ShutDownEmailList();
++}
++
++#ifdef P710_RUST_LAPTOP
++static bool postScan, postHeader, postMask;
++extern "C" Ja2PostScan __real_ja2_laptop_post_scan(Ja2PostIds, INT32, INT32);
++extern "C" Ja2PostHeader __real_ja2_laptop_post_header(Ja2PostInput);
++extern "C" UINT8 __real_ja2_laptop_post_remove(INT32, UINT8, UINT8, UINT8, UINT8);
++
++extern "C" Ja2PostScan __wrap_ja2_laptop_post_scan(Ja2PostIds chunk, INT32 wanted, INT32 highest)
++{
++    auto r = __real_ja2_laptop_post_scan(chunk, wanted, highest);
++    if (postScan && wanted == 0 && r.found == 0 && chunk.count >= 2) r.found = 1;
++    return r;
++}
++extern "C" Ja2PostHeader __wrap_ja2_laptop_post_header(Ja2PostInput input)
++{
++    auto r = __real_ja2_laptop_post_header(input);
++    if (postHeader) { r.date = 45678; r.subject[0] = L'Z'; }
++    return r;
++}
++extern "C" UINT8 __wrap_ja2_laptop_post_remove(INT32 id, UINT8 nonempty, UINT8 found, UINT8 prev, UINT8 next)
++{
++    const auto flags = __real_ja2_laptop_post_remove(id, nonempty, found, prev, next);
++    return postMask ? UINT8(0) : flags;
++}
++
++static void postSend(wchar_t* subject)
++{
++    AddEmailMessage(1, 2, subject, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 99);
++}
++
++void postDispatch()
++{
++    GameInitEmail();
++    wchar_t shortSubject[] = L"AB";
++    postHeader = true;
++    postSend(shortSubject);
++    postHeader = false;
++    auto a = GetEmailMessage(0);
++    const wchar_t changed[128] = L"ZB";
++    check(a && a->iDate == 45678 && std::equal(a->pSubject, a->pSubject + 128, changed), "header dispatch");
++    wchar_t subject[129]{};
++    std::fill(subject, subject + 127, L'X');
++    postSend(subject);
++    auto b = GetEmailMessage(1);
++    check(b && std::equal(b->pSubject, b->pSubject + 128, subject), "127 accepted");
++    postLinks({a, b});
++    postScan = true;
++    check(GetEmailMessage(0) == b, "scan dispatch");
++    postScan = false;
++    postMask = true;
++    RemoveEmailMessage(0);
++    postMask = false;
++    check(GetEmailMessage(0) == a, "remove dispatch");
++    postLinks({a, b});
++    std::array<UINT32, 4000> types{}, versions{};
++    for (int i = 0; i < 4000; ++i) { types[i] = gEmailT[i].EmailType; versions[i] = gEmailT[i].EmailVersion; }
++    for (INT32 id : {-1, 4000}) {
++        RemoveEmailMessage(id);
++        postLinks({a, b});
++        check(GetEmailMessage(0) == a && GetEmailMessage(1) == b, "invalid removal keeps ids");
++        bool unchanged = true;
++        for (int i = 0; i < EMAIL_VAL; ++i)
++            unchanged &= types[i] == gEmailT[i].EmailType && versions[i] == gEmailT[i].EmailVersion;
++        check(unchanged, "invalid removal keeps table");
++    }
++    subject[127] = L'X';
++    postSend(subject);
++    postLinks({a, b});
++    a->iId = 3999;
++    postSend(shortSubject);
++    postLinks({a, b});
++    check(a->iId == 3999 && b->iId == 1, "highest 3999 rejects addition");
++    a->iId = 0;
++    postDrop(0);
++    postLinks({b});
++    ShutDownEmailList();
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--post-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--post"))) {
++            postMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " post checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--post-dispatch")) {
++            postDispatch();
++            std::cout << "PASS: " << checks << " post dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--shelf-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--shelf"))) {
+             shelfMatrix();

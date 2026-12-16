@@ -1,0 +1,2312 @@
+diff --git a/Laptop/XML_CampaignStatsEvents.cpp b/Laptop/XML_CampaignStatsEvents.cpp
+index f9337d5..b893b6c 100644
+--- a/Laptop/XML_CampaignStatsEvents.cpp
++++ b/Laptop/XML_CampaignStatsEvents.cpp
+@@ -4,7 +4,7 @@
+ 	#include "XML.h"
+ 	#include "CampaignStats.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlRecord.h"
+ #endif
+ 
+ struct
+@@ -21,42 +21,32 @@ struct
+ 	UINT32			maxReadDepth;
+ 	CHAR16 gzBackground[MAX_ENEMY_NAMES_CHARS];
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlRecordState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef CSEParseData;
+ 
+ BOOLEAN localizedTextOnly_CSE;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 campaignStatsEventTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "CAMPAIGNSTATSEVENTS") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "EVENT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "usCityTaken") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
+-	{
+-		char textName[10];
+-		sprintf(textName, "szText%d", i);
+-		if(strcmp(name, textName) == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	}
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ CSEStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 tag = campaignStatsEventTag(name);
+-	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
+-	if(accepted && !localizedTextOnly_CSE && tag == JA2_XML_TEXT_TAG_ROOT)
+-		memset(pData->curArray, 0, sizeof(CAMPAIGNSTATSEVENT) * pData->maxArraySize);
+-	else if(accepted && !localizedTextOnly_CSE && tag == JA2_XML_TEXT_TAG_ENTRY)
+-		memset(&pData->curItem, 0, sizeof(CAMPAIGNSTATSEVENT));
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::start(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, localizedTextOnly_CSE,
++		name, result))
++	{
++		pData->rustFailed = TRUE;
++		return;
++	}
++	if(result.action == JA2_XML_RECORD_ACTION_CLEAR_TABLE)
++		memset(pData->curArray, 0,
++			sizeof(CAMPAIGNSTATSEVENT) * pData->maxArraySize);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -110,8 +100,9 @@ CSECharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_record::data(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, localizedTextOnly_CSE,
++		str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -127,47 +118,24 @@ CSEEndElementHandle(void *userData, const XML_Char *name)
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(
+-		pData->rustState, campaignStatsEventTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+-	{
+-		if(pData->curItem.uiIndex < pData->maxArraySize)
+-		{
+-			if(localizedTextOnly_CSE)
+-			{
+-				for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
+-					wcscpy(zCampaignStatsEvent[pData->curItem.uiIndex].szText[i],
+-						pData->curItem.szText[i]);
+-			}
+-			else
+-			{
+-				pData->curArray[pData->curItem.uiIndex] = pData->curItem;
+-			}
+-		}
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curItem.uiIndex = (UINT16) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "usCityTaken") == 0)
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::end(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, localizedTextOnly_CSE,
++		name, result))
+ 	{
+-		pData->curItem.usCityTaken = (UINT8) atol(pData->szCharData);
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	if(result.action == JA2_XML_RECORD_ACTION_COMMIT && result.write != 0)
+ 	{
+-		for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
++		if(result.index >= pData->maxArraySize)
+ 		{
+-			char textName[10];
+-			sprintf(textName, "szText%d", i);
+-			if(strcmp(name, textName) != 0) continue;
+-#if defined(_WIN32)
+-			MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curItem.szText[i], sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]) );
+-#else
+-			sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curItem.szText[i], sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]));
+-#endif
+-			pData->curItem.szText[i][sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]) - 1] = '\0';
+-			break;
++			pData->rustFailed = TRUE;
++			return;
+ 		}
++		p710::xml_record::copyCampaign(pData->rustState,
++			pData->curArray[result.index], localizedTextOnly_CSE);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -296,6 +264,9 @@ BOOLEAN ReadInCampaignStatsEvents(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
+ 
+ 	return( TRUE );
+ }
+diff --git a/Laptop/XML_IMPVoices.cpp b/Laptop/XML_IMPVoices.cpp
+index 4c2a4bd..254cc92 100644
+--- a/Laptop/XML_IMPVoices.cpp
++++ b/Laptop/XML_IMPVoices.cpp
+@@ -4,7 +4,7 @@
+ #include "XML.h"
+ #include "IMP Confirm.h"
+ #ifdef P710_RUST_XML_TEXT
+-#include "NativeXmlTextTransitions.h"
++#include "NativeXmlRecord.h"
+ #endif
+ 
+ struct
+@@ -20,31 +20,26 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlRecordState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef impVoiceParseData;
+ 
+ std::vector<IMP_VOICESET> gIMPVoice;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 impVoicesTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "IMPVOICELIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "VOICE") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "szVoiceSetName") == 0 || strcmp(name, "voiceset") == 0 ||
+-		strcmp(name, "bSex") == 0) return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ impVoicesStartElementHandle( void *userData, const XML_Char *name, const XML_Char **atts )
+ {
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, impVoicesTag(name), pData->szCharData);
++	if(!pData->rustFailed)
++	{
++		Ja2XmlRecordResult result{};
++		if(!p710::xml_record::start(pData->rustState,
++			JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, name, result)) pData->rustFailed = TRUE;
++	}
+ #else
+ 	if ( pData->currentDepth <= pData->maxReadDepth ) //are we reading this element?
+ 	{
+@@ -83,8 +78,8 @@ impVoicesCharacterDataHandle( void *userData, const XML_Char *str, int len )
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_record::data(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if ( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		 (strlen( pData->szCharData ) < MAX_CHAR_DATA_LENGTH) )
+@@ -100,29 +95,19 @@ impVoicesEndElementHandle( void *userData, const XML_Char *name )
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, impVoicesTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::end(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, name, result))
+ 	{
+-		pData->curIMPVoice.exists = TRUE;
+-		gIMPVoice.push_back(pData->curIMPVoice);
+-		++pData->curIndex;
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "szVoiceSetName") == 0)
++	if(result.action == JA2_XML_RECORD_ACTION_APPEND)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curIMPVoice.szVoiceSetName, sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curIMPVoice.szVoiceSetName, sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]));
+-#endif
+-		pData->curIMPVoice.szVoiceSetName[sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]) - 1] = '\0';
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "voiceset") == 0)
+-	{
+-		pData->curIMPVoice.voiceset = (UINT16) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "bSex") == 0)
+-	{
+-		pData->curIMPVoice.bSex = (BOOLEAN) atol(pData->szCharData);
++		p710::xml_record::copyImpVoice(pData->rustState, pData->curIMPVoice);
++		gIMPVoice.push_back(pData->curIMPVoice);
++		++pData->curIndex;
+ 	}
+ #else
+ 	if ( pData->currentDepth <= pData->maxReadDepth )
+@@ -222,5 +207,9 @@ BOOLEAN ReadInIMPVoices( STR fileName )
+ 
+ 	XML_ParserFree( parser );
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
++
+ 	return(TRUE);
+ }
+diff --git a/Laptop/XML_OldAIMArchive.cpp b/Laptop/XML_OldAIMArchive.cpp
+index 5de8df7..411d5e1 100644
+--- a/Laptop/XML_OldAIMArchive.cpp
++++ b/Laptop/XML_OldAIMArchive.cpp
+@@ -5,7 +5,7 @@
+ 	#include "Interface.h"
+ 	#include "AimArchives.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlRecord.h"
+ #endif
+ 
+ struct
+@@ -21,33 +21,27 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlRecordState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef aimOldArchivesParseData;
+ 
+ BOOLEAN AimOldArchives_TextOnly;
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 aimOldArchivesTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "OLD_MERC") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "MERC") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "NickName") == 0 || strcmp(name, "Name") == 0 ||
+-		strcmp(name, "Bio") == 0 || strcmp(name, "FaceID") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ aimOldArchivesStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::start(pData->rustState, aimOldArchivesTag(name), pData->szCharData);
++	if(!pData->rustFailed)
++	{
++		Ja2XmlRecordResult result{};
++		if(!p710::xml_record::start(pData->rustState,
++			JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE,
++			AimOldArchives_TextOnly != FALSE, name, result)) pData->rustFailed = TRUE;
++	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -89,8 +83,9 @@ aimOldArchivesCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_1000_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_record::data(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE,
++		AimOldArchives_TextOnly != FALSE, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_1000_DATA_LENGTH)
+@@ -107,52 +102,26 @@ aimOldArchivesEndElementHandle(void *userData, const XML_Char *name)
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, aimOldArchivesTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+-	{
+-		if(!AimOldArchives_TextOnly)
+-		{
+-			gAimOldArchives[pData->curAimOldArchives.uiIndex].uiIndex = pData->curAimOldArchives.uiIndex;
+-			gAimOldArchives[pData->curAimOldArchives.uiIndex].FaceID = pData->curAimOldArchives.FaceID;
+-		}
+-		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szBio, pData->curAimOldArchives.szBio);
+-		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szName, pData->curAimOldArchives.szName);
+-		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szNickName, pData->curAimOldArchives.szNickName);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curAimOldArchives.uiIndex = (UINT8) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "NickName") == 0)
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::end(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE,
++		AimOldArchives_TextOnly != FALSE, name, result))
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szNickName, sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szNickName, sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]));
+-#endif
+-		pData->curAimOldArchives.szNickName[sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]) - 1] = '\0';
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Name") == 0)
++	if(result.action == JA2_XML_RECORD_ACTION_COMMIT)
+ 	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szName, sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szName, sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]));
+-#endif
+-		pData->curAimOldArchives.szName[sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]) - 1] = '\0';
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Bio") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szBio, sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szBio, sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]));
+-#endif
+-		pData->curAimOldArchives.szBio[sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]) - 1] = '\0';
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "FaceID") == 0)
+-	{
+-		pData->curAimOldArchives.FaceID = (INT16) atol(pData->szCharData);
++		constexpr std::size_t entries = sizeof(gAimOldArchives) / sizeof(gAimOldArchives[0]);
++		static_assert(entries == 255);
++		if(result.index >= entries)
++		{
++			pData->rustFailed = TRUE;
++			return;
++		}
++		p710::xml_record::copyOldAim(pData->rustState,
++			gAimOldArchives[result.index], AimOldArchives_TextOnly != FALSE);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -297,6 +266,10 @@ BOOLEAN ReadInAimOldArchive(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
++
+ 
+ 	return( TRUE );
+ }
+diff --git a/Tactical/XML_LoadScreenHints.cpp b/Tactical/XML_LoadScreenHints.cpp
+index bf5a9b0..4404b7e 100644
+--- a/Tactical/XML_LoadScreenHints.cpp
++++ b/Tactical/XML_LoadScreenHints.cpp
+@@ -4,7 +4,7 @@
+ 	#include "XML.h"
+ 	#include "Animated ProgressBar.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "NativeXmlTextTransitions.h"
++	#include "NativeXmlRecord.h"
+ #endif
+ 
+ struct
+@@ -21,7 +21,8 @@ struct
+ 	UINT32			maxReadDepth;
+ 	CHAR16 gzLoadScreenHint[MAX_ENEMY_NAMES_CHARS];
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextState	rustState;
++	Ja2XmlRecordState	rustState;
++	BOOLEAN			rustFailed;
+ #endif
+ }
+ typedef enemyRankParseData;
+@@ -32,34 +33,24 @@ UINT16 num_found_loadscreenhints = 0;	// the correct number is set on reading th
+ 
+ LOADSCREENHINT_STRUCT zLoadScreenHint[LOADSCREENHINT_MAX];
+ 
+-#ifdef P710_RUST_XML_TEXT
+-static UINT32 loadScreenHintTag(const XML_Char *name)
+-{
+-	if(strcmp(name, "LOADSCREENHINTS") == 0) return JA2_XML_TEXT_TAG_ROOT;
+-	if(strcmp(name, "LOADSCREENHINT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
+-	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
+-	if(strcmp(name, "szName") == 0 || strcmp(name, "lore") == 0 ||
+-		strcmp(name, "weapons") == 0 || strcmp(name, "items") == 0 ||
+-		strcmp(name, "keybind") == 0 || strcmp(name, "food") == 0 ||
+-		strcmp(name, "zombie") == 0 || strcmp(name, "overheat") == 0 ||
+-		strcmp(name, "ncth") == 0 || strcmp(name, "covertops") == 0)
+-		return JA2_XML_TEXT_TAG_TEXT;
+-	return JA2_XML_TEXT_TAG_UNKNOWN;
+-}
+-#endif
+-
+ static void XMLCALL
+ loadscreenhintsStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 tag = loadScreenHintTag(name);
+-	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
+-	if(accepted && !localizedTextOnly_LoadScreenHints && tag == JA2_XML_TEXT_TAG_ROOT)
+-		memset(pData->curArray, 0, sizeof(LOADSCREENHINT_STRUCT) * pData->maxArraySize);
+-	else if(accepted && !localizedTextOnly_LoadScreenHints && tag == JA2_XML_TEXT_TAG_ENTRY)
+-		memset(&pData->curLoadScreenHint, 0, sizeof(LOADSCREENHINT_STRUCT));
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::start(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS,
++		localizedTextOnly_LoadScreenHints, name, result))
++	{
++		pData->rustFailed = TRUE;
++		return;
++	}
++	if(result.action == JA2_XML_RECORD_ACTION_CLEAR_TABLE)
++		memset(pData->curArray, 0,
++			sizeof(LOADSCREENHINT_STRUCT) * pData->maxArraySize);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -112,8 +103,9 @@ loadscreenhintsCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	p710::xml_text::data(
+-		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++	if(!pData->rustFailed && !p710::xml_record::data(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS,
++		localizedTextOnly_LoadScreenHints, str, len)) pData->rustFailed = TRUE;
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -129,52 +121,28 @@ loadscreenhintsEndElementHandle(void *userData, const XML_Char *name)
+ 	enemyRankParseData * pData = (enemyRankParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	const UINT32 action = p710::xml_text::end(pData->rustState, loadScreenHintTag(name));
+-	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	if(pData->rustFailed) return;
++	Ja2XmlRecordResult result{};
++	if(!p710::xml_record::end(pData->rustState,
++		JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS,
++		localizedTextOnly_LoadScreenHints, name, result))
+ 	{
+-		if(pData->curLoadScreenHint.uiIndex < pData->maxArraySize)
+-		{
+-			if(!localizedTextOnly_LoadScreenHints)
+-				pData->curArray[pData->curLoadScreenHint.uiIndex] = pData->curLoadScreenHint;
+-			else
+-				wcscpy(zLoadScreenHint[pData->curLoadScreenHint.uiIndex].szName,
+-					pData->curLoadScreenHint.szName);
+-		}
+-		num_found_loadscreenhints = pData->curLoadScreenHint.uiIndex;
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+-	{
+-		pData->curLoadScreenHint.uiIndex = (UINT16) atol(pData->szCharData);
+-	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "szName") == 0)
+-	{
+-#if defined(_WIN32)
+-		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curLoadScreenHint.szName, sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]) );
+-#else
+-		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curLoadScreenHint.szName, sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]));
+-#endif
+-		pData->curLoadScreenHint.szName[sizeof(pData->curLoadScreenHint.szName)/sizeof(pData->curLoadScreenHint.szName[0]) - 1] = '\0';
++		pData->rustFailed = TRUE;
++		return;
+ 	}
+-	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	if(result.action == JA2_XML_RECORD_ACTION_COMMIT)
+ 	{
+-		if(strcmp(name, "lore") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_LORE : 0;
+-		else if(strcmp(name, "weapons") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_WEAPON : 0;
+-		else if(strcmp(name, "items") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_ITEM : 0;
+-		else if(strcmp(name, "keybind") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_KEYBIND : 0;
+-		else if(strcmp(name, "food") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_FOOD : 0;
+-		else if(strcmp(name, "zombie") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_ZOMBIE : 0;
+-		else if(strcmp(name, "overheat") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_OVERHEAT : 0;
+-		else if(strcmp(name, "ncth") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_NCTH : 0;
+-		else if(strcmp(name, "covertops") == 0)
+-			pData->curLoadScreenHint.usFlags |= (UINT8) atol(pData->szCharData) ? LOADSCREEN_COVERTOPS : 0;
++		if(result.write != 0)
++		{
++			if(result.index >= pData->maxArraySize)
++			{
++				pData->rustFailed = TRUE;
++				return;
++			}
++			p710::xml_record::copyLoadScreen(pData->rustState,
++				pData->curArray[result.index], localizedTextOnly_LoadScreenHints);
++		}
++		num_found_loadscreenhints = static_cast<UINT16>(result.index);
+ 	}
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+@@ -329,6 +297,9 @@ BOOLEAN ReadInLoadScreenHints(STR fileName, BOOLEAN localizedVersion)
+ 
+ 	XML_ParserFree(parser);
+ 
++#ifdef P710_RUST_XML_TEXT
++	if(pData.rustFailed) return FALSE;
++#endif
+ 
+ 	return( TRUE );
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f430966..0bfe737 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -318,6 +318,7 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_data"
+     "LINKER:--wrap=ja2_text_xml_end"
+     "LINKER:--wrap=ja2_text_xml_pair_event"
++    "LINKER:--wrap=ja2_text_xml_record_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+@@ -330,6 +331,8 @@ add_test(NAME text.original_xml_map_transitions COMMAND p710_native_xml_text_tes
+   --map "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-parity")
+ add_test(NAME text.original_xml_pair_tables COMMAND p710_native_xml_text_tests
+   --pair "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/pair-parity")
++add_test(NAME text.original_xml_record_tables COMMAND p710_native_xml_text_tests
++  --record "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-parity")
+ if(P710_RUST_XML_TEXT)
+   add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
+     --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
+@@ -343,6 +346,10 @@ if(P710_RUST_XML_TEXT)
+     --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+   add_test(NAME text.xml_map_rust_dispatch COMMAND p710_native_xml_text_tests
+     --map-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/map-dispatch")
++  add_test(NAME text.xml_record_ffi_contract COMMAND p710_native_xml_text_tests
++    --record-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-abi")
++  add_test(NAME text.xml_record_rust_dispatch COMMAND p710_native_xml_text_tests
++    --record-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-dispatch")
+ endif()
+ 
+ add_executable(p710_native_profile101_tests
+diff --git a/sgp/NativeXmlRecord.h b/sgp/NativeXmlRecord.h
+new file mode 100644
+index 0000000..2d4d772
+--- /dev/null
++++ b/sgp/NativeXmlRecord.h
+@@ -0,0 +1,565 @@
++#ifndef P710_NATIVE_XML_RECORD_H
++#define P710_NATIVE_XML_RECORD_H
++
++#include "ja2_text.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++static_assert(sizeof(Ja2XmlRecordState) == 13032 && alignof(Ja2XmlRecordState) == 4);
++static_assert(offsetof(Ja2XmlRecordState, stage) == 0 &&
++	offsetof(Ja2XmlRecordState, current_depth) == 4 &&
++	offsetof(Ja2XmlRecordState, max_read_depth) == 8 &&
++	offsetof(Ja2XmlRecordState, text_length) == 12 &&
++	offsetof(Ja2XmlRecordState, bytes) == 16 &&
++	offsetof(Ja2XmlRecordState, index) == 1016 &&
++	offsetof(Ja2XmlRecordState, face_id) == 1018 &&
++	offsetof(Ja2XmlRecordState, flags) == 1020 &&
++	offsetof(Ja2XmlRecordState, voice_set) == 1024 &&
++	offsetof(Ja2XmlRecordState, city_taken) == 1026 &&
++	offsetof(Ja2XmlRecordState, already_shown) == 1027 &&
++	offsetof(Ja2XmlRecordState, sex) == 1028 &&
++	offsetof(Ja2XmlRecordState, exists) == 1029 &&
++	offsetof(Ja2XmlRecordState, visible_old_merc) == 1030 &&
++	offsetof(Ja2XmlRecordState, reserved) == 1031 &&
++	offsetof(Ja2XmlRecordState, text) == 1032);
++static_assert(sizeof(Ja2XmlRecordResult) == 20 && alignof(Ja2XmlRecordResult) == 4);
++static_assert(offsetof(Ja2XmlRecordResult, status) == 0 &&
++	offsetof(Ja2XmlRecordResult, action) == 4 &&
++	offsetof(Ja2XmlRecordResult, rejection) == 8 &&
++	offsetof(Ja2XmlRecordResult, index) == 12 &&
++	offsetof(Ja2XmlRecordResult, write) == 16);
++static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++static_assert(JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS == 0 &&
++	JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS == 1 &&
++	JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE == 2 &&
++	JA2_XML_RECORD_SCHEMA_IMP_VOICES == 3);
++static_assert(JA2_XML_RECORD_ACTION_NONE == 0 &&
++	JA2_XML_RECORD_ACTION_CLEAR_TABLE == 1 &&
++	JA2_XML_RECORD_ACTION_COMMIT == 2 &&
++	JA2_XML_RECORD_ACTION_APPEND == 3 &&
++	JA2_XML_RECORD_ACTION_REJECTED == 4);
++
++namespace p710::xml_record
++{
++inline bool validSchema(std::uint32_t schema)
++{
++	return schema <= JA2_XML_RECORD_SCHEMA_IMP_VOICES;
++}
++
++inline std::size_t byteCapacity(std::uint32_t schema)
++{
++	return schema == JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE ? 1000 : 500;
++}
++
++inline bool validScalar(std::uint32_t value)
++{
++	return value <= 0x10ffff && !(value >= 0xd800 && value <= 0xdfff);
++}
++
++inline bool validText(const std::uint32_t *text, std::size_t units)
++{
++	bool foundTerminator = false;
++	for(std::size_t index = 0; index < units; ++index)
++	{
++		if(text[index] == 0) foundTerminator = true;
++		else if(!validScalar(text[index])) return false;
++	}
++	return foundTerminator;
++}
++
++inline bool allZero(const std::uint32_t *values, std::size_t units)
++{
++	for(std::size_t index = 0; index < units; ++index)
++		if(values[index] != 0) return false;
++	return true;
++}
++
++inline bool validTransition(const Ja2XmlRecordState &state, std::uint32_t schema)
++{
++	if(state.stage > JA2_XML_TEXT_STAGE_PROPERTY ||
++		state.max_read_depth > state.current_depth ||
++		state.text_length > byteCapacity(schema) || state.reserved != 0) return false;
++	for(std::size_t index = 0; index < state.text_length; ++index)
++		if(state.bytes[index] == 0) return false;
++	return true;
++}
++
++inline bool validCampaignState(const Ja2XmlRecordState &state)
++{
++	if(state.face_id != 0 || state.flags != 0 || state.voice_set != 0 ||
++		state.already_shown != 0 || state.sex != 0 || state.exists != 0 ||
++		state.visible_old_merc != 0) return false;
++	for(std::size_t index = 0; index < 10; ++index)
++		if(!validText(state.text + index * 300, 300)) return false;
++	return true;
++}
++
++inline bool validLoadScreenState(const Ja2XmlRecordState &state)
++{
++	return state.face_id == 0 && state.voice_set == 0 && state.city_taken == 0 &&
++		state.sex == 0 && state.exists == 0 && state.visible_old_merc == 0 &&
++		validText(state.text, 190) && allZero(state.text + 190, 3000 - 190);
++}
++
++inline bool validOldAimState(const Ja2XmlRecordState &state)
++{
++	return state.index <= 255 && state.flags == 0 && state.voice_set == 0 &&
++		state.city_taken == 0 && state.already_shown == 0 && state.sex == 0 &&
++		state.exists == 0 && validText(state.text, 160) &&
++		validText(state.text + 160, 160) && validText(state.text + 320, 1120) &&
++		allZero(state.text + 1440, 3000 - 1440);
++}
++
++inline bool validImpVoiceState(const Ja2XmlRecordState &state)
++{
++	return state.index == 0 && state.face_id == 0 && state.flags == 0 &&
++		state.city_taken == 0 && state.already_shown == 0 &&
++		state.visible_old_merc == 0 && validText(state.text, 20) &&
++		allZero(state.text + 20, 3000 - 20);
++}
++
++inline bool validState(const Ja2XmlRecordState &state, std::uint32_t schema)
++{
++	if(!validSchema(schema) || !validTransition(state, schema)) return false;
++	switch(schema)
++	{
++		case JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS:
++			return validCampaignState(state);
++		case JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS:
++			return validLoadScreenState(state);
++		case JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE:
++			return validOldAimState(state);
++		case JA2_XML_RECORD_SCHEMA_IMP_VOICES:
++			return validImpVoiceState(state);
++		default:
++			return false;
++	}
++}
++
++inline bool resultIsNone(const Ja2XmlRecordResult &result)
++{
++	return result.status == JA2_XML_RECORD_OK &&
++		result.action == JA2_XML_RECORD_ACTION_NONE &&
++		result.rejection == JA2_XML_RECORD_REJECTION_NONE &&
++		result.index == 0 && result.write == 0;
++}
++
++inline const char *rootName(std::uint32_t schema)
++{
++	switch(schema)
++	{
++		case JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS: return "CAMPAIGNSTATSEVENTS";
++		case JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS: return "LOADSCREENHINTS";
++		case JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE: return "OLD_MERC";
++		case JA2_XML_RECORD_SCHEMA_IMP_VOICES: return "IMPVOICELIST";
++		default: return "";
++	}
++}
++
++inline const char *entryName(std::uint32_t schema)
++{
++	switch(schema)
++	{
++		case JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS: return "EVENT";
++		case JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS: return "LOADSCREENHINT";
++		case JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE: return "MERC";
++		case JA2_XML_RECORD_SCHEMA_IMP_VOICES: return "VOICE";
++		default: return "";
++	}
++}
++
++enum class Tag
++{
++	Unknown,
++	Root,
++	Entry,
++	Index,
++	Text,
++};
++
++inline Tag tag(std::uint32_t schema, const char *name)
++{
++	if(!name) return Tag::Unknown;
++	if(std::strcmp(name, rootName(schema)) == 0) return Tag::Root;
++	if(std::strcmp(name, entryName(schema)) == 0) return Tag::Entry;
++	if(schema != JA2_XML_RECORD_SCHEMA_IMP_VOICES &&
++		std::strcmp(name, "uiIndex") == 0) return Tag::Index;
++	switch(schema)
++	{
++		case JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS:
++			if(std::strcmp(name, "usCityTaken") == 0 ||
++				(std::strlen(name) == 7 && std::memcmp(name, "szText", 6) == 0 &&
++					name[6] >= '0' && name[6] <= '9')) return Tag::Text;
++			break;
++		case JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS:
++			if(std::strcmp(name, "szName") == 0 || std::strcmp(name, "lore") == 0 ||
++				std::strcmp(name, "weapons") == 0 || std::strcmp(name, "items") == 0 ||
++				std::strcmp(name, "keybind") == 0 || std::strcmp(name, "food") == 0 ||
++				std::strcmp(name, "zombie") == 0 || std::strcmp(name, "overheat") == 0 ||
++				std::strcmp(name, "ncth") == 0 || std::strcmp(name, "covertops") == 0)
++				return Tag::Text;
++			break;
++		case JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE:
++			if(std::strcmp(name, "NickName") == 0 || std::strcmp(name, "Name") == 0 ||
++				std::strcmp(name, "Bio") == 0 || std::strcmp(name, "FaceID") == 0)
++				return Tag::Text;
++			break;
++		case JA2_XML_RECORD_SCHEMA_IMP_VOICES:
++			if(std::strcmp(name, "szVoiceSetName") == 0 ||
++				std::strcmp(name, "voiceset") == 0 || std::strcmp(name, "bSex") == 0)
++				return Tag::Text;
++			break;
++		default:
++			break;
++	}
++	return Tag::Unknown;
++}
++
++inline bool isTextName(std::uint32_t schema, const char *name)
++{
++	if(!name) return false;
++	switch(schema)
++	{
++		case JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS:
++			return std::strlen(name) == 7 && std::memcmp(name, "szText", 6) == 0 &&
++				name[6] >= '0' && name[6] <= '9';
++		case JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS:
++			return std::strcmp(name, "szName") == 0;
++		case JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE:
++			return std::strcmp(name, "NickName") == 0 ||
++				std::strcmp(name, "Name") == 0 || std::strcmp(name, "Bio") == 0;
++		case JA2_XML_RECORD_SCHEMA_IMP_VOICES:
++			return std::strcmp(name, "szVoiceSetName") == 0;
++		default:
++			return false;
++	}
++}
++
++inline bool validTextRejection(std::uint32_t rejection)
++{
++	switch(rejection)
++	{
++		case JA2_XML_RECORD_REJECTION_INVALID_UTF8:
++		case JA2_XML_RECORD_REJECTION_ALLOCATION:
++		case JA2_XML_RECORD_REJECTION_TEXT_TOO_LONG:
++			return true;
++		default:
++			return false;
++	}
++}
++
++inline bool sameRecord(const Ja2XmlRecordState &left,
++	const Ja2XmlRecordState &right)
++{
++	return left.index == right.index &&
++		left.face_id == right.face_id && left.flags == right.flags &&
++		left.voice_set == right.voice_set && left.city_taken == right.city_taken &&
++		left.already_shown == right.already_shown && left.sex == right.sex &&
++		left.exists == right.exists &&
++		left.visible_old_merc == right.visible_old_merc &&
++		left.reserved == right.reserved &&
++		std::memcmp(left.text, right.text, sizeof(left.text)) == 0;
++}
++
++inline bool sameState(const Ja2XmlRecordState &left,
++	const Ja2XmlRecordState &right)
++{
++	return left.stage == right.stage && left.current_depth == right.current_depth &&
++		left.max_read_depth == right.max_read_depth &&
++		left.text_length == right.text_length &&
++		std::memcmp(left.bytes, right.bytes, sizeof(left.bytes)) == 0 &&
++		sameRecord(left, right);
++}
++
++inline void resetEntry(Ja2XmlRecordState &state, std::uint32_t schema)
++{
++	if(schema == JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS)
++	{
++		state.index = 0;
++		state.city_taken = 0;
++		std::memset(state.text, 0, sizeof(state.text));
++	}
++	else if(schema == JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS)
++	{
++		state.index = 0;
++		state.flags = 0;
++		state.already_shown = 0;
++		std::memset(state.text, 0, sizeof(state.text));
++	}
++}
++
++inline bool validStartResult(const Ja2XmlRecordState &before,
++	const Ja2XmlRecordState &state,
++	const Ja2XmlRecordResult &result, std::uint32_t schema, bool localized,
++	const char *name)
++{
++	if(before.current_depth == std::numeric_limits<std::uint32_t>::max()) return false;
++	Ja2XmlRecordState expected = before;
++	const Tag kind = tag(schema, name);
++	const bool readable = before.current_depth <= before.max_read_depth;
++	const bool acceptedRoot = readable && before.stage == JA2_XML_TEXT_STAGE_NONE &&
++		kind == Tag::Root;
++	const bool acceptedEntry = readable && before.stage == JA2_XML_TEXT_STAGE_LIST &&
++		kind == Tag::Entry;
++	if(readable)
++	{
++		std::uint32_t nextStage = before.stage;
++		bool accepted = true;
++		if(acceptedRoot) nextStage = JA2_XML_TEXT_STAGE_LIST;
++		else if(acceptedEntry) nextStage = JA2_XML_TEXT_STAGE_ENTRY;
++		else if(before.stage == JA2_XML_TEXT_STAGE_ENTRY &&
++			(kind == Tag::Index || kind == Tag::Text))
++			nextStage = JA2_XML_TEXT_STAGE_PROPERTY;
++		else accepted = false;
++		if(accepted)
++		{
++			if(before.max_read_depth == std::numeric_limits<std::uint32_t>::max())
++				return false;
++			expected.stage = nextStage;
++			++expected.max_read_depth;
++		}
++		expected.text_length = 0;
++	}
++	++expected.current_depth;
++	if(acceptedEntry && !localized) resetEntry(expected, schema);
++	if(!sameState(state, expected)) return false;
++	const bool clearsTable = acceptedRoot && !localized &&
++		(schema == JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS ||
++			schema == JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS);
++	if(!clearsTable) return resultIsNone(result);
++	return result.status == JA2_XML_RECORD_OK &&
++		result.action == JA2_XML_RECORD_ACTION_CLEAR_TABLE &&
++		result.rejection == JA2_XML_RECORD_REJECTION_NONE &&
++		result.index == 0 && result.write == 0;
++}
++
++inline bool validCommit(const Ja2XmlRecordState &state,
++	const Ja2XmlRecordResult &result, std::uint32_t schema, bool localized,
++	const char *name)
++{
++	if(result.action != JA2_XML_RECORD_ACTION_COMMIT ||
++		result.rejection != JA2_XML_RECORD_REJECTION_NONE ||
++		std::strcmp(name, entryName(schema)) != 0 ||
++		result.index != state.index || result.write > 1 ||
++		state.stage != JA2_XML_TEXT_STAGE_LIST) return false;
++	if(schema == JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS)
++		return result.write == (state.index < 20 ? 1u : 0u);
++	if(schema == JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS)
++		return result.write == (state.index < 1000 ? 1u : 0u) &&
++			(localized || ((state.flags & ~UINT32_C(0x1ff)) == 0 &&
++				state.already_shown == 0));
++	return schema == JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE &&
++		state.index < 255 && result.write == 1;
++}
++
++inline bool validRejection(const Ja2XmlRecordState &state,
++	const Ja2XmlRecordResult &result, std::uint32_t schema, const char *name)
++{
++	if(result.action != JA2_XML_RECORD_ACTION_REJECTED || result.write != 0)
++		return false;
++	if(validTextRejection(result.rejection))
++		return result.index == 0 && isTextName(schema, name) &&
++			state.stage == JA2_XML_TEXT_STAGE_ENTRY;
++	return result.rejection == JA2_XML_RECORD_REJECTION_INDEX_OUT_OF_RANGE &&
++		schema == JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE && state.index == 255 &&
++		result.index == state.index && std::strcmp(name, entryName(schema)) == 0 &&
++		state.stage == JA2_XML_TEXT_STAGE_LIST;
++}
++
++inline bool validEndResult(const Ja2XmlRecordState &before,
++	const Ja2XmlRecordState &state, const Ja2XmlRecordResult &result,
++	std::uint32_t schema, bool localized, const char *name)
++{
++	if(result.status != JA2_XML_RECORD_OK) return false;
++	const bool readable = before.current_depth <= before.max_read_depth;
++	const Tag kind = tag(schema, name);
++	if(result.action == JA2_XML_RECORD_ACTION_NONE)
++		return !(readable && kind == Tag::Entry) && resultIsNone(result) &&
++			((readable && kind != Tag::Unknown && kind != Tag::Root) ||
++				sameRecord(before, state));
++	if(result.action == JA2_XML_RECORD_ACTION_COMMIT)
++		return readable && kind == Tag::Entry &&
++			validCommit(state, result, schema, localized, name);
++	if(result.action == JA2_XML_RECORD_ACTION_APPEND)
++		return readable && kind == Tag::Entry &&
++			schema == JA2_XML_RECORD_SCHEMA_IMP_VOICES &&
++			result.rejection == JA2_XML_RECORD_REJECTION_NONE &&
++			result.index == 0 && result.write == 0 && state.exists == 1 &&
++			state.stage == JA2_XML_TEXT_STAGE_LIST &&
++			std::strcmp(name, entryName(schema)) == 0;
++	return readable &&
++		((kind == Tag::Text && validTextRejection(result.rejection)) ||
++			(kind == Tag::Entry &&
++				result.rejection == JA2_XML_RECORD_REJECTION_INDEX_OUT_OF_RANGE)) &&
++		validRejection(state, result, schema, name);
++}
++
++inline bool validDataResult(const Ja2XmlRecordState &before,
++	const Ja2XmlRecordState &state, const Ja2XmlRecordResult &result,
++	std::uint32_t schema, const char *bytes, std::size_t length)
++{
++	Ja2XmlRecordState expected = before;
++	std::size_t sourceLength = 0;
++	while(sourceLength < length && bytes[sourceLength] != 0) ++sourceLength;
++	std::size_t appendLength = 0;
++	if(before.current_depth <= before.max_read_depth &&
++		before.text_length < byteCapacity(schema))
++	{
++		const std::size_t available = byteCapacity(schema) - before.text_length;
++		appendLength = sourceLength < available ? sourceLength : available;
++	}
++	if(appendLength != 0)
++		std::memcpy(expected.bytes + before.text_length, bytes, appendLength);
++	expected.text_length += static_cast<std::uint32_t>(appendLength);
++	return sameState(state, expected) && resultIsNone(result);
++}
++
++inline bool validEndTransition(const Ja2XmlRecordState &before,
++	const Ja2XmlRecordState &state, std::uint32_t schema, const char *name)
++{
++	if(before.current_depth == 0) return false;
++	std::uint32_t stage = before.stage;
++	std::uint32_t maxReadDepth = before.max_read_depth;
++	if(before.current_depth <= before.max_read_depth)
++	{
++		switch(tag(schema, name))
++		{
++			case Tag::Root: stage = JA2_XML_TEXT_STAGE_NONE; break;
++			case Tag::Entry: stage = JA2_XML_TEXT_STAGE_LIST; break;
++			case Tag::Index:
++			case Tag::Text: stage = JA2_XML_TEXT_STAGE_ENTRY; break;
++			case Tag::Unknown: break;
++		}
++		if(maxReadDepth == 0) return false;
++		--maxReadDepth;
++	}
++	return state.stage == stage &&
++		state.current_depth == before.current_depth - 1 &&
++		state.max_read_depth == maxReadDepth &&
++		state.text_length == before.text_length &&
++		std::memcmp(state.bytes, before.bytes, sizeof(state.bytes)) == 0;
++}
++
++inline bool start(Ja2XmlRecordState &state, std::uint32_t schema, bool localized,
++	const char *name, Ja2XmlRecordResult &result)
++{
++	if(!name || !*name || !validState(state, schema)) return false;
++	const Ja2XmlRecordState before = state;
++	result = ja2_text_xml_record_event(&state, schema, localized ? 1u : 0u,
++		JA2_XML_RECORD_EVENT_START, reinterpret_cast<const std::uint8_t*>(name),
++		std::strlen(name));
++	return validState(state, schema) &&
++		validStartResult(before, state, result, schema, localized, name);
++}
++
++inline bool data(Ja2XmlRecordState &state, std::uint32_t schema, bool localized,
++	const char *bytes, int length)
++{
++	if(!validState(state, schema)) return false;
++	if(length <= 0) return true;
++	if(!bytes) return false;
++	const Ja2XmlRecordState before = state;
++	const Ja2XmlRecordResult result = ja2_text_xml_record_event(&state, schema,
++		localized ? 1u : 0u, JA2_XML_RECORD_EVENT_DATA,
++		reinterpret_cast<const std::uint8_t*>(bytes), static_cast<std::size_t>(length));
++	return validState(state, schema) && validDataResult(before, state, result,
++		schema, bytes, static_cast<std::size_t>(length));
++}
++
++inline bool end(Ja2XmlRecordState &state, std::uint32_t schema, bool localized,
++	const char *name, Ja2XmlRecordResult &result)
++{
++	if(!name || !*name || !validState(state, schema)) return false;
++	const Ja2XmlRecordState before = state;
++	result = ja2_text_xml_record_event(&state, schema, localized ? 1u : 0u,
++		JA2_XML_RECORD_EVENT_END, reinterpret_cast<const std::uint8_t*>(name),
++		std::strlen(name));
++	return validState(state, schema) && validEndTransition(before, state, schema, name) &&
++		validEndResult(before, state, result, schema, localized, name);
++}
++
++template<std::size_t N>
++inline void copyFullText(const std::uint32_t *source, wchar_t (&destination)[N])
++{
++	for(std::size_t index = 0; index < N; ++index)
++		destination[index] = static_cast<wchar_t>(source[index]);
++}
++
++template<std::size_t N>
++inline void copyTextPrefix(const std::uint32_t *source, wchar_t (&destination)[N])
++{
++	for(std::size_t index = 0; index < N; ++index)
++	{
++		destination[index] = static_cast<wchar_t>(source[index]);
++		if(source[index] == 0) return;
++	}
++}
++
++template<typename Record>
++inline void copyCampaign(const Ja2XmlRecordState &state, Record &destination,
++	bool localized)
++{
++	static_assert(sizeof(destination.szText) / sizeof(destination.szText[0]) == 10);
++	static_assert(sizeof(destination.szText[0]) / sizeof(destination.szText[0][0]) == 300);
++	if(localized)
++	{
++		for(std::size_t index = 0; index < 10; ++index)
++			copyTextPrefix(state.text + index * 300, destination.szText[index]);
++		return;
++	}
++	destination.uiIndex = state.index;
++	for(std::size_t index = 0; index < 10; ++index)
++		copyFullText(state.text + index * 300, destination.szText[index]);
++	destination.usCityTaken = state.city_taken;
++}
++
++template<typename Record>
++inline void copyLoadScreen(const Ja2XmlRecordState &state, Record &destination,
++	bool localized)
++{
++	static_assert(sizeof(destination.szName) / sizeof(destination.szName[0]) == 190);
++	if(localized)
++	{
++		copyTextPrefix(state.text, destination.szName);
++		return;
++	}
++	destination.uiIndex = state.index;
++	copyFullText(state.text, destination.szName);
++	destination.usFlags = state.flags;
++	destination.fAlreadyShown = state.already_shown;
++}
++
++template<typename Record>
++inline void copyOldAim(const Ja2XmlRecordState &state, Record &destination,
++	bool localized)
++{
++	static_assert(sizeof(destination.szNickName) / sizeof(destination.szNickName[0]) == 160);
++	static_assert(sizeof(destination.szName) / sizeof(destination.szName[0]) == 160);
++	static_assert(sizeof(destination.szBio) / sizeof(destination.szBio[0]) == 1120);
++	if(!localized)
++	{
++		destination.uiIndex = static_cast<std::uint8_t>(state.index);
++		destination.FaceID = state.face_id;
++	}
++	// P710 uses wcscpy here, so a shorter overlay must not overwrite the old tail.
++	copyTextPrefix(state.text, destination.szNickName);
++	copyTextPrefix(state.text + 160, destination.szName);
++	copyTextPrefix(state.text + 320, destination.szBio);
++}
++
++template<typename Record>
++inline void copyImpVoice(const Ja2XmlRecordState &state, Record &destination)
++{
++	static_assert(sizeof(destination.szVoiceSetName) /
++		sizeof(destination.szVoiceSetName[0]) == 20);
++	copyFullText(state.text, destination.szVoiceSetName);
++	destination.voiceset = state.voice_set;
++	destination.bSex = state.sex;
++	destination.exists = state.exists;
++}
++}
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 7cc8a34..9ef06d8 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -15,6 +15,7 @@
+ #include "history.h"
+ #ifdef P710_TEST_RUST_XML_TEXT
+ #include "NativeXmlPair.h"
++#include "NativeXmlRecord.h"
+ #include "NativeXmlTable.h"
+ #endif
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -93,6 +94,13 @@ void hashValue(std::uint64_t value)
+     }
+ }
+ 
++template<std::size_t N>
++void hashWideArray(const wchar_t (&text)[N])
++{
++    for (const wchar_t value : text)
++        hashValue(static_cast<std::uint32_t>(value));
++}
++
+ void resetParserTracking()
+ {
+     check(liveParsers.empty(), "parser tracker starts empty");
+@@ -1351,6 +1359,259 @@ void pairParity(const fs::path& root)
+         "pair loaders preserve successful frees and historical parse-error leaks");
+ }
+ 
++void recordParity(const fs::path& root)
++{
++    const BoundaryText boundary = boundaries();
++    const std::string emoji = u8"😀";
++    const std::string bytes999 = repeated(emoji, 249) + u8"€";
++    const std::string bytes1000 = repeated(emoji, 250);
++    const std::string bytes1001 = bytes1000 + "x";
++    const std::string splitAt1000 = bytes999 + u8"€";
++    const std::wstring wide999 = repeated(L'\U0001f600', 249) + L"€";
++    const std::wstring wide1000 = repeated(L'\U0001f600', 250);
++    check(bytes999.size() == 999 && bytes1000.size() == 1000 &&
++            bytes1001.size() == 1001 && splitAt1000.size() == 1002,
++        "construct exact Old AIM XML byte boundaries");
++
++    std::string campaignBase =
++        "<CAMPAIGNSTATSEVENTS>"
++        "<EVENT><uiIndex>17</uiIndex><szText0>" + repeated("a", 299) +
++        "</szText0><szText0>" + repeated("b", 300) +
++        "</szText0></EVENT>"
++        "<EVENT><uiIndex>19</uiIndex><szText0>LongValue</szText0><szText0>Q</szText0>";
++    for(unsigned index = 1; index < 10; ++index)
++        campaignBase += "<szText" + std::to_string(index) + ">field " +
++            std::to_string(index) + "</szText" + std::to_string(index) + ">";
++    campaignBase +=
++        "<usCityTaken>258</usCityTaken></EVENT>"
++        "<EVENT><uiIndex>20</uiIndex><szText0>discarded</szText0></EVENT>"
++        "<EVENT><uiIndex>65536</uiIndex><szText0>wrapped zero</szText0></EVENT>"
++        "</CAMPAIGNSTATSEVENTS>";
++    write(root / "record-campaign-base.xml", campaignBase);
++    write(root / "record-campaign-overlay.xml",
++        u8"<CAMPAIGNSTATSEVENTS>"
++        "<EVENT><uiIndex>19</uiIndex><szText0>Z</szText0>"
++        "<szText1>Gemeinsam</szText1><usCityTaken>99</usCityTaken></EVENT>"
++        "<EVENT><uiIndex>18</uiIndex><szText0>Übertrag</szText0></EVENT>"
++        "</CAMPAIGNSTATSEVENTS>");
++    write(root / "record-campaign-unknown.xml",
++        "<CAMPAIGNSTATSEVENTS><UNKNOWN><EVENT/></UNKNOWN>"
++        "<EVENT><uiIndex>1</uiIndex></EVENT></CAMPAIGNSTATSEVENTS>");
++
++    std::string hintsBase =
++        "<LOADSCREENHINTS>"
++        "<LOADSCREENHINT><uiIndex>10</uiIndex><szName>" + boundary.bytes499 +
++        "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>11</uiIndex><szName>" + boundary.bytes500 +
++        "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>12</uiIndex><szName>" + boundary.bytes501 +
++        "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>13</uiIndex><szName>" + boundary.splitCodepoint +
++        "</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>1</uiIndex><szName>Base hint</szName>"
++        "<lore>1</lore><weapons>256</weapons><items>257</items><keybind>1</keybind>"
++        "<food>1</food><zombie>1</zombie><overheat>1</overheat><ncth>1</ncth>"
++        "<covertops>1</covertops></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>999</uiIndex><szName>" + repeated("h", 189) +
++        "</szName><szName>" + repeated("i", 190) +
++        "</szName></LOADSCREENHINT>"
++        "</LOADSCREENHINTS>";
++    write(root / "record-hints-base.xml", hintsBase);
++    write(root / "record-hints-overlay.xml",
++        u8"<LOADSCREENHINTS>"
++        "<LOADSCREENHINT><uiIndex>1</uiIndex><szName>Über Hinweis</szName>"
++        "<lore>0</lore></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>2</uiIndex></LOADSCREENHINT>"
++        "</LOADSCREENHINTS>");
++    write(root / "record-hints-range.xml",
++        "<LOADSCREENHINTS><LOADSCREENHINT><uiIndex>1000</uiIndex>"
++        "<szName>outside</szName></LOADSCREENHINT></LOADSCREENHINTS>");
++
++    std::string archiveBase =
++        "<OLD_MERC>"
++        "<MERC><uiIndex>1</uiIndex><NickName>" + repeated("n", 159) +
++        "</NickName><Name>" + repeated("m", 160) +
++        "</Name><Bio>" + bytes999 + "</Bio><FaceID>42</FaceID></MERC>"
++        "<MERC><uiIndex>2</uiIndex><Bio>" + bytes1000 + "</Bio></MERC>"
++        "<MERC><uiIndex>3</uiIndex><Bio>" + bytes1001 + "</Bio></MERC>"
++        "<MERC><uiIndex>4</uiIndex><Bio>" + splitAt1000 + "</Bio></MERC>"
++        "<MERC><uiIndex>256</uiIndex><NickName>wrapped</NickName>"
++        "<FaceID>-32768</FaceID></MERC>"
++        "</OLD_MERC>";
++    write(root / "record-archive-base.xml", archiveBase);
++    write(root / "record-archive-overlay.xml",
++        u8"<OLD_MERC>"
++        "<MERC><uiIndex>1</uiIndex><NickName>Über alt</NickName>"
++        "<Name>Localized</Name><Bio>Short</Bio><FaceID>99</FaceID></MERC>"
++        "<MERC><uiIndex>2</uiIndex></MERC>"
++        "</OLD_MERC>");
++
++    write(root / "record-voices.xml",
++        "<IMPVOICELIST>"
++        "<VOICE><szVoiceSetName>abcdefghijklmnopqrs</szVoiceSetName>"
++        "<voiceset>65537</voiceset><bSex>1</bSex></VOICE>"
++        "<VOICE><szVoiceSetName>abcdefghijklmnopqrst</szVoiceSetName></VOICE>"
++        "<VOICE><szVoiceSetName>Q</szVoiceSetName><bSex>0</bSex></VOICE>"
++        "</IMPVOICELIST>");
++
++    mount(root);
++    for(std::size_t index = 0; index < NUM_PROFILES; ++index)
++    {
++        gAimOldArchives[index].uiIndex = static_cast<UINT8>(index);
++        gAimOldArchives[index].FaceID = static_cast<INT16>(-1000 + index);
++        gAimOldArchives[index].visibleOldMerc = static_cast<BOOLEAN>(index % 251);
++        prepareWide(gAimOldArchives[index].szNickName, L"nickname sentinel", L'A');
++        prepareWide(gAimOldArchives[index].szName, L"name sentinel", L'a');
++        prepareWide(gAimOldArchives[index].szBio, L"bio sentinel", L'!');
++    }
++    gIMPVoice.clear();
++    resetParserTracking();
++
++    check(ReadInCampaignStatsEvents(
++              const_cast<char*>("record-campaign-unknown.xml"), FALSE) &&
++            zCampaignStatsEvent[1].uiIndex == 1,
++        "campaign ignores an entry nested below an unknown node and loads its sibling");
++    check(ReadInCampaignStatsEvents(
++              const_cast<char*>("record-campaign-base.xml"), FALSE),
++        "load campaign record base");
++    check(std::wstring(zCampaignStatsEvent[17].szText[0]) == repeated(L'a', 299),
++        "campaign accepts 299 scalars and retains them after a 300-scalar rejection");
++    check(std::wstring(zCampaignStatsEvent[19].szText[0]) == L"Q" &&
++            zCampaignStatsEvent[19].szText[0][2] == L'n' &&
++            zCampaignStatsEvent[19].usCityTaken == 2,
++        "campaign whole-record copy preserves text tails and uint8 narrowing");
++    for(unsigned index = 1; index < 10; ++index)
++        check(std::wstring(zCampaignStatsEvent[19].szText[index]) ==
++                L"field " + std::to_wstring(index),
++            "campaign maps every text field");
++    check(std::wstring(zCampaignStatsEvent[0].szText[0]) == L"wrapped zero" &&
++            std::wstring(zCampaignStatsEvent[18].szText[0]).empty(),
++        "campaign narrows indices and ignores the out-of-range entry");
++    check(ReadInCampaignStatsEvents(
++              const_cast<char*>("record-campaign-overlay.xml"), TRUE),
++        "load campaign record overlay");
++    check(std::wstring(zCampaignStatsEvent[19].szText[0]) == L"Z" &&
++            zCampaignStatsEvent[19].szText[0][2] == L'n' &&
++            std::wstring(zCampaignStatsEvent[18].szText[1]) == L"Gemeinsam" &&
++            zCampaignStatsEvent[19].usCityTaken == 2,
++        "campaign overlay copies text prefixes, carries fields and preserves scalars");
++
++    check(ReadInLoadScreenHints(const_cast<char*>("record-hints-base.xml"), FALSE),
++        "load full hint record base");
++    check(std::wstring(zLoadScreenHint[10].szName) == boundary.wide499 &&
++            std::wstring(zLoadScreenHint[11].szName) == boundary.wide500 &&
++            std::wstring(zLoadScreenHint[12].szName) == boundary.wide500 &&
++            std::wstring(zLoadScreenHint[13].szName).empty(),
++        "hint records preserve 499, 500, 501 and split-codepoint behavior");
++    check(zLoadScreenHint[1].usFlags ==
++            (LOADSCREEN_LORE | LOADSCREEN_ITEM | LOADSCREEN_KEYBIND |
++                LOADSCREEN_FOOD | LOADSCREEN_ZOMBIE | LOADSCREEN_OVERHEAT |
++                LOADSCREEN_NCTH | LOADSCREEN_COVERTOPS),
++        "hint flags apply uint8 truth to all nine fields");
++    check(std::wstring(zLoadScreenHint[999].szName) == repeated(L'h', 189),
++        "hint accepts 189 scalars and rejects 190");
++    check(ReadInLoadScreenHints(
++              const_cast<char*>("record-hints-overlay.xml"), TRUE),
++        "load full hint record overlay");
++    check(std::wstring(zLoadScreenHint[1].szName) == L"Über Hinweis" &&
++            std::wstring(zLoadScreenHint[2].szName) == L"Über Hinweis" &&
++            zLoadScreenHint[1].usFlags != 0 && zLoadScreenHint[2].usFlags == 0,
++        "hint overlay carries names and preserves destination flags");
++    check(ReadInLoadScreenHints(
++              const_cast<char*>("record-hints-range.xml"), TRUE) &&
++            num_found_loadscreenhints == 1000,
++        "hint counter follows a safely rejected table index");
++
++    const BOOLEAN oldVisibleOne = gAimOldArchives[1].visibleOldMerc;
++    const BOOLEAN oldVisibleTwo = gAimOldArchives[2].visibleOldMerc;
++    check(ReadInAimOldArchive(const_cast<char*>("record-archive-base.xml"), FALSE),
++        "load full Old AIM record base");
++    check(std::wstring(gAimOldArchives[1].szNickName) == repeated(L'n', 159) &&
++            gAimOldArchives[1].szName[0] == 0 &&
++            gAimOldArchives[1].szName[1] == L'a' &&
++            std::wstring(gAimOldArchives[1].szBio) == wide999 &&
++            gAimOldArchives[1].FaceID == 42,
++        "Old AIM enforces name limits, preserves the target tail and loads 999 bytes");
++    check(std::wstring(gAimOldArchives[2].szNickName) == repeated(L'n', 159) &&
++            std::wstring(gAimOldArchives[2].szBio) == wide1000 &&
++            gAimOldArchives[2].FaceID == 42,
++        "Old AIM carries missing fields and loads 1000 bytes");
++    check(std::wstring(gAimOldArchives[3].szBio) == wide1000 &&
++            std::wstring(gAimOldArchives[4].szBio) == wide1000 &&
++            std::wstring(gAimOldArchives[0].szNickName) == L"wrapped" &&
++            gAimOldArchives[0].FaceID == INT16_MIN,
++        "Old AIM truncates 1001 bytes, preserves a split codepoint and narrows indices");
++    check(gAimOldArchives[1].visibleOldMerc == oldVisibleOne &&
++            gAimOldArchives[2].visibleOldMerc == oldVisibleTwo,
++        "Old AIM leaves the non-loader visibility field unchanged");
++    check(ReadInAimOldArchive(
++              const_cast<char*>("record-archive-overlay.xml"), TRUE),
++        "load full Old AIM record overlay");
++    check(std::wstring(gAimOldArchives[1].szNickName) == L"Über alt" &&
++            std::wstring(gAimOldArchives[2].szNickName) == L"Über alt" &&
++            std::wstring(gAimOldArchives[2].szBio) == L"Short" &&
++            gAimOldArchives[1].uiIndex == 1 && gAimOldArchives[1].FaceID == 42 &&
++            gAimOldArchives[1].visibleOldMerc == oldVisibleOne,
++        "Old AIM overlay carries text and preserves numeric and visibility fields");
++
++    check(ReadInIMPVoices(const_cast<char*>("record-voices.xml")),
++        "load full IMP voice records");
++    check(gIMPVoice.size() == 3 &&
++            std::wstring(gIMPVoice[0].szVoiceSetName) == L"abcdefghijklmnopqrs" &&
++            gIMPVoice[0].voiceset == 1 && gIMPVoice[0].bSex == 1 &&
++            gIMPVoice[0].exists == TRUE,
++        "IMP voice appends every loaded base field");
++    check(std::wstring(gIMPVoice[1].szVoiceSetName) == L"abcdefghijklmnopqrs" &&
++            gIMPVoice[1].voiceset == 1 && gIMPVoice[1].bSex == 1,
++        "IMP voice rejects 20 scalars and carries omitted fields");
++    check(std::wstring(gIMPVoice[2].szVoiceSetName) == L"Q" &&
++            gIMPVoice[2].szVoiceSetName[2] == L'c' && gIMPVoice[2].bSex == 0,
++        "IMP voice whole-record append retains the tail after a shorter name");
++    const BOOLEAN previousCharacterIsMale = fCharacterIsMale;
++    fCharacterIsMale = FALSE;
++    iCurrentVoice = 0;
++    IncrementVoice();
++    check(iCurrentVoice == 1, "IMP consumer advances to the next female voice");
++    fCharacterIsMale = TRUE;
++    IncrementVoice();
++    check(iCurrentVoice == 2, "IMP consumer advances to the next male voice");
++    fCharacterIsMale = previousCharacterIsMale;
++
++    for(const CAMPAIGNSTATSEVENT& event : zCampaignStatsEvent)
++    {
++        hashValue(event.uiIndex);
++        hashValue(event.usCityTaken);
++        for(const auto& text : event.szText) hashWideArray(text);
++    }
++    for(const LOADSCREENHINT_STRUCT& hint : zLoadScreenHint)
++    {
++        hashValue(hint.uiIndex);
++        hashWideArray(hint.szName);
++        hashValue(hint.usFlags);
++        hashValue(hint.fAlreadyShown);
++    }
++    hashValue(num_found_loadscreenhints);
++    for(const OLD_MERC_ARCHIVES_VALUES& archive : gAimOldArchives)
++    {
++        hashValue(archive.uiIndex);
++        hashWideArray(archive.szNickName);
++        hashWideArray(archive.szName);
++        hashWideArray(archive.szBio);
++        hashValue(static_cast<std::uint16_t>(archive.FaceID));
++        hashValue(archive.visibleOldMerc);
++    }
++    hashValue(gIMPVoice.size());
++    for(const IMP_VOICESET& voice : gIMPVoice)
++    {
++        hashWideArray(voice.szVoiceSetName);
++        hashValue(voice.voiceset);
++        hashValue(voice.bSex);
++        hashValue(voice.exists);
++    }
++    verifyParserTracking(9, 9, 0,
++        "full-record XML loaders release every successful Expat parser");
++}
++
+ void errors(const fs::path& root)
+ {
+     write(root / "sender-broken.xml",
+@@ -1416,6 +1677,15 @@ unsigned pairEndCalls = 0;
+ unsigned pairOverrides = 0;
+ std::array<unsigned, 3> pairSchemaCalls{};
+ 
++enum class RecordDispatchMode { Forward, ChangeRecord, InvalidSpan, InvalidStatus };
++RecordDispatchMode recordDispatchMode = RecordDispatchMode::Forward;
++unsigned recordStartCalls = 0;
++unsigned recordDataCalls = 0;
++unsigned recordEndCalls = 0;
++unsigned recordOverrides = 0;
++unsigned recordAppendCalls = 0;
++std::array<unsigned, 4> recordSchemaCalls{};
++
+ void resetDispatch(DispatchMode mode, unsigned dataCall = 2,
+     std::uint32_t endAction = JA2_XML_TEXT_ACTION_COMMIT)
+ {
+@@ -1439,6 +1709,14 @@ void resetPairDispatch(PairDispatchMode mode)
+     pairSchemaCalls.fill(0);
+ }
+ 
++void resetRecordDispatch(RecordDispatchMode mode)
++{
++    recordDispatchMode = mode;
++    recordStartCalls = recordDataCalls = recordEndCalls = recordOverrides = 0;
++    recordAppendCalls = 0;
++    recordSchemaCalls.fill(0);
++}
++
+ using TableRow = std::array<wchar_t, 128>;
+ 
+ void prepareDispatchRow(wchar_t* destination, std::wstring_view text, wchar_t seed)
+@@ -2247,6 +2525,597 @@ void pairAbi()
+     hashValue(state.index);
+ }
+ 
++void recordAbi()
++{
++    resetRecordDispatch(RecordDispatchMode::Forward);
++    Ja2XmlRecordState state{};
++    const auto empty = objectBytes(state);
++    const auto call = [](Ja2XmlRecordState* target, std::uint32_t schema,
++        std::uint32_t localized, std::uint32_t event,
++        const char* text, std::size_t length) {
++        return ja2_text_xml_record_event(target, schema, localized, event,
++            reinterpret_cast<const std::uint8_t*>(text), length);
++    };
++    const char root[] = "IMPVOICELIST";
++
++    for(const Ja2XmlRecordResult result : {
++        call(nullptr, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++            JA2_XML_RECORD_EVENT_START, root, std::strlen(root)),
++        call(&state, UINT32_MAX, 0, JA2_XML_RECORD_EVENT_START,
++            root, std::strlen(root)),
++        call(&state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 2,
++            JA2_XML_RECORD_EVENT_START, root, std::strlen(root)),
++        call(&state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0, UINT32_MAX,
++            root, std::strlen(root)),
++        call(&state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++            JA2_XML_RECORD_EVENT_START, nullptr, 1),
++        call(&state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++            JA2_XML_RECORD_EVENT_START, root, 0)})
++    {
++        check(result.status == JA2_XML_RECORD_INVALID &&
++                result.action == JA2_XML_RECORD_ACTION_NONE &&
++                result.rejection == JA2_XML_RECORD_REJECTION_NONE &&
++                result.index == 0 && result.write == 0,
++            "record ABI rejects invalid pointers, extents and discriminants");
++        check(sameObjectBytes(state, empty),
++            "record ABI errors preserve every state byte");
++    }
++
++    const Ja2XmlRecordResult overlap = ja2_text_xml_record_event(
++        &state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_DATA, state.bytes, 1);
++    check(overlap.status == JA2_XML_RECORD_INVALID &&
++            sameObjectBytes(state, empty),
++        "record ABI rejects overlapping input atomically");
++
++    alignas(Ja2XmlRecordState)
++        std::array<std::uint8_t, sizeof(Ja2XmlRecordState) + 1> storage{};
++    const Ja2XmlRecordResult misaligned = call(
++        reinterpret_cast<Ja2XmlRecordState*>(storage.data() + 1),
++        JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, root, std::strlen(root));
++    check(misaligned.status == JA2_XML_RECORD_INVALID,
++        "record ABI rejects a misaligned state");
++
++    for(Ja2XmlRecordState invalid : {
++        [] { Ja2XmlRecordState value{}; value.reserved = 1; return value; }(),
++        [] {
++            Ja2XmlRecordState value{};
++            std::fill_n(value.text, 20, std::uint32_t{'x'});
++            return value;
++        }(),
++        [] { Ja2XmlRecordState value{}; value.text[1] = 0xd800; return value; }(),
++        [] {
++            Ja2XmlRecordState value{};
++            value.text_length = 3;
++            std::copy_n("a\0x", 3, value.bytes);
++            return value;
++        }()})
++    {
++        const auto before = objectBytes(invalid);
++        const Ja2XmlRecordResult result = call(&invalid,
++            JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++            JA2_XML_RECORD_EVENT_START, root, std::strlen(root));
++        check(!p710::xml_record::validState(
++                invalid, JA2_XML_RECORD_SCHEMA_IMP_VOICES) &&
++                result.status == JA2_XML_RECORD_INVALID &&
++                sameObjectBytes(invalid, before),
++            "record ABI validates imported state atomically");
++    }
++    Ja2XmlRecordState invalidOld{};
++    invalidOld.index = 256;
++    const auto invalidOldBefore = objectBytes(invalidOld);
++    const Ja2XmlRecordResult invalidOldResult = call(&invalidOld,
++        JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, 0,
++        JA2_XML_RECORD_EVENT_START, "OLD_MERC", 8);
++    check(invalidOldResult.status == JA2_XML_RECORD_INVALID &&
++            sameObjectBytes(invalidOld, invalidOldBefore),
++        "record ABI rejects a nonrepresentable Old AIM state index");
++
++    const auto event = [&call](Ja2XmlRecordState& target, std::uint32_t schema,
++        std::uint32_t localized, std::uint32_t kind, const char* text) {
++        return call(&target, schema, localized, kind, text, std::strlen(text));
++    };
++    const auto property = [&call, &event](Ja2XmlRecordState& target,
++        std::uint32_t schema, std::uint32_t localized,
++        const char* name, const char* text, std::size_t length) {
++        check(event(target, schema, localized, JA2_XML_RECORD_EVENT_START, name).status ==
++                JA2_XML_RECORD_OK,
++            "record ABI accepts a property start");
++        check(call(&target, schema, localized, JA2_XML_RECORD_EVENT_DATA,
++                text, length).status == JA2_XML_RECORD_OK,
++            "record ABI accepts property data");
++        return event(target, schema, localized, JA2_XML_RECORD_EVENT_END, name);
++    };
++
++    state = {};
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "CAMPAIGNSTATSEVENTS");
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "UNKNOWN");
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "EVENT");
++    const Ja2XmlRecordState skippedEntryEndBefore = state;
++    Ja2XmlRecordResult result = event(state,
++        JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_END, "EVENT");
++    check(result.action == JA2_XML_RECORD_ACTION_NONE &&
++            p710::xml_record::validEndResult(skippedEntryEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, false, "EVENT"),
++        "record ABI ignores an entry end below an unknown node");
++    Ja2XmlRecordState changedSkippedEntry = state;
++    changedSkippedEntry.city_taken = 1;
++    check(!p710::xml_record::validEndResult(skippedEntryEndBefore,
++            changedSkippedEntry, result,
++            JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, false, "EVENT"),
++        "record adapter rejects data changes below an unknown node");
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_END, "UNKNOWN");
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "EVENT");
++    property(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        "uiIndex", "1", 1);
++    const Ja2XmlRecordState siblingEntryEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_END, "EVENT");
++    check(result.action == JA2_XML_RECORD_ACTION_COMMIT && result.index == 1 &&
++            result.write == 1 && p710::xml_record::validEndResult(
++                siblingEntryEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, false, "EVENT"),
++        "record ABI accepts the real entry after an unknown subtree");
++
++    state = {};
++    const Ja2XmlRecordState campaignRootBefore = state;
++    result = event(state,
++        JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "CAMPAIGNSTATSEVENTS");
++    check(result.action == JA2_XML_RECORD_ACTION_CLEAR_TABLE &&
++            p710::xml_record::validStartResult(campaignRootBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, false,
++                "CAMPAIGNSTATSEVENTS"),
++        "campaign root exposes a validated clear-table action");
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "EVENT");
++    property(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        "uiIndex", "20", 2);
++    event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_START, "szText0");
++    const char embedded[] = {'a', 'b', '\0', 'x'};
++    call(&state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_DATA, embedded, sizeof(embedded));
++    call(&state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_DATA, "cd", 2);
++    result = event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_END, "szText0");
++    check(result.action == JA2_XML_RECORD_ACTION_NONE &&
++            std::equal(state.text, state.text + 5,
++                std::array<std::uint32_t, 5>{'a', 'b', 'c', 'd', 0}.begin()),
++        "record ABI matches strncat behavior across embedded-NUL callbacks");
++    const Ja2XmlRecordState campaignEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, 0,
++        JA2_XML_RECORD_EVENT_END, "EVENT");
++    check(result.action == JA2_XML_RECORD_ACTION_COMMIT &&
++            result.index == 20 && result.write == 0 &&
++            p710::xml_record::validEndResult(campaignEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS, false, "EVENT"),
++        "campaign ABI reports a validated nonwriting commit at index 20");
++
++    state = {};
++    event(state, JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS, 1,
++        JA2_XML_RECORD_EVENT_START, "LOADSCREENHINTS");
++    event(state, JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS, 1,
++        JA2_XML_RECORD_EVENT_START, "LOADSCREENHINT");
++    property(state, JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS, 1,
++        "uiIndex", "1000", 4);
++    const Ja2XmlRecordState hintEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS, 1,
++        JA2_XML_RECORD_EVENT_END, "LOADSCREENHINT");
++    check(result.action == JA2_XML_RECORD_ACTION_COMMIT &&
++            result.index == 1000 && result.write == 0 &&
++            p710::xml_record::validEndResult(hintEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS, true, "LOADSCREENHINT"),
++        "hint ABI reports the counter index even when no table row is written");
++
++    state = {};
++    event(state, JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, 0,
++        JA2_XML_RECORD_EVENT_START, "OLD_MERC");
++    event(state, JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, 0,
++        JA2_XML_RECORD_EVENT_START, "MERC");
++    property(state, JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, 0,
++        "uiIndex", "255", 3);
++    const Ja2XmlRecordState oldAimEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, 0,
++        JA2_XML_RECORD_EVENT_END, "MERC");
++    check(result.action == JA2_XML_RECORD_ACTION_REJECTED &&
++            result.rejection == JA2_XML_RECORD_REJECTION_INDEX_OUT_OF_RANGE &&
++            result.index == 255 && result.write == 0 &&
++            p710::xml_record::validEndResult(oldAimEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE, false, "MERC"),
++        "Old AIM ABI defines the original index-255 out-of-bounds case safely");
++
++    state = {};
++    event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, "IMPVOICELIST");
++    event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, "VOICE");
++    property(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        "voiceset", "65537", 5);
++    property(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        "bSex", "258", 3);
++    const Ja2XmlRecordState impEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_END, "VOICE");
++    check(result.action == JA2_XML_RECORD_ACTION_APPEND &&
++            state.voice_set == 1 && state.sex == 2 && state.exists == 1 &&
++            p710::xml_record::validEndResult(impEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "VOICE"),
++        "IMP ABI appends raw narrowed voice fields");
++
++    state = {};
++    event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, "IMPVOICELIST");
++    event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, "VOICE");
++    event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_START, "szVoiceSetName");
++    const char badUtf8 = static_cast<char>(0xff);
++    call(&state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_DATA, &badUtf8, 1);
++    const Ja2XmlRecordState badFieldEndBefore = state;
++    result = event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_END, "szVoiceSetName");
++    check(result.action == JA2_XML_RECORD_ACTION_REJECTED &&
++            result.rejection == JA2_XML_RECORD_REJECTION_INVALID_UTF8 &&
++            state.text[0] == 0 && p710::xml_record::validEndResult(
++                badFieldEndBefore, state, result,
++                JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "szVoiceSetName"),
++        "record ABI advances a field rejection without changing the prior value");
++
++    for(const std::uint32_t code : {
++        JA2_XML_RECORD_REJECTION_INVALID_UTF8,
++        JA2_XML_RECORD_REJECTION_ALLOCATION,
++        JA2_XML_RECORD_REJECTION_TEXT_TOO_LONG})
++    {
++        Ja2XmlRecordResult defined{};
++        defined.status = JA2_XML_RECORD_OK;
++        defined.action = JA2_XML_RECORD_ACTION_REJECTED;
++        defined.rejection = code;
++        check(p710::xml_record::validEndResult(badFieldEndBefore, state, defined,
++                JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "szVoiceSetName"),
++            "record adapter accepts each defined field rejection code");
++        defined.index = 1;
++        check(!p710::xml_record::validEndResult(badFieldEndBefore, state, defined,
++                JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "szVoiceSetName"),
++            "record adapter rejects a field reason carrying an index");
++    }
++    for(const std::uint32_t code : {
++        JA2_XML_RECORD_REJECTION_INVALID_UTF16,
++        JA2_XML_RECORD_REJECTION_INVALID_SCALAR,
++        JA2_XML_RECORD_REJECTION_INVALID_EXTENT,
++        JA2_XML_RECORD_REJECTION_INVALID_TERMINATOR,
++        JA2_XML_RECORD_REJECTION_WIRE_LIMIT,
++        JA2_XML_RECORD_REJECTION_LENGTH_OVERFLOW})
++    {
++        Ja2XmlRecordResult noncanonical{};
++        noncanonical.status = JA2_XML_RECORD_OK;
++        noncanonical.action = JA2_XML_RECORD_ACTION_REJECTED;
++        noncanonical.rejection = code;
++        check(!p710::xml_record::validEndResult(
++                badFieldEndBefore, state, noncanonical,
++                JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "szVoiceSetName"),
++            "record adapter rejects a noncanonical field rejection code");
++    }
++    Ja2XmlRecordResult malformed = result;
++    malformed.rejection = UINT32_MAX;
++    check(!p710::xml_record::validEndResult(badFieldEndBefore, state, malformed,
++            JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "szVoiceSetName"),
++        "record adapter rejects an unknown rejection code");
++    const Ja2XmlRecordState malformedVoiceEndBefore = state;
++    malformed = event(state, JA2_XML_RECORD_SCHEMA_IMP_VOICES, 0,
++        JA2_XML_RECORD_EVENT_END, "VOICE");
++    malformed.action = JA2_XML_RECORD_ACTION_COMMIT;
++    malformed.rejection = JA2_XML_RECORD_REJECTION_NONE;
++    malformed.index = 0;
++    malformed.write = 1;
++    check(!p710::xml_record::validEndResult(malformedVoiceEndBefore, state, malformed,
++            JA2_XML_RECORD_SCHEMA_IMP_VOICES, false, "VOICE"),
++        "record adapter rejects a commit action for an append-only schema");
++
++    hashValue(state.stage);
++    hashValue(state.current_depth);
++    hashValue(state.max_read_depth);
++    hashValue(state.text_length);
++    hashValue(result.status);
++    hashValue(result.action);
++    hashValue(result.rejection);
++}
++
++enum class RecordLoader { Campaign, Hints, OldAim, ImpVoices };
++
++struct RecordSnapshot
++{
++    std::wstring text;
++    std::uint32_t index;
++    std::uint32_t scalar;
++    std::uint32_t secondary;
++};
++
++std::uint32_t recordSchema(RecordLoader loader)
++{
++    switch(loader)
++    {
++        case RecordLoader::Campaign:
++            return JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS;
++        case RecordLoader::Hints:
++            return JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS;
++        case RecordLoader::OldAim:
++            return JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE;
++        case RecordLoader::ImpVoices:
++            return JA2_XML_RECORD_SCHEMA_IMP_VOICES;
++    }
++    throw std::runtime_error("unknown record loader");
++}
++
++void prepareRecordTarget(RecordLoader loader, std::size_t index)
++{
++    const std::wstring sentinel = L"sentinel " + std::to_wstring(index);
++    switch(loader)
++    {
++        case RecordLoader::Campaign:
++            zCampaignStatsEvent[index].uiIndex = static_cast<UINT16>(index + 100);
++            zCampaignStatsEvent[index].usCityTaken = static_cast<UINT8>(index + 50);
++            for(auto& text : zCampaignStatsEvent[index].szText)
++                setWide(text, sentinel);
++            return;
++        case RecordLoader::Hints:
++            zLoadScreenHint[index].uiIndex = static_cast<UINT16>(index + 100);
++            zLoadScreenHint[index].usFlags = UINT32_C(0x70000000) + index;
++            zLoadScreenHint[index].fAlreadyShown = static_cast<BOOLEAN>(index + 3);
++            setWide(zLoadScreenHint[index].szName, sentinel);
++            return;
++        case RecordLoader::OldAim:
++            gAimOldArchives[index].uiIndex = static_cast<UINT8>(index + 100);
++            gAimOldArchives[index].FaceID = static_cast<INT16>(-300 - index);
++            gAimOldArchives[index].visibleOldMerc = static_cast<BOOLEAN>(index + 7);
++            setWide(gAimOldArchives[index].szNickName, sentinel);
++            setWide(gAimOldArchives[index].szName, L"name sentinel");
++            setWide(gAimOldArchives[index].szBio, L"bio sentinel");
++            return;
++        case RecordLoader::ImpVoices:
++            throw std::runtime_error("IMP voices use vector preparation");
++    }
++}
++
++RecordSnapshot recordTarget(RecordLoader loader, std::size_t index)
++{
++    switch(loader)
++    {
++        case RecordLoader::Campaign:
++            return {zCampaignStatsEvent[index].szText[0],
++                zCampaignStatsEvent[index].uiIndex,
++                zCampaignStatsEvent[index].usCityTaken, 0};
++        case RecordLoader::Hints:
++            return {zLoadScreenHint[index].szName,
++                zLoadScreenHint[index].uiIndex,
++                zLoadScreenHint[index].usFlags,
++                zLoadScreenHint[index].fAlreadyShown};
++        case RecordLoader::OldAim:
++            return {gAimOldArchives[index].szNickName,
++                gAimOldArchives[index].uiIndex,
++                static_cast<std::uint16_t>(gAimOldArchives[index].FaceID),
++                gAimOldArchives[index].visibleOldMerc};
++        case RecordLoader::ImpVoices:
++            throw std::runtime_error("IMP voices use vector snapshots");
++    }
++    throw std::runtime_error("unknown record loader");
++}
++
++bool sameRecord(const RecordSnapshot& left, const RecordSnapshot& right)
++{
++    return left.text == right.text && left.index == right.index &&
++        left.scalar == right.scalar && left.secondary == right.secondary;
++}
++
++void hashRecord(const RecordSnapshot& value)
++{
++    hash(value.text);
++    hashValue(value.index);
++    hashValue(value.scalar);
++    hashValue(value.secondary);
++}
++
++BOOLEAN loadRecord(RecordLoader loader, const char* file, bool localized)
++{
++    switch(loader)
++    {
++        case RecordLoader::Campaign:
++            return ReadInCampaignStatsEvents(const_cast<char*>(file), localized);
++        case RecordLoader::Hints:
++            return ReadInLoadScreenHints(const_cast<char*>(file), localized);
++        case RecordLoader::OldAim:
++            return ReadInAimOldArchive(const_cast<char*>(file), localized);
++        case RecordLoader::ImpVoices:
++            return ReadInIMPVoices(const_cast<char*>(file));
++    }
++    return FALSE;
++}
++
++void checkRecordSchemaCalls(std::uint32_t schema, unsigned expected,
++    const char* message)
++{
++    bool matches = true;
++    for(std::size_t index = 0; index < recordSchemaCalls.size(); ++index)
++        matches = matches && recordSchemaCalls[index] ==
++            (index == schema ? expected : 0u);
++    check(matches, message);
++}
++
++void recordDispatch(const fs::path& root)
++{
++    write(root / "campaign-record-dispatch.xml",
++        "<CAMPAIGNSTATSEVENTS>"
++        "<EVENT><uiIndex>7</uiIndex><szText0>before</szText0></EVENT>"
++        "<EVENT><uiIndex>8</uiIndex><szText0>value</szText0></EVENT>"
++        "<EVENT><uiIndex>9</uiIndex><szText0>after</szText0></EVENT>"
++        "</CAMPAIGNSTATSEVENTS>");
++    write(root / "hints-record-dispatch.xml",
++        "<LOADSCREENHINTS>"
++        "<LOADSCREENHINT><uiIndex>7</uiIndex><szName>before</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>8</uiIndex><szName>value</szName></LOADSCREENHINT>"
++        "<LOADSCREENHINT><uiIndex>9</uiIndex><szName>after</szName></LOADSCREENHINT>"
++        "</LOADSCREENHINTS>");
++    write(root / "archive-record-dispatch.xml",
++        "<OLD_MERC>"
++        "<MERC><uiIndex>7</uiIndex><NickName>before</NickName></MERC>"
++        "<MERC><uiIndex>8</uiIndex><NickName>value</NickName></MERC>"
++        "<MERC><uiIndex>9</uiIndex><NickName>after</NickName></MERC>"
++        "</OLD_MERC>");
++    write(root / "voices-record-dispatch.xml",
++        "<IMPVOICELIST>"
++        "<VOICE><szVoiceSetName>before</szVoiceSetName></VOICE>"
++        "<VOICE><szVoiceSetName>value</szVoiceSetName></VOICE>"
++        "<VOICE><szVoiceSetName>after</szVoiceSetName></VOICE>"
++        "</IMPVOICELIST>");
++    mount(root);
++    resetParserTracking();
++
++    const std::array<RecordLoader, 4> loaders = {
++        RecordLoader::Campaign, RecordLoader::Hints,
++        RecordLoader::OldAim, RecordLoader::ImpVoices};
++    const std::array<const char*, 4> files = {
++        "campaign-record-dispatch.xml", "hints-record-dispatch.xml",
++        "archive-record-dispatch.xml", "voices-record-dispatch.xml"};
++
++    for(std::size_t loaderIndex = 0; loaderIndex < loaders.size(); ++loaderIndex)
++    {
++        const RecordLoader loader = loaders[loaderIndex];
++        const std::uint32_t schema = recordSchema(loader);
++        const std::array<bool, 2> localizations = {false, true};
++        const std::size_t localizationCount =
++            loader == RecordLoader::ImpVoices ? 1 : localizations.size();
++        for(std::size_t localizedIndex = 0;
++            localizedIndex < localizationCount; ++localizedIndex)
++        {
++            const bool localized = localizations[localizedIndex];
++            for(const RecordDispatchMode mode : {
++                RecordDispatchMode::Forward, RecordDispatchMode::ChangeRecord})
++            {
++                if(loader == RecordLoader::ImpVoices) gIMPVoice.clear();
++                else for(const std::size_t index : {7u, 8u, 9u})
++                    prepareRecordTarget(loader, index);
++                resetRecordDispatch(mode);
++                check(loadRecord(loader, files[loaderIndex], localized),
++                    "record dispatch fixture loads through its production loader");
++                const bool imp = loader == RecordLoader::ImpVoices;
++                check(recordStartCalls == (imp ? 7u : 10u) &&
++                        recordDataCalls == (imp ? 3u : 6u) &&
++                        recordEndCalls == (imp ? 7u : 10u),
++                    "record loader emits exact Start/Data/End calls");
++                checkRecordSchemaCalls(schema, imp ? 17u : 26u,
++                    "record loader calls only its assigned Rust schema");
++                check(recordOverrides ==
++                        (mode == RecordDispatchMode::Forward ? 0u : 1u),
++                    "record loader receives exactly one normal manipulation");
++
++                const std::wstring targetText =
++                    mode == RecordDispatchMode::ChangeRecord ? L"changed" : L"value";
++                if(imp)
++                {
++                    check(gIMPVoice.size() == 3 &&
++                            std::wstring(gIMPVoice[0].szVoiceSetName) == L"before" &&
++                            std::wstring(gIMPVoice[1].szVoiceSetName) == targetText &&
++                            std::wstring(gIMPVoice[2].szVoiceSetName) == L"after" &&
++                            gIMPVoice[0].voiceset == 0 && gIMPVoice[1].voiceset == 0 &&
++                            gIMPVoice[2].voiceset == 0,
++                        "IMP loader consumes the forwarded or changed record");
++                    for(const IMP_VOICESET& voice : gIMPVoice)
++                    {
++                        hash(voice.szVoiceSetName);
++                        hashValue(voice.voiceset);
++                    }
++                }
++                else
++                {
++                    const RecordSnapshot before = recordTarget(loader, 7);
++                    const RecordSnapshot target = recordTarget(loader, 8);
++                    const RecordSnapshot after = recordTarget(loader, 9);
++                    check(before.text == L"before" && target.text == targetText &&
++                            after.text == L"after",
++                        "table record loader consumes all three Rust commits");
++                    if(localized)
++                        check(before.index == 107 && target.index == 108 &&
++                                after.index == 109,
++                            "record overlay preserves destination indices");
++                    else
++                        check(before.index == 7 && target.index == 8 &&
++                                after.index == 9,
++                            "record base writes parsed indices");
++                    hashRecord(before);
++                    hashRecord(target);
++                    hashRecord(after);
++                }
++            }
++
++            for(const RecordDispatchMode mode : {
++                RecordDispatchMode::InvalidSpan, RecordDispatchMode::InvalidStatus})
++            {
++                if(loader == RecordLoader::ImpVoices) gIMPVoice.clear();
++                else for(const std::size_t index : {7u, 8u, 9u})
++                    prepareRecordTarget(loader, index);
++                const RecordSnapshot targetBefore = loader == RecordLoader::ImpVoices
++                    ? RecordSnapshot{} : recordTarget(loader, 8);
++                const RecordSnapshot afterBefore = loader == RecordLoader::ImpVoices
++                    ? RecordSnapshot{} : recordTarget(loader, 9);
++                resetRecordDispatch(mode);
++                check(!loadRecord(loader, files[loaderIndex], localized),
++                    "record loader returns FALSE for a malformed Rust result");
++                const bool imp = loader == RecordLoader::ImpVoices;
++                check(recordStartCalls == (imp ? 5u : 7u) &&
++                        recordDataCalls == (imp ? 2u : 4u) &&
++                        recordEndCalls == (imp ? 4u : 6u) &&
++                        recordOverrides == 1,
++                    "malformed record stops Rust calls after the target entry");
++                checkRecordSchemaCalls(schema, imp ? 11u : 17u,
++                    "malformed record remains on its assigned Rust schema");
++
++                if(imp)
++                {
++                    check(gIMPVoice.size() == 1 &&
++                            std::wstring(gIMPVoice[0].szVoiceSetName) == L"before" &&
++                            gIMPVoice[0].voiceset == 0,
++                        "IMP retains its earlier append and suppresses target and successor");
++                    hash(gIMPVoice[0].szVoiceSetName);
++                    hashValue(gIMPVoice[0].voiceset);
++                }
++                else
++                {
++                    const RecordSnapshot before = recordTarget(loader, 7);
++                    const RecordSnapshot target = recordTarget(loader, 8);
++                    const RecordSnapshot after = recordTarget(loader, 9);
++                    check(before.text == L"before",
++                        "record loader retains the earlier commit before failure");
++                    if(!localized &&
++                        (loader == RecordLoader::Campaign || loader == RecordLoader::Hints))
++                        check(target.text.empty() && target.index == 0 &&
++                                target.scalar == 0 && target.secondary == 0 &&
++                                after.text.empty() && after.index == 0 &&
++                                after.scalar == 0 && after.secondary == 0,
++                            "base root clear remains visible before a later Rust failure");
++                    else
++                        check(sameRecord(target, targetBefore) &&
++                                sameRecord(after, afterBefore),
++                            "failed record and successor leave their destinations unchanged");
++                    hashRecord(before);
++                    hashRecord(target);
++                    hashRecord(after);
++                }
++            }
++        }
++    }
++    verifyParserTracking(28, 28, 0,
++        "record dispatch loaders release every Expat parser after success or Rust failure");
++}
++
+ template<typename Reset, typename Load, typename Verify, typename Observe>
+ void dispatchUiLoader(unsigned expectedStartCalls, unsigned expectedDataCalls,
+     unsigned expectedEndCalls, unsigned dataCall, std::uint32_t endAction,
+@@ -2275,13 +3144,6 @@ void uiDispatch(const fs::path& root)
+ {
+     write(root / "emails-ui-dispatch.xml",
+         "<EMAILS><EMAIL><Sender>7</Sender></EMAIL></EMAILS>");
+-    write(root / "archive-ui-dispatch.xml",
+-        "<OLD_MERC><MERC><uiIndex>3</uiIndex><NickName>value</NickName></MERC></OLD_MERC>");
+-    write(root / "voices-ui-dispatch.xml",
+-        "<IMPVOICELIST><VOICE><szVoiceSetName>value</szVoiceSetName></VOICE></IMPVOICELIST>");
+-    write(root / "campaign-ui-dispatch.xml",
+-        "<CAMPAIGNSTATSEVENTS><EVENT><uiIndex>3</uiIndex><szText0>value</szText0>"
+-        "</EVENT></CAMPAIGNSTATSEVENTS>");
+     write(root / "squads-ui-dispatch.xml",
+         "<SQUAD_NAMES><SQUADNAME><uiIndex>3</uiIndex><Squad>value</Squad>"
+         "</SQUADNAME></SQUAD_NAMES>");
+@@ -2304,62 +3166,6 @@ void uiDispatch(const fs::path& root)
+             if(!gEmails.empty()) hashValue(gEmails[0].Sender);
+         });
+ 
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            gAimOldArchives[3].uiIndex = 3;
+-            gAimOldArchives[3].FaceID = -3;
+-            setWide(gAimOldArchives[3].szNickName, L"archive sentinel");
+-            setWide(gAimOldArchives[3].szName, L"name sentinel");
+-            setWide(gAimOldArchives[3].szBio, L"bio sentinel");
+-        },
+-        [] { return ReadInAimOldArchive(
+-            const_cast<char*>("archive-ui-dispatch.xml"), FALSE); },
+-        [](DispatchMode mode) {
+-            const std::wstring nickname = gAimOldArchives[3].szNickName;
+-            if(mode == DispatchMode::Forward) return nickname == L"value";
+-            if(mode == DispatchMode::SuppressData) return nickname.empty();
+-            return nickname == L"archive sentinel";
+-        },
+-        [] {
+-            hash(gAimOldArchives[3].szNickName);
+-            hashValue(static_cast<std::uint16_t>(gAimOldArchives[3].FaceID));
+-        });
+-
+-    dispatchUiLoader(3, 1, 3, 1, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] { gIMPVoice.clear(); },
+-        [] { return ReadInIMPVoices(const_cast<char*>("voices-ui-dispatch.xml")); },
+-        [](DispatchMode mode) {
+-            if(mode == DispatchMode::Forward)
+-                return gIMPVoice.size() == 1 &&
+-                    std::wstring(gIMPVoice[0].szVoiceSetName) == L"value";
+-            if(mode == DispatchMode::SuppressData)
+-                return gIMPVoice.size() == 1 && std::wstring(gIMPVoice[0].szVoiceSetName).empty();
+-            return gIMPVoice.empty();
+-        },
+-        [] {
+-            hashValue(gIMPVoice.size());
+-            if(!gIMPVoice.empty()) hash(gIMPVoice[0].szVoiceSetName);
+-        });
+-
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            std::memset(&zCampaignStatsEvent[3], 0, sizeof(zCampaignStatsEvent[3]));
+-            setWide(zCampaignStatsEvent[3].szText[0], L"campaign sentinel");
+-            zCampaignStatsEvent[3].usCityTaken = 8;
+-        },
+-        [] { return ReadInCampaignStatsEvents(
+-            const_cast<char*>("campaign-ui-dispatch.xml"), TRUE); },
+-        [](DispatchMode mode) {
+-            const std::wstring text = zCampaignStatsEvent[3].szText[0];
+-            if(mode == DispatchMode::Forward) return text == L"value";
+-            if(mode == DispatchMode::SuppressData) return text.empty();
+-            return text == L"campaign sentinel";
+-        },
+-        [] {
+-            hash(zCampaignStatsEvent[3].szText[0]);
+-            hashValue(zCampaignStatsEvent[3].usCityTaken);
+-        });
+-
+     dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_TEXT,
+         [] { gSquadNameVector.clear(); },
+         [] { return ReadInSquadNamesStats(const_cast<char*>("squads-ui-dispatch.xml")); },
+@@ -2375,15 +3181,12 @@ void uiDispatch(const fs::path& root)
+             if(!gSquadNameVector.empty()) hash(gSquadNameVector[0]);
+         });
+ 
+-    verifyParserTracking(20, 20, 0,
+-        "five remaining UI transition loaders release every Expat parser");
++    verifyParserTracking(8, 8, 0,
++        "two remaining UI transition loaders release every Expat parser");
+ }
+ 
+ void mapDispatch(const fs::path& root)
+ {
+-    write(root / "hints-map-dispatch.xml",
+-        "<LOADSCREENHINTS><LOADSCREENHINT><uiIndex>20</uiIndex><szName>value</szName>"
+-        "</LOADSCREENHINT></LOADSCREENHINTS>");
+     write(root / "briefing-map-dispatch.xml",
+         "<BRIEFINGROOM><DATA><uiIndex>20</uiIndex><Name>value</Name></DATA></BRIEFINGROOM>");
+     write(root / "shipping-map-dispatch.xml",
+@@ -2392,24 +3195,6 @@ void mapDispatch(const fs::path& root)
+     mount(root);
+     resetParserTracking();
+ 
+-    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+-        [] {
+-            setWide(zLoadScreenHint[20].szName, L"hint sentinel");
+-            zLoadScreenHint[20].usFlags = 78;
+-        },
+-        [] { return ReadInLoadScreenHints(
+-            const_cast<char*>("hints-map-dispatch.xml"), TRUE); },
+-        [](DispatchMode mode) {
+-            const std::wstring name = zLoadScreenHint[20].szName;
+-            if(mode == DispatchMode::Forward) return name == L"value";
+-            if(mode == DispatchMode::SuppressData) return name.empty();
+-            return name == L"hint sentinel";
+-        },
+-        [] {
+-            hash(zLoadScreenHint[20].szName);
+-            hashValue(zLoadScreenHint[20].usFlags);
+-        });
+-
+     std::array<BRIEFINGROOM_M_DATA, 24> briefing{};
+     dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
+         [&briefing] {
+@@ -2450,8 +3235,8 @@ void mapDispatch(const fs::path& root)
+             hashValue(destination.sGridNo);
+         });
+ 
+-    verifyParserTracking(12, 12, 0,
+-        "three remaining map transition loaders release every Expat parser");
++    verifyParserTracking(8, 8, 0,
++        "two remaining map transition loaders release every Expat parser");
+     gPostalService.Clear(false);
+ }
+ #endif
+@@ -2482,6 +3267,9 @@ extern "C" Ja2XmlTableResult __real_ja2_text_xml_table_event(
+     Ja2XmlTableState*, std::uint32_t, std::uint32_t, const std::uint8_t*, std::size_t);
+ extern "C" Ja2XmlPairResult __real_ja2_text_xml_pair_event(
+     Ja2XmlPairState*, std::uint32_t, std::uint32_t, const std::uint8_t*, std::size_t);
++extern "C" Ja2XmlRecordResult __real_ja2_text_xml_record_event(
++    Ja2XmlRecordState*, std::uint32_t, std::uint32_t, std::uint32_t,
++    const std::uint8_t*, std::size_t);
+ 
+ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_start(Ja2XmlTextState state, std::uint32_t tag)
+ {
+@@ -2623,6 +3411,55 @@ extern "C" Ja2XmlPairResult __wrap_ja2_text_xml_pair_event(
+     ++pairOverrides;
+     return result;
+ }
++
++extern "C" Ja2XmlRecordResult __wrap_ja2_text_xml_record_event(
++    Ja2XmlRecordState* state, std::uint32_t schema, std::uint32_t localized,
++    std::uint32_t event, const std::uint8_t* bytes, std::size_t length)
++{
++    if(event == JA2_XML_RECORD_EVENT_START) ++recordStartCalls;
++    else if(event == JA2_XML_RECORD_EVENT_DATA) ++recordDataCalls;
++    else if(event == JA2_XML_RECORD_EVENT_END) ++recordEndCalls;
++    if(schema < recordSchemaCalls.size()) ++recordSchemaCalls[schema];
++    Ja2XmlRecordResult result = __real_ja2_text_xml_record_event(
++        state, schema, localized, event, bytes, length);
++
++    bool target = false;
++    if(result.status == JA2_XML_RECORD_OK &&
++        result.action == JA2_XML_RECORD_ACTION_APPEND)
++    {
++        ++recordAppendCalls;
++        target = recordAppendCalls == 2;
++    }
++    else if(result.status == JA2_XML_RECORD_OK &&
++        result.action == JA2_XML_RECORD_ACTION_COMMIT)
++    {
++        target = result.index == 8;
++    }
++    if(!target || recordOverrides != 0 ||
++        recordDispatchMode == RecordDispatchMode::Forward) return result;
++
++    if(recordDispatchMode == RecordDispatchMode::ChangeRecord)
++    {
++        constexpr std::uint32_t replacement[] = {
++            'c', 'h', 'a', 'n', 'g', 'e', 'd', 0};
++        std::copy(std::begin(replacement), std::end(replacement), state->text);
++    }
++    else if(recordDispatchMode == RecordDispatchMode::InvalidSpan)
++    {
++        std::size_t units = 0;
++        if(schema == JA2_XML_RECORD_SCHEMA_CAMPAIGN_STATS_EVENTS) units = 300;
++        else if(schema == JA2_XML_RECORD_SCHEMA_LOAD_SCREEN_HINTS) units = 190;
++        else if(schema == JA2_XML_RECORD_SCHEMA_OLD_AIM_ARCHIVE) units = 160;
++        else if(schema == JA2_XML_RECORD_SCHEMA_IMP_VOICES) units = 20;
++        std::fill_n(state->text, units, std::uint32_t{'x'});
++    }
++    else if(recordDispatchMode == RecordDispatchMode::InvalidStatus)
++    {
++        result.status = JA2_XML_RECORD_INVALID;
++    }
++    ++recordOverrides;
++    return result;
++}
+ #endif
+ 
+ int main(int argc, char** argv)
+@@ -2656,6 +3493,7 @@ int main(int argc, char** argv)
+         else if (mode == "--ui") uiParity(root);
+         else if (mode == "--map") mapParity(root);
+         else if (mode == "--pair") pairParity(root);
++        else if (mode == "--record") recordParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
+         else if (mode == "--dispatch") dispatch(root);
+         else if (mode == "--table-abi") tableAbi();
+@@ -2663,6 +3501,8 @@ int main(int argc, char** argv)
+         else if (mode == "--pair-abi") pairAbi();
+         else if (mode == "--ui-dispatch") uiDispatch(root);
+         else if (mode == "--map-dispatch") mapDispatch(root);
++        else if (mode == "--record-abi") recordAbi();
++        else if (mode == "--record-dispatch") recordDispatch(root);
+ #endif
+         else throw std::runtime_error("unknown XML text test mode");
+ 

@@ -1,0 +1,573 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0ec429b..cdd54e5 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2336,11 +2336,20 @@ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fd
+ target_link_options(p710_native_runtime_tests PRIVATE -Wl,--gc-sections)
+ target_link_libraries(p710_native_runtime_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
+ add_test(NAME configuration.native_arguments COMMAND p710_native_runtime_tests --arguments)
++target_link_options(p710_native_runtime_tests PRIVATE
++  -Wl,--wrap=_ZN3vfs17PropertyContainer15initFromIniFileERKNS_4PathE
++  -Wl,--wrap=_ZN8vfs_init21initVirtualFileSystemERKNS_9VfsConfigE)
++add_test(NAME configuration.vfs_order COMMAND p710_native_runtime_tests --mount
++  "${CMAKE_CURRENT_BINARY_DIR}/native-mount-fixture")
+ if(P710_RUST_INI)
+   add_dependencies(p710_native_runtime_tests p710_rust_ini_header)
+   target_compile_definitions(p710_native_runtime_tests PRIVATE P710_TEST_RUST_INI)
+   target_link_libraries(p710_native_runtime_tests PRIVATE ja2_ini_ffi)
+   target_link_options(p710_native_runtime_tests PRIVATE -Wl,--wrap=ja2_ini_command)
++  target_link_options(p710_native_runtime_tests PRIVATE -Wl,--wrap=ja2_ini_mount -Wl,--wrap=ja2_ini_virtual_path)
++  add_test(NAME configuration.vfs_ffi_contract COMMAND p710_native_runtime_tests --mount-abi)
++  add_test(NAME configuration.vfs_rust_dispatch COMMAND p710_native_runtime_tests --mount-dispatch
++    "${CMAKE_CURRENT_BINARY_DIR}/native-mount-dispatch")
+   add_test(NAME configuration.arguments_ffi_contract COMMAND p710_native_runtime_tests --arguments-abi)
+   add_test(NAME configuration.arguments_rust_dispatch COMMAND p710_native_runtime_tests --arguments-dispatch)
+ endif()
+diff --git a/platform/linux/NativeRuntime.cpp b/platform/linux/NativeRuntime.cpp
+index efc3c58..2b618f6 100644
+--- a/platform/linux/NativeRuntime.cpp
++++ b/platform/linux/NativeRuntime.cpp
+@@ -44,6 +44,7 @@
+ #include <fstream>
+ #include <exception>
+ #include <iostream>
++#include <initializer_list>
+ #include <list>
+ #include <stdexcept>
+ #include <system_error>
+@@ -109,11 +110,7 @@ fs::path profileFile(const p710::NativeOptions& options,const fs::path& value) {
+ }
+ void virtualPath(const vfs::Path& value) {
+     const std::string name=vfs::String::as_utf8(value());
+-    if (name.empty()) return;
+-    if (name.front()=='/' || name.front()=='\\' || name.find(':')!=std::string::npos) fail("Absolute virtual VFS path is unsupported");
+-    std::string portable=name;
+-    std::replace(portable.begin(),portable.end(),'\\','/');
+-    for(const auto& part:fs::path(portable)) if(part=="..") fail("Parent traversal in virtual VFS path is unsupported");
++    p710::CheckNativeVirtualPath(name);
+ }
+ void addWritable(vfs_init::VfsConfig& config,const fs::path& root,const vfs::String& name) {
+     auto* profile=new vfs_init::Profile;
+@@ -268,23 +265,90 @@ void p710::ValidateNativeProfile(const NativeOptions& options) {
+         if(!fs::is_directory(profile/name)) fail(std::string("Create the isolated writable subdirectory before startup: ")+name);
+ }
+ 
++void p710::CheckNativeVirtualPath(const std::string& name) {
++#ifdef P710_RUST_INI
++    switch(ja2_ini_virtual_path(reinterpret_cast<const uint8_t*>(name.data()),name.size())) {
++    case 0: return;
++    case 1: fail("Absolute virtual VFS path is unsupported");
++    case 2: fail("Parent traversal in virtual VFS path is unsupported");
++    default: fail("Invalid native virtual path input");
++    }
++#else
++    if (name.empty()) return;
++    if (name.front()=='/' || name.front()=='\\' || name.find(':')!=std::string::npos) fail("Absolute virtual VFS path is unsupported");
++    std::string portable=name;
++    std::replace(portable.begin(),portable.end(),'\\','/');
++    for(const auto& part:fs::path(portable)) if(part=="..") fail("Parent traversal in virtual VFS path is unsupported");
++#endif
++}
++
+ void p710::InitializeNativeVFS(const NativeOptions& options,const std::vector<fs::path>& files) {
+     ValidateNativeProfile(options);
++#ifdef P710_RUST_INI
++    bool writable=false;
++    const auto step=[&](uint8_t phase,bool result,bool more,std::initializer_list<uint32_t> allowed) {
++        const auto next=ja2_ini_mount(phase,writable,result,more);
++        const bool adds=next.action==JA2_MOUNT_ADD_WRITABLE || next.action==JA2_MOUNT_DEFAULT_WRITABLE;
++        if(std::find(allowed.begin(),allowed.end(),next.action)==allowed.end() ||
++           (adds && writable) || next.writable!=static_cast<uint32_t>(writable || adds) ||
++           (!writable && (next.action==JA2_MOUNT_DUPLICATE || next.action==JA2_MOUNT_MOUNT)))
++            fail("Original VFS initialization failed");
++        writable=next.writable!=0;
++        return next.action;
++    };
++    auto action=step(0,false,!files.empty(),{JA2_MOUNT_READ_FILE,JA2_MOUNT_NO_FILES});
++    if(action==JA2_MOUNT_NO_FILES) fail("Original VFS configuration list is empty");
++#else
+     if(files.empty()) fail("Original VFS configuration list is empty");
++#endif
+     vfs::PropertyContainer props;
++#ifdef P710_RUST_INI
++    auto file=files.begin();
++    while(action==JA2_MOUNT_READ_FILE) {
++        if(file==files.end()) fail("Original VFS initialization failed");
++        const bool success=props.initFromIniFile(vfs::Path(profileFile(options,*file).u8string()));
++        ++file;
++        action=step(1,success,file!=files.end(),{JA2_MOUNT_READ_FILE,JA2_MOUNT_LIST_PROFILES,JA2_MOUNT_FILE_ERROR});
++        if(action==JA2_MOUNT_FILE_ERROR) fail("Cannot read original VFS configuration");
++    }
++#else
+     for(const auto& file:files) if(!props.initFromIniFile(vfs::Path(profileFile(options,file).u8string()))) fail("Cannot read original VFS configuration");
++#endif
+     std::list<vfs::String> profiles;
+     props.getStringListProperty(L"vfs_config",L"PROFILES",profiles,L"");
++#ifdef P710_RUST_INI
++    action=step(2,false,!profiles.empty(),{JA2_MOUNT_READ_PROFILE,JA2_MOUNT_NO_PROFILES});
++    if(action==JA2_MOUNT_NO_PROFILES) fail("Original VFS configuration declares no profiles");
++#else
+     if(profiles.empty()) fail("Original VFS configuration declares no profiles");
++#endif
+     vfs_init::VfsConfig config;
++#ifdef P710_RUST_INI
++    auto profileIt=profiles.begin();
++    while(action==JA2_MOUNT_READ_PROFILE) {
++        if(profileIt==profiles.end()) fail("Original VFS initialization failed");
++        const auto& id=*profileIt++;
++#else
+     bool writable=false;
+     for(const auto& id:profiles) {
++#endif
+         const vfs::String section=vfs::String("PROFILE_")+id;
+         const auto name=props.getStringProperty(section,L"NAME",id);
++#ifdef P710_RUST_INI
++        action=step(3,props.getBoolProperty(section,L"WRITE",false),false,
++                    {JA2_MOUNT_ADD_WRITABLE,JA2_MOUNT_ADD_READONLY,JA2_MOUNT_DUPLICATE});
++        if(action==JA2_MOUNT_DUPLICATE) fail("Original VFS configuration declares multiple writable profiles");
++        if(action==JA2_MOUNT_ADD_WRITABLE) {
++            addWritable(config,fs::canonical(options.profile),name);
++            action=step(6,false,profileIt!=profiles.end(),{JA2_MOUNT_READ_PROFILE,JA2_MOUNT_MOUNT});
++            continue;
++        }
++#else
+         if(props.getBoolProperty(section,L"WRITE",false)) {
+             if(writable) fail("Original VFS configuration declares multiple writable profiles");
+             writable=true; addWritable(config,fs::canonical(options.profile),name); continue;
+         }
++#endif
+         auto root=fs::path(props.getStringProperty(section,L"PROFILE_ROOT",L"").utf8());
+         if(root.empty()) fail("Readonly original VFS profile needs an explicit root");
+         if(root.is_relative()) root=options.settings/root;
+@@ -296,8 +360,17 @@ void p710::InitializeNativeVFS(const NativeOptions& options,const std::vector<fs
+         profile->m_name=name; profile->m_root=vfs::Path(root.u8string());
+         std::list<vfs::String> locations;
+         props.getStringListProperty(section,L"LOCATIONS",locations,L"");
++#ifdef P710_RUST_INI
++        action=step(4,false,!locations.empty(),{JA2_MOUNT_READ_LOCATION,JA2_MOUNT_NO_LOCATIONS});
++        if(action==JA2_MOUNT_NO_LOCATIONS) fail("Original readonly VFS profile has no locations");
++        auto locationIt=locations.begin();
++        while(action==JA2_MOUNT_READ_LOCATION) {
++            if(locationIt==locations.end()) fail("Original VFS initialization failed");
++            const auto& id=*locationIt++;
++#else
+         if(locations.empty()) fail("Original readonly VFS profile has no locations");
+         for(const auto& id:locations) {
++#endif
+             const vfs::String section=vfs::String("LOC_")+id;
+             auto* location=new vfs_init::Location; profile->addLocation(location,true);
+             location->m_path=props.getStringProperty(section,L"PATH",L"");
+@@ -312,10 +385,24 @@ void p710::InitializeNativeVFS(const NativeOptions& options,const std::vector<fs
+                 const auto target=fs::weakly_canonical(root/relative);
+                 if(!within(target,root)) fail("Original VFS location escapes its readonly root");
+             }
++#ifdef P710_RUST_INI
++            action=step(5,profileIt!=profiles.end(),locationIt!=locations.end(),
++                        {JA2_MOUNT_READ_LOCATION,JA2_MOUNT_READ_PROFILE,JA2_MOUNT_DEFAULT_WRITABLE,JA2_MOUNT_MOUNT});
++#endif
+         }
+     }
++#ifdef P710_RUST_INI
++    if(action==JA2_MOUNT_DEFAULT_WRITABLE) {
++        addWritable(config,fs::canonical(options.profile),"P710_NATIVE_PROFILE");
++        action=JA2_MOUNT_MOUNT;
++    }
++    if(action!=JA2_MOUNT_MOUNT || !writable) fail("Original VFS initialization failed");
++    action=step(7,vfs_init::initVirtualFileSystem(config),false,{JA2_MOUNT_EXCLUSIVE,JA2_MOUNT_MOUNT_ERROR});
++    if(action==JA2_MOUNT_MOUNT_ERROR) fail("Original VFS initialization failed");
++#else
+     if(!writable) addWritable(config,fs::canonical(options.profile),"P710_NATIVE_PROFILE");
+     if(!vfs_init::initVirtualFileSystem(config)) fail("Original VFS initialization failed");
++#endif
+     for(const char* name:{"Temp","Maps/Temp","ShadeTables"}) getVFS()->getVirtualLocation(vfs::Path(name),true)->setIsExclusive(true);
+ 
+ }
+diff --git a/platform/linux/NativeRuntime.h b/platform/linux/NativeRuntime.h
+index 246821a..91f8bb2 100644
+--- a/platform/linux/NativeRuntime.h
++++ b/platform/linux/NativeRuntime.h
+@@ -18,6 +18,7 @@ void ValidateNativeProfile(const NativeOptions&);
+ 
+ 
+ 
++void CheckNativeVirtualPath(const std::string& name);
+ void InitializeNativeVFS(const NativeOptions&, const std::vector<std::filesystem::path>& configs);
+ 
+ 
+diff --git a/tests/native-core/native_runtime_tests.cpp b/tests/native-core/native_runtime_tests.cpp
+index 71fa7c1..44bb407 100644
+--- a/tests/native-core/native_runtime_tests.cpp
++++ b/tests/native-core/native_runtime_tests.cpp
+@@ -691,9 +691,372 @@ void optionsDispatch() {
+ }
+ #endif
+ 
++namespace {
++void pathMatrix(bool record) {
++    const auto probe = [record](const std::string& name) {
++        const auto absolute = !name.empty() && (name[0]=='/' || name[0]=='\\' || name.find(':')!=std::string::npos);
++        std::string padded="/" + name + "/";
++        for (auto& ch : padded) if (ch=='\\') ch='/';
++        const char* expected = absolute ? "Absolute virtual VFS path is unsupported" :
++            padded.find("/../")!=std::string::npos ? "Parent traversal in virtual VFS path is unsupported" : "";
++        std::string error;
++        try { p710::CheckNativeVirtualPath(name); }
++        catch (const std::runtime_error& ex) { error=ex.what(); }
++        check(error==expected,"virtual path diagnostic");
++        if (record) std::cout.write(error.c_str(),static_cast<std::streamsize>(error.size()+1));
++    };
++    const char letters[]={'.','/','\\',':','p','\0',char(255)};
++    unsigned count=1;
++    for (unsigned n=0;n<=4;++n) {
++        for (unsigned i=0;i<count;++i) {
++            unsigned k=i;
++            std::string value;
++            for (unsigned j=0;j<n;++j) {
++                value+=letters[k%7];
++                k/=7;
++            }
++            probe(value);
++        }
++        count*=7;
++    }
++    for (const auto* name : {"Tables\\ui/controls.dat", "Assets//Packs", "A\\..\\B", "A/../B:C",
++                             "A/..x/../B", "A\\..\\:","A/.../B","A\\.\\B","lang.\\data.xml"}) probe(name);
++}
++}
++
++#include <vfs/Core/vfs_init.h>
++#include <typeinfo>
++#include <vfs/Tools/vfs_property_container.h>
++
++namespace {
++struct MatrixCapture {
++    std::string profile, base, addon, expected, observed;
++    unsigned calls = 0u;
++    unsigned reads = 0u, failRead = 0u;
++};
++
++thread_local MatrixCapture* matrixCapture = nullptr;
++
++struct MatrixCaptureScope {
++    MatrixCapture* previous;
++    explicit MatrixCaptureScope(MatrixCapture& capture)
++        : previous(matrixCapture) { matrixCapture = &capture; }
++    ~MatrixCaptureScope() { matrixCapture = previous; }
++};
++
++std::string matrixPath(const vfs::Path& path) {
++    return vfs::String::as_utf8(path());
++}
++
++char matrixFlag(bool value) {
++    return value ? '1' : '0';
++}
++}
++
++extern "C" bool __real__ZN3vfs17PropertyContainer15initFromIniFileERKNS_4PathE(
++    vfs::PropertyContainer*, const vfs::Path&);
++
++extern "C" bool __wrap__ZN3vfs17PropertyContainer15initFromIniFileERKNS_4PathE(
++    vfs::PropertyContainer* props, const vfs::Path& file) {
++    if (matrixCapture && ++matrixCapture->reads == matrixCapture->failRead) return false;
++    return __real__ZN3vfs17PropertyContainer15initFromIniFileERKNS_4PathE(props, file);
++}
++
++extern "C" bool __real__ZN8vfs_init21initVirtualFileSystemERKNS_9VfsConfigE(
++    const vfs_init::VfsConfig&);
++
++extern "C" bool __wrap__ZN8vfs_init21initVirtualFileSystemERKNS_9VfsConfigE(
++    const vfs_init::VfsConfig& config) {
++    if (!matrixCapture)
++        return __real__ZN8vfs_init21initVirtualFileSystemERKNS_9VfsConfigE(config);
++    auto& capture = *matrixCapture;
++    check(++capture.calls == 1u, "unexpected VFS init call count");
++    std::string bytes = "C|" + std::to_string(config.profiles.size()) + '\n';
++    for (const auto& [owned, p] : config.profiles) {
++        check(p != nullptr, "null VFS profile");
++        const auto path = matrixPath(p->m_root);
++        const char* root = path == capture.profile ? "profile" :
++                           path == capture.base ? "base" :
++                           path == capture.addon ? "addon" : nullptr;
++        check(root != nullptr, "unexpected canonical VFS root");
++        bytes += std::string("P|") + matrixFlag(owned) + '|' + p->m_name.utf8() +
++                 '|' + root + '|' + matrixFlag(p->m_writable) + '|' +
++                 std::to_string(p->locations.size()) + '\n';
++        for (const auto& [locationOwned, loc] : p->locations) {
++            check(loc != nullptr, "null VFS location");
++            bytes += std::string("L|") + matrixFlag(locationOwned) + '|' +
++                     loc->m_type.utf8() + '|' + matrixPath(loc->m_path) + '|' +
++                     matrixPath(loc->m_vfs_path) + '|' + matrixPath(loc->m_mount_point) +
++                     '|' + matrixFlag(loc->m_optional) + '\n';
++        }
++    }
++    check(bytes == capture.expected, "unexpected VFS configuration");
++    capture.observed = bytes;
++    return false;
++}
++
++namespace {
++void mountMatrix(const std::filesystem::path& root, bool record) {
++    const auto profile = root / "profile", assets = root / "assets";
++    const auto base = assets / "base", addon = assets / "addon";
++    for (const auto& dir : {profile / "Maps" / "Temp", profile / "Temp",
++                           profile / "ShadeTables", base / "Data", addon / "Extra"})
++        fs::create_directories(dir);
++
++    p710::NativeOptions options;
++    options.profile = options.settings = profile;
++    options.temp = profile / "Maps/Temp";
++    options.assets = {assets};
++
++    const std::string profiles =
++        "[PROFILE_A]\nNAME=Base\nPROFILE_ROOT=../assets/base\nLOCATIONS=D,L\n"
++        "[PROFILE_B]\nPROFILE_ROOT=../assets/addon\nLOCATIONS=E\n"
++        "[PROFILE_W]\nNAME=Writer\nWRITE=true\n[PROFILE_X]\nWRITE=true\n";
++    put(profile / "locations.ini",
++        "[LOC_D]\nTYPE=DIRECTORY\nPATH=Data\nVFS_PATH=Read\nMOUNT_POINT=Main\n"
++        "[LOC_L]\nTYPE=LIBRARY\nPATH=Absent.slf\nVFS_PATH=Pack\nMOUNT_POINT=Lib\nOPTIONAL=true\n"
++        "[LOC_E]\nTYPE=DIRECTORY\nPATH=Extra\n");
++    put(profile / "empty.ini", "[vfs_config]\nUNUSED=x\n");
++    put(profile / "noloc.ini",
++        "[vfs_config]\nPROFILES=A\n[PROFILE_A]\nPROFILE_ROOT=../assets/base\n");
++    put(profile / "badtype.ini",
++        "[vfs_config]\nPROFILES=A\n[PROFILE_A]\nPROFILE_ROOT=../assets/base\nLOCATIONS=Z\n"
++        "[LOC_Z]\nTYPE=INVALID\nPATH=Data\n");
++
++    const std::string a = "P|1|Base|base|0|2\nL|1|DIRECTORY|Data|Read|Main|0\n"
++                          "L|1|LIBRARY|Absent.slf|Pack|Lib|1\n";
++    const std::string b = "P|1|B|addon|0|1\nL|1|DIRECTORY|Extra|||0\n";
++    const std::string w = "P|1|Writer|profile|1|1\nL|1|DIRECTORY||||0\n";
++    const std::string implicit = "P|1|P710_NATIVE_PROFILE|profile|1|1\nL|1|DIRECTORY||||0\n";
++    std::string observed;
++    const auto test = [&](const char* name, const std::vector<fs::path>& files,
++                          const char* diagnostic, const std::string& expected = {}, unsigned failRead = 0) {
++        MatrixCapture capture{fs::canonical(profile).u8string(),
++                              fs::canonical(base).u8string(), fs::canonical(addon).u8string(),
++                              expected, {}, 0u};
++        capture.failRead = failRead;
++        MatrixCaptureScope scope(capture);
++        bool threw = false;
++        try {
++            p710::InitializeNativeVFS(options, files);
++        } catch (const std::runtime_error& error) {
++            threw = true;
++            check(typeid(error) == typeid(std::runtime_error), "unexpected exception type");
++            check(std::string(error.what()) == diagnostic, "unexpected VFS diagnostic");
++        }
++        check(capture.reads == (failRead ? failRead : files.size()), "wrong VFS file read count");
++        check(threw, "VFS initialization unexpectedly returned");
++        check(capture.calls == (expected.empty() ? 0u : 1u), "wrong VFS init call count");
++        check(capture.observed == expected, "wrong captured VFS bytes");
++        observed += std::string(name) + '\n' + capture.observed + diagnostic + '\n';
++    };
++    const auto configured = [&](const char* name, const char* ids, const std::string& expected) {
++        put(profile / "main.ini", std::string("[vfs_config]\nPROFILES=") + ids + '\n' + profiles);
++        test(name, {"main.ini", "locations.ini"}, "Original VFS initialization failed",
++             "C|3\n" + expected);
++    };
++    configured("first", "W,A,B", w + a + b);
++    configured("middle", "A,W,B", a + w + b);
++    configured("last", "A,B,W", a + b + w);
++    configured("multi-last", "B,W,A", b + w + a);
++    configured("implicit", "A,B", a + b + implicit);
++    configured("implicit-multi", "B,A", b + a + implicit);
++    test("read-failure", {"main.ini", "locations.ini", "empty.ini"},
++         "Cannot read original VFS configuration", {}, 2);
++    put(profile / "badpath.ini",
++        "[vfs_config]\nPROFILES=A\n[PROFILE_A]\nPROFILE_ROOT=../assets/base\nLOCATIONS=Z\n"
++        "[LOC_Z]\nTYPE=INVALID\nPATH=Data\nVFS_PATH=Bad:Name\n");
++    test("bad-path", {"badpath.ini"}, "Absolute virtual VFS path is unsupported");
++    put(profile / "duplicate.ini", "[vfs_config]\nPROFILES=W,X\n" + profiles);
++    test("duplicate", {"duplicate.ini"}, "Original VFS configuration declares multiple writable profiles");
++    test("no-profiles", {"empty.ini"}, "Original VFS configuration declares no profiles");
++    test("no-files", {}, "Original VFS configuration list is empty");
++    test("no-locations", {"noloc.ini"}, "Original readonly VFS profile has no locations");
++    test("bad-type", {"badtype.ini"}, "Unsupported original VFS location type");
++    if (record) std::cout.write(observed.data(), static_cast<std::streamsize>(observed.size()));
++}
++}
++
++#ifdef P710_TEST_RUST_INI
++namespace {
++void mountAbi() {
++    static_assert(sizeof(Ja2IniMount) == 8 && alignof(Ja2IniMount) == 4);
++    static_assert(offsetof(Ja2IniMount, action) == 0);
++    static_assert(offsetof(Ja2IniMount, writable) == 4);
++    static_assert(sizeof(Ja2IniMount::action) == 4 && sizeof(Ja2IniMount::writable) == 4);
++    const uint32_t tags[] = {
++        JA2_MOUNT_INVALID, JA2_MOUNT_READ_FILE, JA2_MOUNT_LIST_PROFILES,
++        JA2_MOUNT_READ_PROFILE, JA2_MOUNT_ADD_WRITABLE, JA2_MOUNT_ADD_READONLY,
++        JA2_MOUNT_READ_LOCATION, JA2_MOUNT_DEFAULT_WRITABLE, JA2_MOUNT_MOUNT,
++        JA2_MOUNT_EXCLUSIVE, JA2_MOUNT_NO_FILES, JA2_MOUNT_FILE_ERROR,
++        JA2_MOUNT_NO_PROFILES, JA2_MOUNT_DUPLICATE, JA2_MOUNT_NO_LOCATIONS,
++        JA2_MOUNT_MOUNT_ERROR
++    };
++    for (uint32_t i = 0; i < 16; ++i)
++        check(tags[i] == i, "mount action tag");
++
++    const uint32_t truth[8][8] = {
++        {10, 1, 0, 0, 0, 0, 0, 0},
++        {11, 11, 2, 1, 0, 0, 0, 0},
++        {12, 3, 0, 0, 0, 0, 0, 0},
++        {5, 0, 104, 0, 105, 0, 113, 0},
++        {14, 6, 0, 0, 114, 106, 0, 0},
++        {107, 6, 3, 6, 108, 106, 103, 106},
++        {0, 0, 0, 0, 108, 103, 0, 0},
++        {0, 0, 0, 0, 115, 0, 109, 0}
++    };
++    const auto step = [](uint8_t p, uint8_t w, uint8_t r, uint8_t m, uint32_t want) {
++        const auto got = ja2_ini_mount(p, w, r, m);
++        check(got.action == want % 100 && got.writable == want / 100,
++              "mount transition");
++    };
++    for (unsigned p = 0; p < 256; ++p)
++        for (unsigned w = 0; w < 2; ++w)
++            for (unsigned r = 0; r < 2; ++r)
++                for (unsigned m = 0; m < 2; ++m)
++                    step(p, w, r, m, p < 8 ? truth[p][4*w + 2*r + m] : 0);
++    for (unsigned p = 0; p < 8; ++p)
++        for (unsigned a = 0; a < 2; ++a)
++            for (unsigned b = 0; b < 2; ++b)
++                for (unsigned bad = 2; bad < 256; ++bad) {
++                    step(p, bad, a, b, 0);
++                    step(p, a, bad, b, 0);
++                    step(p, a, b, bad, 0);
++                }
++
++    const auto path = [](const auto& s, uint32_t want) {
++        check(ja2_ini_virtual_path(reinterpret_cast<const uint8_t*>(s),
++                                   sizeof(s) - 1) == want, "virtual path bytes");
++    };
++    path("", 0); path(".", 0); path("...", 0); path("a/..x\\x../", 0);
++    path("a//.\\\\b/", 0); path("\xff/\0/..\0", 0);
++    path("/", 1); path("\\", 1); path("/..", 1); path("\\..", 1);
++    path("a:b", 1); path("../a:b", 1); path("..\\\0:", 1);
++    path("..", 2); path("../a", 2); path("..\\a", 2);
++    path("a/../b", 2); path("a\\..\\b", 2); path("a/..", 2);
++    path("a\\..", 2); path("a\\../b", 2); path("\0/..", 2);
++
++    const uint8_t live[] = {'.', '.', 'x'};
++    check(ja2_ini_virtual_path(live, 0) == 0, "zero length");
++    check(ja2_ini_virtual_path(live, 1) == 0, "one byte");
++    check(ja2_ini_virtual_path(live, 2) == 2, "component at length boundary");
++    check(ja2_ini_virtual_path(live, 3) == 0, "full live range");
++    check(ja2_ini_virtual_path(nullptr, 0) == 3, "null empty range");
++    check(ja2_ini_virtual_path(nullptr, 1) == 3, "null nonempty range");
++    check(ja2_ini_virtual_path(live, size_t(-1) / 2 + 1) == 3, "oversized length");
++    const auto top = reinterpret_cast<const uint8_t*>(uintptr_t(-1));
++    check(ja2_ini_virtual_path(top, 2) == 3, "address wraparound");
++}
++}
++
++namespace {
++int overrideStep=-1;
++int overridePath=-1;
++std::vector<uint8_t> mountCalls;
++unsigned pathCalls=0;
++}
++
++extern "C" decltype(ja2_ini_mount) __real_ja2_ini_mount;
++extern "C" decltype(ja2_ini_virtual_path) __real_ja2_ini_virtual_path;
++extern "C" Ja2IniMount __wrap_ja2_ini_mount(uint8_t phase,uint8_t writable,uint8_t result,uint8_t more) {
++    auto step=__real_ja2_ini_mount(phase,writable,result,more);
++    if (overrideStep<0) return step;
++    mountCalls.push_back(phase);
++    if (phase==overrideStep) {
++        switch(phase) {
++        case 0: return {JA2_MOUNT_NO_FILES,0};
++        case 1: return {JA2_MOUNT_FILE_ERROR,0};
++        case 2: return {JA2_MOUNT_NO_PROFILES,0};
++        case 3: return {JA2_MOUNT_ADD_READONLY,writable};
++        case 4: return {JA2_MOUNT_NO_LOCATIONS,writable};
++        case 5: return {JA2_MOUNT_READ_LOCATION,writable};
++        case 6: return {JA2_MOUNT_INVALID,writable};
++        }
++    }
++    return step;
++}
++extern "C" uint32_t __wrap_ja2_ini_virtual_path(const uint8_t* name,size_t size) {
++    if (overridePath<0) return __real_ja2_ini_virtual_path(name,size);
++    ++pathCalls;
++    check(size==5 && name && std::string_view(reinterpret_cast<const char*>(name),size)=="A.xml",
++          "virtual path input");
++    return static_cast<uint32_t>(overridePath);
++}
++
++namespace {
++void mountDispatch(const fs::path& root) {
++    p710::NativeOptions options;
++    options.profile=options.settings=root/"profile";
++    options.temp=options.profile/"Maps/Temp";
++    options.assets={root/"assets"};
++    for (const auto& dir : {options.temp,options.profile/"Temp",options.profile/"ShadeTables",root/"assets"})
++        fs::create_directories(dir);
++    put(options.profile/"setup.ini","[vfs_config]\nPROFILES=W,A\n[PROFILE_W]\nWRITE=true\n"
++        "[PROFILE_A]\nPROFILE_ROOT=../assets\nLOCATIONS=L\n[LOC_L]\nTYPE=DIRECTORY\nPATH=\n");
++    const auto failWith=[](auto test,const char* expected) {
++        try { test(); }
++        catch(const std::runtime_error& ex) { check(std::string(ex.what())==expected,"forced VFS failure"); return; }
++        check(false,"expected VFS failure");
++    };
++    const char* errors[]={"Original VFS configuration list is empty","Cannot read original VFS configuration",
++        "Original VFS configuration declares no profiles","Readonly original VFS profile needs an explicit root",
++        "Original readonly VFS profile has no locations","Original VFS initialization failed",
++        "Original VFS initialization failed","Original VFS initialization failed"};
++    const std::vector<uint8_t> steps[]={{0},{0,1},{0,1,2},{0,1,2,3},{0,1,2,3,6,3,4},
++        {0,1,2,3,6,3,4,5},{0,1,2,3,6},{0,1,2,3,6,3,4,5,7}};
++    const std::string expected="C|2\nP|1|W|profile|1|1\nL|1|DIRECTORY||||0\nP|1|A|base|0|1\nL|1|DIRECTORY||||0\n";
++    for (int i=0;i<8;++i) {
++        MatrixCapture capture{options.profile.u8string(),options.assets.front().u8string(),{},expected,{},0};
++        MatrixCaptureScope scope(capture);
++        mountCalls.clear();
++        overrideStep=i;
++        failWith([&]{p710::InitializeNativeVFS(options,{"setup.ini"});},errors[i]);
++        check(mountCalls==steps[i],"forced VFS phase order");
++        check(capture.calls==unsigned(i==7),"no premature VFS initialization");
++    }
++    overrideStep=-1;
++    const char* messages[]={"Absolute virtual VFS path is unsupported",
++        "Parent traversal in virtual VFS path is unsupported","Invalid native virtual path input"};
++    for (int i=1;i<=3;++i) {
++        overridePath=i;
++        failWith([]{p710::CheckNativeVirtualPath("A.xml");},messages[i-1]);
++    }
++    check(pathCalls==3,"virtual path dispatch");
++    overridePath=-1;
++}
++}
++#endif
++
+ int main(int argc,char** argv) {
+     fs::path root;
+     try {
++        if (argc==3 && (std::string(argv[1])=="--mount" || std::string(argv[1])=="--mount-record"
++#ifdef P710_TEST_RUST_INI
++                || std::string(argv[1])=="--mount-dispatch"
++#endif
++            )) {
++            root=fs::absolute(argv[2]);
++            if (!fs::create_directory(root)) throw std::runtime_error("fresh VFS workspace required");
++            const bool record=std::string(argv[1])=="--mount-record";
++#ifdef P710_TEST_RUST_INI
++            if (std::string(argv[1])=="--mount-dispatch") mountDispatch(root);
++            else
++#endif
++            {
++                pathMatrix(record);
++                mountMatrix(root,record);
++            }
++            fs::remove_all(root);
++            if (!record) std::cout<<checks<<" native mount checks passed\n";
++            return std::cout.flush() ? 0 : 1;
++        }
++#ifdef P710_TEST_RUST_INI
++        if (argc==2 && std::string(argv[1])=="--mount-abi") {
++            mountAbi();
++            std::cout<<checks<<" native mount checks passed\n";
++            return 0;
++        }
++#endif
+         if(argc!=2) throw std::runtime_error("pass a fresh generated workspace fixture directory");
+         const std::string mode(argv[1]);
+         if (mode=="--arguments-record") {

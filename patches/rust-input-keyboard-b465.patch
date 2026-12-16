@@ -1,0 +1,535 @@
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index c2c0b77..f1c1c9c 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -32,16 +32,25 @@ std::size_t head=0, tail=0, count=0;
+ #endif
+ bool active=false, focused=false, terminal=false;
+ SDL_WindowID bound=0;
++#ifdef P710_RUST_INPUT
++Ja2InputKeyboard keyboard{};
++auto& modifiers=keyboard.modifiers;
++#else
+ UINT16 modifiers=0;
++#endif
+ SGPRect requestedRestriction{};
+ bool restrictionRequested=false;
+ sgp::NativePresentationGeometry restrictionGeometry{};
+ BOOLEAN x1Button=FALSE, x2Button=FALSE;
++#ifndef P710_RUST_INPUT
+ std::array<bool,6> sides{};
+ std::array<int,SDL_SCANCODE_COUNT> heldScan{};
+ std::array<unsigned,256> heldCount{};
++#endif
+ UINT32 position() { return static_cast<UINT16>(gusMouseXPos) | (static_cast<UINT32>(static_cast<UINT16>(gusMouseYPos))<<16); }
++#ifndef P710_RUST_INPUT
+ UINT32 translated(unsigned key) { return gsKeyTranslationTable[key+((modifiers & SHIFT_DOWN)==TRUE ? 256u : 0u)]; }
++#endif
+ #ifdef P710_RUST_INPUT
+ enum class QueueOp : UINT8 { Push, Pop, Filter, Peek, Mouse, Discard, Empty, Available };
+ bool queueStep(QueueOp op, InputAtom* atom=nullptr, UINT32 mask=0) {
+@@ -107,7 +116,12 @@ void release(bool flush)
+         discard();
+     }
+ #endif
++#ifdef P710_RUST_INPUT
++    std::memset(gfKeyState,0,sizeof(gfKeyState));
++    keyboard={};
++#else
+     std::memset(gfKeyState,0,sizeof(gfKeyState)); sides.fill(false); heldScan.fill(0); heldCount.fill(0); modifiers=0;
++#endif
+     gfLeftButtonState=gfRightButtonState=gfMiddleButtonState=x1Button=x2Button=FALSE; gsMouseWheelDeltaValue=0;
+ #ifdef P710_RUST_INPUT
+     const auto releases = ja2_input_release(state);
+@@ -160,11 +174,7 @@ static_assert(SDL_SCANCODE_APOSTROPHE == 52 && SDL_SCANCODE_CAPSLOCK == 57 && SD
+ static_assert(SDL_SCANCODE_SCROLLLOCK == 71 && SDL_SCANCODE_PAUSE == 72);
+ static_assert(SHIFT_DOWN == 1 && CTRL_DOWN == 2 && ALT_DOWN == 4);
+ static_assert(KEY_DOWN == 1 && KEY_UP == 2 && KEY_REPEAT == 4);
+-UINT8 sideMask()
+-{
+-    return static_cast<UINT8>(sides[0] | (sides[1] << 1) | (sides[2] << 2) |
+-                              (sides[3] << 3) | (sides[4] << 4) | (sides[5] << 5));
+-}
++static_assert(std::size(gfKeyState)==256 && std::size(keyboard.scans)==SDL_SCANCODE_COUNT);
+ #else
+ int side(SDL_Scancode s)
+ {
+@@ -225,28 +235,12 @@ void sink(void*, const SDL_Event* e)
+     if (e->type==SDL_EVENT_KEY_DOWN || e->type==SDL_EVENT_KEY_UP) {
+         const int s=static_cast<int>(e->key.scancode); if (s<0 || s>=SDL_SCANCODE_COUNT) return;
+ #ifdef P710_RUST_INPUT
+-        const bool down = e->type == SDL_EVENT_KEY_DOWN;
+-        auto& held = heldScan[static_cast<std::size_t>(s)];
+-        const auto decoded = ja2_input_decode(s,(e->key.mod & SDL_KMOD_NUM) != 0,held);
+-        if (decoded.side >= 0) {
+-            const auto m = static_cast<std::size_t>(decoded.side);
+-            if (m >= sides.size()) return;
+-            sides[m] = down;
+-            modifiers = ja2_input_modifiers(sideMask());
+-            gfKeyState[SHIFT] = (modifiers & SHIFT_DOWN) != 0;
+-            gfKeyState[CTRL] = (modifiers & CTRL_DOWN) != 0;
+-            gfKeyState[ALT] = (modifiers & ALT_DOWN) != 0;
+-            gfSGPInputReceived = TRUE;
+-            return;
+-        }
+-        if (decoded.key < 0 || decoded.key >= 256) return;
+-        const auto key = static_cast<UINT8>(decoded.key);
+-        const auto next = ja2_input_step(key,held,heldCount[key],gfKeyState[key],down);
++        const auto action = ja2_input_key(&keyboard,gfKeyState,s,(e->key.mod & SDL_KMOD_NUM) != 0,
++                                          e->type == SDL_EVENT_KEY_DOWN);
++        if (action.accepted != 1 || action.translation >= 512) return;
++        if (action.event != 0 && action.event != KEY_DOWN && action.event != KEY_REPEAT && action.event != KEY_UP) return;
+         gfSGPInputReceived = TRUE;
+-        held = next.held;
+-        heldCount[key] = next.count;
+-        gfKeyState[key] = static_cast<BOOLEAN>(next.pressed);
+-        if (next.event) QueueEvent(static_cast<UINT16>(next.event),translated(key),position());
++        if (action.event) QueueEvent(action.event,gsKeyTranslationTable[action.translation],position());
+ #else
+         const bool down=e->type==SDL_EVENT_KEY_DOWN; const int m=side(e->key.scancode);
+         if (m>=0) { sides[static_cast<std::size_t>(m)]=down; gfKeyState[SHIFT]=static_cast<BOOLEAN>(sides[0]||sides[1]); gfKeyState[CTRL]=static_cast<BOOLEAN>(sides[2]||sides[3]); gfKeyState[ALT]=static_cast<BOOLEAN>(sides[4]||sides[5]); modifiers=static_cast<UINT16>((gfKeyState[SHIFT]?SHIFT_DOWN:0)|(gfKeyState[CTRL]?CTRL_DOWN:0)|(gfKeyState[ALT]?ALT_DOWN:0)); gfSGPInputReceived=TRUE; return; }
+@@ -312,11 +306,7 @@ bool NativeBindingKeyDown(UINT8 code)
+ {
+     if (!SDL_IsMainThread() || !active || !focused || terminal || !bound) return false;
+ #ifdef P710_RUST_INPUT
+-    const auto direct = ja2_input_direct(code,buttonMask(),sideMask());
+-    if (direct >= 0) return direct != 0;
+-    for (const int held : heldScan) {
+-        if (held && ja2_input_binding(static_cast<UINT8>(held - 1)) == code) return true;
+-    }
++    return ja2_input_bound(&keyboard,code,buttonMask()) == 1;
+ #else
+     switch (code) {
+     case 0x01: return gfLeftButtonState != FALSE;
+@@ -349,8 +339,8 @@ bool NativeBindingKeyDown(UINT8 code)
+         else if (key==235) binding=0x2e;
+         if (binding==code) return true;
+     }
+-#endif
+     return false;
++#endif
+ }
+ bool IsNativeGameMouseEvent(UINT16 type) {
+ #ifdef P710_RUST_INPUT
+@@ -390,7 +380,11 @@ extern "C" BOOLEAN InitializeInputManager(void)
+     if (!sgp::NativeVideoInputInfo(id,w,h,ww,wh) || w>32768 || h>32768 || w<=0 || h<=0) return FALSE;
+     if (active) return static_cast<BOOLEAN>(bound==id && !terminal);
+     if (!sgp::AttachNativeVideoInput(sink,&active)) return FALSE;
++#ifdef P710_RUST_INPUT
++    discard(); bound=id; active=true; terminal=false; keyboard={};
++#else
+     discard(); bound=id; active=true; terminal=false; modifiers=0; sides.fill(false); heldScan.fill(0); heldCount.fill(0);
++#endif
+     std::memset(gfKeyState,0,sizeof(gfKeyState)); gfLeftButtonState=gfRightButtonState=gfMiddleButtonState=x1Button=x2Button=FALSE;
+     gusMouseXPos=static_cast<INT16>(w/2); gusMouseYPos=static_cast<INT16>(h/2); gsMouseWheelDeltaValue=0; gfTrackMousePos=gfSGPInputReceived=FALSE;
+     const auto flags=SDL_GetWindowFlags(SDL_GetWindowFromID(id)); focused=(flags & SDL_WINDOW_INPUT_FOCUS)!=0 && (flags & SDL_WINDOW_HIDDEN)==0;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 428c60e..29d1e2a 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -895,6 +895,7 @@ if(P710_IMAGES)
+     target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=SDL_GetTicks" "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
+       "LINKER:--wrap=_ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE")
+     add_test(NAME input.mouse_matrix COMMAND p710_native_keyboard_tests --mouse)
++    add_test(NAME input.key_sequence COMMAND p710_native_keyboard_tests --keys)
+     add_test(NAME input.ring_sequence COMMAND p710_native_keyboard_tests --ring)
+     add_test(NAME input.queue_matrix COMMAND p710_native_keyboard_tests --queue)
+     if(P710_RUST_INPUT)
+@@ -903,7 +904,7 @@ if(P710_IMAGES)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release queue queue_pending inside)
++      foreach(symbol IN ITEMS key bound button wheel is_mouse release queue queue_pending inside)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index e3baecc..c6623e7 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -16,6 +16,9 @@ constexpr UINT32 xy=0x34561234u;
+ 
+ constexpr std::size_t queueCapacity=256;
+ #ifdef P710_RUST_INPUT
++auto& heldCount=keyboard.counts;
++auto& heldScan=keyboard.scans;
++auto& sides=keyboard.sides;
+ auto& head=ring.head;
+ auto& tail=ring.tail;
+ auto& count=ring.count;
+@@ -40,12 +43,15 @@ void reset() {
+     resetGeneration=0;
+ #ifdef P710_RUST_INPUT
+     ring={};
++    keyboard={};
+ #else
+     fifo.fill({}); head=tail=count=0;
+ #endif
+     active=focused=true; terminal=false; bound=1; modifiers=0;
+     requestedRestriction={}; restrictionRequested=false; restrictionGeometry={};
++#ifndef P710_RUST_INPUT
+     sides.fill(false); heldScan.fill(0); heldCount.fill(0);
++#endif
+     std::memset(gfKeyState,0,sizeof gfKeyState);
+     gfSGPInputReceived=FALSE;
+     gfLeftButtonState=gfRightButtonState=gfMiddleButtonState=x1Button=x2Button=FALSE;
+@@ -76,7 +82,7 @@ void state(int scan, int h, unsigned bits, bool received) {
+     const bool sh=bits&3, ct=bits&12, al=bits&48;
+     check(modifiers==((sh?SHIFT_DOWN:0)|(ct?CTRL_DOWN:0)|(al?ALT_DOWN:0)));
+     for (unsigned i=0;i<6;++i) check(sides[i]==bool(bits&(1u<<i)));
+-    for (std::size_t i=0;i<heldScan.size();++i) check(heldScan[i]==(int(i)==scan?h:0));
++    for (std::size_t i=0;i<std::size(heldScan);++i) check(heldScan[i]==(int(i)==scan?h:0));
+     for (int i=0;i<256;++i) {
+         check(heldCount[static_cast<std::size_t>(i)]==unsigned(i+1==h));
+         check(gfKeyState[i]==static_cast<BOOLEAN>(i+1==h ||
+@@ -96,7 +102,7 @@ void matrix() {
+     const auto binding=[](int c){ return sgp::NativeBindingKeyDown(static_cast<UINT8>(c)); };
+     bool empty[256]{};
+     for (int c=0;c<256;++c) { empty[c]=binding(c); check(!empty[c]); }
+-    check(heldScan.size()>=512);
++    check(std::size(heldScan)>=512);
+     for (int i=0;i<512;++i) {
+         const auto s=static_cast<SDL_Scancode>(i);
+         unsigned bit=0;
+@@ -183,87 +189,156 @@ void matrix() {
+ 
+ #ifdef P710_RUST_INPUT
+ namespace input_test {
+-unsigned mutations = 0;
+-std::array<unsigned,5> calls{};
+-extern "C" Ja2InputKey __real_ja2_input_decode(INT32,UINT8,INT32);
+-extern "C" UINT16 __real_ja2_input_modifiers(UINT8);
+-extern "C" Ja2InputStep __real_ja2_input_step(UINT8,INT32,UINT32,UINT8,UINT8);
+-extern "C" INT32 __real_ja2_input_direct(UINT8,UINT8,UINT8);
+-extern "C" UINT8 __real_ja2_input_binding(UINT8);
+-extern "C" Ja2InputKey __wrap_ja2_input_decode(INT32 scan, UINT8 lock, INT32 held) {
+-    ++calls[0];
+-    auto value = __real_ja2_input_decode(scan,lock,held);
+-    if (mutations == 1) value.key = 66;
+-    if (mutations == 6) value.side = 6;
+-    if (mutations == 7) value.key = 256;
+-    return value;
+-}
+-extern "C" UINT16 __wrap_ja2_input_modifiers(UINT8 bits) {
+-    ++calls[1];
+-    const auto value = __real_ja2_input_modifiers(bits);
+-    return mutations == 2 ? CTRL_DOWN : value;
+-}
+-extern "C" Ja2InputStep __wrap_ja2_input_step(UINT8 k,INT32 held,UINT32 n,UINT8 pressed,UINT8 down) {
+-    ++calls[2];
+-    auto value = __real_ja2_input_step(k,held,n,pressed,down);
+-    if (mutations == 3) value.event = KEY_UP;
+-    return value;
+-}
+-extern "C" INT32 __wrap_ja2_input_direct(UINT8 code,UINT8 buttons,UINT8 bits) {
+-    ++calls[3];
+-    const auto value = __real_ja2_input_direct(code,buttons,bits);
+-    return mutations == 4 ? 1 : value;
+-}
+-extern "C" UINT8 __wrap_ja2_input_binding(UINT8 k) {
+-    ++calls[4];
+-    const auto value = __real_ja2_input_binding(k);
+-    return mutations == 5 ? 90 : value;
++unsigned mutations = 0, keyCalls = 0, boundCalls = 0;
++extern "C" Ja2InputKeyAction __real_ja2_input_key(Ja2InputKeyboard*,uint8_t*,int32_t,uint8_t,uint8_t);
++extern "C" uint8_t __real_ja2_input_bound(const Ja2InputKeyboard*,uint8_t,uint8_t);
++extern "C" Ja2InputKeyAction __wrap_ja2_input_key(Ja2InputKeyboard* s,uint8_t* k,int32_t scan,uint8_t num,uint8_t down) {
++    ++keyCalls;
++    Ja2InputKeyboard scratch;
++    uint8_t keys[256];
++    if (mutations >= 6) {
++        check(s == &keyboard && k == gfKeyState);
++        scratch = *s;
++        std::memcpy(keys,k,sizeof keys);
++        s = &scratch; k = keys;
++    }
++    auto a = __real_ja2_input_key(s,k,scan,num,down);
++    switch (mutations) {
++    case 1: a.translation = 511; break;
++    case 2: a.event = 2; break;
++    case 3: a.event = 0; break;
++    case 6: a.accepted = 0; break;
++    case 7: a.accepted = 2; break;
++    case 8: a.event = 3; break;
++    case 9: a.event = 255; break;
++    case 10: a.translation = 512; break;
++    case 11: a.event = 0; a.translation = 65535; break;
++    }
++    return a;
++}
++extern "C" uint8_t __wrap_ja2_input_bound(const Ja2InputKeyboard* s,uint8_t code,uint8_t buttons) {
++    ++boundCalls;
++    const auto b = __real_ja2_input_bound(s,code,buttons);
++    if (mutations == 4 && code == 1) return 1;
++    if (mutations == 5) return code == 90 || (code != 65 && b);
++    return b;
+ }
+ void abi() {
+-    static_assert(sizeof(Ja2InputKey) == 8 && sizeof(Ja2InputStep) == 16);
+-    for (auto scan : {-1,512,INT32_MIN,INT32_MAX}) {
+-        const auto key = ja2_input_decode(scan,1,1);
+-        check(key.side == -1 && key.key == -1);
++    static_assert(sizeof(Ja2InputKeyboard) == 3080 && alignof(Ja2InputKeyboard) == 4);
++    static_assert(offsetof(Ja2InputKeyboard,scans) == 0 &&
++                  offsetof(Ja2InputKeyboard,counts) == 2048 &&
++                  offsetof(Ja2InputKeyboard,sides) == 3072 &&
++                  offsetof(Ja2InputKeyboard,modifiers) == 3078);
++    static_assert(sizeof(Ja2InputKeyAction) == 4 && alignof(Ja2InputKeyAction) == 2);
++    static_assert(offsetof(Ja2InputKeyAction,accepted) == 0 &&
++                  offsetof(Ja2InputKeyAction,event) == 1 &&
++                  offsetof(Ja2InputKeyAction,translation) == 2);
++    Ja2InputKeyboard s{};
++    uint8_t keys[256]{};
++    auto action = [](Ja2InputKeyAction a,unsigned ok,unsigned event,unsigned index) {
++        check(a.accepted == ok && a.event == event && a.translation == index);
++    };
++    auto run = [&](int32_t scan,uint8_t num,uint8_t down,unsigned event,unsigned index) {
++        action(__real_ja2_input_key(&s,keys,scan,num,down),1,event,index);
++    };
++    auto reject = [&](Ja2InputKeyboard* p,uint8_t* k,int32_t scan,uint8_t num,uint8_t down) {
++        const auto before = s;
++        uint8_t saved[256];
++        std::memcpy(saved,keys,sizeof keys);
++        action(__real_ja2_input_key(p,k,scan,num,down),0,0,0);
++        check(!std::memcmp(&before,&s,sizeof s) && !std::memcmp(saved,keys,sizeof keys));
++    };
++    constexpr auto a = SDL_SCANCODE_A, kp = SDL_SCANCODE_KP_1;
++    s.scans[a] = 66; s.counts[65] = UINT32_MAX; keys[65] = 255;
++    s.sides[5] = 1; s.modifiers = 0xffff;
++    for (auto scan : {-1,512,INT32_MIN,INT32_MAX}) reject(&s,keys,scan,1,1);
++    reject(&s,keys,SDL_SCANCODE_UNKNOWN,0,1);
++    reject(nullptr,keys,a,1,1); reject(&s,nullptr,a,0,0);
++    reject(nullptr,nullptr,a,0,1);
++    for (uint8_t v : std::array<uint8_t,2>{2,255}) { reject(&s,keys,a,v,1); reject(&s,keys,a,1,v); }
++    for (auto h : {-1,257,INT32_MIN,INT32_MAX}) {
++        s.scans[a] = h;
++        reject(&s,keys,a,0,1); reject(&s,keys,a,1,0);
+     }
+-    check(ja2_input_decode(SDL_SCANCODE_LALT,0,0).side == 4);
+-    check(ja2_input_decode(SDL_SCANCODE_KP_1,1,237).key == 236);
+-    check(ja2_input_decode(SDL_SCANCODE_KP_1,0,226).key == 225);
+-    check(ja2_input_decode(0,0,257).key == -1);
++    s = {}; keys[65] = 0;
++    const SDL_Scancode sideCodes[]{SDL_SCANCODE_LSHIFT,SDL_SCANCODE_RSHIFT,SDL_SCANCODE_LCTRL,
++                               SDL_SCANCODE_RCTRL,SDL_SCANCODE_LALT,SDL_SCANCODE_RALT};
+     for (unsigned bits = 0; bits < 64; ++bits) {
+-        const auto b = static_cast<UINT8>(bits);
+-        const auto flags = ((bits&3)?1:0) | ((bits&12)?2:0) | ((bits&48)?4:0);
+-        check(ja2_input_modifiers(b) == flags);
+-        for (unsigned j = 0; j < 6; ++j)
+-            check(ja2_input_direct(static_cast<UINT8>(0xa0+j),0,b) == int((bits>>j)&1));
++        for (unsigned j = 0; j < 6; ++j) run(sideCodes[j],0,static_cast<uint8_t>((bits >> j)&1),0,0);
++        const unsigned flags = ((bits&3)?1:0) | ((bits&12)?2:0) | ((bits&48)?4:0);
++        check(s.modifiers == flags);
++        for (unsigned j = 0; j < 3; ++j) check(keys[16+j] == ((flags >> j)&1));
++        for (unsigned j = 0; j < 6; ++j) {
++            check(s.sides[j] == ((bits >> j)&1));
++            check(__real_ja2_input_bound(&s,static_cast<uint8_t>(0xa0+j),31) == ((bits >> j)&1));
++        }
++    }
++    check(!__real_ja2_input_bound(&s,65,31) && !__real_ja2_input_bound(nullptr,65,0));
++    check(__real_ja2_input_bound(&s,1,1) == 1 && !__real_ja2_input_bound(&s,1,30));
++    keys[240] = 7; keys[254] = 128;
++    check(!__real_ja2_input_bound(&s,12,0) && !__real_ja2_input_bound(&s,0x21,0));
++    s.scans[kp] = 241; s.scans[a] = 255;
++    check(__real_ja2_input_bound(&s,12,0) == 1 && __real_ja2_input_bound(&s,0x21,0) == 1);
++    s = {}; std::memset(keys,0,sizeof keys);
++    run(SDL_SCANCODE_RETURN,0,1,1,13);
++    run(SDL_SCANCODE_KP_ENTER,1,1,4,13);
++    check(s.scans[SDL_SCANCODE_RETURN] == 14 && s.scans[SDL_SCANCODE_KP_ENTER] == 14 && s.counts[13] == 2);
++    keys[13] = 99;
++    run(SDL_SCANCODE_RETURN,1,0,0,0);
++    check(!s.scans[SDL_SCANCODE_RETURN] && s.counts[13] == 1 && keys[13] == 99);
++    run(SDL_SCANCODE_KP_ENTER,0,1,4,13);
++    check(s.scans[SDL_SCANCODE_KP_ENTER] == 14 && s.counts[13] == 1);
++    run(SDL_SCANCODE_KP_ENTER,0,0,2,13);
++    run(SDL_SCANCODE_KP_ENTER,1,0,0,0);
++    check(!s.scans[SDL_SCANCODE_KP_ENTER] && !s.counts[13] && !keys[13]);
++    for (uint8_t n = 0; n < 2; ++n) {
++        const unsigned k = n ? 236u : 225u;
++        s.scans[kp] = static_cast<int32_t>(k+1); s.counts[k] = 1; keys[k] = 1;
++        run(kp,n,1,4,k); run(kp,static_cast<uint8_t>(1-n),0,2,k);
++        check(!s.scans[kp] && !s.counts[k] && !keys[k]);
+     }
+-    check(ja2_input_direct(65,31,63) == -1);
+-    check(ja2_input_binding(240) == 12);
+-    check(ja2_input_binding(254) == 0x21);
+-    const auto step = ja2_input_step(13,14,2,1,0);
+-    check(!step.held && step.count == 1 && step.pressed == 1 && !step.event);
+-    const auto repeat = ja2_input_step(13,14,1,1,1);
+-    check(repeat.held == 14 && repeat.count == 1 && repeat.event == KEY_REPEAT);
++    s.scans[kp] = 256; s.modifiers = 0xffff; keys[255] = 17;
++    run(kp,0,0,2,511);
++    check(!s.scans[kp] && !s.counts[255] && !keys[255]);
++    s.modifiers = 0xfffe; s.counts[65] = UINT32_MAX; keys[65] = 255;
++    run(a,0,1,4,65);
++    check(s.scans[a] == 66 && !s.counts[65] && keys[65]);
++    run(a,1,0,2,65);
++    check(!s.scans[a] && !s.counts[65] && !keys[65]);
+ }
+ void dispatch() {
+-    reset(); mutations = 1;
+-    key(SDL_SCANCODE_A,true);
+-    check(heldScan[SDL_SCANCODE_A] == 67 && gfKeyState[66] && !gfKeyState[65]);
+-    reset(); mutations = 2;
+-    key(SDL_SCANCODE_LSHIFT,true);
+-    check(modifiers == CTRL_DOWN && !gfKeyState[SHIFT] && gfKeyState[CTRL]);
+-    reset(); mutations = 3;
+-    key(SDL_SCANCODE_A,true);
+-    check(count == 1 && queueSlot(0).usEvent == KEY_UP && gfKeyState[65]);
+-    mutations = 4;
+-    check(sgp::NativeBindingKeyDown(1));
+-    mutations = 5;
+-    check(sgp::NativeBindingKeyDown(90) && !sgp::NativeBindingKeyDown(65));
+-    for (mutations = 6; mutations <= 7; ++mutations) {
++    const auto old511=gsKeyTranslationTable[511];
++    gsKeyTranslationTable[511]=static_cast<UINT16>(gsKeyTranslationTable[65]^0xffffu);
++    for (mutations = 1; mutations <= 3; ++mutations) {
+         reset();
++        const auto calls = keyCalls;
+         key(SDL_SCANCODE_A,true);
+-        check(!gfSGPInputReceived && !count && !heldScan[SDL_SCANCODE_A]);
++        check(keyCalls == calls+1 && gfSGPInputReceived && heldScan[SDL_SCANCODE_A] == 66 &&
++              keyboard.counts[65] == 1 && gfKeyState[65] && !gfKeyState[66]);
++        check(count == (mutations != 3));
++        if (count) check(queueSlot(0).usEvent == (mutations == 2 ? KEY_UP : KEY_DOWN) &&
++                         queueSlot(0).usParam == gsKeyTranslationTable[mutations == 1 ? 511 : 65]);
+     }
+-    check(calls == std::array<unsigned,5>{5,1,2,3,2});
++    gsKeyTranslationTable[511]=old511;
++    const auto calls = boundCalls;
++    mutations = 4; check(sgp::NativeBindingKeyDown(1));
++    mutations = 5; check(sgp::NativeBindingKeyDown(90) && !sgp::NativeBindingKeyDown(65));
++    check(boundCalls == calls+3);
++    for (mutations = 6; mutations <= 11; ++mutations) {
++        reset();
++        const auto before = keyboard;
++        const auto h = head, t = tail;
++        uint8_t keys[256];
++        std::memcpy(keys,gfKeyState,sizeof keys);
++        key(SDL_SCANCODE_A,true);
++        check(!gfSGPInputReceived && !count && head == h && tail == t &&
++              !std::memcmp(&before,&keyboard,sizeof before) && !std::memcmp(keys,gfKeyState,sizeof keys));
++    }
++    mutations = 0; reset();
++    key(SDL_SCANCODE_LSHIFT,true);
++    check(gfSGPInputReceived && !count && modifiers == SHIFT_DOWN && keyboard.sides[0] == 1 &&
++          gfKeyState[16] && !gfKeyState[17] && sgp::NativeBindingKeyDown(0xa0));
++    reset();
+ }
+ }
+ #endif
+@@ -288,11 +363,85 @@ extern "C" Uint64 SDLCALL __wrap_SDL_GetTicks() {
+     return ringClockActive ? 0xffffff01ULL + ringClockCalls++ : __real_SDL_GetTicks();
+ }
+ 
++struct ClockScope {
++    ClockScope() { ringClockCalls = 0; ringClockActive = true; }
++    ~ClockScope() { ringClockActive = false; }
++};
++
++void keySequence(bool record) {
++    ClockScope clockScope;
++    reset();
++    std::array<UINT16,512> original{};
++    std::copy_n(gsKeyTranslationTable,original.size(),original.begin());
++    for (unsigned i=0;i<original.size();++i) gsKeyTranslationTable[i]=static_cast<UINT16>(0x3000u+i);
++    const auto le=[](Uint64 value,unsigned bytes) {
++        for (;bytes;--bytes,value>>=8) std::cout.put(static_cast<char>(value&255u));
++    };
++    const auto capture=[&] {
++        if (!record) return;
++        le(gfSGPInputReceived,1); le(modifiers,2);
++        for (auto v:sides) le(v,1);
++        for (auto v:heldScan) le(static_cast<UINT32>(v),4);
++        for (auto v:heldCount) le(v,4);
++        for (auto v:gfKeyState) le(v,1);
++        for (unsigned i=0;i<256;++i) le(sgp::NativeBindingKeyDown(static_cast<UINT8>(i)),1);
++        le(head,4); le(tail,4); le(count,4); le(ringClockCalls,8);
++        for (const auto& a:queueSlots()) {
++            le(a.uiTimeStamp,4); le(a.usKeyState,2); le(a.usEvent,2);
++            le(a.usParam,4); le(a.uiParam,4);
++        }
++    };
++    const auto send=[&](SDL_Scancode scan,bool down,UINT16 event=0,int code=0,SDL_Keymod mod=0) {
++        const auto before=count;
++        const auto ticks=ringClockCalls;
++        key(scan,down,mod);
++        check(bool(gfSGPInputReceived)==(scan!=SDL_SCANCODE_UNKNOWN));
++        queued(before,event,code+1);
++        check(ringClockCalls==ticks+(event!=0));
++        capture();
++    };
++    capture();
++    send(SDL_SCANCODE_UNKNOWN,true);
++    send(SDL_SCANCODE_A,false);
++    gfKeyState[65]=0x80;
++    send(SDL_SCANCODE_A,true,KEY_REPEAT,65);
++    send(SDL_SCANCODE_LSHIFT,true);
++    send(SDL_SCANCODE_RSHIFT,true);
++    send(SDL_SCANCODE_LSHIFT,false);
++    check(sgp::NativeBindingKeyDown(0xa1) && !sgp::NativeBindingKeyDown(0xa0));
++    send(SDL_SCANCODE_A,true,KEY_REPEAT,65);
++    send(SDL_SCANCODE_A,false,KEY_UP,65);
++    check(queueSlot(0).usParam==0x3041 && queueSlot(1).usParam==0x3141);
++    send(SDL_SCANCODE_RSHIFT,false);
++    send(SDL_SCANCODE_LCTRL,true);
++    send(SDL_SCANCODE_RALT,true);
++    send(SDL_SCANCODE_RETURN,true,KEY_DOWN,13);
++    send(SDL_SCANCODE_KP_ENTER,true,KEY_REPEAT,13);
++    check(heldCount[13]==2);
++    send(SDL_SCANCODE_RETURN,false);
++    check(heldCount[13]==1 && sgp::NativeBindingKeyDown(13));
++    send(SDL_SCANCODE_KP_ENTER,false,KEY_UP,13);
++    send(SDL_SCANCODE_KP_1,true,KEY_DOWN,225,SDL_KMOD_NUM);
++    send(SDL_SCANCODE_KP_1,true,KEY_REPEAT,225);
++    send(SDL_SCANCODE_KP_1,false,KEY_UP,225);
++    send(SDL_SCANCODE_KP_1,true,KEY_DOWN,236);
++    send(SDL_SCANCODE_KP_1,false,KEY_UP,236,SDL_KMOD_NUM);
++    DequeueAllKeyBoardEvents();
++    gsKeyTranslationTable[66]=gsKeyTranslationTable[65];
++    send(SDL_SCANCODE_RSHIFT,true);
++    send(SDL_SCANCODE_B,true,KEY_DOWN,66);
++    send(SDL_SCANCODE_C,true,KEY_DOWN,67);
++    send(SDL_SCANCODE_A,true,KEY_DOWN,65);
++    release(true);
++    check(!modifiers && count==2 && !sgp::NativeBindingKeyDown(65));
++    check(queueSlot(0).usEvent==KEY_UP && queueSlot(0).usParam==0x3041 &&
++          queueSlot(1).usEvent==KEY_UP && queueSlot(1).usParam==0x3043);
++    capture();
++    std::copy(original.begin(),original.end(),gsKeyTranslationTable);
++}
++
+ void ringSequence(bool record) {
+-    struct ClockScope {
+-        ClockScope() { ringClockCalls = 0; ringClockActive = true; }
+-        ~ClockScope() { ringClockActive = false; }
+-    } clockScope;
++    ClockScope clockScope;
+     auto le = [&](Uint64 value, unsigned bytes) {
+         if (record) for (; bytes; --bytes, value >>= 8)
+             std::cout.put(static_cast<char>(value & 255u));
+@@ -764,7 +913,7 @@ void mouseMatrix()
+     constexpr auto maxGen=std::numeric_limits<std::uint64_t>::max();
+     const auto setup=[&] {
+         reset(); head=tail=251; modifiers=mods; gsMouseWheelDeltaValue=-17;
+-        sides.fill(true); heldScan[SDL_SCANCODE_LSHIFT]=SHIFT; heldCount[SHIFT]=2;
++        std::fill(std::begin(sides),std::end(sides),true); heldScan[SDL_SCANCODE_LSHIFT]=SHIFT; heldCount[SHIFT]=2;
+         gfKeyState[SHIFT]=gfKeyState[CTRL]=gfKeyState[ALT]=TRUE;
+     };
+     const auto cleared=[&](std::uint64_t gen) {
+@@ -925,6 +1074,13 @@ int main(int argc,char** argv) {
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
+         const bool mouse = !std::strcmp(argv[1],"--mouse");
+         const bool queue = !std::strcmp(argv[1],"--queue");
++        const bool keyRecord = !std::strcmp(argv[1],"--keys-record");
++        if (keyRecord || !std::strcmp(argv[1],"--keys")) {
++            input_test::keySequence(keyRecord);
++            SDL_Quit();
++            if (!keyRecord) std::cout<<"PASS: "<<input_test::checks<<" key sequence checks\n";
++            return std::cout ? 0 : 1;
++        }
+         const bool ringRecord = !std::strcmp(argv[1],"--ring-record");
+         if (ringRecord || !std::strcmp(argv[1],"--ring")) {
+             input_test::ringSequence(ringRecord);

@@ -1,0 +1,744 @@
+diff --git a/Strategic/Queen Command.cpp b/Strategic/Queen Command.cpp
+index 53193ff..816b3d8 100644
+--- a/Strategic/Queen Command.cpp	
++++ b/Strategic/Queen Command.cpp	
+@@ -1,6 +1,9 @@
+ //Queen Command.c
+ 
+ 	#include "Queen Command.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 	#include "Overhead Types.h"
+ 	#include "strategicmap.h"
+ 	#include "Soldier Init List.h"
+@@ -2667,7 +2670,12 @@ BOOLEAN SaveUnderGroundSectorInfoToSaveGame( HWFILE hFile )
+ 
+ 
+ 	//Write how many nodes there are
++#ifdef P710_RUST_SAVE
++	const auto count = ja2_save_sector_encode(uiNumOfRecords);
++	FileWrite(hFile, count.bytes, sizeof count.bytes, &uiNumBytesWritten);
++#else
+ 	FileWrite( hFile, &uiNumOfRecords, sizeof( UINT32 ), &uiNumBytesWritten );
++#endif
+ 	if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 	{
+ 		return(FALSE);
+@@ -2706,10 +2714,17 @@ BOOLEAN LoadUnderGroundSectorInfoFromSavedGame(CHAR8** ppBuffer)
+ 	};
+ 
+ 	//Read in the number of nodes stored
++#ifdef P710_RUST_SAVE
++	Ja2SectorCount count{};
++	if (!LoadDataFromBuffer(count.bytes, *ppBuffer, sizeof count.bytes, "uiNumOfRecords"))
++		return false;
++	uiNumOfRecords = ja2_save_sector_decode(count);
++#else
+ 	if (!LoadDataFromBuffer(&uiNumOfRecords, *ppBuffer, sizeof(UINT32), "uiNumOfRecords"))
+ 	{
+ 		return false;
+ 	}
++#endif
+ 	if (!LoadBufferContainsElements(*ppBuffer, uiNumOfRecords,
+ 			sizeof(UNDERGROUND_SECTORINFO), 0, "underground sector list"))
+ 	{
+@@ -2769,6 +2784,12 @@ UNDERGROUND_SECTORINFO* FindUnderGroundSector( INT16 sMapX, INT16 sMapY, UINT8 b
+ {
+ 	UNDERGROUND_SECTORINFO *pUnderground;
+ 	pUnderground = gpUndergroundSectorInfoHead;
++#ifdef P710_RUST_SAVE
++	const auto search = ja2_save_sector_search(sMapX, sMapY, 0);
++	if (!search.possible) return nullptr;
++	sMapX = search.x;
++	sMapY = search.y;
++#endif
+ 
+ 	//Loop through all the underground sectors looking for specified sector
+ 	while( pUnderground )
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+index a9b6fb5..4a92cd2 100644
+--- a/Tactical/Tactical Save.cpp	
++++ b/Tactical/Tactical Save.cpp	
+@@ -1,4 +1,7 @@
+ 	#include "types.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 	#include "MemMan.h"
+ 	#include "message.h"
+ 	#include "Items.h"
+@@ -2421,6 +2424,46 @@ BOOLEAN AddRottingCorpseToUnloadedSectorsRottingCorpseFile( INT16 sMapX, INT16 s
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++static_assert(MINIMUM_VALID_X_COORDINATE == 1 && MINIMUM_VALID_Y_COORDINATE == 1 &&
++	MAXIMUM_VALID_X_COORDINATE == 16 && MAXIMUM_VALID_Y_COORDINATE == 16 &&
++	MAXIMUM_VALID_Z_COORDINATE == 3 && NEW_SECTORS_EQUAL_TO_ACTIVITY == 4);
++
++static UNDERGROUND_SECTORINFO* FindFlagSector(INT16 x, INT16 y, UINT8 z)
++{
++	const auto search = ja2_save_sector_search(x, y, 1);
++	if (!search.possible) return nullptr;
++
++	for (auto* node = gpUndergroundSectorInfoHead; node; node = node->next)
++		if (node->ubSectorX == search.x && node->ubSectorY == search.y && node->ubSectorZ == z)
++			return node;
++
++	return nullptr;
++}
++
++BOOLEAN SetUnderGroundSectorFlag( INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ, UINT32 uiFlagToSet )
++{
++	auto* node = FindFlagSector(sSectorX, sSectorY, ubSectorZ);
++	if (!node) return FALSE;
++	node->uiFlags = ja2_save_sector_flags(node->uiFlags, uiFlagToSet).added;
++	return TRUE;
++}
++
++BOOLEAN ReSetUnderGroundSectorFlag( INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ, UINT32 uiFlagToSet )
++{
++	auto* node = FindFlagSector(sSectorX, sSectorY, ubSectorZ);
++	if (!node) return FALSE;
++	node->uiFlags = ja2_save_sector_flags(node->uiFlags, uiFlagToSet).removed;
++	return TRUE;
++}
++
++BOOLEAN GetUnderGroundSectorFlagStatus( INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ, UINT32 uiFlagToCheck )
++{
++	auto* node = FindFlagSector(sSectorX, sSectorY, ubSectorZ);
++	if (!node) return FALSE;
++	return ja2_save_sector_flags(node->uiFlags, uiFlagToCheck).present;
++}
++#else
+ BOOLEAN SetUnderGroundSectorFlag( INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ, UINT32 uiFlagToSet )
+ {
+ 	UNDERGROUND_SECTORINFO *pTempNode = gpUndergroundSectorInfoHead;
+@@ -2492,10 +2535,15 @@ BOOLEAN GetUnderGroundSectorFlagStatus( INT16 sSectorX, INT16 sSectorY, UINT8 ub
+ 	}
+ 	return( FALSE );
+ }
++#endif
+ 
+ 
+ BOOLEAN SetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet )
+ {
++#ifdef P710_RUST_SAVE
++	const INT16 index = ja2_save_sector_index(sMapX, sMapY, bMapZ);
++	if (index < 0) return FALSE;
++#else
+ 	if( sMapX < MINIMUM_VALID_X_COORDINATE ||
+ 		sMapX > MAXIMUM_VALID_X_COORDINATE ||
+ 		sMapY < MINIMUM_VALID_Y_COORDINATE ||
+@@ -2504,6 +2552,7 @@ BOOLEAN SetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet
+ 	{
+ 		return( FALSE );
+ 	}
++#endif
+ 
+ 	if( uiFlagToSet == SF_ALREADY_VISITED )
+ 	{
+@@ -2550,8 +2599,14 @@ BOOLEAN SetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet
+ 		if ( !GetSectorFlagStatus( sMapX, sMapY, bMapZ, SF_ALREADY_VISITED ) )
+ 		{
+ 			// increment daily counter of sectors visited
++#ifdef P710_RUST_SAVE
++			const auto visit = ja2_save_sector_visit(gStrategicStatus.ubNumNewSectorsVisitedToday);
++			gStrategicStatus.ubNumNewSectorsVisitedToday = visit.total;
++			if (visit.activity)
++#else
+ 			gStrategicStatus.ubNumNewSectorsVisitedToday++;
+ 			if ( gStrategicStatus.ubNumNewSectorsVisitedToday == NEW_SECTORS_EQUAL_TO_ACTIVITY )
++#endif
+ 			{
+ 				// visited enough to count as an active day
+ 				UpdateLastDayOfPlayerActivity( (UINT16) GetWorldDay() );
+@@ -2581,7 +2636,11 @@ BOOLEAN SetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet
+ 	}
+ 
+ 	if( bMapZ == 0 )
++#ifdef P710_RUST_SAVE
++		SectorInfo[index].uiFlags = ja2_save_sector_flags(SectorInfo[index].uiFlags, uiFlagToSet).added;
++#else
+ 		SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags |= uiFlagToSet;
++#endif
+ 	else
+ 		SetUnderGroundSectorFlag( sMapX, sMapY, bMapZ, uiFlagToSet );
+ 
+@@ -2590,6 +2649,10 @@ BOOLEAN SetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet
+ 
+ BOOLEAN ReSetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet )
+ {
++#ifdef P710_RUST_SAVE
++	const INT16 index = ja2_save_sector_index(sMapX, sMapY, bMapZ);
++	if (index < 0) return FALSE;
++#else
+ 	if( sMapX < MINIMUM_VALID_X_COORDINATE ||
+ 		sMapX > MAXIMUM_VALID_X_COORDINATE ||
+ 		sMapY < MINIMUM_VALID_Y_COORDINATE ||
+@@ -2598,9 +2661,14 @@ BOOLEAN ReSetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToS
+ 	{
+ 		return( FALSE );
+ 	}
++#endif
+ 
+ 	if( bMapZ == 0 )
++#ifdef P710_RUST_SAVE
++		SectorInfo[index].uiFlags = ja2_save_sector_flags(SectorInfo[index].uiFlags, uiFlagToSet).removed;
++#else
+ 		SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags &= ~( uiFlagToSet );
++#endif
+ 	else
+ 		ReSetUnderGroundSectorFlag( sMapX, sMapY, bMapZ, uiFlagToSet );
+ 
+@@ -2609,6 +2677,10 @@ BOOLEAN ReSetSectorFlag( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToS
+ 
+ BOOLEAN GetSectorFlagStatus( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFlagToSet )
+ {
++#ifdef P710_RUST_SAVE
++	const INT16 index = ja2_save_sector_index(sMapX, sMapY, bMapZ);
++	if (index < 0) return FALSE;
++#else
+ 	if( sMapX < MINIMUM_VALID_X_COORDINATE ||
+ 		sMapX > MAXIMUM_VALID_X_COORDINATE ||
+ 		sMapY < MINIMUM_VALID_Y_COORDINATE ||
+@@ -2617,9 +2689,14 @@ BOOLEAN GetSectorFlagStatus( INT16 sMapX, INT16 sMapY, UINT8 bMapZ, UINT32 uiFla
+ 	{
+ 		return( FALSE );
+ 	}
++#endif
+ 
+ 	if( bMapZ == 0 )
++#ifdef P710_RUST_SAVE
++		return ja2_save_sector_flags(SectorInfo[index].uiFlags, uiFlagToSet).present;
++#else
+ 		return( (SectorInfo[ SECTOR( sMapX, sMapY ) ].uiFlags & uiFlagToSet ) ? 1 : 0 );
++#endif
+ 	else
+ 		return( (GetUnderGroundSectorFlagStatus( sMapX, sMapY, bMapZ, uiFlagToSet ) ) ? 1 : 0  );
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 1ac538e..152cba3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -320,6 +320,7 @@ if(P710_RUST_SAVE)
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+@@ -328,9 +329,11 @@ if(P710_RUST_SAVE)
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_save_header)
+   add_dependencies(p710_engine_Strategic p710_rust_save_header)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+ if(P710_RUST_KIT)
+@@ -930,6 +933,16 @@ endif()
+ add_test(NAME saves.original_strategic_event_lifecycle COMMAND p710_native_strategic_event_save_tests)
+ add_test(NAME strategic.original_event_callback_insertion COMMAND p710_native_strategic_event_insert_tests)
+ add_test(NAME saves.original_underground_sector_lifecycle COMMAND p710_native_underground_sector_save_tests)
++add_test(NAME save.sector_matrix COMMAND p710_native_underground_sector_save_tests --sector)
++target_link_options(p710_native_underground_sector_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_underground_sector_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_underground_sector_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS encode decode index search flags visit)
++    target_link_options(p710_native_underground_sector_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_${symbol}")
++  endforeach()
++  add_test(NAME save.sector_dispatch COMMAND p710_native_underground_sector_save_tests --sector-dispatch)
++endif()
+ add_test(NAME saves.original_strategic_movement_lifecycle COMMAND p710_native_strategic_movement_save_tests)
+ add_test(NAME save.groups_matrix COMMAND p710_native_strategic_movement_save_tests --groups)
+ add_test(NAME save.movement_matrix COMMAND p710_native_strategic_movement_save_tests --movement)
+diff --git a/tests/native-core/native_underground_sector_save_tests.cpp b/tests/native-core/native_underground_sector_save_tests.cpp
+index cc7c6a5..7f87286 100644
+--- a/tests/native-core/native_underground_sector_save_tests.cpp
++++ b/tests/native-core/native_underground_sector_save_tests.cpp
+@@ -6,6 +6,18 @@
+ #include <cstring>
+ #include <iostream>
+ #include <vector>
++#include <array>
++#include <algorithm>
++#include "Overhead.h"
++#include "Tactical Save.h"
++#include "Strategic Status.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++extern UINT32 guiDay;
++BOOLEAN SetUnderGroundSectorFlag(INT16, INT16, UINT8, UINT32);
++BOOLEAN GetUnderGroundSectorFlagStatus(INT16, INT16, UINT8, UINT32);
+ 
+ extern UNDERGROUND_SECTORINFO* gpUndergroundSectorInfoTail;
+ extern UNDERGROUND_SECTORINFO* NewUndergroundNode(
+@@ -78,8 +90,456 @@ void checkPublishedSectorUnchanged(UNDERGROUND_SECTORINFO* published,
+ }
+ }
+ 
+-int main()
++namespace {
++bool sectorRecording = false;
++std::uint64_t sectorDigest = UINT64_C(14695981039346656037);
++
++void sectorEq(UINT32 actual, UINT32 expected, const char* what)
++{
++    check(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        sectorDigest = (sectorDigest ^ value) * UINT64_C(1099511628211);
++        if (sectorRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++}
++
++namespace {
++bool sectorCapture = false;
++int sectorShortAt = -1;
++std::vector<UINT32> sectorWrites;
++std::array<UINT8, 4> sectorWord{};
++
++#ifdef P710_RUST_SAVE
++enum SectorOp { SEncode, SDecode, SIndex, SSearch, SFlags, SVisit, SNormal };
++SectorOp sectorMutation = SNormal;
++std::array<unsigned, SNormal> sectorCalls{};
++std::array<unsigned, 2> sectorSearchCalls{};
++
++void sectorMutate(SectorOp op) {
++    sectorCalls.fill(0);
++    sectorSearchCalls.fill(0);
++    sectorMutation = op;
++}
++
++void sectorCalled(SectorOp op) {
++    check(sectorCalls[op] != 0, "sector Rust export called");
++}
++#endif
++}
++
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(
++    HWFILE, const void*, UINT32, UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(
++    HWFILE file, const void* data, UINT32 size, UINT32* written) {
++    if (!sectorCapture)
++        return __real__Z9FileWritejPKvjPj(file, data, size, written);
++    const auto call = sectorWrites.size();
++    if (call == 0 && size == sectorWord.size())
++        std::memcpy(sectorWord.data(), data, sectorWord.size());
++    sectorWrites.push_back(size);
++    *written = size && sectorShortAt >= 0 &&
++               call == static_cast<std::size_t>(sectorShortAt) ? size - 1 : size;
++    return true;
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" {
++Ja2SectorCount __real_ja2_save_sector_encode(UINT32);
++UINT32 __real_ja2_save_sector_decode(Ja2SectorCount);
++INT16 __real_ja2_save_sector_index(INT16, INT16, UINT8);
++Ja2SectorSearch __real_ja2_save_sector_search(INT16, INT16, UINT8);
++Ja2SectorFlags __real_ja2_save_sector_flags(UINT32, UINT32);
++Ja2SectorVisit __real_ja2_save_sector_visit(UINT8);
++
++Ja2SectorCount __wrap_ja2_save_sector_encode(UINT32 count) {
++    ++sectorCalls[SEncode];
++    auto r = __real_ja2_save_sector_encode(count);
++    if (sectorMutation == SEncode)
++        for (auto& b : r.bytes)
++            if (++b != 0) break;
++    return r;
++}
++
++UINT32 __wrap_ja2_save_sector_decode(Ja2SectorCount input) {
++    ++sectorCalls[SDecode];
++    const auto r = __real_ja2_save_sector_decode(input);
++    return sectorMutation == SDecode ? 0 : r;
++}
++
++INT16 __wrap_ja2_save_sector_index(INT16 x, INT16 y, UINT8 z) {
++    ++sectorCalls[SIndex];
++    const auto r = __real_ja2_save_sector_index(x, y, z);
++    return sectorMutation == SIndex && z == 0 && r >= 0 ? 2 : r;
++}
++
++Ja2SectorSearch __wrap_ja2_save_sector_search(INT16 x, INT16 y, UINT8 narrow) {
++    ++sectorCalls[SSearch];
++    ++sectorSearchCalls[narrow != 0];
++    auto r = __real_ja2_save_sector_search(x, y, narrow);
++    if (sectorMutation == SSearch) r.possible = 0;
++    return r;
++}
++
++Ja2SectorFlags __wrap_ja2_save_sector_flags(UINT32 flags, UINT32 mask) {
++    ++sectorCalls[SFlags];
++    const auto r = __real_ja2_save_sector_flags(flags, mask);
++    return sectorMutation == SFlags ? Ja2SectorFlags{} : r;
++}
++
++Ja2SectorVisit __wrap_ja2_save_sector_visit(UINT8 previous) {
++    ++sectorCalls[SVisit];
++    auto r = __real_ja2_save_sector_visit(previous);
++    if (sectorMutation == SVisit) r.total = 8;
++    return r;
++}
++}
++#endif
++
++namespace {
++constexpr UINT32 sectorHigh = 0x80000000u;
++constexpr UINT32 sectorVisitBit = 0x20u;
++
++void sectorChain(UNDERGROUND_SECTORINFO* head, UNDERGROUND_SECTORINFO* tail) {
++    gpUndergroundSectorInfoHead = head;
++    gpUndergroundSectorInfoTail = tail;
++}
++
++UNDERGROUND_SECTORINFO sectorNode(UINT8 x, UINT8 y, UINT8 z, UINT32 flags) {
++    UNDERGROUND_SECTORINFO n{};
++    n.ubSectorX = x;
++    n.ubSectorY = y;
++    n.ubSectorZ = z;
++    n.uiFlags = flags;
++    return n;
++}
++
++void sectorSave(UINT32 word, UINT32 records, int shortAt = -1) {
++    sectorWrites.clear();
++    sectorWord.fill(0);
++    sectorShortAt = shortAt;
++    sectorCapture = true;
++    const bool ok = SaveUnderGroundSectorInfoToSaveGame(1);
++    sectorCapture = false;
++    check(ok == (shortAt < 0), "sector save result");
++    check(sectorWrites.size() == (shortAt < 0 ? records + 1 : shortAt + 1u),
++          "sector write calls");
++    if (!sectorWrites.empty())
++        sectorEq(sectorWrites.front(), 4, "sector count write size");
++    for (std::size_t i = 1; i < sectorWrites.size(); ++i)
++        sectorEq(sectorWrites[i], sizeof(UNDERGROUND_SECTORINFO), "sector record write size");
++    for (unsigned i = 0; i < 4; ++i)
++        sectorEq(sectorWord[i], (word >> (8 * i)) & 255u, "sector LE count byte");
++}
++
++UNDERGROUND_SECTORINFO sectorImageNode(UINT32 i) {
++    return sectorNode(1 + i % 16, 1 + (i / 16) % 16, 1 + i % 3, sectorHigh | i);
++}
++
++Bytes sectorImage(UINT32 count) {
++    Bytes bytes;
++    for (unsigned i = 0; i < 4; ++i)
++        bytes.push_back(static_cast<UINT8>(count >> (8 * i)));
++    for (UINT32 i = 0; i < count; ++i)
++        append(bytes, sectorImageNode(i));
++    return bytes;
++}
++
++void sectorLoaded(UINT32 count) {
++    auto* p = gpUndergroundSectorInfoHead;
++    UNDERGROUND_SECTORINFO* last = nullptr;
++    for (UINT32 i = 0; i < count; ++i) {
++        check(p != nullptr, "sector loaded node exists");
++        if (!p) break;
++        const auto n = sectorImageNode(i);
++        sectorEq(p->ubSectorX, n.ubSectorX, "sector loaded x");
++        sectorEq(p->ubSectorY, n.ubSectorY, "sector loaded y");
++        sectorEq(p->ubSectorZ, n.ubSectorZ, "sector loaded z");
++        sectorEq(p->uiFlags, n.uiFlags, "sector loaded flags");
++        last = p;
++        p = p->next;
++    }
++    check(!p && gpUndergroundSectorInfoTail == last, "sector loaded tail and terminator");
++}
++
++void sectorFill(UNDERGROUND_SECTORINFO& node, UINT32 flags) {
++    for (unsigned i = 0; i < 256; ++i) SectorInfo[i].uiFlags = flags;
++    node.uiFlags = flags;
++}
++
++void sectorLayout(const UNDERGROUND_SECTORINFO& node, int slot, bool below,
++                  UINT32 common, UINT32 changed) {
++    for (int i = 0; i < 256; ++i)
++        if (i == slot) sectorEq(SectorInfo[i].uiFlags, changed, "sector surface flags");
++        else check(SectorInfo[i].uiFlags == common, "other surface flags unchanged");
++    sectorEq(node.uiFlags, below ? changed : common, "sector underground flags");
++}
++
++void sectorCase(UNDERGROUND_SECTORINFO& node, INT16 x, INT16 y, UINT8 z, UINT32 mask) {
++    const bool valid = x >= 1 && x <= 16 && y >= 1 && y <= 16 && z <= 3;
++    const int slot = valid && z == 0 ? (y - 1) * 16 + x - 1 : -1;
++    const bool below = valid && x == node.ubSectorX && y == node.ubSectorY &&
++                       z == node.ubSectorZ;
++    const bool exists = slot >= 0 || below;
++    const UINT32 base = mask & 0x40000000u ? 1u : 0x40000000u;
++    sectorFill(node, base);
++    check(!GetSectorFlagStatus(x, y, z, mask), "sector absent mask");
++    check(bool(GetSectorFlagStatus(x, y, z, base | mask)) == exists, "sector any bit");
++    check(bool(SetSectorFlag(x, y, z, mask)) == valid, "sector set return");
++    sectorLayout(node, slot, below, base, base | mask);
++    check(bool(GetSectorFlagStatus(x, y, z, mask)) == exists, "sector get after set");
++    sectorFill(node, base | mask);
++    check(bool(ReSetSectorFlag(x, y, z, mask)) == valid, "sector reset return");
++    sectorLayout(node, slot, below, base | mask, base);
++    check(!GetSectorFlagStatus(x, y, z, mask), "sector get after reset");
++    check(bool(GetSectorFlagStatus(x, y, z, base)) == exists, "sector reset preserves other bits");
++}
++
++void sectorDirect() {
++    auto decoy = sectorNode(4, 7, 8, 0x11u);
++    auto first = sectorNode(4, 7, 9, 0x02u);
++    auto dup = sectorNode(4, 7, 9, 0x04u);
++    decoy.next = &first;
++    first.next = &dup;
++    sectorChain(&decoy, &dup);
++    check(FindUnderGroundSector(4, 7, 9) == &first, "sector find first");
++    check(FindUnderGroundSector(4, 7, 8) == &decoy, "sector find exact z");
++    check(!FindUnderGroundSector(-252, 7, 9) && !FindUnderGroundSector(4, -249, 9) &&
++          !FindUnderGroundSector(260, 7, 9) && !FindUnderGroundSector(4, 263, 9),
++          "sector full search does not truncate");
++    check(SetUnderGroundSectorFlag(-252, 263, 9, sectorHigh), "sector narrow set");
++    sectorEq(first.uiFlags, sectorHigh | 2u, "sector direct set flags");
++    check(GetUnderGroundSectorFlagStatus(260, -249, 9, sectorHigh | 4u), "sector narrow any");
++    check(!GetUnderGroundSectorFlagStatus(260, -249, 9, 4u), "sector ignores duplicate");
++    check(ReSetUnderGroundSectorFlag(-252, -249, 9, sectorHigh | 4u), "sector narrow reset");
++    sectorEq(first.uiFlags, 2u, "sector direct reset flags");
++    check(!GetUnderGroundSectorFlagStatus(260, 263, 9, sectorHigh), "sector narrow get cleared");
++    check(!SetUnderGroundSectorFlag(260, 263, 10, sectorHigh) &&
++          !ReSetUnderGroundSectorFlag(260, 263, 10, 2u) &&
++          !GetUnderGroundSectorFlagStatus(260, 263, 10, 2u), "sector direct missing");
++    sectorEq(first.uiFlags, 2u, "sector missing leaves first alone");
++    sectorEq(decoy.uiFlags, 0x11u, "sector direct decoy untouched");
++    sectorEq(dup.uiFlags, 4u, "sector direct duplicate untouched");
++    sectorChain(nullptr, nullptr);
++}
++
++void sectorVisits(UNDERGROUND_SECTORINFO& node) {
++    auto& visits = gStrategicStatus.ubNumNewSectorsVisitedToday;
++    visits = 0;
++    SectorInfo[0].uiFlags = SectorInfo[1].uiFlags = SectorInfo[2].uiFlags = 0;
++    node.uiFlags = 0;
++    check(SetSectorFlag(1, 1, 0, sectorVisitBit), "sector first visit set");
++    sectorEq(SectorInfo[0].uiFlags, sectorVisitBit, "sector first visit flag");
++    sectorEq(visits, 1, "sector first visit count");
++    check(SetSectorFlag(1, 1, 0, sectorVisitBit), "sector repeat visit set");
++    sectorEq(visits, 1, "sector repeated visit count");
++    check(SetSectorFlag(2, 1, 0, sectorVisitBit | sectorHigh), "sector mixed visit set");
++    sectorEq(SectorInfo[1].uiFlags, sectorVisitBit | sectorHigh, "sector mixed visit flags");
++    sectorEq(visits, 1, "sector mixed visit count");
++    check(SetSectorFlag(2, 1, 0, sectorVisitBit), "sector visit already in mixed flags");
++    sectorEq(visits, 1, "sector mixed visit already present");
++    for (UINT8 previous : std::array<UINT8, 3>{2, 3, 4}) {
++        guiDay = 7;
++        gStrategicStatus.usLastDayOfPlayerActivity = 2;
++        gStrategicStatus.ubNumberOfDaysOfInactivity = 5;
++        visits = previous;
++        SectorInfo[3].uiFlags = 0;
++        check(SetSectorFlag(4, 1, 0, sectorVisitBit), "new visit");
++        sectorEq(visits, previous + 1, "new daily total");
++        sectorEq(gStrategicStatus.usLastDayOfPlayerActivity, previous == 3 ? 7 : 2, "activity day");
++        sectorEq(gStrategicStatus.ubNumberOfDaysOfInactivity, previous == 3 ? 0 : 5, "inactivity days");
++    }
++    visits = 255;
++    check(SetSectorFlag(3, 1, 0, sectorVisitBit), "sector wrapping visit set");
++    sectorEq(visits, 0, "sector visit byte wrap");
++    check(SetSectorFlag(1, 1, 1, sectorVisitBit), "sector missing underground visit set");
++    check(!GetSectorFlagStatus(1, 1, 1, sectorVisitBit), "sector missing visit not stored");
++    sectorEq(visits, 1, "sector missing underground visit count");
++    check(SetSectorFlag(4, 7, 2, sectorVisitBit), "sector underground visit set");
++    sectorEq(node.uiFlags, sectorVisitBit, "sector underground visit flag");
++    sectorEq(visits, 2, "sector underground visit count");
++    check(SetSectorFlag(4, 7, 2, sectorVisitBit), "sector underground repeat set");
++    sectorEq(visits, 2, "sector underground repeat count");
++}
++}
++
++void sectorMatrix() {
++    std::array<UINT32, 256> original{};
++    for (unsigned i = 0; i < 256; ++i) original[i] = SectorInfo[i].uiFlags;
++    auto& visits = gStrategicStatus.ubNumNewSectorsVisitedToday;
++    const auto oldVisits = visits;
++    const auto oldDay = guiDay;
++    const auto oldActivity = gStrategicStatus.usLastDayOfPlayerActivity;
++    const auto oldInactive = gStrategicStatus.ubNumberOfDaysOfInactivity;
++    auto& team = gTacticalStatus.Team[gbPlayerNum];
++    const auto oldFirst = team.bFirstID;
++    team.bFirstID = NOBODY;
++    const auto oldFailed = gfBufferLoadFailed;
++    auto node = sectorNode(4, 7, 2, 0);
++    sectorChain(&node, &node);
++    visits = 73;
++    for (UINT32 mask : std::array<UINT32, 2>{sectorHigh, sectorHigh | 0x25u}) {
++        for (UINT8 z = 0; z <= 4; ++z) {
++            for (INT16 y = 0; y <= 17; ++y)
++                for (INT16 x = 0; x <= 17; ++x)
++                    sectorCase(node, x, y, z, mask);
++            for (INT16 extreme : std::array<INT16, 2>{-32768, 32767}) {
++                sectorCase(node, extreme, 1, z, mask);
++                sectorCase(node, 1, extreme, z, mask);
++            }
++        }
++    }
++    for (unsigned bit = 0; bit < 32; ++bit) {
++        const UINT32 mask = UINT32{1} << bit;
++        if (mask == sectorVisitBit) continue;
++        sectorCase(node, 16, 16, 0, mask);
++        sectorCase(node, 4, 7, 2, mask);
++    }
++    sectorEq(visits, 73, "sector nonvisit masks leave count alone");
++    sectorVisits(node);
++    sectorChain(nullptr, nullptr);
++    visits = oldVisits;
++    guiDay = oldDay;
++    gStrategicStatus.usLastDayOfPlayerActivity = oldActivity;
++    gStrategicStatus.ubNumberOfDaysOfInactivity = oldInactive;
++    team.bFirstID = oldFirst;
++    for (unsigned i = 0; i < 256; ++i) SectorInfo[i].uiFlags = original[i];
++
++    sectorDirect();
++    sectorSave(0, 0);
++    auto bytes = sectorImage(257);
++    const auto fullSize = bytes.size();
++    std::size_t consumed = 0;
++    gfBufferLoadFailed = false;
++    check(load(bytes, consumed), "sector load 257 records");
++    check(consumed == fullSize && !gfBufferLoadFailed, "sector complete load consumption");
++    sectorLoaded(257);
++    sectorSave(257, 257);
++    sectorSave(257, 257, 0);
++    sectorSave(257, 257, 1);
++
++    auto* head = gpUndergroundSectorInfoHead;
++    auto* tail = gpUndergroundSectorInfoTail;
++    auto truncated = sectorImage(257);
++    truncated.pop_back();
++    consumed = 0;
++    gfBufferLoadFailed = false;
++    check(!load(truncated, consumed), "sector truncated record rejected");
++    check(consumed == 4 && gfBufferLoadFailed, "sector failure consumes only count");
++    check(gpUndergroundSectorInfoHead == head && gpUndergroundSectorInfoTail == tail,
++          "sector failed load preserves list");
++    sectorLoaded(257);
++    TrashUndergroundSectorInfo();
++    gfBufferLoadFailed = oldFailed;
++}
++
++#ifdef P710_RUST_SAVE
++void sectorDispatch() {
++    const auto oldFailed = gfBufferLoadFailed;
++    auto node = sectorNode(4, 7, 2, sectorHigh);
++    sectorChain(&node, &node);
++
++    sectorMutate(SEncode);
++    sectorSave(2, 1);
++    sectorCalled(SEncode);
++
++    sectorMutate(SSearch);
++    check(!FindUnderGroundSector(4, 7, 2), "sector Rust full search uptake");
++    check(sectorSearchCalls[0] != 0, "sector Rust full search called");
++    sectorSearchCalls.fill(0);
++    check(!GetUnderGroundSectorFlagStatus(-252, 263, 2, sectorHigh),
++          "sector Rust narrow search uptake");
++    check(sectorSearchCalls[1] != 0, "sector Rust narrow search called");
++    sectorCalled(SSearch);
++    sectorChain(nullptr, nullptr);
++
++    sectorMutate(SDecode);
++    auto bytes = sectorImage(1);
++    std::size_t consumed = 0;
++    gfBufferLoadFailed = false;
++    check(load(bytes, consumed), "sector Rust zero decode accepted");
++    check(consumed == 4 && !gfBufferLoadFailed &&
++          !gpUndergroundSectorInfoHead && !gpUndergroundSectorInfoTail,
++          "sector Rust decode uptake");
++    sectorCalled(SDecode);
++    if (gpUndergroundSectorInfoHead) TrashUndergroundSectorInfo();
++
++    auto& a = SectorInfo[0].uiFlags;
++    auto& b = SectorInfo[2].uiFlags;
++    const auto oldA = a;
++    const auto oldB = b;
++    a = b = 0;
++    sectorMutate(SIndex);
++    check(SetSectorFlag(1, 1, 0, sectorHigh), "sector Rust redirected set");
++    sectorEq(a, 0, "sector Rust index bypasses original slot");
++    sectorEq(b, sectorHigh, "sector Rust index uptake");
++    sectorCalled(SIndex);
++
++    a = 1;
++    sectorMutate(SFlags);
++    check(SetSectorFlag(1, 1, 0, sectorHigh), "sector Rust flags set return");
++    sectorEq(a, 0, "sector Rust added uptake");
++    sectorCalled(SFlags);
++    a = sectorHigh | 1u;
++    sectorMutate(SFlags);
++    check(ReSetSectorFlag(1, 1, 0, sectorHigh), "sector Rust flags reset return");
++    sectorEq(a, 0, "sector Rust removed uptake");
++    sectorCalled(SFlags);
++    a = sectorHigh;
++    sectorMutate(SFlags);
++    check(!GetSectorFlagStatus(1, 1, 0, sectorHigh), "sector Rust present uptake");
++    sectorCalled(SFlags);
++
++    auto& visits = gStrategicStatus.ubNumNewSectorsVisitedToday;
++    const auto oldVisits = visits;
++    const auto oldDay = guiDay;
++    const auto oldActivity = gStrategicStatus.usLastDayOfPlayerActivity;
++    const auto oldInactive = gStrategicStatus.ubNumberOfDaysOfInactivity;
++    auto& team = gTacticalStatus.Team[gbPlayerNum];
++    const auto oldFirst = team.bFirstID;
++    team.bFirstID = NOBODY;
++    visits = 3;
++    a = 0;
++    guiDay = 7;
++    gStrategicStatus.usLastDayOfPlayerActivity = 2;
++    sectorMutate(SVisit);
++    check(SetSectorFlag(1, 1, 0, sectorVisitBit), "sector Rust visit set");
++    sectorEq(visits, 8, "sector Rust visit uptake");
++    sectorEq(gStrategicStatus.usLastDayOfPlayerActivity, 7, "Rust activity independent of returned total");
++    sectorCalled(SVisit);
++    sectorMutate(SNormal);
++    visits = oldVisits;
++    guiDay = oldDay;
++    gStrategicStatus.usLastDayOfPlayerActivity = oldActivity;
++    gStrategicStatus.ubNumberOfDaysOfInactivity = oldInactive;
++    team.bFirstID = oldFirst;
++    a = oldA;
++    b = oldB;
++    gfBufferLoadFailed = oldFailed;
++}
++#endif
++
++int main(int argc, char** argv)
+ {
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--sector-dispatch")) {
++            sectorDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " sector dispatch checks\n";
++            return 0;
++        }
++#endif
++        sectorRecording = !std::strcmp(argv[1], "--sector-record");
++        if (sectorRecording || !std::strcmp(argv[1], "--sector")) {
++            sectorMatrix();
++            if (failures || !std::cout) return 1;
++            if (!sectorRecording)
++                std::cout << "PASS: " << checks << " sector checks digest=0x" << std::hex << sectorDigest << "\n";
++            return 0;
++        }
++    }
+     TrashUndergroundSectorInfo();
+ 
+     const UINT32 one = 1;

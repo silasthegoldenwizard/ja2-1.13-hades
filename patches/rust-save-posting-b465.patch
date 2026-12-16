@@ -1,0 +1,442 @@
+diff --git a/Laptop/finances.cpp b/Laptop/finances.cpp
+index 0b42b78..1442e5b 100644
+--- a/Laptop/finances.cpp
++++ b/Laptop/finances.cpp
+@@ -242,6 +242,16 @@ UINT32 AddTransactionToPlayersBook (UINT8 ubCode, UINT8 ubSecondCode, UINT32 uiD
+ 	//
+ 	// If this transaction is for the hiring/extending of a mercs contract
+ 	//
++#ifdef P710_RUST_SAVE
++	static_assert(HIRED_MERC == 3 && IMP_PROFILE == 7 && EXTENDED_CONTRACT_BY_1_DAY == 13 &&
++	              EXTENDED_CONTRACT_BY_1_WEEK == 14 && EXTENDED_CONTRACT_BY_2_WEEKS == 15 &&
++	              PAYMENT_TO_NPC == 22 && ANONYMOUS_DEPOSIT == 1 && DEPOSIT_FROM_GOLD_MINE == 16 &&
++	              DEPOSIT_FROM_SILVER_MINE == 17 && SOLD_ITEMS == 28);
++	static_assert(CAMPAIGN_MONEY_START == 0 && CAMPAIGN_MONEY_MINES == 1 &&
++	              CAMPAIGN_MONEY_TRADE == 2 && CAMPAIGN_MONEY_ETC == 3);
++	const auto posting = ja2_save_posting(LaptopSaveInfo.iCurrentBalance, iAmount, ubCode);
++	if (posting.track) gMercProfiles[ubSecondCode].uiTotalCostToDate += posting.cost;
++#else
+ 	if( ubCode == HIRED_MERC ||
+ 			ubCode == IMP_PROFILE ||
+ 			ubCode == PAYMENT_TO_NPC ||
+@@ -252,6 +262,7 @@ UINT32 AddTransactionToPlayersBook (UINT8 ubCode, UINT8 ubSecondCode, UINT32 uiD
+ 	{
+ 		gMercProfiles[ ubSecondCode ].uiTotalCostToDate += -iAmount;
+ 	}
++#endif
+ 
+ 	// clear list
+ 	ClearFinanceList( );
+@@ -259,7 +270,11 @@ UINT32 AddTransactionToPlayersBook (UINT8 ubCode, UINT8 ubSecondCode, UINT32 uiD
+ 	pFinance=pFinanceListHead;
+ 
+ 	// update balance
++#ifdef P710_RUST_SAVE
++	LaptopSaveInfo.iCurrentBalance = posting.balance;
++#else
+ 	LaptopSaveInfo.iCurrentBalance += iAmount;
++#endif
+ 
+ 	uiId = ProcessAndEnterAFinacialRecord(ubCode, uiDate, iAmount, ubSecondCode, LaptopSaveInfo.iCurrentBalance);
+ 
+@@ -285,6 +300,9 @@ UINT32 AddTransactionToPlayersBook (UINT8 ubCode, UINT8 ubSecondCode, UINT32 uiD
+ 	}
+ 
+ 	// Flugente: campaign stats
++#ifdef P710_RUST_SAVE
++	gCampaignStats.AddMoneyEarned(posting.category, iAmount);
++#else
+ 	if ( ubCode == ANONYMOUS_DEPOSIT )
+ 		gCampaignStats.AddMoneyEarned(CAMPAIGN_MONEY_START, iAmount );
+ 	else if ( ubCode == DEPOSIT_FROM_GOLD_MINE || ubCode == DEPOSIT_FROM_SILVER_MINE )
+@@ -293,6 +311,7 @@ UINT32 AddTransactionToPlayersBook (UINT8 ubCode, UINT8 ubSecondCode, UINT32 uiD
+ 		gCampaignStats.AddMoneyEarned(CAMPAIGN_MONEY_TRADE, iAmount );
+ 	else
+ 		gCampaignStats.AddMoneyEarned(CAMPAIGN_MONEY_ETC, iAmount );
++#endif
+ 
+ 	fMapScreenBottomDirty = TRUE;
+ 
+@@ -1712,7 +1731,12 @@ BOOLEAN WriteBalanceToDisk( void )
+  	hFileHandle=FileOpen( FINANCES_DATA_FILE, FILE_ACCESS_WRITE|FILE_CREATE_ALWAYS, FALSE);
+ 
+ 	// write balance to disk
++#ifdef P710_RUST_SAVE
++	auto cash = ja2_save_cash_pack(LaptopSaveInfo.iCurrentBalance);
++	FileWrite(hFileHandle, cash.bytes, sizeof(cash.bytes), NULL);
++#else
+ 	FileWrite( hFileHandle, &(LaptopSaveInfo.iCurrentBalance),	sizeof ( INT32 ), NULL );
++#endif
+ 
+ 	// close file
+ 	FileClose( hFileHandle );
+@@ -1748,7 +1772,13 @@ void GetBalanceFromDisk( void )
+ 	FileSeek( hFileHandle, 0, FILE_SEEK_FROM_START);
+ 
+ 	// get balance from disk first
++#ifdef P710_RUST_SAVE
++	auto cash = ja2_save_cash_pack(LaptopSaveInfo.iCurrentBalance);
++	FileRead(hFileHandle, cash.bytes, sizeof(cash.bytes), reinterpret_cast<UINT32*>(&iBytesRead));
++	LaptopSaveInfo.iCurrentBalance = ja2_save_cash_unpack(cash);
++#else
+ 	FileRead( hFileHandle, &(LaptopSaveInfo.iCurrentBalance),	sizeof ( INT32 ), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 	AssertMsg( iBytesRead, "Failed To Read Data Entry");
+ 
+@@ -2809,7 +2839,13 @@ void LoadCurrentBalance( void )
+ 	}
+ 
+ 	FileSeek( hFileHandle,	0 , FILE_SEEK_FROM_START );
++#ifdef P710_RUST_SAVE
++	auto cash = ja2_save_cash_pack(LaptopSaveInfo.iCurrentBalance);
++	FileRead(hFileHandle, cash.bytes, sizeof(cash.bytes), reinterpret_cast<UINT32*>(&iBytesRead));
++	LaptopSaveInfo.iCurrentBalance = ja2_save_cash_unpack(cash);
++#else
+ 	FileRead( hFileHandle, &LaptopSaveInfo.iCurrentBalance, sizeof( INT32 ), (UINT32 *)&iBytesRead );
++#endif
+ 
+ 	AssertMsg( iBytesRead, "Failed To Read Data Entry");
+ 	// close file
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index b4b9967..7baf742 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -527,6 +527,7 @@ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+ add_test(NAME save.pages_matrix COMMAND p710_native_save_header_tests --pages)
+ add_test(NAME save.finance_matrix COMMAND p710_native_save_header_tests --finance)
++add_test(NAME save.posting_matrix COMMAND p710_native_save_header_tests --posting)
+ add_test(NAME save.dossier_matrix COMMAND p710_native_save_header_tests --dossier)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+@@ -534,7 +535,7 @@ if(P710_RUST_SAVE)
+   foreach(symbol IN ITEMS slot filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+-      finance_scan finance_sum finance_debits
++      finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+@@ -543,6 +544,7 @@ if(P710_RUST_SAVE)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+   add_test(NAME save.pages_dispatch COMMAND p710_native_save_header_tests --pages-dispatch)
+   add_test(NAME save.finance_dispatch COMMAND p710_native_save_header_tests --finance-dispatch)
++  add_test(NAME save.posting_dispatch COMMAND p710_native_save_header_tests --posting-dispatch)
+   add_test(NAME save.dossier_dispatch COMMAND p710_native_save_header_tests --dossier-dispatch)
+ endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index 0b27b5c..576e119 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4,6 +4,14 @@
+ #include "types.h"
+ #include "history.h"
+ #include "finances.h"
++#include "LaptopSave.h"
++#include "GameSettings.h"
++#include "Soldier Profile.h"
++#include "CampaignStats.h"
++extern BOOLEAN fInFinancialMode;
++extern void GetBalanceFromDisk();
++extern void LoadCurrentBalance();
++extern BOOLEAN WriteBalanceToDisk();
+ #include "files.h"
+ #include <vector>
+ 
+@@ -993,6 +1001,261 @@ const std::array<INT32 (*)(), 6> financeScans{
+     GetTodaysDaysIncome, GetTodaysOtherDeposits, GetYesterdaysOtherDeposits
+ };
+ 
++constexpr INT32 postingMin = -2147483647 - 1;
++constexpr INT32 postingMax = 2147483647;
++constexpr INT32 postingInitialEarned[] = {101, -202, 303, -404};
++constexpr UINT32 postingInitialCost = 0xfffffff0u;
++constexpr UINT32 postingOtherCost = 0x76543210u;
++
++LedgerBytes postingHead(UINT32 bits)
++{
++    LedgerBytes bytes(4);
++    ledgerPut32(bytes.data(), bits);
++    return bytes;
++}
++
++LedgerBytes postingRow(UINT8 code, UINT8 profile, UINT32 date,
++                       INT32 amount, INT32 balance)
++{
++    LedgerBytes bytes(18);
++    ledgerPut32(bytes.data(), static_cast<UINT32>(balance));
++    bytes[4] = code;
++    bytes[5] = profile;
++    ledgerPut32(bytes.data() + 6, date);
++    ledgerPut32(bytes.data() + 10, static_cast<UINT32>(amount));
++    ledgerPut32(bytes.data() + 14, static_cast<UINT32>(balance));
++    return bytes;
++}
++
++void postingRecordBytes(const LedgerBytes& bytes)
++{
++    for (UINT8 byte : bytes) record32(byte);
++}
++
++void postingSeedStats()
++{
++    gGameExternalOptions.fDynamicOpinions = FALSE;
++    fInFinancialMode = FALSE;
++    for (unsigned i = 0; i < 4; ++i)
++        gCampaignStats.sMoneyEarned[i] = postingInitialEarned[i];
++    gMercProfiles[7].uiTotalCostToDate = postingInitialCost;
++    gMercProfiles[8].uiTotalCostToDate = postingOtherCost;
++}
++
++void postingCase(UINT8 code, INT32 previous, INT32 amount)
++{
++    constexpr UINT32 date = 0x89abcdefu;
++    const INT32 balance = previous + amount;
++    const bool track = code == 3 || code == 7 || code == 13 ||
++                       code == 14 || code == 15 || code == 22;
++    const unsigned category = code == 1 ? 0 :
++                              code == 16 || code == 17 ? 1 :
++                              code == 28 ? 2 : 3;
++    const UINT32 cost = track ? postingInitialCost - static_cast<UINT32>(amount)
++                              : postingInitialCost;
++
++    writeLedger(FINANCES_DATA_FILE, postingHead(static_cast<UINT32>(previous)));
++    postingSeedStats();
++    LaptopSaveInfo.iCurrentBalance = 654321;
++    const UINT32 id = AddTransactionToPlayersBook(code, 7, date, amount);
++    check(id == 0, "transaction return");
++    check(pFinanceListHead == nullptr, "transaction list");
++    check(LaptopSaveInfo.iCurrentBalance == balance, "transaction balance");
++    record32(static_cast<UINT32>(LaptopSaveInfo.iCurrentBalance));
++
++    const auto bytes = readLedger(FINANCES_DATA_FILE);
++    check(bytes == postingRow(code, 7, date, amount, balance), "transaction bytes");
++    postingRecordBytes(bytes);
++    check(gMercProfiles[7].uiTotalCostToDate == cost, "transaction profile cost");
++    check(gMercProfiles[8].uiTotalCostToDate == postingOtherCost, "other profile cost");
++    record32(gMercProfiles[7].uiTotalCostToDate);
++    record32(gMercProfiles[8].uiTotalCostToDate);
++    for (unsigned i = 0; i < 4; ++i) {
++        const INT32 expected = postingInitialEarned[i] + (i == category ? amount : 0);
++        check(gCampaignStats.sMoneyEarned[i] == expected, "transaction campaign bucket");
++        record32(static_cast<UINT32>(gCampaignStats.sMoneyEarned[i]));
++    }
++}
++
++void postingMatrix()
++{
++    constexpr INT32 seed = 0x6543210f;
++    LaptopSaveInfo.iCurrentBalance = seed;
++    GetBalanceFromDisk();
++    check(LaptopSaveInfo.iCurrentBalance == seed, "missing get");
++    record32(static_cast<UINT32>(LaptopSaveInfo.iCurrentBalance));
++    LaptopSaveInfo.iCurrentBalance = seed;
++    LoadCurrentBalance();
++    check(LaptopSaveInfo.iCurrentBalance == 0, "missing load");
++    record32(static_cast<UINT32>(LaptopSaveInfo.iCurrentBalance));
++
++    void (*const readers[])() = {GetBalanceFromDisk, LoadCurrentBalance};
++    for (auto read : readers) {
++        for (unsigned n = 1; n < 4; ++n) {
++            constexpr UINT32 disk = 0x87654321u;
++            auto bytes = postingHead(disk);
++            bytes.resize(n);
++            writeLedger(FINANCES_DATA_FILE, bytes);
++            LaptopSaveInfo.iCurrentBalance = seed;
++            read();
++            const UINT32 mask = (UINT32{1} << (8 * n)) - 1;
++            const UINT32 actual = static_cast<UINT32>(LaptopSaveInfo.iCurrentBalance);
++            check(actual == ((static_cast<UINT32>(seed) & ~mask) | (disk & mask)),
++                  "short balance read");
++            record32(actual);
++        }
++    }
++
++    const INT32 values[] = {postingMin, -1, 0, postingMax};
++    const unsigned lengths[] = {4, 7};
++    for (INT32 value : values) {
++        for (unsigned n : lengths) {
++            auto bytes = postingHead(static_cast<UINT32>(value));
++            bytes.resize(n, 0xa5);
++            for (auto read : readers) {
++                writeLedger(FINANCES_DATA_FILE, bytes);
++                LaptopSaveInfo.iCurrentBalance = seed;
++                read();
++                check(LaptopSaveInfo.iCurrentBalance == value, "full balance read");
++                record32(static_cast<UINT32>(LaptopSaveInfo.iCurrentBalance));
++            }
++
++            writeLedger(FINANCES_DATA_FILE, LedgerBytes(n, 0xa5));
++            LaptopSaveInfo.iCurrentBalance = value;
++            const bool wrote = WriteBalanceToDisk() == TRUE;
++            check(wrote, "balance write return");
++            record32(wrote);
++            const auto actual = readLedger(FINANCES_DATA_FILE);
++            check(actual == bytes, "balance write bytes");
++            postingRecordBytes(actual);
++        }
++    }
++
++    const INT32 amounts[] = {-37, 0, 45};
++    for (unsigned code = 0; code < 256; ++code)
++        for (INT32 amount : amounts)
++            postingCase(static_cast<UINT8>(code), 123456, amount);
++
++    const UINT8 edgeCodes[] = {1, 3, 16, 17, 28, 255};
++    const INT32 edges[][2] = {
++        {postingMin + 37, -37}, {postingMax - 45, 45},
++        {postingMin, 45}, {postingMax, -37},
++        {-512, postingMin + 512}, {512, postingMax - 512}
++    };
++    for (UINT8 code : edgeCodes)
++        for (const auto& edge : edges)
++            postingCase(code, edge[0], edge[1]);
++}
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2SavePosting) == 12 && sizeof(Ja2SaveCash) == 4);
++
++enum class PostingProbe { Off, Transaction, Pack, Unpack };
++PostingProbe postingProbe = PostingProbe::Off;
++unsigned postingPackCalls, postingUnpackCalls, postingCalcCalls, postingCallOrder;
++constexpr INT32 postingProbeBalance = -2468;
++constexpr UINT32 postingProbeCost = 0x12345678u;
++constexpr INT32 postingProbeRead = -987654;
++
++void postingStartProbe(PostingProbe probe)
++{
++    postingPackCalls = postingUnpackCalls = postingCalcCalls = postingCallOrder = 0;
++    postingProbe = probe;
++}
++
++void postingFinishProbe(unsigned pack, unsigned unpack, unsigned calc, unsigned order)
++{
++    postingProbe = PostingProbe::Off;
++    check(postingPackCalls == pack, "Rust pack calls");
++    check(postingUnpackCalls == unpack, "Rust unpack calls");
++    check(postingCalcCalls == calc, "Rust posting calls");
++    check(postingCallOrder == order, "Rust call order");
++}
++
++extern "C" {
++Ja2SavePosting __real_ja2_save_posting(INT32, INT32, UINT8);
++Ja2SaveCash __real_ja2_save_cash_pack(INT32);
++INT32 __real_ja2_save_cash_unpack(Ja2SaveCash);
++
++Ja2SavePosting __wrap_ja2_save_posting(INT32 balance, INT32 amount, UINT8 code)
++{
++    auto result = __real_ja2_save_posting(balance, amount, code);
++    if (postingProbe != PostingProbe::Off) {
++        ++postingCalcCalls;
++        postingCallOrder = postingCallOrder * 10 + 3;
++    }
++    if (postingProbe == PostingProbe::Transaction) {
++        check(balance == 1234 && amount == -19 && code == 1, "Rust posting inputs");
++        result = {postingProbeBalance, postingProbeCost, 1, 2, 0};
++    }
++    return result;
++}
++
++Ja2SaveCash __wrap_ja2_save_cash_pack(INT32 balance)
++{
++    auto result = __real_ja2_save_cash_pack(balance);
++    if (postingProbe != PostingProbe::Off) {
++        ++postingPackCalls;
++        postingCallOrder = postingCallOrder * 10 + 1;
++    }
++    if (postingProbe == PostingProbe::Pack) result.bytes[2] ^= 0x5a;
++    return result;
++}
++
++INT32 __wrap_ja2_save_cash_unpack(Ja2SaveCash cash)
++{
++    const INT32 result = __real_ja2_save_cash_unpack(cash);
++    if (postingProbe != PostingProbe::Off) {
++        ++postingUnpackCalls;
++        postingCallOrder = postingCallOrder * 10 + 2;
++    }
++    return postingProbe == PostingProbe::Unpack ? postingProbeRead : result;
++}
++}
++
++void postingDispatch()
++{
++    constexpr UINT32 date = 0x1234abcdu;
++    postingSeedStats();
++    writeLedger(FINANCES_DATA_FILE, postingHead(1234));
++    LaptopSaveInfo.iCurrentBalance = 4321;
++    postingStartProbe(PostingProbe::Transaction);
++    const UINT32 id = AddTransactionToPlayersBook(1, 7, date, -19);
++    postingFinishProbe(2, 1, 1, 1231);
++    check(id == 0 && pFinanceListHead == nullptr, "Rust transaction return and list");
++    check(LaptopSaveInfo.iCurrentBalance == postingProbeBalance, "Rust posting balance adopted");
++    check(gMercProfiles[7].uiTotalCostToDate == postingInitialCost + postingProbeCost,
++          "Rust posting track and cost adopted");
++    check(gMercProfiles[8].uiTotalCostToDate == postingOtherCost, "Rust other profile unchanged");
++    for (unsigned i = 0; i < 4; ++i)
++        check(gCampaignStats.sMoneyEarned[i] == postingInitialEarned[i] - (i == 2 ? 19 : 0),
++              "Rust posting category adopted");
++    check(readLedger(FINANCES_DATA_FILE) == postingRow(1, 7, date, -19, postingProbeBalance),
++          "Rust posting balance serialized");
++
++    constexpr INT32 value = 0x12345678;
++    writeLedger(FINANCES_DATA_FILE, postingHead(0));
++    LaptopSaveInfo.iCurrentBalance = value;
++    postingStartProbe(PostingProbe::Pack);
++    const bool wrote = WriteBalanceToDisk() == TRUE;
++    postingFinishProbe(1, 0, 0, 1);
++    check(wrote, "Rust pack write return");
++    auto expected = postingHead(static_cast<UINT32>(value));
++    expected[2] ^= 0x5a;
++    check(readLedger(FINANCES_DATA_FILE) == expected, "Rust pack byte adopted");
++
++    void (*const readers[])() = {GetBalanceFromDisk, LoadCurrentBalance};
++    for (auto read : readers) {
++        writeLedger(FINANCES_DATA_FILE, LedgerBytes{0x11, 0x22, 0x33});
++        LaptopSaveInfo.iCurrentBalance = value;
++        postingStartProbe(PostingProbe::Unpack);
++        read();
++        postingFinishProbe(1, 1, 0, 12);
++        check(LaptopSaveInfo.iCurrentBalance == postingProbeRead, "Rust unpack balance adopted");
++    }
++}
++#endif
++
+ void financeMatrix()
+ {
+     constexpr INT32 lo = std::numeric_limits<INT32>::min();
+@@ -1603,7 +1866,7 @@ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+         if (argc == 2 && (!std::strncmp(argv[1], "--ledger", 8) || !std::strncmp(argv[1], "--pages", 7) ||
+-                          !std::strncmp(argv[1], "--finance", 9) || !std::strncmp(argv[1], "--dossier", 9)))
++                          !std::strncmp(argv[1], "--finance", 9) || !std::strncmp(argv[1], "--posting", 9) || !std::strncmp(argv[1], "--dossier", 9)))
+             fs::create_directories(temporary.root / "TEMP");
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+@@ -1657,6 +1920,22 @@ int main(int argc, char** argv) {
+                 std::cout << "PASS: " << checks << " finance dispatch checks\n";
+                 return std::cout ? 0 : 1;
+             }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--posting-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--posting"))) {
++                postingMatrix();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " posting checks digest=0x" << std::hex << digest << "\n";
++                cleanup();
++                return std::cout ? 0 : 1;
++            }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--posting-dispatch")) {
++                postingDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " posting dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
+ #endif
+             recording = argc == 2 && !std::strcmp(argv[1], "--dossier-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--dossier"))) {

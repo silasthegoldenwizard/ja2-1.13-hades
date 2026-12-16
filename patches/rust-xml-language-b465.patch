@@ -1,0 +1,501 @@
+diff --git a/i18n/language.cpp b/i18n/language.cpp
+index 5b8d921..d715ea9 100644
+--- a/i18n/language.cpp
++++ b/i18n/language.cpp
+@@ -1,5 +1,43 @@
+ #include <language.hpp>
+ #include "DEBUG.H"
++#ifdef P710_RUST_XML_TEXT
++#include "ja2_text.h"
++#include <array>
++#include <cctype>
++#include <stdexcept>
++
++namespace {
++Ja2XmlLocale& languageData(i18n::Lang language) {
++  static auto data = [] {
++    std::array<Ja2XmlLocale, 8> values{};
++    for (unsigned i = 0; i < values.size(); ++i) {
++      auto& entry = values[i];
++      entry = ja2_text_xml_locale(static_cast<UINT8>(i));
++      if (entry.prefix[8] != 0 || (entry.rows != 6 && entry.rows != 9))
++        throw std::runtime_error("Invalid language data");
++    }
++    return values;
++  }();
++  const auto tag = static_cast<unsigned>(language);
++  return data[tag < data.size() ? tag : 0];
++}
++
++Ja2XmlLanguage resolveLanguage(const std::string& name) {
++  Ja2XmlLanguageInput input{};
++  for (unsigned i = 0; i < 26; ++i)
++    input.alphabet[i] = static_cast<UINT8>(std::tolower('A' + i));
++  for (unsigned i = 0; i < name.size() && i < 8 && name[i] != 0; ++i) {
++    ++input.length;
++    if (i < 7)
++      input.name[i] = static_cast<UINT8>(std::tolower(static_cast<unsigned char>(name[i])));
++  }
++  const auto result = ja2_text_xml_language(input);
++  if (result.tag >= 8 || result.known > 1 || (!result.known && result.tag))
++    throw std::runtime_error("Invalid language selection");
++  return result;
++}
++}
++#endif
+ 
+ namespace {
+ constexpr auto RowsForLang(i18n::Lang lang) -> int {
+@@ -13,11 +51,22 @@ i18n::Lang g_lang = kBuildDefaultLang;
+ int MAX_MESSAGES_ON_MAP_BOTTOM = kBuildDefaultMaxMessagesOnMapBottom;
+ 
+ auto ApplyLang(i18n::Lang lang = kBuildDefaultLang ) {
++#ifdef P710_RUST_XML_TEXT
++  MAX_MESSAGES_ON_MAP_BOTTOM = languageData(lang).rows;
++#else
+   MAX_MESSAGES_ON_MAP_BOTTOM = RowsForLang(lang);
++#endif
+   g_lang = lang;
+ }
+ 
+ auto SetLanguageFromName(std::string const& name) -> void {
++#ifdef P710_RUST_XML_TEXT
++  const auto result = resolveLanguage(name);
++  if (result.known) {
++    ApplyLang(static_cast<i18n::Lang>(result.tag));
++    return;
++  }
++#else
+   static const struct { const STR name; i18n::Lang lang; } table[] = {
+     { "ENGLISH", i18n::Lang::en },
+     { "GERMAN",  i18n::Lang::de },
+@@ -36,11 +85,16 @@ auto SetLanguageFromName(std::string const& name) -> void {
+     }
+   }
+ 
++#endif
+   ApplyLang();
++#line 40
+   FastDebugMsg(String("SetLanguageFromName: unknown LANGUAGE value '%s', keeping build default", name.c_str()));
+ }
+ 
+ auto GetLanguagePrefix() -> const STR {
++#ifdef P710_RUST_XML_TEXT
++  return reinterpret_cast<STR>(languageData(g_lang).prefix);
++#else
+   switch (g_lang) {
+     case i18n::Lang::en: return "";
+     case i18n::Lang::de: return "German.";
+@@ -52,4 +106,5 @@ auto GetLanguagePrefix() -> const STR {
+     case i18n::Lang::zh: return "Chinese.";
+   }
+   return "";
++#endif
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index de07b3d..d7e19e0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -375,6 +375,7 @@ endif()
+ if(P710_RUST_XML_TEXT)
+   get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source
++      "${P710_ENGINE_ROOT}/i18n/language.cpp"
+       "${P710_ENGINE_ROOT}/Ja2/Init.cpp"
+       "${P710_ENGINE_ROOT}/Utils/XML_SenderNameList.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/XML_History.cpp"
+@@ -392,6 +393,7 @@ if(P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_xml_text_include}")
+   endforeach()
++  add_dependencies(p710_engine_i18n p710_rust_text_header)
+   add_dependencies(p710_engine_Ja2 p710_rust_text_header)
+   add_dependencies(p710_engine_Utils p710_rust_text_header)
+   add_dependencies(p710_engine_Laptop p710_rust_text_header)
+@@ -474,6 +476,8 @@ target_link_options(p710_native_xml_text_tests PRIVATE
+ if(P710_RUST_XML_TEXT)
+   target_compile_definitions(p710_native_xml_text_tests PRIVATE P710_TEST_RUST_XML_TEXT)
+   target_link_options(p710_native_xml_text_tests PRIVATE
++    "LINKER:--wrap=ja2_text_xml_language"
++    "LINKER:--wrap=ja2_text_xml_locale"
+     "LINKER:--wrap=ja2_text_xml_faces"
+     "LINKER:--wrap=ja2_text_xml_archive"
+     "LINKER:--wrap=ja2_text_xml_load"
+@@ -486,6 +490,8 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_map_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
++add_test(NAME text.original_xml_language COMMAND p710_native_xml_text_tests
++  --language "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/language")
+ add_test(NAME text.original_xml_post COMMAND p710_native_xml_text_tests
+   --post "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/post")
+ add_test(NAME text.original_xml_resources COMMAND p710_native_xml_text_tests
+@@ -509,6 +515,10 @@ add_test(NAME text.original_xml_lists COMMAND p710_native_xml_text_tests
+ add_test(NAME text.original_xml_record_tables COMMAND p710_native_xml_text_tests
+   --record "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-parity")
+ if(P710_RUST_XML_TEXT)
++  add_test(NAME text.xml_language_ffi_contract COMMAND p710_native_xml_text_tests
++    --language-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/language-abi")
++  add_test(NAME text.xml_language_rust_dispatch COMMAND p710_native_xml_text_tests
++    --language-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/language-dispatch")
+   add_test(NAME text.xml_post_ffi_contract COMMAND p710_native_xml_text_tests
+     --post-abi "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/post-abi")
+   add_test(NAME text.xml_post_rust_dispatch COMMAND p710_native_xml_text_tests
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 5717925..0ee34af 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -35,6 +35,10 @@ BOOLEAN ReadInBriefingRoomSized(STR, BOOLEAN, BRIEFINGROOM_M_DATA*, UINT32, std:
+ #include <limits>
+ #include <type_traits>
+ #include <exception>
++#include <clocale>
++#include <cctype>
++#include <strings.h>
++#include <language.hpp>
+ #include <filesystem>
+ #include <fstream>
+ #include <iomanip>
+@@ -5122,6 +5126,315 @@ void postDispatch()
+ 
+ #endif
+ 
++namespace {
++using i18n::Lang;
++using Prefix = std::array<std::uint8_t, 9>;
++
++static_assert(int(Lang::en) == 0 && int(Lang::de) == 1 &&
++              int(Lang::ru) == 2 && int(Lang::nl) == 3 &&
++              int(Lang::pl) == 4 && int(Lang::fr) == 5 &&
++              int(Lang::it) == 6 && int(Lang::zh) == 7);
++
++constexpr const char* xmlNames[] = {
++    "ENGLISH", "GERMAN", "RUSSIAN", "DUTCH",
++    "POLISH", "FRENCH", "ITALIAN", "CHINESE"
++};
++constexpr const char* xmlPrefixes[] = {
++    "", "German.", "Russian.", "Dutch.",
++    "Polish.", "French.", "Italian.", "Chinese."
++};
++
++Prefix xmlReadPrefix(const char* p)
++{
++    Prefix bytes{};
++    check(p != nullptr, "null XML prefix");
++    if (p) {
++        for (auto& byte : bytes) {
++            byte = static_cast<std::uint8_t>(*p++);
++            if (byte == 0) return bytes;
++        }
++        check(false, "unterminated XML prefix");
++    }
++    return bytes;
++}
++
++Prefix xmlExpectedPrefix(unsigned tag)
++{
++    return xmlReadPrefix(tag < 8 ? xmlPrefixes[tag] : "");
++}
++
++int xmlExpectedRows(unsigned tag)
++{
++    return tag == 7 ? 6 : 9;
++}
++
++struct XmlRestoreCtype {
++    std::string saved = std::setlocale(LC_CTYPE, nullptr);
++    ~XmlRestoreCtype() { std::setlocale(LC_CTYPE, saved.c_str()); }
++};
++}
++
++void languageMatrix(bool record)
++{
++    check(g_lang == Lang::en, "initial language");
++    check(MAX_MESSAGES_ON_MAP_BOTTOM == 9, "initial rows");
++    check(xmlReadPrefix(GetLanguagePrefix()) == Prefix{}, "initial prefix");
++
++    const XmlRestoreCtype restore;
++    const auto verify = [record](unsigned expected) {
++        const auto prefix = xmlReadPrefix(GetLanguagePrefix());
++        check(g_lang == static_cast<Lang>(expected), "language tag");
++        check(MAX_MESSAGES_ON_MAP_BOTTOM == xmlExpectedRows(expected), "language rows");
++        check(prefix == xmlExpectedPrefix(expected), "language prefix");
++
++        std::array<std::uint8_t, 11> bytes{
++            static_cast<std::uint8_t>(g_lang),
++            static_cast<std::uint8_t>(MAX_MESSAGES_ON_MAP_BOTTOM)
++        };
++        std::copy(prefix.begin(), prefix.end(), bytes.begin() + 2);
++        for (auto byte : bytes) hashValue(byte);
++        if (record)
++            std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
++    };
++    const auto run = [&](const std::string& name) {
++        unsigned expected = 0;
++        for (unsigned tag = 0; tag < 8; ++tag) {
++            if (::strcasecmp(name.c_str(), xmlNames[tag]) == 0) {
++                expected = tag;
++                break;
++            }
++        }
++        SetLanguageFromName(name);
++        verify(expected);
++    };
++
++    for (const char* locale : {"C", "C.UTF-8"}) {
++        const char* active = std::setlocale(LC_CTYPE, locale);
++        check(active != nullptr, "required LC_CTYPE unavailable");
++        if (!active) continue;
++
++        for (const char* literal : xmlNames) {
++            const std::string word(literal);
++            for (unsigned mask = 0; mask < (1u << word.size()); ++mask) {
++                auto name = word;
++                for (unsigned i = 0; i < name.size(); ++i)
++                    if (mask & (1u << i)) name[i] += 'a' - 'A';
++                run(name);
++            }
++            for (unsigned i = 0; i <= word.size(); ++i) {
++                run(word.substr(0, i));
++                auto name = word;
++                if (i == name.size()) name.push_back('\0');
++                for (unsigned b = 0; b < 256; ++b) {
++                    const auto byte = static_cast<std::uint8_t>(b);
++                    std::memcpy(&name[i], &byte, 1);
++                    run(name);
++                }
++            }
++            run(word + std::string("\0ignored tail", 13));
++            run(word + ".xml");
++            run(" " + word);
++        }
++        for (const char* unknown : {"", "KLINGON", "PORTUGUESE", "ENGLISH\n"})
++            run(unknown);
++
++        run("GERMAN");
++        const char* saved = GetLanguagePrefix();
++        run("CHINESE");
++        check(xmlReadPrefix(saved) == xmlExpectedPrefix(1), "old prefix changed");
++        run("ENGLISH");
++        for (unsigned invalid : {8u, 255u}) {
++            g_lang = static_cast<Lang>(invalid);
++            verify(invalid);
++        }
++        run("ENGLISH");
++    }
++}
++
++#ifdef P710_TEST_RUST_XML_TEXT
++extern "C" Ja2XmlLanguage __real_ja2_text_xml_language(Ja2XmlLanguageInput);
++extern "C" Ja2XmlLocale __real_ja2_text_xml_locale(uint8_t);
++
++namespace {
++struct XmlDispatchProbe {
++    Ja2XmlLanguageInput input{};
++    Ja2XmlLanguage replacement{};
++    bool replace = false;
++    bool editLocales = true;
++    int badCache = 0;
++    unsigned nameCalls = 0;
++    unsigned localeCalls = 0;
++    std::array<unsigned, 8> perTag{};
++};
++
++XmlDispatchProbe* xmlProbe = nullptr;
++
++void xmlCheckLanguage(Ja2XmlLanguage result, unsigned tag, unsigned known)
++{
++    check(result.tag == tag && result.known == known, "language ABI result");
++}
++}
++
++extern "C" Ja2XmlLanguage __wrap_ja2_text_xml_language(Ja2XmlLanguageInput input)
++{
++    const auto result = __real_ja2_text_xml_language(input);
++    if (!xmlProbe) return result;
++    ++xmlProbe->nameCalls;
++    xmlProbe->input = input;
++    return xmlProbe->replace ? xmlProbe->replacement : result;
++}
++
++extern "C" Ja2XmlLocale __wrap_ja2_text_xml_locale(uint8_t tag)
++{
++    auto result = __real_ja2_text_xml_locale(tag);
++    if (!xmlProbe) return result;
++    ++xmlProbe->localeCalls;
++    if (tag < xmlProbe->perTag.size()) ++xmlProbe->perTag[tag];
++    if (xmlProbe->editLocales) {
++        if (tag == 1) {
++            const char prefix[9] = "X.";
++            std::memcpy(result.prefix, prefix, sizeof prefix);
++        }
++        if (tag == 2) result.rows = 6;
++        if (tag == 7 && xmlProbe->badCache == 1) result.prefix[8] = 1;
++        if (tag == 7 && xmlProbe->badCache == 2) result.rows = 5;
++    }
++    return result;
++}
++
++void languageAbi()
++{
++    static_assert(sizeof(Ja2XmlLanguageInput) == 34 && alignof(Ja2XmlLanguageInput) == 1);
++    static_assert(__builtin_offsetof(Ja2XmlLanguageInput, length) == 7 &&
++                  __builtin_offsetof(Ja2XmlLanguageInput, alphabet) == 8);
++    static_assert(sizeof(Ja2XmlLanguage) == 2 && alignof(Ja2XmlLanguage) == 1);
++    static_assert(sizeof(Ja2XmlLocale) == 10 && alignof(Ja2XmlLocale) == 1);
++
++    Ja2XmlLanguageInput input{};
++    for (unsigned i = 0; i < 26; ++i)
++        input.alphabet[i] = i == 4 ? 0 : 0x80 + i;
++
++    const auto encode = [&](unsigned tag) {
++        const std::string word(xmlNames[tag]);
++        input.length = static_cast<uint8_t>(word.size());
++        std::fill_n(input.name, 7, uint8_t{0xff});
++        for (unsigned i = 0; i < word.size(); ++i)
++            input.name[i] = input.alphabet[word[i] - 'A'];
++    };
++
++    for (unsigned tag = 0; tag < 8; ++tag) {
++        encode(tag);
++        xmlCheckLanguage(ja2_text_xml_language(input), tag, 1);
++    }
++    encode(0);
++    for (unsigned length = 0; length < 256; ++length) {
++        input.length = static_cast<uint8_t>(length);
++        xmlCheckLanguage(ja2_text_xml_language(input), 0, length == 7);
++    }
++    input.length = 7;
++    input.name[0] = 0xff;
++    xmlCheckLanguage(ja2_text_xml_language(input), 0, 0);
++
++    std::fill_n(input.alphabet, 26, uint8_t{0xab});
++    std::fill_n(input.name, 7, uint8_t{0xab});
++    for (unsigned length = 0; length <= 8; ++length) {
++        input.length = static_cast<uint8_t>(length);
++        xmlCheckLanguage(ja2_text_xml_language(input),
++                         length == 5 ? 3 : length == 6 ? 1 : 0,
++                         length >= 5 && length <= 7);
++    }
++
++    for (unsigned tag = 0; tag < 256; ++tag) {
++        const auto result = ja2_text_xml_locale(static_cast<uint8_t>(tag));
++        const auto expected = xmlExpectedPrefix(tag);
++        check(std::equal(expected.begin(), expected.end(), result.prefix), "locale ABI prefix");
++        check(result.rows == xmlExpectedRows(tag), "locale ABI rows");
++    }
++}
++
++void languageDispatch()
++{
++    check(g_lang == Lang::en && MAX_MESSAGES_ON_MAP_BOTTOM == 9, "dispatch initial state");
++
++    XmlDispatchProbe probe;
++    struct Disarm {
++        ~Disarm() { xmlProbe = nullptr; }
++    } disarm;
++    xmlProbe = &probe;
++
++    const auto verify = [](Lang tag, int rows, const char* prefix) {
++        check(g_lang == tag, "dispatch tag");
++        check(MAX_MESSAGES_ON_MAP_BOTTOM == rows, "dispatch rows");
++        check(xmlReadPrefix(GetLanguagePrefix()) == xmlReadPrefix(prefix), "dispatch prefix");
++    };
++    const auto invoke = [&](const std::string& name, bool malformed = false) {
++        const auto before = probe.nameCalls;
++        bool threw = false;
++        try {
++            SetLanguageFromName(name);
++        } catch (const std::runtime_error&) {
++            threw = true;
++        }
++        check(threw == malformed, "language result guard");
++        check(probe.nameCalls == before + 1, "language dispatch count");
++        const auto length = std::min(name.size(), name.find('\0'));
++        check(probe.input.length == std::min<std::size_t>(length, 8), "forwarded name length");
++        for (unsigned i = 0; i < std::min<std::size_t>(length, 7); ++i)
++            check(probe.input.name[i] == std::tolower(static_cast<unsigned char>(name[i])),
++                  "forwarded folded name");
++        for (unsigned i = 0; i < 26; ++i)
++            check(probe.input.alphabet[i] == std::tolower(static_cast<unsigned char>('A' + i)),
++                  "forwarded fold alphabet");
++    };
++    const auto verifyCacheCalls = [&] {
++        check(probe.localeCalls == 8, "locale cache call count");
++        for (auto count : probe.perTag) check(count == 1, "locale cache calls per tag");
++    };
++
++    const std::string german("gErMaN\0CHINESE", 14);
++    for (const int bad : {1, 2}) {
++        probe.badCache = bad;
++        invoke(german, true);
++        verifyCacheCalls();
++        check(g_lang == Lang::en && MAX_MESSAGES_ON_MAP_BOTTOM == 9, "no partial locale state");
++        probe.perTag.fill(0);
++        probe.localeCalls = 0;
++    }
++    probe.badCache = 0;
++    invoke(german);
++    verifyCacheCalls();
++    verify(Lang::de, 9, "X.");
++    const char* saved = GetLanguagePrefix();
++
++    probe.editLocales = false;
++    probe.replace = true;
++    probe.replacement = {2, 1};
++    invoke(german);
++    verify(Lang::ru, 6, "Russian.");
++    probe.replacement = {0, 0};
++    invoke(german);
++    verify(Lang::en, 9, "");
++    check(xmlReadPrefix(saved) == xmlReadPrefix("X."), "cached prefix pointer lifetime");
++
++    probe.replace = false;
++    invoke(german);
++    verify(Lang::de, 9, "X.");
++    invoke("rUsSiAn");
++    verify(Lang::ru, 6, "Russian.");
++
++    probe.replace = true;
++    for (auto malformed : {Ja2XmlLanguage{8, 1}, Ja2XmlLanguage{0, 2}, Ja2XmlLanguage{1, 0}}) {
++        probe.replacement = malformed;
++        invoke("CHINESE", true);
++        verify(Lang::ru, 6, "Russian.");
++    }
++    probe.replace = false;
++    invoke("ENGLISH-too-long");
++    verify(Lang::en, 9, "");
++    verifyCacheCalls();
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
+     try
+@@ -5150,6 +5463,7 @@ int main(int argc, char** argv)
+         fs::current_path(root);
+ 
+         if (mode == "--file-matrix" || mode == "--file-record") fileMatrix(root,mode == "--file-record");
++        else if (mode == "--language" || mode == "--language-record") languageMatrix(mode == "--language-record");
+         else if (mode == "--post" || mode == "--post-record") postMatrix(mode == "--post-record");
+         else if (mode == "--resources" || mode == "--resources-record") resourceMatrix(root,mode == "--resources-record");
+         else if (mode == "--parity") parity(root);
+@@ -5161,6 +5475,8 @@ int main(int argc, char** argv)
+         else if (mode == "--pair") pairParity(root);
+         else if (mode == "--record") recordParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
++        else if (mode == "--language-abi") languageAbi();
++        else if (mode == "--language-dispatch") languageDispatch();
+         else if (mode == "--post-abi") postAbi();
+         else if (mode == "--post-dispatch") postDispatch();
+         else if (mode == "--load-abi") loadAbi();
+@@ -5182,7 +5498,8 @@ int main(int argc, char** argv)
+ 
+         releaseTrackedParsers();
+         cleanup();
+-        if (mode == "--file-record" || mode == "--resources-record" || mode == "--post-record") return std::cout ? 0 : 1;
++        if (mode == "--file-record" || mode == "--resources-record" || mode == "--post-record" ||
++            mode == "--language-record") return std::cout ? 0 : 1;
+         std::cout << "PASS: " << checks << " XML text loader assertions; digest=0x"
+                   << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
+         return 0;

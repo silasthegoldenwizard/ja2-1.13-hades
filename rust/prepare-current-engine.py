@@ -1,0 +1,1175 @@
+#!/usr/bin/env python3
+"""Assemble the current integrated P710 engine from a pinned local Git commit."""
+
+import argparse
+import ctypes
+import hashlib
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CPP_COMMIT = "b4652956ed9fc9df795d8e3efa22450c0a08d228"
+EXPECTED_BASE_FILE_COUNT = 1891
+EXPECTED_BASE_TREE_SHA256 = (
+    "4988c3649d4fe9df692d875ed39ce16ae0386d527e18d792ae4239401b56e705"
+)
+EXPECTED_FILE_COUNT = 1998
+EXPECTED_TREE_SHA256 = (
+    "f9dd7393fa30f66ec391aca0e97e4cd53cf6090b6080173cdf6c2618e70e5bd8"
+)
+SOURCE_PATHS = (
+    "Editor",
+    "Ja2",
+    "Laptop",
+    "ModularizedTacticalAI",
+    "Multiplayer",
+    "Strategic",
+    "Tactical",
+    "TacticalAI",
+    "TileEngine",
+    "Utils",
+    "cmake",
+    "ext",
+    "i18n",
+    "lua",
+    "platform",
+    "sgp",
+    "tests",
+)
+PATCHES = (
+    (
+        ROOT / "patches/rust-engine-integration-b465.patch",
+        "65703fee1ff310b0f51f5b83d828d2df52daf055e532280ccd07b6f94f1e0014",
+    ),
+    (
+        ROOT / "patches/sector-exit.patch",
+        "47c62ca5567526071467ea83e3795ec87ba8ca5236c39130d57136bf7ba2df1e",
+    ),
+    (
+        ROOT / "patches/kit-stacks.patch",
+        "a124cc7ed508bf9bf5244ce8e467e26ff05e36dd909f2f6447957bdc859644e5",
+    ),
+    (
+        ROOT / "patches/melee-battle-end.patch",
+        "236ecb2a7eb2d16b4e5f385791d2053f55c00f776a90b78d817a0cbc860af060",
+    ),
+    (
+        ROOT / "patches/rust-kit-integration-b465.patch",
+        "4e636fe133da6fd62db755082f51aef1ae5782b10b32c3bfa658a25ddcda05f9",
+    ),
+    (
+        ROOT / "patches/rust-stci-deflate-b465.patch",
+        "ea3d4b2a07e91a6f6f16721f2ea4c935ccfbcec3d9c505977b9d464d57d6f274",
+    ),
+    (
+        ROOT / "patches/rust-etrle-blit-b465.patch",
+        "f04f4d65a5fd4b15f337faa5c6bf2e130336b483e674195f43fc3b456882f411",
+    ),
+    (
+        ROOT / "patches/rust-etrle-outline-b465.patch",
+        "3aa8950f4ada9bcca0dde83d6e882246dcc3a81769a15755a4bc9f787eb5db86",
+    ),
+    (
+        ROOT / "patches/rust-etrle-outline-shadow-b465.patch",
+        "7e6670f593ccee9bba4b33b3423fe5b1b325ae00e14fad81be6393a845ee665a",
+    ),
+    (
+        ROOT / "patches/rust-etrle-shadow-b465.patch",
+        "fb2685d138651adb4f51272aeae54d0ceace68085b1724cc08c52895305f4ee8",
+    ),
+    (
+        ROOT / "patches/rust-etrle-table-z-b465.patch",
+        "4b8e4dcdc4c33e029550e5f38dda1b0296258936a3975dcf46c28cd3460e6c7d",
+    ),
+    (
+        ROOT / "patches/rust-etrle-world-z-b465.patch",
+        "a35411bc0f2c5d57b80f0bd6c28ecd927f66b0415c2046b42da0ca5be0220cd2",
+    ),
+    (
+        ROOT / "patches/rust-etrle-translucent-z-b465.patch",
+        "f35cc9e196657ad630b221822c97401d37bda44132d2c254286a747556425316",
+    ),
+    (
+        ROOT / "patches/rust-etrle-pixelate-z-b465.patch",
+        "9b32f8e52847d97da7090302508604b83d50782b8c20238071218b88ec82368b",
+    ),
+    (
+        ROOT / "patches/rust-etrle-obscured-z-b465.patch",
+        "8f31113cbdfba68559974dc5a7cc3afdf89c2c9c6af22c1269bcf798a7a1e243",
+    ),
+    (
+        ROOT / "patches/rust-etrle-outline-obscured-z-b465.patch",
+        "ad424bde66a00d0ce46b49ecc52f942d93a7bc04f151d5a72a1a8359548c2861",
+    ),
+    (
+        ROOT / "patches/rust-etrle-transshadow-b465.patch",
+        "075a57a6d8d9071114b972d96c3558786af42293a1724c09dc7b7e80d8bf7687",
+    ),
+    (
+        ROOT / "patches/rust-etrle-transshadow-alpha-b465.patch",
+        "a025ccec4d1ccaa06ecced1c7b9ac7a7be31d71678fe5df02632448f65b5d35e",
+    ),
+    (
+        ROOT / "patches/rust-etrle-outline-z-shadow-b465.patch",
+        "123cd30c12b3137cd95c69e9925f14f89cf83ba3fb95864172d0772d252b2603",
+    ),
+    (
+        ROOT / "patches/rust-etrle-land-gradient-b465.patch",
+        "0ced838aeba1c0db9878ec29a45db0c04def600bc3b5993d0195995f40ec0f05",
+    ),
+    (
+        ROOT / "patches/rust-etrle-tile-z-b465.patch",
+        "b1116fe75e4c223bc5e1c29bab4ef18263107ec7445250f648aad6414a4da4bc",
+    ),
+    (
+        ROOT / "patches/rust-stci-inflate-b465.patch",
+        "7a21362c47f99a19dec37817bcc60f77f6cad65fa981f57f5adebc0f5357b248",
+    ),
+    (
+        ROOT / "patches/rust-clock-b465.patch",
+        "c52dedc931ac369e35f71a3ae726a1d048c54d771365fe3bcef717f9c4d16489",
+    ),
+    (
+        ROOT / "patches/rust-capable-enemy-b465.patch",
+        "a48092bd6386eaeafc6cb35751ebce0aa96d6ad02a060418e32f56777ca887a3",
+    ),
+    (
+        ROOT / "patches/rust-recoil-b465.patch",
+        "e2fa405d0dc3dbaef0f3b45c71c11d8c160739ac7c7d75ff9fbc9e1b503fca01",
+    ),
+    (
+        ROOT / "patches/rust-encrypted-text-b465.patch",
+        "6cae4030084d4a125dd979bc54f730d239ac743b21cb19aeebf81f3de0f7a255",
+    ),
+    (
+        ROOT / "patches/rust-game-timer-b465.patch",
+        "f0669dec0d2e1b8c80d6c487e7879a788c2ac96684a211e772400d06bb83dee6",
+    ),
+    (
+        ROOT / "patches/rust-palette-b465.patch",
+        "76ed95d398a7862a1ae7825f67da602ba5be00f9d864195e42f997fefe790907",
+    ),
+    (
+        ROOT / "patches/rust-xml-text-b465.patch",
+        "e61f4bb0e57192a851598df4216732c3e707aecb581fa1af077fe4b16e2dfc2b",
+    ),
+    (
+        ROOT / "patches/rust-palette-batch-b465.patch",
+        "3b0ce60281d04790bc3820d434690e905c46bb567f343c2c3f56a31146afc56c",
+    ),
+    (
+        ROOT / "patches/rust-xml-ui-b465.patch",
+        "97b9aeaf931a3c435b1bafbcb5dea2c5e173348646c87c0c62730247cb43efec",
+    ),
+    (
+        ROOT / "patches/rust-native-text-b465.patch",
+        "e0aa5a1829845598426554732426bdf6046963641272ec52f4576553cd6f17d4",
+    ),
+    (
+        ROOT / "patches/rust-native-utf16-b465.patch",
+        "769b4ce724525b3e217cbc1ace1fce38d44d2872e000f3dac3636470256c4b57",
+    ),
+    (
+        ROOT / "patches/rust-xml-map-b465.patch",
+        "a4f48d246aaa9a13a5ac7a50b6a3096f1351b6d9f14198854a4e03ccc56bcf90",
+    ),
+    (
+        ROOT / "patches/rust-fixed-names-b465.patch",
+        "d9b607c979b0fa6e1d7d00b1152c3227944526df6d2ab26cda4521008aa915b6",
+    ),
+    (
+        ROOT / "patches/rust-native-format-b465.patch",
+        "61f7f9fbeba730abc577b38d7b4d3a7abd436664a82706f6d6e9e8639291a642",
+    ),
+    (
+        ROOT / "patches/rust-xml-table-b465.patch",
+        "7f789564f887db3ec7e8728b6f72c9b1ed9059f2515fae72d716fcc0157c3b9b",
+    ),
+    (
+        ROOT / "patches/rust-rgb565-lighting-b465.patch",
+        "9465c572ee4e56a5aa83db87f29327d14636921532685c130a6798be795f3891",
+    ),
+    (
+        ROOT / "patches/rust-xml-pair-b465.patch",
+        "72fe9db7fc4b3110fd353949136e460e6d813bda467ea6b725b4bc2310ba26be",
+    ),
+    (
+        ROOT / "patches/rust-surface-b465.patch",
+        "385428f20f5a292dc68de3d6bd20e75a2a0d42b02a42740e65bb59e81f945239",
+    ),
+    (
+        ROOT / "patches/rust-pcx-tga-b465.patch",
+        "9c9449395c7ea0073eebadc8896adf08a4c30ccc959f9583173fb47ae368b7b7",
+    ),
+    (
+        ROOT / "patches/rust-xml-record-b465.patch",
+        "59c45fda6c10d43bf69487da412ec5b67f87276e6890d13fbe05c89e4754f4bd",
+    ),
+    (
+        ROOT / "patches/rust-surface-image-b465.patch",
+        "1acc201ffd3a3977c0c4635609533ee79c30e323e702c67c690e130af2dc60db",
+    ),
+    (
+        ROOT / "patches/rust-png-jpc-b465.patch",
+        "a724853e51afafc5e7f6a3eb60c0339939661e4e50a249b4e96bc1667ae22eec",
+    ),
+    (
+        ROOT / "patches/rust-ini-b465.patch",
+        "64801402e4cb6fb312f2b4ebb0f46caa6a230d4a82d3c6f70333dc9f4b8ccfcf",
+    ),
+    (
+        ROOT / "patches/rust-xml-lists-b465.patch",
+        "473b576990a2a66ca509e8c014cf92dcdcc360294974f9fb515b28eaf3b1face",
+    ),
+    (
+        ROOT / "patches/rust-xml-map-records-b465.patch",
+        "370c214a48776b66e9c0c90875395443ab8420298d2462984f406ceaebcc17fe",
+    ),
+    (
+        ROOT / "patches/rust-scroll-b465.patch",
+        "37e618b76fa02a575198e2ae3aa036d31fd55e5e5d79eb8ab5829d4178e4982c",
+    ),
+    (
+        ROOT / "patches/rust-font-b465.patch",
+        "740102b2fefd291d9559107a6e792542a641f1a0bed345609370144a11f0b670",
+    ),
+    (
+        ROOT / "patches/rust-font-glyph-b465.patch",
+        "f51ad7516eea072234a9d2981bf83d9b176eab5b56c1840522f3febd9cb1e1c6",
+    ),
+    (
+        ROOT / "patches/rust-font-text-b465.patch",
+        "7282c9b98e607c6a02acd554e484b81cf4f01a3d84c8e2b24393fc44bd31d249",
+    ),
+    (
+        ROOT / "patches/rust-help-panel-b465.patch",
+        "8ca755f19002727ff6b0e84187549491d404dda82f431605010f85a3428c0119",
+    ),
+    (
+        ROOT / "patches/rust-help-glyphs-b465.patch",
+        "c282b8f5eb3f546c2feab43c47f9ea20af3b18f980af1c5f869ac8b13a343a12",
+    ),
+    (
+        ROOT / "patches/rust-viewport-b465.patch",
+        "f6ffe57caccfee032b86639ea4a24985c8efef0975c598723add11f12e9b6edc",
+    ),
+    (
+        ROOT / "patches/rust-video-regions-b465.patch",
+        "691a401d0a5300194a59532b982b885003a83fc9a5648c47200f8f930f4381b8",
+    ),
+    (
+        ROOT / "patches/rust-video-cursor-b465.patch",
+        "5f3142a6da28f0b4a9e3843648c977adbaa80279c802c194fa3e2a823db5c252",
+    ),
+    (
+        ROOT / "patches/rust-input-keys-b465.patch",
+        "0a717c279c47ca08154d49cffbb30b251dd33f940f0ab51973a57357246d0f81",
+    ),
+    (
+        ROOT / "patches/rust-input-mouse-b465.patch",
+        "b09b8d7493b49ebf58061793d4a7fabea9c9857cc0fd4b1ecae1b04e09d4d4e1",
+    ),
+    (
+        ROOT / "patches/rust-input-pointer-b465.patch",
+        "235241992c1cef0b2d32d8a2dc98c5575657d7903ab01a245e807ca50dbd5d84",
+    ),
+    (
+        ROOT / "patches/rust-input-queue-b465.patch",
+        "fc5d5c7fb0d4b67f8de0b91560b015bf41a67c5af80b4f9f67be5fa2abbee59e",
+    ),
+    (
+        ROOT / "patches/rust-input-buttons-b465.patch",
+        "5299ad15fa897966e31c3b736494706f8926b81c4cfdd2057a6c52d3f49f9445",
+    ),
+    (
+        ROOT / "patches/rust-input-button-layout-b465.patch",
+        "110f80d670504073408faeace616927a8455b728e9eae678cc7b1016bb976ab2",
+    ),
+    (
+        ROOT / "patches/rust-audio-mix-b465.patch",
+        "fa8737fff275fc997c2edbeeb4789c7106fe88ac1146c2ca9b2098438bcf9c3b",
+    ),
+    (
+        ROOT / "patches/rust-audio-channels-b465.patch",
+        "bd0776c5293f7a0a997e1aa420f8a8cc7306212d0bc57cd40ae6bad0aa70fbc9",
+    ),
+    (
+        ROOT / "patches/rust-audio-refill-b465.patch",
+        "3504be4637404879daacf39960230e672511237f4ab2d059e131ea6433eb861c",
+    ),
+    (
+        ROOT / "patches/rust-audio-schedule-b465.patch",
+        "317b5db4256a0d1ee34fff415e865dcc2ef8a530fac2e86e89d7789c08e3564c",
+    ),
+    (
+        ROOT / "patches/rust-audio-buttons-b465.patch",
+        "f20d4ecbf66add6393ac7c612941705226f20085650422ce037b3f513a8a50a1",
+    ),
+    (
+        ROOT / "patches/rust-fileman-b465.patch",
+        "324aa71df1a662c78d8add74ccb17e506a84aad7b78b7a2ed25caff87ea05e25",
+    ),
+    (
+        ROOT / "patches/rust-fileman-registry-b465.patch",
+        "a464402d2b6177f55f1b593dfba695d18d33bcae9f1fd85c8b690363c031d746",
+    ),
+    (
+        ROOT / "patches/rust-fileman-paths-b465.patch",
+        "8f14e7e839a2bf95aebb403dbb099b8bdab31da227fab3f1f2308a4d315ee64c",
+    ),
+    (
+        ROOT / "patches/rust-save-header-b465.patch",
+        "561d7aaf465ea81156a567cc38267d23fd08cc47f286e180be58236d6c31e47b",
+    ),
+    (
+        ROOT / "patches/rust-save-buffer-b465.patch",
+        "fa1246d5f4d7942f4eb0c2f1a741268e9ae9c4e3ff1299c59907503bfc06819e",
+    ),
+    (
+        ROOT / "patches/rust-save-mail-b465.patch",
+        "bb8a88403cf76ce0ba2ad89a2bab77473fc95c45f4feda21199673db2b5d3cfa",
+    ),
+    (
+        ROOT / "patches/rust-save-messages-b465.patch",
+        "f6fccbaf8dc6e6b02ac967fbb72fac0bdc87c8dfd47195c3cd8b170d1838dd1d",
+    ),
+    (
+        ROOT / "patches/rust-event-time-b465.patch",
+        "9a76717f631b0272cf98604d94feaabfcc8db5314c2760c35255a6ab7a966227",
+    ),
+    (
+        ROOT / "patches/rust-world-clock-b465.patch",
+        "8a8887a2fc79d93b6e68db7ec048a4de49970dfe19069d5c8375ff024cbe598c",
+    ),
+    (
+        ROOT / "patches/rust-world-tick-b465.patch",
+        "7466df33b12211d054b8b317544c8799e24ca4064d30202ed633e3a7c62520a2",
+    ),
+    (
+        ROOT / "patches/rust-clock-wire-b465.patch",
+        "cc719b6208f5d0752565b65ea27b15238bfe7a99fa94b7b372e5adb5246c318f",
+    ),
+    (
+        ROOT / "patches/rust-clock-control-b465.patch",
+        "b60b15058545a4ac5f2ba1066c375e1482b30bf0470ffbe6c3a260d5c36041be",
+    ),
+    (
+        ROOT / "patches/rust-laptop-records-b465.patch",
+        "f611b4d8a805ec325c193743ac5cd3780c1b0d79789cd3c9230b72ad5c6d4bc2",
+    ),
+    (
+        ROOT / "patches/rust-laptop-pages-b465.patch",
+        "05bd73b489953fb66918cb58274f586d45c34e0614d83a8ae98277e7cb238dd6",
+    ),
+    (
+        ROOT / "patches/rust-laptop-finance-b465.patch",
+        "2a5cfe50b831819950000ca83a533dd2d41c63084220ed019fda877bb78b4036",
+    ),
+    (
+        ROOT / "patches/rust-laptop-files-b465.patch",
+        "6e510ddfbeee0656a54c9fa5e0705929ff4c6d57941d9a2a1cd4897c87b71024",
+    ),
+    (
+        ROOT / "patches/rust-laptop-state-b465.patch",
+        "8da226becf22d38c339e5202306da84bd99b675f2cb998f11aa79543859082ec",
+    ),
+    (
+        ROOT / "patches/rust-laptop-web-b465.patch",
+        "3aae544854c602599e48bd34d2ee5f86c825fb109bccb51d905830a5e6936708",
+    ),
+    (
+        ROOT / "patches/rust-laptop-device-b465.patch",
+        "29fff84a2b5eaec467977893ec81dda881ac1befe4cb20c676ffade100940032",
+    ),
+    (
+        ROOT / "patches/rust-laptop-roster-b465.patch",
+        "86547e0201017ca4d7079fa523537d52599fb71cf3ef7acfeb9c51c254f0a624",
+    ),
+    (
+        ROOT / "patches/rust-laptop-navigation-b465.patch",
+        "04fecd28d67a14b4a3c6bc02b047bfd64281004727c6836c76b58be8d57083d5",
+    ),
+    (
+        ROOT / "patches/rust-laptop-member-b465.patch",
+        "1520f46edc08fea0a145caf1b5cfc14e61c003f07172a4a2f9e601e7ffed383f",
+    ),
+    (
+        ROOT / "patches/rust-laptop-conference-b465.patch",
+        "042f3cace2ee293293487e1d75314f25a2c6564d002420723ddc42fcfe83b2e6",
+    ),
+    (
+        ROOT / "patches/rust-laptop-noise-b465.patch",
+        "a60e2ea75fbddc1d715c16e19f0d7f809ca69ff56a363755f74a8514b4f87e1f",
+    ),
+    (
+        ROOT / "patches/rust-laptop-availability-b465.patch",
+        "326583fcd784f58b9d22ecdc4a10f1f323ee035f92cc7ce7a3af1b05d39ea113",
+    ),
+    (
+        ROOT / "patches/rust-laptop-consent-b465.patch",
+        "11db73c6324a8fa147672913a8c5e2022590c8148c57fbb2464288203228d56a",
+    ),
+    (
+        ROOT / "patches/rust-laptop-terms-b465.patch",
+        "efb039e4bc2df258d6fc9fc95b80afdd36d870873a2ae79707ca1e76072f0ee4",
+    ),
+    (
+        ROOT / "patches/rust-laptop-hiring-b465.patch",
+        "941d375447cd43891b8e38f145e70725ee704335a11c4967ce464cb69ca735ac",
+    ),
+    (
+        ROOT / "patches/rust-save-posting-b465.patch",
+        "b94d0a6e994f24754ae619214f7a947f657006977a3e73787be64d7ef181ef86",
+    ),
+    (
+        ROOT / "patches/rust-laptop-due-b465.patch",
+        "7938fe8c151f245aecc79d9e35683227ffbb9ce216767a009728124afdf4f079",
+    ),
+    (
+        ROOT / "patches/rust-event-route-b465.patch",
+        "bd2a36b22420f218f00e814965368c9cf88f1e66a6668077d5639f33e0e62f49",
+    ),
+    (
+        ROOT / "patches/rust-clock-advance-b465.patch",
+        "d9ea8b3250db877a3bacd6db8e25b6364c0cf6ccc4d188b33fe68f5ea1503e3c",
+    ),
+    (
+        ROOT / "patches/rust-ini-layers-b465.patch",
+        "715c5f6b96c4fdd3a37ad39bfec94577b19a3d5a49f6b4638210667beaca5e64",
+    ),
+    (
+        ROOT / "patches/rust-ini-numbers-b465.patch",
+        "62c70d1bcf75ddbb215d0ca2f249f593fb347a0e9c790431ad41fb1b16148b1e",
+    ),
+    (
+        ROOT / "patches/rust-laptop-employment-b465.patch",
+        "b243ae4712b61ca9f3614b93e2635ce6c131a5cbbb19d7f63065ba70415d291c",
+    ),
+    (
+        ROOT / "patches/rust-event-record-b465.patch",
+        "d3d68b187ed94fde026c3abb385bc752f3b22e63a960f4839315c2a0ccdd82cd",
+    ),
+    (
+        ROOT / "patches/rust-clock-overlay-b465.patch",
+        "f26e16d4eb82d090d7c8bb4e06f50045703c60b6033ee87eb6ecdecb11bb3c64",
+    ),
+    (
+        ROOT / "patches/rust-clock-compression-b465.patch",
+        "e7f3b984d65c3cfd1fbe3cca6b23be41c66131568054474aaf35f63e8e30963f",
+    ),
+    (
+        ROOT / "patches/rust-map-filters-b465.patch",
+        "a5edae025ccc61bf04546ffbd138a82fc9d02303044665a1ad14235ef2e3e3a4",
+    ),
+    (
+        ROOT / "patches/rust-map-display-b465.patch",
+        "9c5353117eafad46e6b773d1b9d117cb4b57e32c5e9d083bb6ba5da7803ccbb5",
+    ),
+    (
+        ROOT / "patches/rust-map-geometry-b465.patch",
+        "ddb37f19c04fc280476eb1a4e7fa51f781b7acd311551da987c0687a17c4cf15",
+    ),
+    (
+        ROOT / "patches/rust-map-roster-b465.patch",
+        "bf4feabc598a8ad30e5a62d7b4b24dd2e0bd01ceb392873583241b1bc60b57b3",
+    ),
+    (
+        ROOT / "patches/rust-map-selection-b465.patch",
+        "43d9626a9f567f9b0d77f9ffa340101bb460168d7169e7bb978a45cbcc74f0be",
+    ),
+    (
+        ROOT / "patches/rust-map-panel-b465.patch",
+        "f138bf850bff4bde1d28274d39f98b10881230d1ef0f61db0c82b3f301a1e20c",
+    ),
+    (
+        ROOT / "patches/rust-map-highlight-b465.patch",
+        "b32fbf98afb9b6f238cad912f67247f8dc992c71a7e1d70f9a9e60d7c8af891e",
+    ),
+    (
+        ROOT / "patches/rust-map-messages-b465.patch",
+        "bcd99fd33404be781e440840c9c55f1b4ccf6708980da5f16e271ffccd954500",
+    ),
+    (
+        ROOT / "patches/rust-map-time-b465.patch",
+        "9b79431ca070a51f7779da424399275a8ef8837ec307118f8295a24f70123a8b",
+    ),
+    (
+        ROOT / "patches/rust-save-groups-b465.patch",
+        "507d5218c886f30e73fe5b2d3f28e285f88a8be4197ffef20ec10d414b2438de",
+    ),
+    (
+        ROOT / "patches/rust-save-movement-b465.patch",
+        "a56ffccad379bf542c4a2ab870bd7e063f548c8855f4d9409d2f55b4e75ee2c0",
+    ),
+    (
+        ROOT / "patches/rust-save-squads-b465.patch",
+        "348fb43837ec48046774385c3cb8083ecf427d69b8fa6ef3ea92ca383720b4b3",
+    ),
+    (
+        ROOT / "patches/rust-save-roster-b465.patch",
+        "232557aabad378e0d7ef3e43452407cea0e16cb88b7f6b54e0ccf01110fbb1cd",
+    ),
+    (
+        ROOT / "patches/rust-save-vehicle-b465.patch",
+        "a814a5ae94cfbc23755ae2a3afa6433fc4aa1937e8cff8c7c7d37bf8eb473b43",
+    ),
+    (
+        ROOT / "patches/rust-save-patrol-b465.patch",
+        "76ac04d04a43bf7a90f5b5b5dd8e0e2e291688f3a7c00c760e79ad3d12fdfdab",
+    ),
+    (
+        ROOT / "patches/rust-save-schedule-b465.patch",
+        "6e06479c425b44564af6ebfe10c8bb60db306b852ed23b8e581703e3765e44a2",
+    ),
+    (
+        ROOT / "patches/rust-save-sector-b465.patch",
+        "d1c04bd90e8f0de668bc074a53754ac4301c1a1ac2e32442568aa2dbb8e47c04",
+    ),
+    (
+        ROOT / "patches/rust-events-standing-b465.patch",
+        "f3ac40ea5cddbc598f1afdd6a95c460de5756e28542e9726fbad24d0dff5f0c5",
+    ),
+    (
+        ROOT / "patches/rust-events-notice-b465.patch",
+        "e7505c801362f292d85a1f8bf3100ffed422d379a7da18350893cb0322a9ce8e",
+    ),
+    (
+        ROOT / "patches/rust-laptop-inbox-b465.patch",
+        "9509db79ede6c0c7a9a3119da1a84a15dec37d3b9f49923115faba7cd809e560",
+    ),
+    (
+        ROOT / "patches/rust-laptop-mail-b465.patch",
+        "17e1b008580b7d5493e6960d3845e1d98f07dcfceaeec7319b7e8efccc6cae3c",
+    ),
+    (
+        ROOT / "patches/rust-laptop-letter-b465.patch",
+        "fb83ebb2b3dd4e7d9d4fa99187574f2930674fbb2968d21d98ddce699a5759e9",
+    ),
+    (
+        ROOT / "patches/rust-laptop-reader-b465.patch",
+        "dd7cf1113de413aac51a4891dbc75ffb3ce74329d702533a8f5149a3158fb8dd",
+    ),
+    (
+        ROOT / "patches/rust-laptop-paper-b465.patch",
+        "112c25d6536ef69e11850a4721f5e0d07a4e399a9102751cdbb7886408a09964",
+    ),
+    (
+        ROOT / "patches/rust-laptop-document-b465.patch",
+        "a1f53ce68d3e69befc8b983c4d9341c0961b4a71cb74bc6dded8434827f18c74",
+    ),
+    (
+        ROOT / "patches/rust-laptop-catalog-b465.patch",
+        "62745a7fbed31393961c3728c90478577ef4ba62e0bb622ff8c2b5991ce22304",
+    ),
+    (
+        ROOT / "patches/rust-laptop-archive-b465.patch",
+        "68e6b966dfcab4f7f230890d08a4624de61c6817364f2e234f441075c86a2787",
+    ),
+    (
+        ROOT / "patches/rust-laptop-shelf-b465.patch",
+        "91a6c1370e6df0132d101e2fe35241fbd2fb0f0a7152ebb2b4cd853a33063b1f",
+    ),
+    (
+        ROOT / "patches/rust-laptop-post-b465.patch",
+        "6cd958f7821ebceadb1b8bd89407fd71ec8d6afa52f3dedf6b8debb21683ea32",
+    ),
+    (
+        ROOT / "patches/rust-laptop-controls-b465.patch",
+        "6cd7b243520f4af964fcf3104f67d0dd26541e708ae8ccf95cbbd858af170e7c",
+    ),
+    (
+        ROOT / "patches/rust-laptop-envelope-b465.patch",
+        "b0c18d36862a57049fc44d2505dc741b15f860ed4806093dcf41b829305d7917",
+    ),
+    (
+        ROOT / "patches/rust-laptop-folio-b465.patch",
+        "034951ea3247602e5efd46727420f1b3287397280d23233e7082a8068142d5ae",
+    ),
+    (
+        ROOT / "patches/rust-laptop-origin-b465.patch",
+        "a909331958e5e324b75488c98a564ccd885f72d95e6f920c22b2cfd8a52b26a8",
+    ),
+    (
+        ROOT / "patches/rust-laptop-wrap-b465.patch",
+        "6e6f928e95105a6348691e0024272a2950f3952ace134dfee89c2c0812fda623",
+    ),
+    (
+        ROOT / "patches/rust-laptop-trim-b465.patch",
+        "890b4ed4b17c6eab2ac632a49c6ca488e1041c299410e012aa4ad22773c976e3",
+    ),
+    (
+        ROOT / "patches/rust-laptop-flow-b465.patch",
+        "896d3fa37041a799febf473307051e074b33caa627d15976cba5be168620d017",
+    ),
+    (
+        ROOT / "patches/rust-laptop-paint-b465.patch",
+        "26bc288a778669b6089909e300c8d20ac101828d059f8a9f83812753c17665ac",
+    ),
+    (
+        ROOT / "patches/rust-save-route-b465.patch",
+        "c48af91294f65ae4882e18cc54768ee8dd173177295ff8b2f3ee2e7f3e63a215",
+    ),
+    (
+        ROOT / "patches/rust-save-scroll-b465.patch",
+        "f3897a77ceae65fc962dc7670654e4ec768af87c1fd9a86dc06eec3142597412",
+    ),
+    (
+        ROOT / "patches/rust-save-display-b465.patch",
+        "4708c2db71a6ae21343f7e85e728fb859b29ffadfd4df9d6c49a490551b54edf",
+    ),
+    (
+        ROOT / "patches/rust-file-io-b465.patch",
+        "e3b253533358f5ce4c483afb3a1c35ff63d93869b680c1369f69805c8a740b98",
+    ),
+    (
+        ROOT / "patches/rust-file-open-b465.patch",
+        "a1a03c4895154bbc2aa81f7d68239480b4957385dfa1e0764f4fd4d3a90fe98a",
+    ),
+    (
+        ROOT / "patches/rust-file-query-b465.patch",
+        "dabeef055bcaacf51140978395240abef8d680812e71a89324bfa27dde3b712d",
+    ),
+    (
+        ROOT / "patches/rust-file-search-b465.patch",
+        "e04cd86e9afc25242f79ec52533238f6b63f3dd547153839d9f23df29f3eb93a",
+    ),
+    (
+        ROOT / "patches/rust-input-ring-b465.patch",
+        "298bb72b6666432a509c2f3ff5f15e18ee1203e6aab7f08e7d4888687f52b070",
+    ),
+    (
+        ROOT / "patches/rust-input-keyboard-b465.patch",
+        "a6585cde5888508a3786a6a65bb554d69292bac259d9c0cba55ddb58f3b371ae",
+    ),
+    (
+        ROOT / "patches/rust-input-focus-b465.patch",
+        "97058bf066050fad8c1bf3e0bf3497599d86e7712e0edf00dae48f5147f05d88",
+    ),
+    (
+        ROOT / "patches/map-message-initialization-b465.patch",
+        "42c328b0bac1885c53ee3f45eca3743732748e5389e7847afd6fa5ca413cf75f",
+    ),
+    (
+        ROOT / "patches/rust-map-message-encode-b465.patch",
+        "be474427e690abac6e3487e3d4f144624c74cf9aa824d7cd79647b6d5a444c42",
+    ),
+    (
+        ROOT / "patches/rust-input-barrier-b465.patch",
+        "0449a3283c4bc7249180a3f5b35f958c1ea2cce3b63cd11aec9bf513cfaee7ed",
+    ),
+    (
+        ROOT / "patches/rust-input-region-b465.patch",
+        "eb79b71fc9886f736b6aa5ac6381fe13b7ccd3f48b7f939138bd5ec183d83f5e",
+    ),
+    (
+        ROOT / "patches/rust-input-help-b465.patch",
+        "ccfb313325f9bd0943a7bdebfda3d4df642291a9ac6a8d11f92ab114288ada37",
+    ),
+    (
+        ROOT / "patches/rust-input-pick-b465.patch",
+        "aaf7578a2ebce7abe3d0a19ff49aac2c1a21ce33df92c523608cae745668ad86",
+    ),
+    (
+        ROOT / "patches/rust-input-registry-b465.patch",
+        "b87d2119f6c07a8584fc1fbe8171bc6cf2a23577d53d5b2dfd6ea68705ade743",
+    ),
+    (
+        ROOT / "patches/rust-input-control-b465.patch",
+        "ae8bc5c9836d50dcb5c1afa2c798663305f202f1f2f752104625fbf48377d517",
+    ),
+    (
+        ROOT / "patches/rust-input-decor-b465.patch",
+        "7e79e5e46d7d2a5eedc241210044761a04415cd7e2623c3309b14844030f384f",
+    ),
+    (
+        ROOT / "patches/rust-input-pictures-b465.patch",
+        "b57c0a4349a8e49f8a845e66cc6a8cbd04e5cfc43542000e1745a784d4b6ed37",
+    ),
+    (
+        ROOT / "patches/rust-input-sweep-b465.patch",
+        "8f09dc823e34108410491c4c336e5f803332346be787968aa50578a9794de0d0",
+    ),
+    (
+        ROOT / "patches/rust-input-flow-b465.patch",
+        "7961bb528c44398d21373149b41fdf84deb189d9d316e6f38ce4b2226ca20f24",
+    ),
+    (
+        ROOT / "patches/rust-input-caption-b465.patch",
+        "9f492f6bbd2ddc238054a7d050c6d88e3c873bb3fc0403d032017cbc494845af",
+    ),
+    (
+        ROOT / "patches/rust-input-canvas-b465.patch",
+        "1b4a69e8b57542bf11625c89b2dbdf6df3d6ef1f977ff32ce44661da65252b5f",
+    ),
+    (
+        ROOT / "patches/rust-input-style-b465.patch",
+        "30c1118fc436a78465ec05b89699498db44b43383eaf54837e5b397e92e7d5da",
+    ),
+    (
+        ROOT / "patches/rust-input-parts-b465.patch",
+        "95ff4dd9799b69adbf4813b886f252346d4ed0a1ed0ba8c6f9f5fc631d9392a8",
+    ),
+    (
+        ROOT / "patches/rust-input-coords-b465.patch",
+        "d168a357f56a24139b2db44f60bd1eba2ce65094abd97c4c392435773dae0679",
+    ),
+    (
+        ROOT / "patches/rust-input-confine-b465.patch",
+        "3feb0e69522dc6ace93e0992c395a7680f5a700c4a6da72e5bad2f3f01949c9c",
+    ),
+    (
+        ROOT / "patches/rust-xml-load-tests-b465.patch",
+        "03a11701a0bfe3b97792e284d4e77c5d119e273b07ce58f2a8dab0aac1f33031",
+    ),
+    (
+        ROOT / "patches/rust-video-transfer-b465.patch",
+        "5deb546b65b721035f0e11f49e82ec099524125a32a2b4e05d87e691f2c297a6",
+    ),
+    (
+        ROOT / "patches/rust-video-refresh-b465.patch",
+        "ab3e0a3cae081d8d16ca83f101a08d469311fe342e097cb76fabf1003b08bfb2",
+    ),
+    (
+        ROOT / "patches/rust-world-scroll-b465.patch",
+        "1f06d36e785b136f794e23c478c219677ae6bb64b593a5893de0bfafc9214d4e",
+    ),
+    (
+        ROOT / "patches/rust-scroll-world-flow-b465.patch",
+        "26aeab97248049a14991b0a2b4164bc39deb74900643f066ea1a48e0585ec0fd",
+    ),
+    (
+        ROOT / "patches/rust-camera-limits-b465.patch",
+        "de7c9c2ac91ea90e3d339749f2d7620639a8fbf57f971065ab9f01f7b6293f2e",
+    ),
+    (
+        ROOT / "patches/rust-isometric-coordinates-b465.patch",
+        "f4c5e025228f282ac383f0c9fa62d35e77b48922ff0b9c82a2a11e728915275e",
+    ),
+    (
+        ROOT / "patches/rust-grid-geometry-b465.patch",
+        "35f49fc6a571a57e9893b2e8a4046a729b8df5200f8c41855c71a2730ee20df4",
+    ),
+    (
+        ROOT / "patches/xml-input-cleanup-b465.patch",
+        "79daa1929aefe7eb46ddcdf1a567fe1b36d916fde19f940e0ec2f48dac9121df",
+    ),
+    (
+        ROOT / "patches/rust-xml-load-b465.patch",
+        "4a24ad4fb44abe16526438ebbf546b213c3e435747e9f6e9ee8d1a11dd733c76",
+    ),
+    (
+        ROOT / "patches/rust-xml-post-b465.patch",
+        "2ef56f09ca66310217d8646f4b475497c7f389164e66762fb730fd98e5cb8861",
+    ),
+    (
+        ROOT / "patches/rust-xml-language-b465.patch",
+        "6abf51cd0d14cc80b2cbdb9b7ad6d28740981cb026d998a8a4c65cb5eb43c6c3",
+    ),
+    (
+        ROOT / "patches/rust-viewport-layout-b465.patch",
+        "5df220e3ef6fd48694a88de53a78002185897b2059cad6ccba0ee194377b5c4b",
+    ),
+    (
+        ROOT / "patches/rust-runtime-options-b465.patch",
+        "77b50006f4aa1f5e37ca984aa07bfb1cae7f816a2ca748f59adee997438a7100",
+    ),
+    (
+        ROOT / "patches/rust-ini-mount-b465.patch",
+        "86372a5907cbb57a825cfd8c70852cdf669c99e9a426e209275bcbd809af7ee3",
+    ),
+    (
+        ROOT / "patches/rust-platform-b465.patch",
+        "cbde0678751a244d319e4c3cc74b21bcccad12f09ca1abf8b2e02de1f6efb5c4",
+    ),
+    (
+        ROOT / "patches/rust-platform-main-b465.patch",
+        "ace4e5cc4cafa588f5b3c4d27a568a7b991c16e4f649a2d3842834507be42bfb",
+    ),
+    (
+        ROOT / "patches/rust-platform-screen-b465.patch",
+        "2715b3bbba4b5b4fc631ef8f06462a46678a94def3b29fe31f6cb26b55cb058d",
+    ),
+    (
+        ROOT / "patches/rust-platform-fade-b465.patch",
+        "36f302864681b07cd2ec05fabf3cccc2e9c21045d3d768c5b843fcbfecdd3c2b",
+    ),
+    (
+        ROOT / "patches/rust-platform-loading-b465.patch",
+        "eeee3aafc5640fcc7d5e68535f52ff32f8b6d7c1225903f11237aec98b994a0e",
+    ),
+    (
+        ROOT / "patches/rust-platform-render-b465.patch",
+        "3f41432d9c01fbfb98d51354589197465328ab5e317130ede0c64dd031ee1937",
+    ),
+    (
+        ROOT / "patches/rust-platform-progress-b465.patch",
+        "9d1c84c9f099c9f9a4c026fa4ee0c0c0b60e6a8f67f67ae5e5cbe8045d3145ce",
+    ),
+    (
+        ROOT / "patches/rust-platform-panel-b465.patch",
+        "f38f369047a981c1cc2c4eac8d9a99a7808c31695739c844e040e62227bb30c3",
+    ),
+    (
+        ROOT / "patches/rust-platform-menu-b465.patch",
+        "549d3e1d1d8b468bc8860cb69ba8c241d8f0ae405997cd1fe0eabad718a23ed3",
+    ),
+    (
+        ROOT / "patches/rust-platform-widgets-b465.patch",
+        "7f2e8d6504ff3dd08f516461dd9d74583a03e4a95738918fdb419ae7f05462ae",
+    ),
+    (
+        ROOT / "patches/rust-platform-intro-b465.patch",
+        "fc60bfad4b0650c73f9ba1bc8eff9ebe0074a1b7cdea75a33a5ae2629f31573a",
+    ),
+    (
+        ROOT / "patches/rust-platform-splash-b465.patch",
+        "ba65480fbef174d23fd9c9cf73d8009c376579f9301c4a5bf76197df092893d7",
+    ),
+    (
+        ROOT / "patches/rust-platform-player-b465.patch",
+        "d0cca80dea9c4b6ece5f9760bb8243a037d1a2c9112203a0aef761418d088d86",
+    ),
+    (
+        ROOT / "patches/rust-platform-smkaudio-b465.patch",
+        "4aa69b5d64103b7fc2bfe4d32bd8037f0d69fb32a61471fbce4636367ae1f74d",
+    ),
+    (
+        ROOT / "patches/rust-platform-smkplay-b465.patch",
+        "d076625cd28743467152661460d195151901447c163ccd9e108a5ed883361da5",
+    ),
+    (
+        ROOT / "patches/rust-surface-smkblit-b465.patch",
+        "8ff3b11fe59ede522afa8963cd9f843055360171b8d638b4de73e36cf4f8fb77",
+    ),
+    (
+        ROOT / "patches/rust-platform-bink-b465.patch",
+        "dc71771b8952fec8ef61a1432bc2c760abdd241f5977de0ecdf2a02c4b4e5caa",
+    ),
+    (
+        ROOT / "patches/rust-surface-binkblit-b465.patch",
+        "491e28c13fc24bba8bd9e544638a7b68fb348b268fff1f6537aa759319cb6f43",
+    ),
+    (
+        ROOT / "patches/rust-audio-media-b465.patch",
+        "453eded910d27b30ff4a1574a279e929ffe4194af5d3cdf443ba89988569d6b0",
+    ),
+    (
+        ROOT / "patches/rust-audio-movie-b465.patch",
+        "2d7db34928d3475e3db9ffdcceff169db4eee3d8f67684d3f9ab11908988929e",
+    ),
+    (
+        ROOT / "patches/rust-audio-decode-b465.patch",
+        "82095832b2af60d3a013f6e16cfea8a3fc7edb81f685013df8ce3cea497077d8",
+    ),
+    (
+        ROOT / "patches/rust-audio-cache-b465.patch",
+        "1276ab674f1ef8323da207f0dad06fa3d6f1b2a2bac85eed1f4e0bf6a409b650",
+    ),
+    (
+        ROOT / "patches/rust-audio-voice-b465.patch",
+        "df393da43f316844c4082567f12e837e81a8499a9b2f1e522c01d8659d5dcf45",
+    ),
+    (
+        ROOT / "patches/rust-audio-music-b465.patch",
+        "e70b7bdb7ae68c60486428093b7f05d5c5445c2f73b8ad7c8e7fbb58af6984c9",
+    ),
+    (
+        ROOT / "patches/rust-audio-playlist-b465.patch",
+        "9ec7ddc6b188bb08451f3f77e05940346fa43319fbb47b4d2747699427d145a3",
+    ),
+    (
+        ROOT / "patches/rust-audio-levels-b465.patch",
+        "ce2b72a45c10422a11dd3f7f434dc3c09bfbc6b316e6245204b40987ded2cd29",
+    ),
+    (
+        ROOT / "patches/rust-audio-position-b465.patch",
+        "065c14e7538d4272bc386b99dda288e90c0e6601bf337e5445b1370baa23f225",
+    ),
+    (
+        ROOT / "patches/rust-save-message-tone-b465.patch",
+        "352a627848306457dbd703e80676eea608624e16a3c39cff3f2703e9ac590f3c",
+    ),
+    (
+        ROOT / "patches/rust-audio-ambient-b465.patch",
+        "4118d48b415457d3e429f324a359ccae5248cc5ea311d137e050ef2d768d15f0",
+    ),
+    (
+        ROOT / "patches/rust-events-environment-b465.patch",
+        "ca8ff9d202d8168ee17f585845092756a9d72a49d39fd81c1a17d50d1d8ffb1b",
+    ),
+    (
+        ROOT / "patches/rust-events-lighting-b465.patch",
+        "d3e83d0fda175ec1fb1f0a655149a02724fea857db85f86f0de4d905342f22d2",
+    ),
+    (
+        ROOT / "patches/rust-events-weather-b465.patch",
+        "3c2ef87499d0298cd67e4efd6abd60c2ceeb5242947f985e5b07994a688fa7fe",
+    ),
+    (
+        ROOT / "patches/rust-events-forecast-b465.patch",
+        "575559a0e13c7b51d5631086e18b43cf8f41f41a935bb1accfb6dcd1cd14e527",
+    ),
+    (
+        ROOT / "patches/rust-events-atmosphere-b465.patch",
+        "0cc8fd7dcb11069c9fd354cd22464bae7575af7f21a2cffd14cb79639f0414e5",
+    ),
+    (
+        ROOT / "patches/rust-events-lightning-b465.patch",
+        "d7b8f3724cc3239ad2d94f776f0b7d1cbbed67df35070aafbd176930df642b31",
+    ),
+    (
+        ROOT / "patches/rust-palette-tile-light-b465.patch",
+        "332b188a52bdaceb58556506838c5b9973ea08115c9d85d8173910e474807aeb",
+    ),
+    (
+        ROOT / "patches/rust-palette-base-light-b465.patch",
+        "328a232064ae97a2e2aea8f50dba4e1b8862def04b19950f814e937924993ddc",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-sprite-b465.patch",
+        "5889e7dddc3ea91d234415e8fbfe95fd8b3bfbe51da33fed4766368707ee5f04",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-pass-b465.patch",
+        "8d16bb8b28233f5fc2efe044e059a00a5905195b025cd8ba6131bdc1ee33b6ed",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-ray-b465.patch",
+        "82824b66ccdb6437927b9369e7380ebdf8a75b2b1662b999b6d607bc193110bf",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-template-b465.patch",
+        "eec1ba194d8080ba32fc4d449723bdf1e6523602aaa65e2ff22deec68053e4be",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-creation-b465.patch",
+        "72351644bb550121649dd337d8a84cc7446575b0c438c65510903de88a05843d",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-path-b465.patch",
+        "3881a01df7fa8b3d581411f1fedf1a20bf43adf871503a319003dd0dc63842a2",
+    ),
+)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run(command: list[str], *, cwd: Path, environment=None, stdout=None) -> None:
+    subprocess.run(command, cwd=cwd, env=environment, stdout=stdout, check=True)
+
+
+def git_environment() -> dict[str, str]:
+    environment = dict(os.environ)
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        environment.pop(name, None)
+    environment.update(
+        GIT_NO_LAZY_FETCH="1",
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_OPTIONAL_LOCKS="0",
+    )
+    return environment
+
+
+def verify_inputs(base_repo: Path) -> None:
+    commit = subprocess.run(
+        ["git", "cat-file", "-e", f"{CPP_COMMIT}^{{commit}}"],
+        cwd=base_repo,
+        env=git_environment(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if commit.returncode != 0:
+        raise SystemExit(f"base repository does not contain C++ {CPP_COMMIT}")
+    for path, expected in PATCHES:
+        actual = sha256(path)
+        if actual != expected:
+            raise RuntimeError(f"unexpected SHA-256 for {path}: {actual}")
+
+
+def git_output(command: list[str], *, cwd: Path, input_bytes=None) -> bytes:
+    result = subprocess.run(
+        command,
+        cwd=cwd,
+        env=git_environment(),
+        input=input_bytes,
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    return result.stdout
+
+
+def export_source(base_repo: Path, destination: Path) -> None:
+    listing = git_output(
+        ["git", "ls-tree", "-r", "-z", CPP_COMMIT, "--", *SOURCE_PATHS],
+        cwd=base_repo,
+    )
+    records = []
+    names = set()
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        metadata, raw_name = record.split(b"\t", 1)
+        mode, kind, object_id = metadata.split()
+        relative = PurePosixPath(os.fsdecode(raw_name))
+        if (
+            kind != b"blob"
+            or mode not in (b"100644", b"100755")
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not relative.parts
+            or relative.parts[0] not in SOURCE_PATHS
+            or relative in names
+        ):
+            raise RuntimeError(f"unexpected Git tree entry: {record!r}")
+        names.add(relative)
+        records.append((mode, object_id, relative))
+
+    objects = git_output(
+        ["git", "cat-file", "--batch"],
+        cwd=base_repo,
+        input_bytes=b"".join(object_id + b"\n" for _, object_id, _ in records),
+    )
+    cursor = 0
+    for mode, expected_id, relative in records:
+        header_end = objects.index(b"\n", cursor)
+        object_id, kind, raw_size = objects[cursor:header_end].split()
+        size = int(raw_size)
+        data_start = header_end + 1
+        data_end = data_start + size
+        data = objects[data_start:data_end]
+        if data_end >= len(objects) or objects[data_end] != 10:
+            raise RuntimeError(f"truncated Git object for {relative}")
+        cursor = data_end + 1
+        git_id = hashlib.sha1(
+            b"blob " + str(size).encode() + b"\0" + data,
+            usedforsecurity=False,
+        ).hexdigest().encode()
+        if (object_id, kind, git_id) != (expected_id, b"blob", expected_id):
+            raise RuntimeError(f"unexpected Git object for {relative}")
+        target = destination.joinpath(*relative.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(0o755 if mode == b"100755" else 0o644)
+    if cursor != len(objects):
+        raise RuntimeError("unexpected trailing Git object data")
+
+
+def apply_patches(source: Path) -> None:
+    environment = git_environment()
+    environment["GIT_CEILING_DIRECTORIES"] = str(source.parent)
+    base = [
+        "git",
+        "-c",
+        "core.whitespace=cr-at-eol",
+        "apply",
+        "--no-index",
+        "--whitespace=error-all",
+    ]
+    for path, _ in PATCHES:
+        run([*base, "--check", str(path)], cwd=source, environment=environment)
+        run([*base, str(path)], cwd=source, environment=environment)
+
+
+def tree_state(source: Path) -> tuple[int, str]:
+    files = sorted(
+        (path for path in source.rglob("*") if path.is_file()),
+        key=lambda path: os.fsencode(path.relative_to(source).as_posix()),
+    )
+    digest = hashlib.sha256()
+    for path in files:
+        mode = b"100755" if path.stat().st_mode & 0o111 else b"100644"
+        relative = os.fsencode(path.relative_to(source).as_posix())
+        content = sha256(path).encode()
+        # Modes and raw file bytes belong to the accepted source identity.
+        digest.update(mode + b" " + content + b"  " + relative + b"\0")
+    return len(files), digest.hexdigest()
+
+
+def publish(source: Path, output: Path) -> None:
+    # A path created after preflight must never be replaced by review output.
+    renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if renameat2 is None:
+        raise RuntimeError(
+            "renameat2 is required to publish without replacing an existing path"
+        )
+    renameat2.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    if renameat2(-100, os.fsencode(source), -100, os.fsencode(output), 1) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--base-repo",
+        required=True,
+        type=Path,
+        help="local Git repository containing the pinned C++ commit",
+    )
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="new directory that will receive the integrated engine source",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    base_repo = args.base_repo.resolve(strict=True)
+    requested_output = args.output.expanduser()
+    if not requested_output.is_absolute():
+        requested_output = Path.cwd() / requested_output
+    output = requested_output.parent.resolve() / requested_output.name
+    if os.path.lexists(output):
+        raise SystemExit(f"output must not exist: {output}")
+    verify_inputs(base_repo)
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".p710-engine-", dir=output.parent) as name:
+        temporary = Path(name)
+        source = temporary / "engine-source"
+        source.mkdir()
+        export_source(base_repo, source)
+        base_count, base_digest = tree_state(source)
+        if (base_count, base_digest) != (
+            EXPECTED_BASE_FILE_COUNT,
+            EXPECTED_BASE_TREE_SHA256,
+        ):
+            raise RuntimeError(
+                f"unexpected C++ source tree: {base_count} files, SHA-256 {base_digest}"
+            )
+        apply_patches(source)
+        count, digest = tree_state(source)
+        if (count, digest) != (EXPECTED_FILE_COUNT, EXPECTED_TREE_SHA256):
+            raise RuntimeError(
+                f"unexpected integrated source tree: {count} files, SHA-256 {digest}"
+            )
+        publish(source, output)
+
+    print(f"Prepared {count} files from C++ {CPP_COMMIT}.")
+    print(f"{digest}  integrated source tree")
+    for path, digest in PATCHES:
+        print(f"{digest}  {path.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode) from None
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(str(error)) from None

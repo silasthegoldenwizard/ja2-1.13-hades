@@ -1,0 +1,1070 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 4a4f477..6c15c04 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -2887,6 +2887,87 @@ static BOOLEAN LightIlluminateWall(INT16 iSourceX, INT16 iSourceY, INT16 iTileX,
+ 	return( TRUE );
+ }
+ 
++static bool PrepareLightRay(INT32 light, UINT32& sprite)
++{
++    if (light < 0 || light >= MAX_LIGHT_TEMPLATES || !pLightList[light] ||
++        (usRaySize[light] && !pLightRayList[light])) return false;
++    if (sprite >= MAX_LIGHT_SPRITES)
++    {
++        for (UINT32 i = 0; i < usRaySize[light]; ++i)
++            if (!(pLightRayList[light][i] & LIGHT_NEW_RAY)) return false;
++        sprite = 0;
++    }
++    for (UINT32 i = 0; i < usTemplateSize[light]; ++i)
++        pLightList[light][i].uiFlags &= ~LIGHT_NODE_DRAWN;
++    return true;
++}
++
++#ifdef P710_RUST_PALETTE
++static_assert(MAX_LIGHT_TEMPLATES == 32 && MAX_LIGHT_SPRITES == 4096);
++static_assert(LIGHT_NODE_DRAWN == 1 && LIGHT_SOFTBLOCK_DIM == 6);
++static_assert(LIGHT_NEW_RAY == 0x8000 && LIGHT_BACKLIGHT == 0x4000);
++static_assert(LIGHT_ROOF_ONLY == 0x1000 && LIGHT_FAKE == 0x10000000);
++static_assert(sizeof(Ja2LightRayInput) == 24 && sizeof(Ja2LightRayHit) == 32);
++
++static UINT16 ReadLightWord(INT32 light, UINT16 index) noexcept
++{
++    return pLightRayList[light][index];
++}
++
++static Ja2LightRayNode ReadLightNode(INT32 light, UINT16 index, UINT32 sprite) noexcept
++{
++    const auto& node = pLightList[light][index];
++    return {LightSprites[sprite].uiFlags, node.iDX, node.iDY, node.uiFlags, node.ubLight, {}};
++}
++
++static UINT8 QueryLightRay(Ja2LightRayLine line) noexcept
++{
++    const auto target = line.target;
++    const auto origin = line.origin;
++    if (LightTileBlocked(line.previous.x, line.previous.y, target.x, target.y, origin.x, origin.y))
++        return 1;
++    return LightSoftBlock(target.x, target.y, origin.x, origin.y) ? 2 : 0;
++}
++
++static void PaintLightRay(Ja2LightRayHit hit) noexcept
++{
++    const auto tile = hit.erase ? LightSubtractTile : LightAddTile;
++    const auto& line = hit.line;
++    tile(hit.light_type, line.previous.x, line.previous.y, line.target.x, line.target.y,
++         hit.level, hit.flags, hit.walls, line.origin.x, line.origin.y);
++    pLightList[hit.template_index][hit.node].uiFlags |= LIGHT_NODE_DRAWN;
++}
++
++static void TraceLightRay(UINT8 event, Ja2LightRayPoint delta) noexcept
++{
++    CHAR8 text[96];
++    switch (event)
++    {
++        case 0: LiveMessage("START_OF_NEW_LOOP"); break;
++        case 1:
++            sprintf(text, "LIGHT_NODE: iDX %d, iDY %d", delta.x, delta.y);
++            LiveMessage(text);
++            break;
++        case 2: LiveMessage("BLOCKED_RAY"); break;
++        case 3: LiveMessage("SOFTBLOCKED_RAY"); break;
++        case 4: LiveMessage("LIGHT_NEW_RAY"); break;
++        default: std::abort();
++    }
++}
++
++static BOOLEAN RunLightRay(UINT32 type, INT32 light, INT16 x, INT16 y, UINT32 sprite, UINT8 erase)
++{
++    const Ja2LightRayInput input{type, light, sprite, x, y, usTemplateSize[light], usRaySize[light], erase, {}};
++    Ja2LightRayHost host{};
++    host.word = ReadLightWord;
++    host.node = ReadLightNode;
++    host.block = QueryLightRay;
++    host.paint = PaintLightRay;
++    if (LogRays) host.trace = TraceLightRay;
++    return ja2_palette_light_ray(input, host) == 0;
++}
++#endif
++
+ /****************************************************************************************
+ 	LightDraw
+ 
+@@ -2895,8 +2976,12 @@ static BOOLEAN LightIlluminateWall(INT16 iSourceX, INT16 iSourceY, INT16 iTileX,
+ ***************************************************************************************/
+ BOOLEAN LightDraw(UINT32 uiLightType, INT32 iLight, INT16 iX, INT16 iY, UINT32 uiSprite)
+ {
++    if (!PrepareLightRay(iLight, uiSprite)) return FALSE;
++#ifdef P710_RUST_PALETTE
++    return RunLightRay(uiLightType, iLight, iX, iY, uiSprite, 0);
++#else
+ LIGHT_NODE *pLight;
+-UINT16 uiCount;
++UINT32 uiCount;
+ UINT16 usNodeIndex;
+ UINT32 uiFlags;
+ INT32		iOldX, iOldY;
+@@ -2906,17 +2991,6 @@ UINT8 ubRayDim = 100;
+ CHAR8 zLightLogBuf[96];
+ 
+ //MAP_ELEMENT * pMapElement;
+-
+-	if(pLightList[iLight]==NULL)
+-		return(FALSE);
+-
+-	// clear out all the flags
+-	for(uiCount=0; uiCount < usTemplateSize[iLight]; uiCount++)
+-	{
+-		pLight=pLightList[iLight]+uiCount;
+-		pLight->uiFlags&=(~LIGHT_NODE_DRAWN);
+-	}
+-
+ 	const auto iStartX = iX;
+ 	const auto iStartY = iY;
+ 	iOldX = iX;
+@@ -2941,6 +3015,7 @@ CHAR8 zLightLogBuf[96];
+             fBlocked = FALSE;
+             fOnlyWalls = FALSE;
+ 
++            if ((usNodeIndex & ~LIGHT_BACKLIGHT) >= usTemplateSize[iLight]) return FALSE;
+             pLight = pLightList[iLight] + (usNodeIndex & (~LIGHT_BACKLIGHT));
+ 
+ 			if ( LogRays )
+@@ -3027,6 +3102,7 @@ CHAR8 zLightLogBuf[96];
+     }
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ static BOOLEAN LightRevealWall(INT16 sX, INT16 sY, INT16 sSrcX, INT16 sSrcY)
+@@ -3591,8 +3667,12 @@ UINT32	fTileFlags;
+ ***************************************************************************************/
+ BOOLEAN LightErase(UINT32 uiLightType, INT32 iLight, INT16 iX, INT16 iY, UINT32 uiSprite)
+ {
++    if (!PrepareLightRay(iLight, uiSprite)) return FALSE;
++#ifdef P710_RUST_PALETTE
++    return RunLightRay(uiLightType, iLight, iX, iY, uiSprite, 1);
++#else
+ LIGHT_NODE *pLight;
+-UINT16 uiCount;
++UINT32 uiCount;
+ UINT16 usNodeIndex;
+ UINT32 uiFlags;
+ INT32 iOldX, iOldY;
+@@ -3600,17 +3680,6 @@ BOOLEAN	fBlocked = FALSE;
+ BOOLEAN fOnlyWalls;
+ UINT8 ubRayDim = 100;
+ 
+-
+-	if(pLightList[iLight]==NULL)
+-		return(FALSE);
+-
+-	// clear out all the flags
+-	for(uiCount=0; uiCount < usTemplateSize[iLight]; uiCount++)
+-	{
+-		pLight=pLightList[iLight]+uiCount;
+-		pLight->uiFlags&=(~LIGHT_NODE_DRAWN);
+-	}
+-
+ 	const auto iStartX = iX;
+ 	const auto iStartY = iY;
+ 	iOldX = iX;
+@@ -3631,6 +3700,7 @@ UINT8 ubRayDim = 100;
+ 			fBlocked = FALSE;
+ 			fOnlyWalls = FALSE;
+ 
++			if ((usNodeIndex & ~LIGHT_BACKLIGHT) >= usTemplateSize[iLight]) return FALSE;
+ 			pLight=pLightList[iLight]+(usNodeIndex&(~LIGHT_BACKLIGHT));
+ 
+ 			if(!(LightSprites[uiSprite].uiFlags&LIGHT_SPR_ONROOF))
+@@ -3689,6 +3759,7 @@ UINT8 ubRayDim = 100;
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ /****************************************************************************************
+@@ -3809,46 +3880,81 @@ BOOLEAN LightSave(INT32 iLight, STR pFilename)
+ ***************************************************************************************/
+ INT32 LightLoad(STR pFilename)
+ {
+-	HWFILE hFile;
+-	INT32 iLight;
+-
+-	iLight=LightGetFree();
+-
+-	if( iLight == -1 )
+-		return (-1);
++	if (!pFilename) return -1;
++	const INT32 slot = LightGetFree();
++	if (slot == -1) return -1;
+ 
+-	if((hFile=FileOpen(pFilename, FILE_ACCESS_READ, FALSE))!=0)
+-	{
+-		FileRead(hFile, &usTemplateSize[iLight], sizeof(UINT16), NULL);
+-		if((pLightList[iLight]= (LIGHT_NODE *) MemAlloc(usTemplateSize[iLight]*sizeof(LIGHT_NODE)))==NULL)
++	struct File {
++		HWFILE h;
++		void close()
+ 		{
+-			usTemplateSize[iLight]=0;
+-			return(-1);
++			const HWFILE old = h;
++			h = 0;
++			FileClose(old);
+ 		}
+-		FileRead(hFile, pLightList[iLight], sizeof(LIGHT_NODE)*usTemplateSize[iLight], NULL);
+-
+-		FileRead(hFile, &usRaySize[iLight], sizeof(UINT16), NULL);
+-		if((pLightRayList[iLight]= (UINT16 *) MemAlloc(usRaySize[iLight]*sizeof(UINT16)))==NULL)
++		~File()
+ 		{
+-			usTemplateSize[iLight]=0;
+-			usRaySize[iLight]=0;
+-			MemFree(pLightList[iLight]);
+-			return(-1);
++			if (h) {
++				try { close(); } catch (...) {}
++			}
+ 		}
+-		FileRead(hFile, pLightRayList[iLight], sizeof(UINT16)*usRaySize[iLight], NULL);
+-
+-		FileClose(hFile);
+-
+-		pLightNames[iLight]= (STR) MemAlloc(strlen(pFilename)+1);
+-		strcpy(pLightNames[iLight], pFilename);
+-	}
+-	else
+-	{
+-		return(-1);
+-	}
++		BOOLEAN read(PTR dst, UINT32 size, UINT32& got)
++		{
++			try {
++				return FileRead(h, dst, size, &got);
++			} catch (...) {
++				// FileMan hat den Eintrag bei der Ausnahme bereits geschlossen.
++				h = 0;
++				throw;
++			}
++		}
++	} file{FileOpen(pFilename, FILE_ACCESS_READ, FALSE)};
++	if (!file.h) return -1;
+ 
+-	LightCalcRect(iLight);
+-	return(iLight);
++	struct Block {
++		PTR p = nullptr;
++		~Block() { if (p) MemFree(p); }
++		bool reserve(size_t bytes, size_t empty = 1)
++		{
++			p = MemAlloc(bytes ? bytes : empty);
++			return p != nullptr;
++		}
++		PTR release() { const auto old = p; p = nullptr; return old; }
++	} nodes, rays, name;
++
++	UINT16 nodeCount = 0, rayCount = 0;
++	const auto readCount = [&](UINT16& count) {
++		// Am Dateiende bleiben fehlende Z�hlerbytes wie im freien Platz null.
++		UINT32 got = 0;
++		const bool full = file.read(&count, sizeof count, got);
++		return full ? got == sizeof count : got < sizeof count;
++	};
++	const auto readBlock = [&](PTR dst, UINT32 bytes) {
++		UINT32 got = 0;
++		return file.read(dst, bytes, got) && got == bytes;
++	};
++	const bool prepared = [&] {
++		if (!readCount(nodeCount)) return false;
++		const UINT32 nb = sizeof(LIGHT_NODE) * nodeCount;
++		if (!nodes.reserve(nb, sizeof(LIGHT_NODE)) || !readBlock(nodes.p, nb))
++			return false;
++
++		if (!readCount(rayCount)) return false;
++		const UINT32 rb = sizeof(UINT16) * rayCount;
++		return rays.reserve(rb, sizeof(UINT16)) && readBlock(rays.p, rb);
++	}();
++
++	file.close();
++	if (!prepared || !name.reserve(strlen(pFilename) + 1)) return -1;
++	strcpy(static_cast<STR>(name.p), pFilename);
++
++	usTemplateSize[slot] = nodeCount;
++	usRaySize[slot] = rayCount;
++	pLightRayList[slot] = static_cast<UINT16*>(rays.release());
++	pLightNames[slot] = static_cast<STR>(name.release());
++	pLightList[slot] = static_cast<LIGHT_NODE*>(nodes.release());
++	LightCalcRect(slot);
++	return slot;
+ }
+ 
+ /****************************************************************************************
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 9adfae8..a845af1 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2695,6 +2695,29 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_pass_dispatch COMMAND p710_native_light_pass_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_ray_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_ray_tests.cpp")
++target_link_libraries(p710_native_light_ray_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_light_ray_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_light_ray_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_light_ray_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_light_ray_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.light_ray COMMAND p710_native_light_ray_tests --matrix)
++add_test(NAME images.light_ray_guards COMMAND p710_native_light_ray_tests --guards)
++set_tests_properties(images.light_ray_guards PROPERTIES TIMEOUT 20)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_light_ray_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_light_ray_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_light_ray_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_light_ray_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_light_ray")
++  add_test(NAME images.light_ray_abi COMMAND p710_native_light_ray_tests --abi)
++  add_test(NAME images.light_ray_dispatch COMMAND p710_native_light_ray_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_light_ray_tests.cpp b/tests/native-core/native_light_ray_tests.cpp
+new file mode 100644
+index 0000000..d134253
+--- /dev/null
++++ b/tests/native-core/native_light_ray_tests.cpp
+@@ -0,0 +1,726 @@
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include <tuple>
++#include <vector>
++#include "MemMan.h"
++
++namespace loadtest {
++inline void ck(bool ok, const char* what, int line)
++{
++    if (!ok) { std::fprintf(stderr, "LHT:%d: %s\n", line, what); std::exit(1); }
++}
++#define LHT(e) ::loadtest::ck(bool(e), #e, __LINE__)
++enum class Fault { Read, Close };
++struct Script {
++    std::vector<unsigned char> data;
++    std::size_t pos = 0;
++    unsigned opens = 0, reads = 0, closes = 0, invalidated = 0;
++    unsigned allocs = 0, frees = 0, oom = 0, readFault = 0, shortRead = 0;
++    bool open = false, missing = false, closeFault = false;
++} io;
++std::array<void*, 3> live{};
++void (*observe)() = nullptr;
++void tick() { if (observe) observe(); }
++void* alloc(std::size_t n)
++{
++    tick();
++    if (++io.allocs == io.oom) return nullptr;
++    auto p = std::malloc(n);
++    LHT(p);
++    for (auto& q : live) if (!q) { q = p; return p; }
++    LHT(false);
++    return nullptr;
++}
++void free(void* p)
++{
++    tick();
++    LHT(p);
++    for (auto& q : live) if (q == p) {
++        q = nullptr; ++io.frees; std::free(p); return;
++    }
++    LHT(false);
++}
++}
++#undef MemAlloc
++#undef MemFree
++#define MemAlloc(n) ::loadtest::alloc(n)
++#define MemFree(p)  ::loadtest::free(p)
++#include "lighting.cpp"
++#undef MemAlloc
++#undef MemFree
++
++BOOLEAN gfEditMode = 0, gfCaves = 0;
++GAME_SETTINGS gGameSettings;
++GAME_EXTERNAL_OPTIONS gGameExternalOptions;
++UINT32 gRenderFlags;
++MAP_ELEMENT* gpWorldLevelData;
++INT32 guiWorldCols, guiWorldRows, giNumberOfTiles = NUMBEROFTILES;
++UINT8 gbPlayerNum;
++SOLDIERTYPE* MercSlots[TOTAL_SOLDIERS];
++UINT32 guiNumMercSlots = 0;
++TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
++BOOLEAN SOLDIERTYPE::ReCreateSoldierLight() { std::abort(); }
++[[noreturn]] void _FailMessage(const char*, unsigned, const char*, const char*) { std::abort(); }
++INT16 DirectionInc(UINT8) { std::abort(); }
++INT32 NewGridNo(INT32, INT16) { std::abort(); }
++STRUCTURE* FindBaseStructure(STRUCTURE*) { std::abort(); }
++INT8 StructureHeight(STRUCTURE*) { return 1; }
++
++namespace raytest {
++using B = std::uint8_t;
++using H = std::uint16_t;
++using W = std::uint32_t;
++#define CHECK(e) do { if (!(e)) { std::fprintf(stderr, "Zeile %d, Aufruf %u: %s\n", __LINE__, raytest::calls, #e); std::exit(1); } } while (0)
++constexpr int C = 40, R = 24, X = 8, Y = 8, N = 20, T = 3, U = 5, S = 7;
++constexpr H M = LIGHT_NEW_RAY, Back = LIGHT_BACKLIGHT;
++constexpr W Type = 3;
++MAP_ELEMENT world[C * R];
++LEVELNODE floor[N][2], roof[N];
++STRUCTURE grass[N];
++bool snapshot, binary;
++unsigned calls;
++std::size_t bytes;
++std::uint64_t digest = 14695981039346656037ull;
++
++void row(W a, W b = 0, W c = 0, W d = 0, W e = 0, W f = 0) {
++    if (!snapshot) return;
++    B out[24];
++    unsigned i = 0;
++    for (W w : {a,b,c,d,e,f}) for (unsigned s = 0; s < 32; s += 8) {
++        out[i++] = B(w >> s);
++        digest = (digest ^ out[i - 1]) * 1099511628211ull;
++    }
++    bytes += sizeof out;
++    CHECK(bytes < 6u * 1024 * 1024);
++    if (binary) CHECK(std::fwrite(out, 1, sizeof out, stdout) == sizeof out);
++}
++
++int grid(int i) { return i == 19 ? (Y + 1)*C + X : Y*C + X + i; }
++void reset(unsigned mode = 0) {
++    for (auto& m : world) m = {};
++    gpWorldLevelData = world;
++    guiWorldCols = C;
++    guiWorldRows = R;
++    gfEditMode = !!(mode & 8);
++    gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = !!(mode & 4);
++    LightSprites[S].uiFlags = (mode & 1 ? MERC_LIGHT : 0) |
++                             (mode & 2 ? LIGHT_SPR_ONROOF : 0);
++    LightSprites[S+1].uiFlags = 0;
++    for (int i = 0; i < N; ++i) {
++        for (auto* p : {&floor[i][0], &floor[i][1], &roof[i]}) {
++            *p = {};
++            p->ubNaturalShadeLevel = p->ubShadeLevel = 15;
++        }
++        floor[i][0].pNext = &floor[i][1];
++        world[grid(i)].pLandHead = floor[i];
++        world[grid(i)].pRoofHead = &roof[i];
++        grass[i] = {};
++        grass[i].fFlags = STRUCTURE_TREE | STRUCTURE_PASSABLE;
++    }
++}
++
++struct Table {
++    int t;
++    std::array<LIGHT_NODE, 32> nodes{};
++    std::array<H, 32> words{};
++    explicit Table(int slot) : t(slot) {
++        pLightList[t] = nodes.data();
++        pLightRayList[t] = words.data();
++        usTemplateSize[t] = usRaySize[t] = 0;
++    }
++    ~Table() {
++        pLightList[t] = nullptr; pLightRayList[t] = nullptr;
++        usTemplateSize[t] = usRaySize[t] = 0;
++    }
++    void node(int i, int dx, int dy = 0, B level = 15) {
++        nodes[i] = {INT16(dx), INT16(dy), 0x80 | LIGHT_NODE_DRAWN, level};
++        if (i >= usTemplateSize[t]) usTemplateSize[t] = H(i + 1);
++    }
++    void ray(std::initializer_list<H> w) {
++        CHECK(w.size() <= words.size());
++        usRaySize[t] = H(w.size());
++        unsigned i = 0;
++        for (H v : w) words[i++] = v;
++    }
++    bool drawn(int i) const { return !!(nodes[i].uiFlags & LIGHT_NODE_DRAWN); }
++};
++
++enum Edit { Pass, Break, Level, Audit };
++Edit edit;
++unsigned exports, paints, renders;
++int activeT, activeS, reenter;
++bool nested;
++bool activeErase, active;
++void receiver(int i, int sum, int fake, bool onRoof) {
++    for (auto* p : {&floor[i][0], &floor[i][1], &roof[i]}) {
++        const bool lit = (p == &roof[i]) == onRoof;
++        CHECK(p->ubSumLights == (lit ? sum : 0));
++        CHECK(p->ubFakeShadeLevel == (lit ? fake : 0));
++    }
++}
++} // namespace raytest
++
++void SetRenderFlags(UINT32 flags) {
++    gRenderFlags |= flags;
++    using namespace raytest;
++    if (!active) return;
++    row(1, renders++, flags, gRenderFlags);
++    if (reenter) {
++        const int before = activeT;
++        activeT = reenter;
++        reenter = 0;
++        nested = true;
++        ++calls;
++        row(9, activeT, activeErase);
++        CHECK(activeErase ? LightErase(Type, activeT, X, Y, S) : LightDraw(Type, activeT, X, Y, S));
++        nested = false;
++        activeT = before;
++    }
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++using namespace raytest;
++using In = Ja2LightRayInput;
++using Host = Ja2LightRayHost;
++using Hit = Ja2LightRayHit;
++using Point = Ja2LightRayPoint;
++using Line = Ja2LightRayLine;
++using Node = Ja2LightRayNode;
++static_assert(sizeof(In) == 24 && offsetof(In, x) == 12 && offsetof(In, erase) == 20);
++static_assert(sizeof(Point) == 4 && sizeof(Line) == 12 && sizeof(Node) == 12);
++static_assert(offsetof(Node, flags) == 8 && sizeof(Hit) == 32 &&
++              offsetof(Hit, node) == 24 && offsetof(Hit, reserved) == 29);
++extern "C" B __real_ja2_palette_light_ray(In, Host);
++
++namespace raytest {
++Host original;
++bool at(Point p, int x, int y) { return p.x == x && p.y == y; }
++extern "C" void ray_level(Hit h) { ++paints; h.level = 4; original.paint(h); }
++extern "C" Node ray_audit_node(INT32 t, H i, W s) {
++    CHECK(t == activeT && i < usTemplateSize[t] && s == W(activeS));
++    const auto n = original.node(t, i, s);
++    const auto& p = pLightList[t][i];
++    CHECK(n.dx == p.iDX && n.dy == p.iDY && n.flags == p.uiFlags && n.level == p.ubLight);
++    CHECK(n.sprite_flags == LightSprites[s].uiFlags && !n.reserved[0] && !n.reserved[1]);
++    return n;
++}
++extern "C" void ray_audit_paint(Hit h) {
++    CHECK(h.template_index == activeT && h.node < usTemplateSize[activeT]);
++    auto& p = pLightList[activeT][h.node];
++    CHECK(h.light_type == Type && h.erase == activeErase && !(p.uiFlags & LIGHT_NODE_DRAWN));
++    CHECK(!h.reserved[0] && !h.reserved[1] && !h.reserved[2]);
++    CHECK(at(h.line.origin, X, Y) && at(h.line.target, X+p.iDX, Y+p.iDY));
++    const int i = usTemplateSize[activeT] == 1 ? -1 : h.node;
++    CHECK((i == -1 && paints == 0) || (i == int(paints) + 1 + (paints == 2)));
++    CHECK(at(h.line.previous, X + (i == 2), Y));
++    CHECK(h.level == (i == 1 ? 14 : 15) && h.walls == (i == 2));
++    CHECK(h.flags == (i < 0 ? 0u : LIGHT_FAKE | (i == 2 ? W(Back) : 0u)));
++    original.paint(h);
++    CHECK(p.uiFlags & LIGHT_NODE_DRAWN);
++    ++paints;
++}
++}
++extern "C" B __wrap_ja2_palette_light_ray(In in, Host host) {
++    CHECK(active && ++exports == (nested ? 2 : 1));
++    CHECK(in.light_type == Type && in.template_index == activeT && in.sprite == (W(activeS) < MAX_LIGHT_SPRITES ? W(activeS) : 0u));
++    CHECK(in.x == X && in.y == Y && in.erase == activeErase);
++    CHECK(in.nodes == usTemplateSize[activeT] && in.words == usRaySize[activeT]);
++    CHECK(!in.reserved[0] && !in.reserved[1] && !in.reserved[2]);
++    CHECK(host.word && host.node && host.block && host.paint && !host.trace);
++    for (unsigned i = 0; i < in.nodes; ++i) CHECK(!(pLightList[activeT][i].uiFlags & LIGHT_NODE_DRAWN));
++    if (edit == Audit || edit == Level) {
++        original = host;
++        host.paint = edit == Audit ? ray_audit_paint : ray_level;
++        if (edit == Audit) host.node = ray_audit_node;
++    }
++    const B result = __real_ja2_palette_light_ray(in, host);
++    if (edit == Break) { CHECK(result == 0); return 2; }
++    return result;
++}
++#endif
++
++namespace raytest {
++void call(bool erase, int t = T, int s = S, bool ok = true, unsigned count = 1) {
++    ++calls;
++    activeT = t; activeS = s; activeErase = erase;
++    exports = paints = renders = gRenderFlags = 0;
++    row(2, erase, W(t), W(s));
++    active = true;
++    const auto result = erase ? LightErase(Type, t, X, Y, s) : LightDraw(Type, t, X, Y, s);
++    active = false;
++    CHECK(result == (ok ? TRUE : FALSE));
++#ifdef P710_TEST_RUST_PALETTE
++    CHECK(exports == count);
++#else
++    (void)count;
++#endif
++    row(3, result, renders, gRenderFlags);
++    if (!snapshot) return;
++    for (int j : {T,U}) for (unsigned i = 0; i < usTemplateSize[j]; ++i) {
++        const auto& n = pLightList[j][i];
++        row(4, j, i, H(n.iDX) | (W(H(n.iDY)) << 16), n.uiFlags, n.ubLight);
++    }
++    for (int i = 0; i < N; ++i) {
++        unsigned layer = 0;
++        for (auto* p : {&floor[i][0], &floor[i][1], &roof[i]})
++            row(5, i, layer++, p->ubSumLights | (W(p->ubMaxLights) << 8),
++                p->ubFakeShadeLevel, p->ubShadeLevel | (W(p->ubNaturalShadeLevel) << 8));
++    }
++    for (int i = 0; i < C*R; ++i) if (world[i].uiFlags) row(6, i, world[i].uiFlags);
++}
++
++void hard(Table& a) {
++    for (int i = 1; i <= 4; ++i) a.node(i, i == 4 ? 0 : i, i == 4);
++    world[grid(1)].pStructureHead = &grass[1];
++    world[grid(2)].pStructureHead = &grass[2];
++    world[grid(2)].sHeight = 4;
++    a.ray({1, H(2 | Back), 3, M, 4});
++}
++
++void matrix() {
++    snapshot = true;
++    for (unsigned m = 0; m < 16; ++m) {
++        const bool fake = m & 1, elevated = m & 2;
++        Table a(T), b(U);
++        reset(m); row(7, m, 0);
++        a.node(0,0); a.node(1,1); a.node(2,2,0,0);
++        a.ray({M,0,H(0|Back),M,M,1,2,M});
++        call(false); CHECK(a.drawn(0) && a.drawn(1) && !a.drawn(2));
++        receiver(0,15,fake ? 15 : 0,elevated);
++        receiver(1,15,fake ? 15 : 0,elevated);
++        call(true); receiver(0,0,0,elevated); receiver(1,0,0,elevated);
++
++        reset(m); row(7, m, 1);
++        for (int i = 0; i < N; ++i) a.node(i, i == 19 ? 0 : i, i == 19);
++        for (int i = 1; i <= 17; ++i) world[grid(i)].pStructureHead = &grass[i];
++        a.ray({0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,M,19});
++        call(false);
++        for (int i = 0; i < N; ++i) {
++            const int l = elevated ? 15 : i == 18 ? 0 : i == 19 ? 15 : 15*(100-6*i < 0 ? 0 : 100-6*i)/100;
++            CHECK(a.drawn(i) == (elevated || i != 18));
++            receiver(i,l,fake ? l : 0,elevated);
++        }
++        call(true);
++        for (int i = 0; i < N; ++i) receiver(i,0,0,elevated);
++        if (!elevated) {
++            a.words[18] = 0x7fff;
++            call(false); receiver(19,15,fake ? 15 : 0,false);
++            call(true); receiver(19,0,0,false);
++        }
++
++        reset(m); row(7, m, 2); hard(a); call(false);
++        CHECK(a.drawn(2) && a.drawn(3) == elevated);
++        receiver(1,elevated ? 15 : 14,fake ? (elevated ? 15 : 14) : 0,elevated);
++        receiver(2,elevated ? 15 : 0,fake && elevated ? 15 : 0,elevated);
++        receiver(19,15,fake ? 15 : 0,elevated);
++        call(true); receiver(19,0,0,elevated);
++    }
++
++    // Eine übersprungene Referenz wird nur auf das Markerbit geprüft.
++    {
++        reset();
++        Table a(T);
++        a.node(0, 1);
++        a.node(1, 0, 1, 7);
++        world[grid(1)].sHeight = 1;
++        a.ray({0, 0x3fff, 0x7fff, 0xffff, H(Back | 1)});
++        call(false);
++        CHECK(a.drawn(0) && a.drawn(1));
++        receiver(19,7,0,false);
++        call(true);
++        receiver(19,0,0,false);
++    }
++
++    // Die Markierung gehört zur Vorlage und bleibt auch beim Wiedereintritt sichtbar.
++    for (int inner : {T,U}) {
++        reset();
++        Table a(T), b(U);
++        a.node(0,0,0,5); a.node(1,1,0,7); a.ray({0,1});
++        b.node(0,0,0,6); b.ray({0});
++        for (bool erase : {false,true}) {
++            reenter = inner;
++            call(erase,T,S,true,2);
++            CHECK(!reenter && !nested && a.drawn(0) && a.drawn(1));
++            receiver(0, erase ? 0 : inner == T ? 10 : 11, 0, false);
++            receiver(1, erase ? 0 : 7, 0, false);
++        }
++    }
++
++    {
++        reset();
++        Table a(T);
++        a.node(0,32767,32767); a.node(1,-32768,-32768); a.node(2,1);
++        a.ray({0,1,2});
++        call(false); receiver(1,15,0,false);
++        CHECK(a.drawn(0) && a.drawn(1));
++        call(true); receiver(1,0,0,false);
++    }
++
++    // Dieselben Folgen mit wechselnden Ebenen, Pegeln und Hindernissen.
++    W seed = 0x514f92ca;
++    const auto next = [&]() { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
++    for (unsigned sample = 0; sample < 256; ++sample) {
++        const auto mode = sample % 16;
++        reset(mode);
++        row(7, mode, 5, sample);
++        Table a(T);
++        for (int i = 0; i < N; ++i) {
++            const int pos = int(next() % N);
++            a.node(i, pos == 19 ? 0 : pos, pos == 19, B(next()));
++            if (next() % 3 == 0) world[grid(i)].pStructureHead = &grass[i];
++            if (next() % 5 == 0) world[grid(i)].sHeight = 2;
++        }
++        for (H& word : a.words) {
++            const W value = next();
++            word = (value & 7) == 0 ? H(M | value) : H(((value >> 4) % N) | (value & Back));
++        }
++        usRaySize[T] = H(a.words.size());
++        call(false);
++        call(true);
++        for (int i = 0; i < N; ++i) CHECK(a.nodes[i].uiFlags & 0x80);
++    }
++    reset(); Table a(T), b(U); row(7, 0, 3);
++    a.node(0,0); a.node(1,0,0,5); b.node(0,0,0,6);
++    a.ray({0,0,1}); b.ray({0});
++    call(false); call(false,U,S+1); receiver(0,26,0,false);
++    call(true,T); receiver(0,6,0,false);
++    call(true,U,S+1); receiver(0,0,0,false);
++    row(7, 0, 4);
++    a.ray({}); pLightRayList[T] = nullptr;
++    call(false); CHECK(!a.drawn(0) && !a.drawn(1)); call(true);
++    usTemplateSize[T] = 0; call(false); call(true);
++    usTemplateSize[U] = 0; b.ray({M,M}); call(false,U); call(true,U);
++    call(false,U,-1); call(true,U,MAX_LIGHT_SPRITES);
++}
++
++void guards() {
++    // Nur die beiden abgesicherten Varianten führen diesen Modus aus.
++    static std::array<H, 65535> longRay{};
++    for (bool erase : {false,true}) {
++        reset(); Table a(T); a.node(0,0); a.ray({0});
++        CHECK(a.drawn(0));
++        call(erase,-1,S,false,0);
++        call(erase,MAX_LIGHT_TEMPLATES,S,false,0);
++        call(erase,T,MAX_LIGHT_SPRITES,false,0);
++        call(erase,T,-1,false,0);
++        pLightList[T] = nullptr; call(erase,T,S,false,0);
++        pLightList[T] = a.nodes.data();
++        pLightRayList[T] = nullptr; call(erase,T,S,false,0);
++        receiver(0,0,0,false); CHECK(a.drawn(0));
++        pLightRayList[T] = a.words.data(); a.ray({0,1});
++        a.nodes[1] = {1,0,0,15}; // Speicher vorhanden, Index logisch ungültig.
++        if (erase) floor[0][0].ubSumLights = floor[0][1].ubSumLights = 19;
++        call(erase,T,S,false);
++        CHECK(a.drawn(0) && !a.drawn(1)); receiver(0,erase ? 4 : 15,0,false);
++        receiver(1,0,0,false);
++
++        a.node(0,1); world[grid(1)].sHeight = 4;
++        longRay.fill(0);
++        pLightRayList[T] = longRay.data(); usRaySize[T] = H(longRay.size());
++        call(erase); CHECK(a.drawn(0)); receiver(1,0,0,false);
++        longRay[65533] = M;
++        longRay[65534] = 1;
++        a.node(1,0,1,9);
++        if (erase) floor[19][0].ubSumLights = floor[19][1].ubSumLights = 12;
++        call(erase); CHECK(a.drawn(0) && a.drawn(1)); receiver(19,erase ? 3 : 9,0,false);
++    }
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++unsigned events, hits, traces;
++constexpr H script[] = {M,0,1,M,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,M,20};
++constexpr B codes[] = {0,4,1,2,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,4,1};
++unsigned lastNode;
++bool badBlock;
++extern "C" H abi_word(INT32 t, H i) {
++    CHECK(t == T && i < sizeof script / sizeof *script); ++events; return script[i];
++}
++extern "C" Node abi_node(INT32 t, H i, W s) {
++    CHECK(t == T && s == S && i < 21 && i != 1 && i != 19);
++    ++events; lastNode = i; return {0,INT16(i+1),0,0,15,{0,0}};
++}
++extern "C" B abi_block(Line l) {
++    ++events;
++    CHECK(at(l.origin,X,Y) && at(l.target,X+lastNode+1,Y));
++    CHECK(at(l.previous,X+(lastNode > 2 && lastNode <= 18 ? lastNode : 0),Y));
++    return badBlock ? 3 : lastNode == 0 ? 1 : lastNode <= 18 ? 2 : 0;
++}
++extern "C" void abi_paint(Hit h) {
++    const unsigned i = hits == 0 ? 0 : hits <= 17 ? hits+1 : 20;
++    CHECK(h.node == i && h.node == lastNode && h.light_type == Type && h.template_index == T);
++    CHECK(h.level == (i == 0 || i == 20 ? 15 : i == 18 ? 0 : 15*(100-6*(i-1))/100));
++    CHECK(h.walls == (i == 0) && !h.flags && h.erase == 0);
++    CHECK(!h.reserved[0] && !h.reserved[1] && !h.reserved[2]); ++hits; ++events;
++}
++extern "C" void abi_trace(B code, Point p) {
++    CHECK(traces < sizeof codes && code == codes[traces]);
++    CHECK(at(p, code != 1 ? 0 : traces == 2 ? 1 : traces == 24 ? 21 : int(traces)-2,0));
++    ++traces; ++events;
++}
++void abi() {
++    const In in{Type,T,S,X,Y,21,H(sizeof script/sizeof *script),0,{0,0,0}};
++    const Host host{abi_word,abi_node,abi_block,abi_paint,abi_trace};
++    for (int i = 0; i < 8; ++i) {
++        auto h = host; auto v = in;
++        switch (i) {
++            case 0: h.word = nullptr; break; case 1: h.node = nullptr; break;
++            case 2: h.block = nullptr; break; case 3: h.paint = nullptr; break;
++            case 4: v.erase = 2; break; case 5: v.reserved[2] = 1; break;
++            case 6: v.template_index = 32; break; case 7: v.sprite = 4096; break;
++        }
++        CHECK(__real_ja2_palette_light_ray(v,h) == 1 && !events);
++    }
++    CHECK(__real_ja2_palette_light_ray(in,host) == 0 && hits == 19 && traces == sizeof codes);
++    auto h = host; h.trace = nullptr; badBlock = true;
++    CHECK(__real_ja2_palette_light_ray(in,h) == 3 && hits == 19);
++    reset(1); Table a(T); hard(a); edit = Audit;
++    call(false); CHECK(paints == 3); call(true); CHECK(paints == 3);
++    reset(); usTemplateSize[T] = 1; a.node(0,-X-1); a.ray({0});
++    call(false); CHECK(paints == 1 && a.drawn(0) && !renders);
++    call(true); CHECK(paints == 1 && a.drawn(0) && !renders);
++}
++void dispatch() {
++    Table a(T); a.node(0,0); a.ray({0});
++    reset(); call(false); receiver(0,15,0,false);
++    reset(); edit = Break; call(false,T,S,false); receiver(0,15,0,false);
++    reset(); edit = Level; call(false); CHECK(paints == 1); receiver(0,4,0,false);
++    edit = Pass; call(true); receiver(0,0,0,false);
++}
++#endif
++} // namespace raytest
++
++HWFILE FileOpen(STR path, UINT32 mode, BOOLEAN removeOnClose, STR profile)
++{
++    using namespace loadtest;
++    tick();
++    LHT(path && mode == FILE_ACCESS_READ && !removeOnClose && !profile && !io.open);
++    ++io.opens;
++    io.open = !io.missing;
++    return io.open ? HWFILE(1) : HWFILE(0);
++}
++BOOLEAN FileRead(HWFILE h, PTR dst, UINT32 n, UINT32* got)
++{
++    using namespace loadtest;
++    tick();
++    LHT(io.open && h == HWFILE(1) && (!n || dst) && io.pos <= io.data.size());
++    if (got) *got = 0;
++    ++io.reads;
++    if (n && io.reads == io.readFault) {
++        io.open = false; ++io.invalidated; throw Fault::Read;
++    }
++    auto k = io.data.size() - io.pos;
++    if (k > n) k = n;
++    if (io.reads == io.shortRead) { LHT(n == 2 && k >= 1); k = 1; }
++    if (k) std::memcpy(dst, io.data.data() + io.pos, k);
++    io.pos += k;
++    if (got) *got = static_cast<UINT32>(k);
++    return k == n ? TRUE : FALSE;
++}
++void FileClose(HWFILE h)
++{
++    using namespace loadtest;
++    tick();
++    LHT(io.open && h == HWFILE(1));
++    io.open = false; ++io.closes;
++    if (io.closeFault) throw Fault::Close;
++}
++void FromCellToScreenCoordinates(INT16 x, INT16 y, INT16* sx, INT16* sy)
++{
++    *sx = INT16(2*x - 2*y);
++    *sy = INT16(x + y);
++}
++
++namespace loadtest {
++using namespace raytest;
++constexpr int Outer = MAX_LIGHT_TEMPLATES - 1;
++char path[] = "load-test.lht";
++constexpr LIGHT_NODE nodes[] = {
++    {1,0,0x80 | LIGHT_NODE_DRAWN,15}, {0,1,0x80 | LIGHT_NODE_DRAWN,7},
++    {-4,4,0x80 | LIGHT_NODE_DRAWN,0}
++};
++constexpr H words[] = {0, 0x3fff, 0x7fff, H(M | Back | 0x3fff), H(Back | 1)};
++struct Case { unsigned nn, nr, nc, rc; bool tail = false; };
++constexpr Case paint{3,5,2,2,true};
++
++void clean()
++{
++    LHT(!io.open);
++    for (auto p : live) LHT(!p);
++}
++const H* rayWords(Case c) { return c.nn ? words : words + 3; }
++void image(Case c)
++{
++    clean(); io = {};
++    const auto put = [](const void* p, std::size_t n) {
++        const auto* b = static_cast<const unsigned char*>(p);
++        io.data.insert(io.data.end(), b, b + n);
++    };
++    const H nn = H(c.nn), nr = H(c.nr);
++    put(&nn, c.nc); put(nodes, c.nn * sizeof *nodes);
++    put(&nr, c.rc); put(rayWords(c), c.nr * sizeof(H));
++    if (c.tail) { io.data.push_back(0xa5); io.data.push_back(0x5a); }
++}
++
++auto rect(int s)
++{
++    return std::array<INT16,8>{LightMapLeft[s], LightMapTop[s], LightMapRight[s],
++        LightMapBottom[s], LightHeight[s], LightWidth[s], LightXOffset[s], LightYOffset[s]};
++}
++auto state(int s)
++{
++    return std::make_tuple(pLightList[s], pLightRayList[s], pLightNames[s],
++                           usTemplateSize[s], usRaySize[s], rect(s));
++}
++void rectangle(int s, bool lit)
++{
++    const int lo = lit ? 0 : 99999, hi = lit ? 1 : -99999;
++    const auto x = [](int a, int b) { return INT16(2*INT16(a*CELL_X_SIZE) - 2*INT16(b*CELL_Y_SIZE)); };
++    const auto y = [](int a, int b) { return INT16(INT16(a*CELL_X_SIZE) + INT16(b*CELL_Y_SIZE)); };
++    const std::array<INT16,8> want{INT16(lo),INT16(lo),INT16(hi),INT16(hi),
++        INT16(y(hi,hi)-y(lo,lo)+2*WORLD_TILE_X), INT16(x(hi,lo)-x(lo,hi)+3*WORLD_TILE_Y),
++        INT16(x(lo,hi)-2*WORLD_TILE_X), INT16(y(lo,lo)-2*WORLD_TILE_Y)};
++    LHT(rect(s) == want);
++}
++
++void success(Case c, unsigned shortRead = 0)
++{
++    image(c); io.shortRead = shortRead;
++    const auto outer = state(Outer);
++    reset(); edit = Pass;
++    world[grid(1)].sHeight = 1;
++    const int s = LightLoad(path);
++    LHT(s == 0 && LightGetFree() == 1);
++    LHT(io.opens == 1 && io.closes == 1 && !io.invalidated && !io.open);
++    LHT(io.reads == 4 && io.allocs == 3 && !io.frees);
++    LHT(io.pos == io.data.size() - (c.tail ? 2 : 0));
++    LHT(pLightList[s] && pLightRayList[s] && pLightNames[s]);
++    LHT(std::strcmp(pLightNames[s], path) == 0);
++    LHT(usTemplateSize[s] == c.nn && usRaySize[s] == c.nr);
++    for (unsigned i = 0; i < c.nn; ++i) {
++        const auto& a = pLightList[s][i]; const auto& b = nodes[i];
++        LHT(a.iDX == b.iDX && a.iDY == b.iDY && a.uiFlags == b.uiFlags && a.ubLight == b.ubLight);
++    }
++    for (unsigned i = 0; i < c.nr; ++i) LHT(pLightRayList[s][i] == rayWords(c)[i]);
++    rectangle(s, c.nn != 0);
++
++    row(10, c.nn, c.nr, c.nc, c.rc, unsigned(c.tail));
++    for (auto v : rect(s)) row(11, H(v));
++    for (unsigned i = 0; i < c.nn; ++i) {
++        const auto& n = pLightList[s][i];
++        row(12, H(n.iDX), H(n.iDY), n.uiFlags, n.ubLight);
++    }
++    for (unsigned i = 0; i < c.nr; ++i) row(13, pLightRayList[s][i]);
++    const bool hit = c.nn && c.nr;
++    call(false, s);
++    for (unsigned i = 0; i < c.nn; ++i)
++        LHT(bool(pLightList[s][i].uiFlags & LIGHT_NODE_DRAWN) == (hit && i < 2));
++    receiver(19, hit ? 7 : 0, 0, false);
++    if (!hit) for (int i = 0; i < N; ++i) receiver(i,0,0,false);
++    call(true, s);
++    for (int i = 0; i < N; ++i) receiver(i,0,0,false);
++
++    LHT(LightDelete(s) && !LightDelete(s) && LightGetFree() == s);
++    LHT(!pLightList[s] && !pLightRayList[s] && !pLightNames[s]);
++    LHT(!usTemplateSize[s] && !usRaySize[s] && io.frees == 3);
++    LHT(state(Outer) == outer && pLightList[Outer][0].ubLight == 9 &&
++        pLightRayList[Outer][0] == M);
++    clean();
++}
++
++void fixtures()
++{
++    Table outer(Outer); outer.node(0, 2, 0, 9); outer.ray({M});
++    snapshot = true;
++    for (Case c : {Case{0,0,0,0}, Case{0,0,1,0}, Case{0,0,2,0},
++                   Case{0,0,2,1}, Case{0,0,2,2}, Case{0,1,2,2,true},
++                   Case{3,0,2,0}, Case{3,0,2,1}, Case{3,0,2,2}, paint}) success(c);
++    success({3,5,1,2},1);
++    success({3,5,2,1},3);
++}
++bool emptySlot()
++{
++    return !pLightList[0] && !pLightRayList[0] && !pLightNames[0] &&
++           !usTemplateSize[0] && !usRaySize[0] && LightGetFree()==0;
++}
++unsigned failures;
++void failure(int length, unsigned oom = 0, unsigned read = 0, bool close = false)
++{
++    image(paint);
++    const auto outer = state(Outer);
++    const auto fresh = state(0);
++    if (length == -2) io.missing = true;
++    else if (length >= 0) io.data.resize(std::size_t(length));
++    io.oom = oom; io.readFault = read; io.closeFault = close;
++    observe = [] { LHT(emptySlot()); };
++    int index = -1;
++    bool caught = false;
++    try { index = LightLoad(path); }
++    catch (Fault f) {
++        LHT(f == (read ? Fault::Read : Fault::Close));
++        caught = true;
++    }
++    observe = nullptr;
++    LHT(index == -1 && caught == (read != 0 || close));
++    LHT(io.opens == 1 && io.invalidated == (read != 0));
++    LHT(io.closes == (!io.missing && !read));
++    LHT(!oom || io.allocs == oom);
++    LHT(io.allocs == io.frees + (oom != 0));
++    LHT(state(0) == fresh && state(Outer) == outer && emptySlot());
++    clean();
++    ++failures;
++    success(paint);
++}
++void faults()
++{
++    Table outer(Outer); outer.node(0, 2, 0, 9); outer.ray({M});
++    failure(-2);
++    // Ein bis neunzehn Bytes enthalten die Anzahl ohne alle Knoten.
++    // 20 Bytes sind vollständig und haben einen leeren historischen Strahlteil.
++    for (int n = 1; n < 32; ++n) if (n != 20) failure(n);
++    for (unsigned n : {1u,2u,3u}) failure(-1,n);
++    for (unsigned n : {1u,2u,3u,4u}) failure(-1,0,n);
++    failure(-1,0,0,true);
++    failure(6,0,0,true);
++    failure(-1,2,0,true);
++    for (int n = 0; n < 100; ++n) success(paint);
++}
++} // namespace loadtest
++
++int main(int argc, char** argv) {
++    using namespace raytest;
++    if (argc != 2) return 2;
++    const char* mode = argv[1];
++    if (!std::strcmp(mode,"--guards")) {
++        guards();
++        const auto bounds = calls;
++        loadtest::faults();
++        std::printf("PASS: %u light ray guards %u file faults\n", bounds, loadtest::failures);
++    }
++#ifdef P710_TEST_RUST_PALETTE
++    else if (!std::strcmp(mode,"--abi")) {
++        abi();
++        std::printf("PASS: %u light ray ABI calls %u traces\n", calls, traces);
++    }
++    else if (!std::strcmp(mode,"--dispatch")) {
++        dispatch();
++        std::printf("PASS: %u light ray dispatch checks\n", calls);
++    }
++#endif
++    else if (!std::strcmp(mode,"--matrix") || !std::strcmp(mode,"--record")) {
++        binary = !std::strcmp(mode,"--record");
++        loadtest::fixtures();
++        matrix();
++        if (binary) CHECK(std::fflush(stdout) == 0);
++        else std::printf("PASS: %u light ray calls digest=0x%016llx bytes=%zu\n", calls, static_cast<unsigned long long>(digest), bytes);
++    } else return 2;
++    return 0;
++}

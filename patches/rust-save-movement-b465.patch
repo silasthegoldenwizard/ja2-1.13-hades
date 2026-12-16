@@ -1,0 +1,660 @@
+diff --git a/Strategic/Strategic Movement.cpp b/Strategic/Strategic Movement.cpp
+index b23737e..e94f249 100644
+--- a/Strategic/Strategic Movement.cpp	
++++ b/Strategic/Strategic Movement.cpp	
+@@ -4242,6 +4242,16 @@ void SetGroupPosition( UINT8 ubNextX, UINT8 ubNextY, UINT8 ubPrevX, UINT8 ubPrev
+ 	}
+ }
+ 
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2MovementWord) == sizeof(UINT32));
++
++static void WriteMovementWord(HWFILE file, UINT32 value, UINT32* written)
++{
++	const auto word = ja2_save_movement_encode(value);
++	FileWrite(file, word.bytes, sizeof(word.bytes), written);
++}
++#endif
++
+ BOOLEAN SaveStrategicMovementGroupsToSaveGameFile( HWFILE hFile )
+ {
+ 	GROUP *pGroup=NULL;
+@@ -4258,7 +4268,11 @@ BOOLEAN SaveStrategicMovementGroupsToSaveGameFile( HWFILE hFile )
+ 	}
+ 
+ 	// Save the number of movement groups to the saved game file
++#ifdef P710_RUST_SAVE
++	WriteMovementWord(hFile, uiNumberOfGroups, &uiNumBytesWritten);
++#else
+ 	FileWrite( hFile, &uiNumberOfGroups, sizeof( UINT32 ), &uiNumBytesWritten );
++#endif
+ 	if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 	{
+ 		//Error Writing size of L.L. to disk
+@@ -4322,9 +4336,29 @@ BOOLEAN SaveStrategicMovementGroupsToSaveGameFile( HWFILE hFile )
+ #include "GameVersion.h"
+ #include "BufferMan.h"
+ 
++#ifdef P710_RUST_SAVE
++static_assert(STRATEGIC_TEAM_GROUPS == 161 && MAXTEAMS == 11 && OUR_TEAM == 0 && ENEMY_TEAM == 1);
++
++static bool LoadMovementWord(CHAR8*& buffer, UINT32& value, const CHAR8* label)
++{
++	Ja2MovementWord word;
++	if (!LoadDataFromBuffer(word.bytes, buffer, sizeof(word.bytes), label)) return false;
++	const auto decoded = ja2_save_movement_decode(word);
++	if (!decoded.valid)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	value = decoded.value;
++	return true;
++}
++#endif
++
+ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ {
++#ifndef P710_RUST_SAVE
+ 	static const UINT32 MAX_SAVED_STRATEGIC_GROUPS = 255;
++#endif
+ 	GROUP* pLoadedHead = NULL;
+ 	GROUP* pLoadedTail = NULL;
+ 	UINT32	uiNumberOfGroups = 0;
+@@ -4340,6 +4374,9 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 	UINT8	ubNumEnemyGroupsFull = 0;
+ 
+ 	//load the number of nodes in the list
++#ifdef P710_RUST_SAVE
++	if (!LoadMovementWord(*ppBuffer, uiNumberOfGroups, "Strategic Movement Group node amount")) return false;
++#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfGroups, *ppBuffer, sizeof(UINT32), "Strategic Movement Group node amount") )
+ 		return false;
+ 	if ( uiNumberOfGroups > MAX_SAVED_STRATEGIC_GROUPS )
+@@ -4347,6 +4384,7 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
++#endif
+ 
+ 	//loop through all the nodes and add them to the LL
+ 	for ( cnt = 0; cnt < uiNumberOfGroups; ++cnt )
+@@ -4366,6 +4404,16 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 		// I've changed this - instead of BOOLEAN fPlayer; there now is UINT8 usGroupTeam;
+ 		// This doesn't mess with the struct size, as BOOLEAN has the same size as UINT8 here.
+ 		// However, 
++#ifdef P710_RUST_SAVE
++		const auto layout = ja2_save_movement_layout(decoded.usGroupTeam, decoded.ubGroupSize, guiCurrentSaveGameVersion);
++			if (layout.payload > 2)
++			{
++				gfBufferLoadFailed = TRUE;
++				FreeStrategicMovementGroupListStorage( pLoadedHead );
++				return false;
++			}
++			decoded.usGroupTeam = layout.team;
++#else
+ 		if ( guiCurrentSaveGameVersion < STRATEGIC_TEAM_GROUPS )
+ 		{
+ 			if ( decoded.usGroupTeam == 0 )
+@@ -4385,6 +4433,7 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 			FreeStrategicMovementGroupListStorage( pLoadedHead );
+ 			return false;
+ 		}
++#endif
+ 
+ 		pTemp = (GROUP*)MemAlloc(sizeof(GROUP));
+ 		if ( pTemp == NULL )
+@@ -4401,10 +4450,18 @@ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ 		// Add either the pointer or the linked list.
+ 		//
+ 
++#ifdef P710_RUST_SAVE
++		if (layout.payload != 2)
++#else
+ 		if ( pTemp->usGroupTeam == OUR_TEAM )
++#endif
+ 		{
+ 			//if there is a player list, add it
++#ifdef P710_RUST_SAVE
++			if (layout.payload == 1)
++#else
+ 			if ( pTemp->ubGroupSize )
++#endif
+ 			{
+ 
+ 				if (!LoadPlayerGroupListBuffer(ppBuffer, &pTemp))
+@@ -4523,7 +4580,11 @@ BOOLEAN SavePlayerGroupList( HWFILE hFile, GROUP *pGroup )
+ 	}
+ 
+ 	//Save the number of nodes in the list
++#ifdef P710_RUST_SAVE
++	WriteMovementWord(hFile, uiNumberOfNodesInList, &uiNumBytesWritten);
++#else
+ 	FileWrite( hFile, &uiNumberOfNodesInList, sizeof( UINT32 ), &uiNumBytesWritten );
++#endif
+ 	if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 	{
+ 		//Error Writing size of L.L. to disk
+@@ -4537,7 +4598,11 @@ BOOLEAN SavePlayerGroupList( HWFILE hFile, GROUP *pGroup )
+ 	{
+ 		// Save the ubProfile ID for this node
+ 		uiProfileID = pTemp->ubProfileID;
++#ifdef P710_RUST_SAVE
++		WriteMovementWord(hFile, uiProfileID, &uiNumBytesWritten);
++#else
+ 		FileWrite( hFile, &uiProfileID, sizeof( UINT32 ), &uiNumBytesWritten );
++#endif
+ 		if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 		{
+ 			//Error Writing size of L.L. to disk
+@@ -4623,7 +4688,9 @@ BOOLEAN LoadPlayerGroupList( HWFILE hFile, GROUP **pGroup )
+ 
+ BOOLEAN LoadPlayerGroupListBuffer(CHAR8** ppBuffer, GROUP** ppGroup)
+ {
++#ifndef P710_RUST_SAVE
+ 	static const UINT32 MAX_SAVED_PLAYER_GROUP_MEMBERS = 255;
++#endif
+ 	PLAYERGROUP* pHead = NULL;
+ 	PLAYERGROUP* pTail = NULL;
+ 	UINT32 uiNumberOfNodes = 0;
+@@ -4633,6 +4700,9 @@ BOOLEAN LoadPlayerGroupListBuffer(CHAR8** ppBuffer, GROUP** ppGroup)
+ 	GROUP* pTempGroup = *ppGroup;
+ 
+ 	// Load the number of nodes in the player list
++#ifdef P710_RUST_SAVE
++	if (!LoadMovementWord(*ppBuffer, uiNumberOfNodes, "PLAYERGROUP size")) return false;
++#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfNodes, *ppBuffer, sizeof(UINT32), "PLAYERGROUP size") )
+ 		return false;
+ 	if ( uiNumberOfNodes > MAX_SAVED_PLAYER_GROUP_MEMBERS )
+@@ -4640,11 +4710,19 @@ BOOLEAN LoadPlayerGroupListBuffer(CHAR8** ppBuffer, GROUP** ppGroup)
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
++#endif
+ 
+ 	//loop through all the nodes and set them up
+ 	for ( cnt = 0; cnt < uiNumberOfNodes; ++cnt )
+ 	{
+ 		// Load the ubProfile ID for this node
++#ifdef P710_RUST_SAVE
++		if (!LoadMovementWord(*ppBuffer, uiProfileID, "PLAYERGROUP id"))
++			{
++				FreePlayerGroupListStorage( pHead );
++				return false;
++			}
++#else
+ 		if ( !LoadDataFromBuffer(&uiProfileID, *ppBuffer, sizeof(UINT32), "PLAYERGROUP id") )
+ 		{
+ 			FreePlayerGroupListStorage( pHead );
+@@ -4656,6 +4734,7 @@ BOOLEAN LoadPlayerGroupListBuffer(CHAR8** ppBuffer, GROUP** ppGroup)
+ 			FreePlayerGroupListStorage( pHead );
+ 			return false;
+ 		}
++#endif
+ 
+ 		sTempID = GetSoldierIDFromMercID((UINT8)uiProfileID);
+ 
+@@ -4820,7 +4899,11 @@ BOOLEAN SaveWayPointList( HWFILE hFile, GROUP *pGroup )
+ 	}
+ 
+ 	//Save the number of waypoints
++#ifdef P710_RUST_SAVE
++	WriteMovementWord(hFile, uiNumberOfWayPoints, &uiNumBytesWritten);
++#else
+ 	FileWrite( hFile, &uiNumberOfWayPoints, sizeof( UINT32 ), &uiNumBytesWritten );
++#endif
+ 	if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 	{
+ 		//Error Writing size of L.L. to disk
+@@ -4910,12 +4993,17 @@ BOOLEAN LoadWayPointList(HWFILE hFile, GROUP *pGroup )
+ 
+ BOOLEAN LoadWayPointListBuffer(CHAR8** ppBuffer, GROUP* pGroup)
+ {
++#ifndef P710_RUST_SAVE
+ 	static const UINT32 MAX_SAVED_GROUP_WAYPOINTS = 255;
++#endif
+ 	UINT32	uiNumberOfWayPoints = 0;
+ 	WAYPOINT* pHead = NULL;
+ 	WAYPOINT* pTail = NULL;
+ 
+ 	//Load the number of waypoints
++#ifdef P710_RUST_SAVE
++	if (!LoadMovementWord(*ppBuffer, uiNumberOfWayPoints, "WAYPOINT size")) return false;
++#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfWayPoints, *ppBuffer, sizeof(UINT32), "WAYPOINT size") )
+ 		return false;
+ 	if ( uiNumberOfWayPoints > MAX_SAVED_GROUP_WAYPOINTS )
+@@ -4923,6 +5011,7 @@ BOOLEAN LoadWayPointListBuffer(CHAR8** ppBuffer, GROUP* pGroup)
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
++#endif
+ 
+ 	for ( UINT32 cnt = 0; cnt < uiNumberOfWayPoints; ++cnt )
+ 	{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 175a874..565a1e2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -906,6 +906,8 @@ add_test(NAME strategic.original_event_callback_insertion COMMAND p710_native_st
+ add_test(NAME saves.original_underground_sector_lifecycle COMMAND p710_native_underground_sector_save_tests)
+ add_test(NAME saves.original_strategic_movement_lifecycle COMMAND p710_native_strategic_movement_save_tests)
+ add_test(NAME save.groups_matrix COMMAND p710_native_strategic_movement_save_tests --groups)
++add_test(NAME save.movement_matrix COMMAND p710_native_strategic_movement_save_tests --movement)
++target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_strategic_movement_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_strategic_movement_save_tests PRIVATE P710_RUST_SAVE)
+@@ -913,6 +915,10 @@ if(P710_RUST_SAVE)
+     target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_group_${symbol}")
+   endforeach()
+   add_test(NAME save.groups_dispatch COMMAND p710_native_strategic_movement_save_tests --groups-dispatch)
++  foreach(symbol IN ITEMS encode decode layout)
++    target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_movement_${symbol}")
++  endforeach()
++  add_test(NAME save.movement_dispatch COMMAND p710_native_strategic_movement_save_tests --movement-dispatch)
+ endif()
+ add_test(NAME saves.original_bullet_table_lifecycle COMMAND p710_native_bullet_save_tests)
+ add_test(NAME saves.original_squad_table_lifecycle COMMAND p710_native_squad_save_tests)
+diff --git a/tests/native-core/native_strategic_movement_save_tests.cpp b/tests/native-core/native_strategic_movement_save_tests.cpp
+index 40de61d..67b3028 100644
+--- a/tests/native-core/native_strategic_movement_save_tests.cpp
++++ b/tests/native-core/native_strategic_movement_save_tests.cpp
+@@ -578,6 +578,371 @@ void groupsDispatch()
+ }
+ #endif
+ 
++namespace {
++std::vector<UINT32> movementWords;
++bool movementCapture = false;
++#ifdef P710_RUST_SAVE
++UINT32 encodedCalls = 0, changeWord = 0;
++#endif
++}
++
++extern "C" {
++BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 size, UINT32* written)
++{
++    if (!movementCapture) return __real__Z9FileWritejPKvjPj(file, src, size, written);
++    if (size == 4) {
++        UINT32 value;
++        std::memcpy(&value, src, sizeof(value));
++        movementWords.push_back(value);
++    }
++    *written = size;
++    return TRUE;
++}
++
++#ifdef P710_RUST_SAVE
++Ja2MovementWord __real_ja2_save_movement_encode(UINT32);
++Ja2MovementWord __wrap_ja2_save_movement_encode(UINT32 value)
++{
++    auto word = __real_ja2_save_movement_encode(value);
++    if (++encodedCalls == changeWord) word.bytes[2] ^= 0x80;
++    return word;
++}
++#endif
++}
++
++namespace {
++void movementWrites(unsigned change)
++{
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    auto input = playerList(10);
++    std::size_t consumed = 0;
++    check(load(input, consumed), "movement write fixture loads");
++    movementWords.clear();
++#ifdef P710_RUST_SAVE
++    encodedCalls = 0;
++    changeWord = change;
++#endif
++    movementCapture = true;
++    const auto saved = SaveStrategicMovementGroupsToSaveGameFile(0);
++    movementCapture = false;
++    check(saved, "movement write succeeds");
++    std::array<UINT32, 4> expected{1, 1, 10, 0};
++    if (change) expected[change - 1] ^= 0x800000;
++    check(movementWords.size() == expected.size(), "four movement words");
++    if (movementWords.size() == expected.size())
++        for (unsigned i = 0; i < expected.size(); ++i)
++            groupsEq(movementWords[i], expected[i], "movement word output");
++#ifdef P710_RUST_SAVE
++    if (change) check(encodedCalls == expected.size(), "all movement writes encoded");
++    changeWord = 0;
++#endif
++    clearLoadedState();
++}
++}
++
++namespace {
++struct MovementFixture {
++    Bytes bytes;
++    std::vector<std::size_t> ends;
++
++    explicit MovementFixture(UINT32 count) { put(count); }
++
++    template<class T> void put(const T& value) {
++        append(bytes, value);
++        ends.push_back(bytes.size());
++    }
++
++    void header(UINT8 id, UINT8 team, UINT16 size) {
++        GROUP g = enemyGroup(id, size);
++        g.usGroupTeam = team;
++        g.next = nullptr;
++        g.pWaypoints = nullptr;
++        if (team == 0) g.pPlayerList = nullptr;
++        else g.pEnemyGroup = nullptr;
++        put(g);
++    }
++
++    void record(UINT8 id, UINT8 team, UINT16 size, UINT8 payload,
++                UINT32 members, UINT32 points) {
++        header(id, team, size);
++        if (payload == 1) {
++            put(members);
++            for (UINT32 i = 0; i < members; ++i) put(UINT32(10));
++        } else if (payload == 2) {
++            put(ENEMYGROUP{});
++        }
++        put(points);
++        for (UINT32 i = 0; i < points; ++i) {
++            WAYPOINT w{};
++            w.x = UINT8(i);
++            w.y = UINT8(255 - i);
++            put(w);
++        }
++    }
++
++    void mask() {
++        const auto start = bytes.size();
++        appendMask(bytes);
++        for (auto i = start; i < bytes.size(); ++i) bytes[i] = 0xff;
++        ends.push_back(bytes.size());
++    }
++};
++
++constexpr UINT8 movementSentinelID = 73;
++
++GROUP* movementSentinel() {
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    return publishSentinelGroup(movementSentinelID);
++}
++
++void movementPreserved(GROUP* prior) {
++    check(prior && gpGroupList == prior, "movement publication preserved");
++    if (prior && gpGroupList == prior)
++        checkSentinelPreserved(prior, movementSentinelID, "movement sentinel");
++}
++
++void movementLoad(Bytes& bytes, bool ok, std::size_t stop) {
++    std::size_t consumed = 0;
++    gfBufferLoadFailed = false;
++    check(bool(load(bytes, consumed)) == ok, "movement load result");
++    check(bool(gfBufferLoadFailed) == !ok, "movement buffer failure");
++    groupsEq(UINT32(consumed), UINT32(stop), "movement consumed bytes");
++}
++
++void movementReject(Bytes& bytes, std::size_t stop,
++                    UINT32 version = SAVE_GAME_VERSION) {
++    GROUP* prior = movementSentinel();
++    guiCurrentSaveGameVersion = version;
++    movementLoad(bytes, false, stop);
++    movementPreserved(prior);
++}
++
++void movementMask(UINT8 id) {
++    for (unsigned i = 0; i < 8; ++i)
++        groupsEq(uniqueIDMask[i], i == unsigned(id) / 32
++                 ? UINT32(1) << (id % 32) : UINT32(0), "movement ID mask");
++}
++
++void movementRecord(const GROUP* g, UINT8 id, UINT8 team, UINT16 size,
++                    UINT8 payload, UINT32 members, UINT32 points) {
++    check(g != nullptr, "movement group present");
++    if (!g) return;
++    groupsEq(g->ubGroupID, id, "movement group ID");
++    groupsEq(g->usGroupTeam, team, "movement normalized team");
++    groupsEq(g->ubGroupSize, size, "movement group size");
++
++    if (g->usGroupTeam == team) {
++        if (payload == 2) {
++            check(g->pEnemyGroup != nullptr, "movement nonplayer payload");
++        } else {
++            auto p = g->pPlayerList;
++            UINT32 n = 0;
++            for (; p && n < members; ++n, p = p->next)
++                groupsEq(p->ubProfileID, 10, "movement member profile");
++            groupsEq(n, members, "movement member count");
++            check(p == nullptr, "movement member tail");
++        }
++    }
++
++    auto w = g->pWaypoints;
++    UINT32 n = 0;
++    for (; w && n < points; ++n, w = w->next) {
++        groupsEq(w->x, n, "movement waypoint x");
++        groupsEq(w->y, 255 - n, "movement waypoint y");
++    }
++    groupsEq(n, points, "movement waypoint count");
++    check(w == nullptr, "movement waypoint tail");
++}
++
++void movementSingle(UINT8 team, UINT16 size, UINT8 payload,
++                    UINT32 members, UINT32 points) {
++    movementRecord(gpGroupList, 4, team, size, payload, members, points);
++    if (gpGroupList) check(gpGroupList->next == nullptr, "movement group tail");
++    movementMask(4);
++}
++
++MovementFixture movementLater() {
++    MovementFixture f(2);
++    f.record(31, 1, 0, 2, 0, 1);
++    return f;
++}
++
++void movementMatrix() {
++    for (UINT32 version : std::array<UINT32, 2>{160, 161}) {
++        for (UINT16 size : std::array<UINT16, 3>{0, 1, 256}) {
++            const unsigned limit = version == 160 ? 2 : 11;
++            for (unsigned raw = 0; raw < 256; ++raw) {
++                const auto team = UINT8(version == 160 && raw < 2 ? 1 - raw : raw);
++                const UINT8 payload = team != 0 ? 2 : size != 0 ? 1 : 0;
++                const UINT32 members = payload != 1 ? 0 :
++                    size == 256 ? 3 : version == 160 ? 0 : 2;
++                MovementFixture f(1);
++                f.record(4, UINT8(raw), size, payload, members, 2);
++                f.mask();
++                if (raw >= limit) {
++                    movementReject(f.bytes, f.ends[1], version);
++                } else {
++                    guiCurrentSaveGameVersion = version;
++                    movementLoad(f.bytes, true, f.bytes.size());
++                    movementSingle(team, size, payload, members, 2);
++                }
++            }
++        }
++    }
++
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    MovementFixture many(255);
++    for (unsigned id = 1; id <= 255; ++id)
++        many.record(UINT8(id), 1, 0, 2, 0, 0);
++    many.mask();
++    movementLoad(many.bytes, true, many.bytes.size());
++    auto g = gpGroupList;
++    unsigned id = 1;
++    for (; g && id <= 255; ++id, g = g->next)
++        movementRecord(g, UINT8(id), 1, 0, 2, 0, 0);
++    groupsEq(id - 1, 255, "movement group count");
++    check(g == nullptr, "movement group tail");
++    for (unsigned i = 0; i < 8; ++i)
++        groupsEq(uniqueIDMask[i], i == 0 ? ~UINT32(1) : ~UINT32(0),
++                 "movement full ID mask");
++
++    MovementFixture maxFields(1);
++    maxFields.record(4, 0, 1, 1, 255, 255);
++    maxFields.mask();
++    movementLoad(maxFields.bytes, true, maxFields.bytes.size());
++    movementSingle(0, 1, 1, 255, 255);
++
++    for (UINT32 bad : std::array<UINT32, 2>{256, ~UINT32(0)}) {
++        MovementFixture count(bad);
++        count.mask();
++        movementReject(count.bytes, count.ends.front());
++
++        auto members = movementLater();
++        members.header(4, 0, 1);
++        members.put(bad);
++        const auto memberStop = members.bytes.size();
++        members.mask();
++        movementReject(members.bytes, memberStop);
++
++        auto points = movementLater();
++        points.header(4, 0, 0);
++        points.put(bad);
++        const auto pointStop = points.bytes.size();
++        points.mask();
++        movementReject(points.bytes, pointStop);
++    }
++
++    for (UINT32 bad : std::array<UINT32, 2>{256 + 10, 11}) {
++        auto f = movementLater();
++        f.header(4, 0, 1);
++        f.put(UINT32(2));
++        f.put(UINT32(10));
++        f.put(bad);
++        const auto stop = f.bytes.size();
++        f.put(UINT32(0));
++        f.mask();
++        movementReject(f.bytes, stop);
++    }
++
++    auto truncated = movementLater();
++    truncated.record(4, 0, 1, 1, 2, 2);
++    truncated.mask();
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    movementLoad(truncated.bytes, true, truncated.bytes.size());
++    std::size_t start = 0;
++    for (auto end : truncated.ends) {
++        for (auto cut : std::array<std::size_t, 2>{start, end - 1}) {
++            Bytes prefix(truncated.bytes.begin(), truncated.bytes.begin() + cut);
++            if (prefix.empty()) prefix.reserve(1);
++            movementReject(prefix, start);
++        }
++        start = end;
++    }
++
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    clearLoadedState();
++}
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++enum class MovementMutation { none, valid, value, team, payload };
++MovementMutation movementMutation = MovementMutation::none;
++unsigned movementDecodes = 0;
++unsigned movementLayouts = 0;
++
++void movementArm(MovementMutation mutation) {
++    movementDecodes = movementLayouts = 0;
++    movementMutation = mutation;
++}
++
++void movementDisarm(unsigned decodes, unsigned layouts) {
++    movementMutation = MovementMutation::none;
++    groupsEq(movementDecodes, decodes, "movement decode calls");
++    groupsEq(movementLayouts, layouts, "movement layout calls");
++}
++}
++
++extern "C" Ja2MovementValue __real_ja2_save_movement_decode(Ja2MovementWord);
++extern "C" Ja2MovementLayout __real_ja2_save_movement_layout(UINT8, UINT16, UINT32);
++
++extern "C" Ja2MovementValue __wrap_ja2_save_movement_decode(Ja2MovementWord word) {
++    auto result = __real_ja2_save_movement_decode(word);
++    if (movementMutation != MovementMutation::none) {
++        const auto call = ++movementDecodes;
++        if (call == 1 && movementMutation == MovementMutation::valid)
++            result.valid = 0;
++        if (call == 3 && movementMutation == MovementMutation::value)
++            result.value = 10;
++    }
++    return result;
++}
++
++extern "C" Ja2MovementLayout __wrap_ja2_save_movement_layout(
++    UINT8 team, UINT16 size, UINT32 version) {
++    auto result = __real_ja2_save_movement_layout(team, size, version);
++    if (movementMutation != MovementMutation::none && ++movementLayouts == 1) {
++        if (movementMutation == MovementMutation::team) result.team = 3;
++        if (movementMutation == MovementMutation::payload) result.payload = 0;
++    }
++    return result;
++}
++
++namespace {
++void movementDispatch() {
++    GROUP* prior = movementSentinel();
++    auto enemy = enemyList(std::vector<UINT8>{4}, 0);
++    movementArm(MovementMutation::valid);
++    movementLoad(enemy, false, sizeof(UINT32));
++    movementDisarm(1, 0);
++    movementPreserved(prior);
++
++    auto player = playerList(11);
++    movementArm(MovementMutation::value);
++    movementLoad(player, true, player.size());
++    movementDisarm(4, 1);
++    movementSingle(0, 1, 1, 1, 0);
++
++    movementArm(MovementMutation::team);
++    movementLoad(enemy, true, enemy.size());
++    movementDisarm(2, 1);
++    movementSingle(3, 1, 2, 0, 0);
++
++    MovementFixture noMembers(1);
++    noMembers.record(4, 0, 1, 0, 0, 0);
++    noMembers.mask();
++    movementArm(MovementMutation::payload);
++    movementLoad(noMembers.bytes, true, noMembers.bytes.size());
++    movementDisarm(2, 1);
++    movementSingle(0, 1, 0, 0, 0);
++
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    clearLoadedState();
++}
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
+     const UINT32 savedVersion = guiCurrentSaveGameVersion;
+@@ -605,6 +970,24 @@ int main(int argc, char** argv)
+                 std::cout << "PASS: " << checks << " groups checks digest=0x" << std::hex << groupsDigest << "\n";
+             return 0;
+         }
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--movement-dispatch")) {
++            movementDispatch();
++            for (unsigned i = 1; i <= 4; ++i) movementWrites(i);
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " movement dispatch checks\n";
++            return 0;
++        }
++#endif
++        groupsRecording = !std::strcmp(argv[1], "--movement-record");
++        if (groupsRecording || !std::strcmp(argv[1], "--movement")) {
++            movementMatrix();
++            movementWrites(0);
++            if (failures || !std::cout) return 1;
++            if (!groupsRecording)
++                std::cout << "PASS: " << checks << " movement checks digest=0x" << std::hex << groupsDigest << "\n";
++            return 0;
++        }
+         return 2;
+     }
+     clearLoadedState();

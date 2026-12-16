@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check local link targets in the public Markdown documentation."""
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -37,7 +38,13 @@ def prose(text):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rust', action='store_true', help='include the Rust workspace and its projects')
+    args = parser.parse_args()
     files = [ROOT / 'README.md', *sorted((ROOT / 'docs').rglob('*.md'))]
+    if args.rust:
+        rust = ROOT / 'rust'
+        files += sorted(rust.glob('*.md')) + sorted(rust.glob('*/*.md'))
     errors = []
     checked = 0
     for path in files:

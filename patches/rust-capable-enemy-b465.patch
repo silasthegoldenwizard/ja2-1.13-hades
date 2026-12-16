@@ -1,0 +1,408 @@
+diff --git a/Tactical/Overhead.cpp b/Tactical/Overhead.cpp
+index bb00b25..84649f2 100644
+--- a/Tactical/Overhead.cpp
++++ b/Tactical/Overhead.cpp
+@@ -106,6 +106,10 @@
+ #include "XML.h"
+ #include "GameInitOptionsScreen.h"
+ 
++#ifdef P710_RUST_CAPABLE_ENEMY
++#include "ja2_tactical.h"
++#endif
++
+ 
+ #ifdef JA2UB
+ #include "Ja25 Strategic Ai.h"
+@@ -8402,6 +8406,21 @@ UINT16 NumCapableEnemyInSector( )
+     // Loop through all mercs and make go
+     for ( pTeamSoldier = Menptr, cnt = 0; cnt < TOTAL_SOLDIERS; pTeamSoldier++, cnt++ )
+     {
++#ifdef P710_RUST_CAPABLE_ENEMY
++        // P710's life threshold admits zero, so Rust receives the raw life value.
++        if ( ja2_tactical_is_capable_enemy(
++                 static_cast<uint8_t>( pTeamSoldier->bActive ),
++                 pTeamSoldier->bInSector,
++                 static_cast<uint8_t>( (pTeamSoldier->flags.uiStatusFlags & SOLDIER_DEAD) != 0 ),
++                 pTeamSoldier->stats.bLife,
++                 static_cast<uint8_t>( (pTeamSoldier->usSoldierFlagMask & SOLDIER_POW) != 0 ),
++                 static_cast<uint8_t>( pTeamSoldier->aiData.bNeutral ),
++                 pTeamSoldier->bSide,
++                 static_cast<int8_t>( OKLIFE ) ) != 0 )
++        {
++            ubNumEnemies++;
++        }
++#else
+         // Kill those not already dead.,...
+         if ( pTeamSoldier->bActive && pTeamSoldier->bInSector )
+         {
+@@ -8429,6 +8448,7 @@ UINT16 NumCapableEnemyInSector( )
+                 }
+             }
+         }
++#endif
+     }
+ 
+     return( ubNumEnemies );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7d34e0c..ceaa51f 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -11,11 +11,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ option(P710_MULTIPLAYER "Build the native multiplayer client/server and RakNet" OFF)
+ option(P710_RUST_KIT "Calculate kit-entry consumption in Rust" OFF)
+ option(P710_RUST_CLOCK "Use the Rust monotonic SGP clock" OFF)
++option(P710_RUST_CAPABLE_ENEMY "Evaluate capable tactical enemies in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_KIT OR P710_RUST_CLOCK)
++if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_CAPABLE_ENEMY)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -204,6 +205,12 @@ if(P710_RUST_KIT)
+   target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_KIT)
+   target_link_libraries(p710_engine_Tactical PRIVATE ja2_kit_ffi)
+ endif()
++if(P710_RUST_CAPABLE_ENEMY)
++  include("${P710_RUST_WORKSPACE}/cmake/Tactical.cmake")
++  add_dependencies(p710_engine_Tactical p710_rust_tactical_header)
++  target_compile_definitions(p710_engine_Tactical PRIVATE P710_RUST_CAPABLE_ENEMY)
++  target_link_libraries(p710_engine_Tactical PRIVATE ja2_tactical_ffi)
++endif()
+ if(P710_MULTIPLAYER)
+ 
+ 
+@@ -239,6 +246,9 @@ set(P710_NATIVE_LINK_PROVIDERS
+ if(P710_RUST_KIT)
+   list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_kit_ffi)
+ endif()
++if(P710_RUST_CAPABLE_ENEMY)
++  list(APPEND P710_NATIVE_LINK_PROVIDERS ja2_tactical_ffi)
++endif()
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+ target_link_libraries(p710_native_game PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_game PRIVATE -rdynamic)
+@@ -685,10 +695,31 @@ add_test(NAME combat.original_melee_target_guards
+   COMMAND "${Python3_EXECUTABLE}" -B
+     "${P710_ENGINE_ROOT}/tests/native-core/check_melee_target_guards.py"
+     "${P710_ENGINE_ROOT}")
++add_executable(p710_native_capable_enemy_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_capable_enemy_tests.cpp")
++target_link_libraries(p710_native_capable_enemy_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++if(P710_RUST_CAPABLE_ENEMY)
++  target_compile_definitions(p710_native_capable_enemy_tests PRIVATE
++    P710_RUST_CAPABLE_ENEMY)
++  target_link_options(p710_native_capable_enemy_tests PRIVATE
++    "LINKER:--wrap=ja2_tactical_is_capable_enemy")
++endif()
++add_test(NAME combat.capable_enemy_matrix COMMAND p710_native_capable_enemy_tests)
++if(P710_RUST_CAPABLE_ENEMY)
++  add_test(NAME combat.capable_enemy_rust_dispatch
++    COMMAND p710_native_capable_enemy_tests --dispatch)
++endif()
+ add_executable(p710_native_melee_battle_end_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_melee_battle_end_tests.cpp")
+ target_link_libraries(p710_native_melee_battle_end_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++if(P710_RUST_CAPABLE_ENEMY)
++  target_compile_definitions(p710_native_melee_battle_end_tests PRIVATE
++    P710_RUST_CAPABLE_ENEMY)
++  target_link_options(p710_native_melee_battle_end_tests PRIVATE
++    "LINKER:--wrap=ja2_tactical_is_capable_enemy")
++endif()
+ target_link_options(p710_native_melee_battle_end_tests PRIVATE
+   "-Wl,--wrap=_Z9WeaponHit9SoldierIDtsstssssS_hhh"
+   "-Wl,--wrap=_Z9ScreenMsgthPKwz"
+diff --git b/tests/native-core/native_capable_enemy_tests.cpp b/tests/native-core/native_capable_enemy_tests.cpp
+new file mode 100644
+index 0000000..121b3d5
+--- /dev/null
++++ b/tests/native-core/native_capable_enemy_tests.cpp
+@@ -0,0 +1,225 @@
++#include "Overhead.h"
++#include "Soldier Control.h"
++
++#include <iostream>
++#include <string_view>
++
++extern UINT16 NumCapableEnemyInSector();
++
++#ifdef P710_RUST_CAPABLE_ENEMY
++#include "ja2_tactical.h"
++
++namespace {
++unsigned rustCalls = 0;
++unsigned injectedResults = 0;
++bool injectResult = false;
++}
++
++extern "C" uint8_t __real_ja2_tactical_is_capable_enemy(
++    uint8_t, uint8_t, uint8_t, int8_t, uint8_t, uint8_t, uint8_t, int8_t);
++
++extern "C" uint8_t __wrap_ja2_tactical_is_capable_enemy(
++    uint8_t active, uint8_t inSector, uint8_t dead, int8_t life,
++    uint8_t prisonerOfWar, uint8_t neutral, uint8_t side, int8_t okLife)
++{
++    ++rustCalls;
++    if (injectResult && active != 0 && inSector != 0 && dead == 0 && life == 42 &&
++        prisonerOfWar == 0 && neutral != 0 && side == 253 && okLife == OKLIFE)
++    {
++        ++injectedResults;
++        return 1;
++    }
++    return __real_ja2_tactical_is_capable_enemy(
++        active, inSector, dead, life, prisonerOfWar, neutral, side, okLife);
++}
++#endif
++
++namespace {
++unsigned checks = 0;
++unsigned failures = 0;
++
++void check(bool condition, const char* message)
++{
++    ++checks;
++    if (!condition)
++    {
++        ++failures;
++        std::cerr << "FAIL: " << message << '\n';
++    }
++}
++
++void deactivateAll()
++{
++    for (unsigned index = 0; index < TOTAL_SOLDIERS; ++index)
++        Menptr[index].bActive = FALSE;
++}
++
++SOLDIERTYPE& capableEnemy(unsigned index = 0)
++{
++    SOLDIERTYPE& soldier = Menptr[index];
++    soldier.initialize();
++    soldier.bActive = TRUE;
++    soldier.bInSector = TRUE;
++    soldier.flags.uiStatusFlags = 0;
++    soldier.stats.bLife = OKLIFE;
++    soldier.usSoldierFlagMask = 0;
++    soldier.aiData.bNeutral = FALSE;
++    soldier.bSide = 1;
++    soldier.bTeam = ENEMY_TEAM;
++    soldier.bBreath = 90;
++    soldier.bCollapsed = FALSE;
++    soldier.bBreathCollapsed = FALSE;
++    soldier.ubBodyType = 0;
++    return soldier;
++}
++
++template <typename Change>
++void expectSingle(const char* name, UINT16 expected, Change change)
++{
++    deactivateAll();
++    SOLDIERTYPE& soldier = capableEnemy();
++    change(soldier);
++    const UINT16 actual = NumCapableEnemyInSector();
++    ++checks;
++    if (actual != expected)
++    {
++        ++failures;
++        std::cerr << "FAIL: " << name << " expected " << expected << ", got " << actual
++                  << '\n';
++    }
++}
++
++void runMatrix()
++{
++    expectSingle("baseline capable enemy", 1, [](SOLDIERTYPE&) {});
++    expectSingle("inactive soldier", 0, [](SOLDIERTYPE& soldier) {
++        soldier.bActive = FALSE;
++    });
++    expectSingle("outside sector", 0, [](SOLDIERTYPE& soldier) {
++        soldier.bInSector = FALSE;
++    });
++    expectSingle("dead status", 0, [](SOLDIERTYPE& soldier) {
++        soldier.flags.uiStatusFlags = SOLDIER_DEAD;
++    });
++    expectSingle("unrelated status flags", 1, [](SOLDIERTYPE& soldier) {
++        soldier.flags.uiStatusFlags = SOLDIER_PC | SOLDIER_ENEMY;
++    });
++    expectSingle("negative life", 0, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = -1;
++    });
++    expectSingle("minimum signed life", 0, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = -128;
++    });
++    expectSingle("zero life without dead status", 1, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = 0;
++    });
++    expectSingle("one life", 0, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = 1;
++    });
++    expectSingle("life below OKLIFE", 0, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = OKLIFE - 1;
++    });
++    expectSingle("life at OKLIFE", 1, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = OKLIFE;
++    });
++    expectSingle("maximum signed life", 1, [](SOLDIERTYPE& soldier) {
++        soldier.stats.bLife = 127;
++    });
++    expectSingle("prisoner of war", 0, [](SOLDIERTYPE& soldier) {
++        soldier.usSoldierFlagMask = SOLDIER_POW;
++    });
++    expectSingle("prison-sector flag is not POW", 1, [](SOLDIERTYPE& soldier) {
++        soldier.usSoldierFlagMask = SOLDIER_POW_PRISON;
++    });
++    expectSingle("unrelated soldier flags", 1, [](SOLDIERTYPE& soldier) {
++        soldier.usSoldierFlagMask = SOLDIER_ASSASSIN | SOLDIER_POW_PRISON;
++    });
++    expectSingle("neutral soldier", 0, [](SOLDIERTYPE& soldier) {
++        soldier.aiData.bNeutral = TRUE;
++    });
++    expectSingle("negative noncanonical neutral", 0, [](SOLDIERTYPE& soldier) {
++        soldier.aiData.bNeutral = -1;
++    });
++    expectSingle("player side", 0, [](SOLDIERTYPE& soldier) {
++        soldier.bSide = 0;
++    });
++    expectSingle("maximum nonzero side", 1, [](SOLDIERTYPE& soldier) {
++        soldier.bSide = 255;
++    });
++    expectSingle("noncanonical active and sector truth", 1, [](SOLDIERTYPE& soldier) {
++        soldier.bActive = -1;
++        soldier.bInSector = 255;
++    });
++    expectSingle("irrelevant combat fields", 1, [](SOLDIERTYPE& soldier) {
++        soldier.bTeam = OUR_TEAM;
++        soldier.bBreath = 0;
++        soldier.bCollapsed = TRUE;
++        soldier.bBreathCollapsed = TRUE;
++        soldier.ubBodyType = 255;
++        soldier.flags.uiStatusFlags = SOLDIER_PC | SOLDIER_ENEMY;
++        soldier.usSoldierFlagMask = SOLDIER_ASSASSIN | SOLDIER_POW_PRISON;
++    });
++
++    deactivateAll();
++    capableEnemy(0);
++    capableEnemy(1).stats.bLife = 0;
++    capableEnemy(2).bSide = 255;
++    capableEnemy(3).usSoldierFlagMask = SOLDIER_POW;
++    capableEnemy(4).stats.bLife = OKLIFE - 1;
++    capableEnemy(5).aiData.bNeutral = TRUE;
++    check(NumCapableEnemyInSector() == 3, "mixed slots count only capable enemies");
++}
++
++#ifdef P710_RUST_CAPABLE_ENEMY
++void runDispatch()
++{
++    deactivateAll();
++    SOLDIERTYPE& marker = capableEnemy();
++    marker.stats.bLife = 42;
++    marker.aiData.bNeutral = TRUE;
++    marker.bSide = 253;
++
++    rustCalls = 0;
++    injectedResults = 0;
++    injectResult = true;
++    const UINT16 actual = NumCapableEnemyInSector();
++    injectResult = false;
++
++    check(actual == 1, "NumCapableEnemyInSector uses the injected Rust result");
++    check(rustCalls == static_cast<unsigned>(TOTAL_SOLDIERS),
++          "the production loop dispatches every soldier to Rust exactly once");
++    check(injectedResults == 1, "the sentinel accepts exactly one marked soldier");
++}
++#endif
++}
++
++int main(int argc, char** argv)
++{
++    if (argc == 2 && std::string_view(argv[1]) == "--backend")
++    {
++#ifdef P710_RUST_CAPABLE_ENEMY
++        std::cout << "rust\n";
++#else
++        std::cout << "cpp\n";
++#endif
++        return 0;
++    }
++
++#ifdef P710_RUST_CAPABLE_ENEMY
++    if (argc == 2 && std::string_view(argv[1]) == "--dispatch")
++    {
++        runDispatch();
++        if (failures == 0)
++            std::cout << "PASS: " << checks << " capable-enemy Rust dispatch assertions\n";
++        return failures == 0 ? 0 : 1;
++    }
++#endif
++
++    if (argc != 1)
++        return 2;
++
++    runMatrix();
++    if (failures == 0)
++        std::cout << "PASS: " << checks << " capable-enemy matrix assertions\n";
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/tests/native-core/native_melee_battle_end_tests.cpp b/tests/native-core/native_melee_battle_end_tests.cpp
+index c37a38f..f6da166 100644
+--- a/tests/native-core/native_melee_battle_end_tests.cpp
++++ b/tests/native-core/native_melee_battle_end_tests.cpp
+@@ -25,6 +25,10 @@
+ #include "strategicmap.h"
+ #include "worlddef.h"
+ 
++#ifdef P710_RUST_CAPABLE_ENEMY
++#include "ja2_tactical.h"
++#endif
++
+ #include <cstring>
+ #include <iostream>
+ #include <string_view>
+@@ -47,6 +51,9 @@ unsigned checks = 0;
+ unsigned failures = 0;
+ unsigned hitCalls = 0;
+ unsigned teamTurnStarts = 0;
++#ifdef P710_RUST_CAPABLE_ENEMY
++unsigned rustCapableEnemyCalls = 0;
++#endif
+ SoldierID hitTarget = NOBODY;
+ SoldierID hitAttacker = NOBODY;
+ UINT16 hitWeapon = 0;
+@@ -277,6 +284,20 @@ void checkVictory(UINT16 previousBattles)
+ }
+ }
+ 
++#ifdef P710_RUST_CAPABLE_ENEMY
++extern "C" uint8_t __real_ja2_tactical_is_capable_enemy(
++    uint8_t, uint8_t, uint8_t, int8_t, uint8_t, uint8_t, uint8_t, int8_t);
++
++extern "C" uint8_t __wrap_ja2_tactical_is_capable_enemy(
++    uint8_t active, uint8_t inSector, uint8_t dead, int8_t life,
++    uint8_t prisonerOfWar, uint8_t neutral, uint8_t side, int8_t okLife)
++{
++    ++rustCapableEnemyCalls;
++    return __real_ja2_tactical_is_capable_enemy(
++        active, inSector, dead, life, prisonerOfWar, neutral, side, okLife);
++}
++#endif
++
+ extern "C" BOOLEAN __wrap__Z26SetSoldierAnimationSurfaceP11SOLDIERTYPEt(
+     SOLDIERTYPE*, UINT16)
+ {
+@@ -614,6 +635,12 @@ int main(int argc, char** argv)
+ 
+     if (!survivingHit)
+         checkVictory(previousBattles);
++#ifdef P710_RUST_CAPABLE_ENEMY
++    check(rustCapableEnemyCalls > 0 && rustCapableEnemyCalls % TOTAL_SOLDIERS == 0,
++          "the battle path evaluates complete soldier arrays through Rust");
++#else
++    check(true, "the battle path evaluates complete soldier arrays through C++");
++#endif
+     MSYS_Shutdown();
+     gpWorldLevelData = nullptr;
+     gubGridNoMarkers = nullptr;

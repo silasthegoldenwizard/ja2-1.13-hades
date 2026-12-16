@@ -1,0 +1,593 @@
+diff --git a/Strategic/Map Screen Interface Border.cpp b/Strategic/Map Screen Interface Border.cpp
+index 2330b72..366c94d 100644
+--- a/Strategic/Map Screen Interface Border.cpp	
++++ b/Strategic/Map Screen Interface Border.cpp	
+@@ -789,8 +789,97 @@ void ToggleShowTeamsMode( void )
+ }
+ 
+ 
++#ifdef P710_RUST_MAP
++enum class MapDisplayCommand : UINT8 { Air, Disease, Weather, Intel, EnableAir, EnableDisease,
++                                      EnableWeather, EnableIntel, Initialize };
++static_assert(MAP_DISPLAY_NORMAL == 0 && MAP_DISPLAY_AIRSPACE == 1 &&
++              MAP_DISPLAY_AIRSPACE_COLOURED_SAMS == 2 && MAP_DISPLAY_DISEASE == 3 &&
++              MAP_DISPLAY_WEATHER == 4 && MAP_DISPLAY_INTEL == 5);
++
++static void ShowMapDisplayHint(UINT8 view)
++{
++	if (view == MAP_DISPLAY_DISEASE)
++	{
++		if (!gubFact[FACT_DISEASE_VIEWED])
++		{
++			MapScreenMessage(FONT_MCOLOR_LTYELLOW, MSG_MAP_UI_POSITION_MIDDLE, zMarksMapScreenText[25]);
++			SetFactTrue(FACT_DISEASE_VIEWED);
++		}
++		return;
++	}
++	static BOOLEAN weatherViewed = FALSE, intelViewed = FALSE;
++	BOOLEAN& viewed = view == MAP_DISPLAY_WEATHER ? weatherViewed : intelViewed;
++	if (!viewed)
++	{
++		const UINT8 index = view == MAP_DISPLAY_WEATHER ? 26 : 27;
++		MapScreenMessage(FONT_MCOLOR_LTYELLOW, MSG_MAP_UI_POSITION_MIDDLE, zMarksMapScreenText[index]);
++		viewed = TRUE;
++	}
++}
++
++static void ApplyMapDisplay(MapDisplayCommand command)
++{
++	const auto change = ja2_map_display(static_cast<UINT8>(command), gusMapDisplayColourMode,
++		{fShowTownFlag, fShowMineFlag, fShowTeamFlag, fShowMilitia, fShowItemsFlag});
++	if (!change.write) return;
++	gusMapDisplayColourMode = change.mode;
++	const UINT8 buttons[] = {MAP_BORDER_TOWN_BTN, MAP_BORDER_MINE_BTN, MAP_BORDER_TEAMS_BTN,
++		MAP_BORDER_MILITIA_BTN, MAP_BORDER_ITEM_BTN, MAP_BORDER_AIRSPACE_BTN,
++		MAP_BORDER_DISEASE_BTN, MAP_BORDER_WEATHER_BTN, MAP_BORDER_INTEL_BTN};
++	BOOLEAN* const flags[] = {&fShowTownFlag, &fShowMineFlag, &fShowTeamFlag, &fShowMilitia, &fShowItemsFlag};
++	auto apply = [&](UINT8 field)
++	{
++		const UINT16 bit = 1u << field;
++		if (!(change.write & bit)) return;
++		if (field < 5 && (change.clear & bit)) *flags[field] = FALSE;
++		if (change.on & bit) MapBorderButtonOn(buttons[field]);
++		else MapBorderButtonOff(buttons[field]);
++	};
++	if (command != MapDisplayCommand::Initialize)
++		for (UINT8 i = 5; i < 9; ++i) apply(i);
++	if (change.follow != 2) apply(4);
++	for (UINT8 i = 0; i < 4; ++i) apply(i);
++	if (change.follow == 2) apply(4);
++	if (command == MapDisplayCommand::Initialize)
++		for (UINT8 i = 5; i < 9; ++i) apply(i);
++
++	if (change.follow == 1 || change.follow == 2)
++	{
++		const bool entering = change.follow == 2;
++		const INT16 selected = entering ? GetSelectedDestChar() : -1;
++		const UINT8 action = ja2_map_air_action(entering, selected, fPlotForHelicopter, gfInChangeArrivalSectorMode);
++		if (action == 1) AbortMovementPlottingMode();
++		else if (action == 2) CancelChangeArrivalSectorMode();
++		if (entering)
++		{
++			if (iCurrentMapSectorZ != 0) JumpToLevel(0);
++			if (is_server)
++				MapScreenMessage(FONT_MCOLOR_LTYELLOW, MSG_MAP_UI_POSITION_MIDDLE, MPServerMessage[13]);
++		}
++	}
++	else if (change.follow >= 3 && change.follow <= 5)
++	{
++		const INT16 selected = GetSelectedDestChar();
++		const UINT8 action = ja2_map_items(selected, fPlotForHelicopter, fPlotForMilitia, gfInChangeArrivalSectorMode);
++		if (action == 1) AbortMovementPlottingMode();
++		else if (action == 2) CancelChangeArrivalSectorMode();
++		ShowMapDisplayHint(change.follow);
++	}
++	if (change.dirty)
++	{
++		fMapPanelDirty = TRUE;
++		fTeamPanelDirty = TRUE;
++		fCharacterInfoPanelDirty = TRUE;
++		if (change.dirty == 2) fMapScreenBottomDirty = TRUE;
++	}
++}
++#endif
++
+ void ToggleAirspaceMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::Air);
++#else
+ 	if ( gusMapDisplayColourMode == MAP_DISPLAY_AIRSPACE_COLOURED_SAMS )
+ 	{
+ 		// turn airspace OFF
+@@ -817,6 +906,7 @@ void ToggleAirspaceMode( void )
+ 	{	// turn airspace ON
+ 		TurnOnAirSpaceMode();
+ 	}
++#endif
+ }
+ 
+ 
+@@ -848,6 +938,9 @@ void ToggleItemsFilter( void )
+ // Flugente: disease
+ void ToggleDiseaseFilter( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::Disease);
++#else
+ 	if ( gusMapDisplayColourMode == MAP_DISPLAY_DISEASE )
+ 	{
+ 		gusMapDisplayColourMode = MAP_DISPLAY_NORMAL;
+@@ -864,11 +957,15 @@ void ToggleDiseaseFilter( void )
+ 		// turn ON
+ 		TurnOnDiseaseFilterMode( );
+ 	}
++#endif
+ }
+ 
+ // Flugente: weather
+ void ToggleWeatherFilter( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::Weather);
++#else
+ 	if ( gusMapDisplayColourMode == MAP_DISPLAY_WEATHER )
+ 	{
+ 		gusMapDisplayColourMode = MAP_DISPLAY_NORMAL;
+@@ -885,11 +982,15 @@ void ToggleWeatherFilter( void )
+ 		// turn ON
+ 		TurnOnWeatherFilterMode( );
+ 	}
++#endif
+ }
+ 
+ // Flugente: intel
+ void ToggleIntelFilter()
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::Intel);
++#else
+ 	if ( gusMapDisplayColourMode == MAP_DISPLAY_INTEL )
+ 	{
+ 		gusMapDisplayColourMode = MAP_DISPLAY_NORMAL;
+@@ -906,6 +1007,7 @@ void ToggleIntelFilter()
+ 		// turn ON
+ 		TurnOnIntelFilterMode();
+ 	}
++#endif
+ }
+ 
+ void DisplayCurrentLevelMarker( void )
+@@ -1004,6 +1106,9 @@ void TurnOnShowTeamsMode( void )
+ 
+ void TurnOnAirSpaceMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::EnableAir);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 
+ 	if ( gusMapDisplayColourMode != MAP_DISPLAY_AIRSPACE && gusMapDisplayColourMode != MAP_DISPLAY_AIRSPACE_COLOURED_SAMS )
+@@ -1079,6 +1184,7 @@ void TurnOnAirSpaceMode( void )
+ 		fCharacterInfoPanelDirty = TRUE;
+ 		fMapScreenBottomDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1139,6 +1245,9 @@ void TurnOnItemFilterMode( void )
+ 
+ void TurnOnDiseaseFilterMode( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::EnableDisease);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 	if ( gusMapDisplayColourMode != MAP_DISPLAY_DISEASE )
+ 	{
+@@ -1201,10 +1310,14 @@ void TurnOnDiseaseFilterMode( void )
+ 		fTeamPanelDirty = TRUE;
+ 		fCharacterInfoPanelDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ void TurnOnWeatherFilterMode()
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::EnableWeather);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 	if ( gusMapDisplayColourMode != MAP_DISPLAY_WEATHER )
+ 	{
+@@ -1269,10 +1382,14 @@ void TurnOnWeatherFilterMode()
+ 		fTeamPanelDirty = TRUE;
+ 		fCharacterInfoPanelDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ void TurnOnIntelFilterMode()
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::EnableIntel);
++#else
+ 	// if mode already on, leave, else set and redraw
+ 	if ( gusMapDisplayColourMode != MAP_DISPLAY_INTEL )
+ 	{
+@@ -1337,10 +1454,14 @@ void TurnOnIntelFilterMode()
+ 		fTeamPanelDirty = TRUE;
+ 		fCharacterInfoPanelDirty = TRUE;
+ 	}
++#endif
+ }
+ 
+ void InitializeMapBorderButtonStates( void )
+ {
++#ifdef P710_RUST_MAP
++	ApplyMapDisplay(MapDisplayCommand::Initialize);
++#else
+ 	if( fShowItemsFlag )
+ 	{
+ 		MapBorderButtonOn( MAP_BORDER_ITEM_BTN );
+@@ -1417,6 +1538,7 @@ void InitializeMapBorderButtonStates( void )
+ 		MapBorderButtonOn( MAP_BORDER_INTEL_BTN );
+ 		break;
+ 	}
++#endif
+ }
+ 
+ BOOLEAN DoesPlayerHaveAnyMilitia( void )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index be814a6..7ef6cc0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -612,12 +612,17 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z16MapScreenMessagethPwz"
+   "LINKER:--wrap=_Z19GetSelectedDestCharv"
+   "LINKER:--wrap=_Z25AbortMovementPlottingModev"
+-  "LINKER:--wrap=_Z29CancelChangeArrivalSectorModev")
++  "LINKER:--wrap=_Z29CancelChangeArrivalSectorModev"
++  "LINKER:--wrap=_Z11JumpToLeveli"
++  "LINKER:--wrap=_Z11SetFactTruet")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
++add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+-  target_link_options(p710_native_map_filter_tests PRIVATE "LINKER:--wrap=ja2_map_filters" "LINKER:--wrap=ja2_map_items")
++  target_link_options(p710_native_map_filter_tests PRIVATE "LINKER:--wrap=ja2_map_filters" "LINKER:--wrap=ja2_map_items"
++    "LINKER:--wrap=ja2_map_display" "LINKER:--wrap=ja2_map_air_action")
++  add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index 4d9aea8..f7dccf5 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -9,6 +9,10 @@
+ #include "Map Screen Helicopter.h"
+ #include "Text.h"
+ #include "Assignments.h"
++#include "Quests.h"
++
++extern bool is_server;
++void InitializeMapBorderButtonStates();
+ #include <array>
+ #include <cstdint>
+ #include <cstring>
+@@ -219,6 +223,206 @@ void filterCase(FilterFixture& fixture, unsigned n, unsigned cmd) {
+ }
+ }
+ 
++namespace {
++constexpr INT32 displaySlots[] = {
++    fmSlots[0], fmSlots[1], fmSlots[2], fmSlots[3], fmSlots[4],
++    static_cast<INT32>(MAP_BORDER_AIRSPACE_BTN),
++    static_cast<INT32>(MAP_BORDER_DISEASE_BTN),
++    static_cast<INT32>(MAP_BORDER_WEATHER_BTN),
++    static_cast<INT32>(MAP_BORDER_INTEL_BTN)
++};
++
++void (*const displayCommands[])() = {
++    ToggleAirspaceMode, ToggleDiseaseFilter, ToggleWeatherFilter, ToggleIntelFilter,
++    TurnOnAirSpaceMode, TurnOnDiseaseFilterMode, TurnOnWeatherFilterMode,
++    TurnOnIntelFilterMode, InitializeMapBorderButtonStates
++};
++
++struct DisplayFixture;
++DisplayFixture* displayProbe = nullptr;
++
++struct DisplayFixture {
++    GUI_BUTTON buttons[9]{};
++    std::vector<GUI_BUTTON*> savedButtons;
++    INT32 savedIDs[9]{};
++    BOOLEAN savedFlags[5]{}, savedDirty[4]{}, savedModes[4]{};
++    UINT8 savedColour = gusMapDisplayColourMode;
++    INT32 savedZ = iCurrentMapSectorZ;
++    bool savedServer = is_server;
++    UINT8 savedFact = gubFact[FACT_DISEASE_VIEWED];
++    STR16* savedMP = MPServerMessage;
++    STR16* savedMarks = zMarksMapScreenText;
++    DisplayFixture* savedProbe = displayProbe;
++    wchar_t labels[4][2] = {{L'A'}, {L'D'}, {L'W'}, {L'I'}};
++    STR16 mp[14]{}, marks[28]{};
++    INT16 dest = -1;
++    UINT32 order = 0;
++
++    DisplayFixture() : savedButtons(9) {
++        for (unsigned i = 0; i < 5; ++i) savedFlags[i] = *fmFlags[i];
++        for (unsigned i = 0; i < 4; ++i) {
++            savedDirty[i] = *fmDirty[i];
++            savedModes[i] = *fmModes[i];
++        }
++        for (unsigned i = 0; i < 9; ++i) {
++            savedIDs[i] = giMapBorderButtons[displaySlots[i]];
++            savedButtons[i] = &buttons[i];
++        }
++        ButtonList.swap(savedButtons);
++        mp[13] = labels[0];
++        for (unsigned i = 1; i < 4; ++i) marks[24 + i] = labels[i];
++        MPServerMessage = mp;
++        zMarksMapScreenText = marks;
++        displayProbe = this;
++    }
++
++    DisplayFixture(const DisplayFixture&) = delete;
++    DisplayFixture& operator=(const DisplayFixture&) = delete;
++
++    ~DisplayFixture() {
++        displayProbe = savedProbe;
++        MPServerMessage = savedMP;
++        zMarksMapScreenText = savedMarks;
++        gubFact[FACT_DISEASE_VIEWED] = savedFact;
++        is_server = savedServer;
++        iCurrentMapSectorZ = savedZ;
++        gusMapDisplayColourMode = savedColour;
++        for (unsigned i = 0; i < 5; ++i) *fmFlags[i] = savedFlags[i];
++        for (unsigned i = 0; i < 4; ++i) {
++            *fmDirty[i] = savedDirty[i];
++            *fmModes[i] = savedModes[i];
++        }
++        for (unsigned i = 0; i < 9; ++i)
++            giMapBorderButtons[displaySlots[i]] = savedIDs[i];
++        ButtonList.swap(savedButtons);
++    }
++
++    void effect(unsigned code) {
++        check(code >= 1 && code <= 5, "unexpected display effect");
++        order = order * 10 + code;
++    }
++
++    void message(STR16 text) {
++        for (unsigned i = 0; i < 4; ++i) {
++            if (text == labels[i]) {
++                order = order * 10 + 6 + i;
++                return;
++            }
++        }
++        check(false, "unexpected display message");
++    }
++
++    void setup(unsigned mode, unsigned cmd, unsigned v) {
++        constexpr BOOLEAN raw[] = {0, 1, 2, 255};
++        constexpr BOOLEAN heli[] = {0, 1, 0, 0, 0, 2, 0, 255};
++        constexpr BOOLEAN militia[] = {0, 0, 2, 0, 0, 0, 1, 255};
++        constexpr BOOLEAN arrival[] = {0, 0, 0, 255, 0, 1, 2, 1};
++        gusMapDisplayColourMode = static_cast<UINT8>(mode);
++        for (unsigned i = 0; i < 5; ++i)
++            *fmFlags[i] = raw[v < 4 ? v : (mode + cmd + v + i) % 4];
++        for (unsigned i = 0; i < 4; ++i)
++            *fmDirty[i] = raw[(mode + v + i) % 4];
++        *fmModes[0] = v == 6;
++        *fmModes[1] = heli[v];
++        *fmModes[2] = militia[v];
++        *fmModes[3] = arrival[v];
++        dest = v < 4 ? static_cast<INT16>(-1) : static_cast<INT16>(v - 4);
++        is_server = (v & 1) != 0;
++        iCurrentMapSectorZ = (v & 2) ? static_cast<INT32>(1 + mode % 3) : 0;
++        gubFact[FACT_DISEASE_VIEWED] = static_cast<UINT8>(v & 1);
++        order = 0;
++        const unsigned missing = cmd < 8 ? 5 + cmd % 4 : mode % 9;
++        const UINT32 clicked = static_cast<UINT32>(BUTTON_CLICKED_ON);
++        for (unsigned i = 0; i < 9; ++i) {
++            giMapBorderButtons[displaySlots[i]] =
++                v == 7 && i == missing ? -1 : static_cast<INT32>(i);
++            const UINT32 guard = (0x80000000u | (1u << i) |
++                                  ((v & 2) ? 0x40000000u : 0u)) & ~clicked;
++            buttons[i].uiFlags = guard | (((mode + v + i) & 1) ? clicked : 0u);
++        }
++    }
++};
++
++void displayMatrix() {
++    static bool weatherSeen = false, intelSeen = false;
++    constexpr unsigned targets[] = {1, 3, 4, 5};
++    DisplayFixture f;
++    for (unsigned mode = 0; mode < 256; ++mode) {
++        for (unsigned cmd = 0; cmd < 9; ++cmd) {
++            for (unsigned v = 0; v < 8; ++v) {
++                f.setup(mode, cmd, v);
++                unsigned next = mode;
++                UINT32 order = 0;
++                std::array<BOOLEAN, 4> dirty{};
++                for (unsigned i = 0; i < 4; ++i) dirty[i] = *fmDirty[i];
++                const auto event = [&](unsigned code) { order = order * 10 + code; };
++
++                if (cmd < 8) {
++                    const unsigned target = targets[cmd % 4];
++                    const bool toggle = cmd < 4;
++                    if (target == 1) {
++                        for (auto& b : dirty) b = 1;
++                        if (toggle && mode == 2) {
++                            next = 0;
++                            if (*fmModes[1]) event(2);
++                            else if (*fmModes[3]) event(3);
++                        } else {
++                            next = mode == 1 || mode == 2 ? 2 : 1;
++                            event(1);
++                            if (f.dest != -1) event(2);
++                            if (iCurrentMapSectorZ != 0) event(4);
++                            if (is_server) event(6);
++                        }
++                    } else if (toggle || mode != target) {
++                        next = mode == target ? 0 : target;
++                        dirty[0] = dirty[1] = dirty[2] = 1;
++                        if (next == target) {
++                            event(1);
++                            if (f.dest != -1 || *fmModes[1] || *fmModes[2]) event(2);
++                            else if (*fmModes[3]) event(3);
++                            if (target == 3) {
++                                if (!gubFact[FACT_DISEASE_VIEWED]) {
++                                    event(7);
++                                    event(5);
++                                }
++                            } else {
++                                bool& seen = target == 4 ? weatherSeen : intelSeen;
++                                if (!seen) event(target == 4 ? 8 : 9);
++                                seen = true;
++                            }
++                        }
++                    }
++                }
++
++                displayCommands[cmd]();
++                check(gusMapDisplayColourMode == next, "display mode");
++                for (unsigned i = 0; i < 4; ++i)
++                    check(*fmDirty[i] == dirty[i], "display dirty byte");
++                check(f.order == order, "display effect order");
++                record32(gusMapDisplayColourMode);
++                for (auto p : fmFlags) record32(*p);
++                for (const auto& b : f.buttons) record32(b.uiFlags);
++                for (auto p : fmDirty) record32(*p);
++                record32(f.order);
++                record32(static_cast<UINT32>(iCurrentMapSectorZ));
++                record32(gubFact[FACT_DISEASE_VIEWED]);
++            }
++        }
++    }
++}
++}
++
++extern "C" void __wrap__Z11JumpToLeveli(INT32 level) {
++    check(displayProbe && level == 0, "level");
++    displayProbe->effect(4);
++    iCurrentMapSectorZ = level;
++}
++extern "C" void __wrap__Z11SetFactTruet(UINT16 fact) {
++    check(displayProbe && fact == FACT_DISEASE_VIEWED, "disease fact");
++    displayProbe->effect(5);
++    gubFact[fact] = TRUE;
++}
++
+ extern "C" UINT16 __wrap__Z31NumNonPlayerTeamMembersInSectorssh(
+     INT16 x, INT16 y, UINT8 team) {
+     check(fmEffects != nullptr, "militia query outside filter case");
+@@ -241,6 +445,7 @@ extern "C" BOOLEAN __wrap__Z37IsAnyOneOnPlayersTeamOnThisAssignmenta(INT8 assign
+ }
+ 
+ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...) {
++    if (displayProbe) { displayProbe->message(text); return; }
+     check(fmEffects != nullptr, "message outside filter case");
+     auto& e = *fmEffects;
+     e.orderOK = e.orderOK && e.calls[1] == 1u;
+@@ -249,6 +454,7 @@ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...)
+ }
+ 
+ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
++    if (displayProbe) { displayProbe->effect(1); return displayProbe->dest; }
+     check(fmEffects != nullptr, "destination query outside filter case");
+     auto& e = *fmEffects;
+     e.orderOK = e.orderOK && e.calls[4] == 0u && e.calls[5] == 0u;
+@@ -257,6 +463,7 @@ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
+ }
+ 
+ extern "C" void __wrap__Z25AbortMovementPlottingModev() {
++    if (displayProbe) { displayProbe->effect(2); return; }
+     check(fmEffects != nullptr, "abort outside filter case");
+     auto& e = *fmEffects;
+     e.orderOK = e.orderOK && e.calls[3] == 1u;
+@@ -264,6 +471,7 @@ extern "C" void __wrap__Z25AbortMovementPlottingModev() {
+ }
+ 
+ extern "C" void __wrap__Z29CancelChangeArrivalSectorModev() {
++    if (displayProbe) { displayProbe->effect(3); return; }
+     check(fmEffects != nullptr, "cancel outside filter case");
+     auto& e = *fmEffects;
+     e.orderOK = e.orderOK && e.calls[3] == 1u;
+@@ -337,7 +545,73 @@ void filterDispatch() {
+ }
+ #endif
+ 
++#ifdef P710_RUST_MAP
++namespace {
++unsigned displayCalls, airCalls;
++bool alterDisplay = false;
++}
++extern "C" Ja2MapDisplay __real_ja2_map_display(UINT8, UINT8, Ja2MapFilters);
++extern "C" UINT8 __real_ja2_map_air_action(UINT8, INT32, UINT8, UINT8);
++extern "C" Ja2MapDisplay __wrap_ja2_map_display(UINT8 command, UINT8 mode, Ja2MapFilters before) {
++    auto result = __real_ja2_map_display(command, mode, before);
++    if (alterDisplay) {
++        check(command == displayCalls && mode == 0 && before.town == 2 && before.items == 2, "display arguments");
++        ++displayCalls;
++        return {5, 1, 0x101, 0x100, 0, 2};
++    }
++    return result;
++}
++extern "C" UINT8 __wrap_ja2_map_air_action(UINT8 entering, INT32 selected, UINT8 heli, UINT8 arrival) {
++    auto result = __real_ja2_map_air_action(entering, selected, heli, arrival);
++    if (injection == 5) {
++        check(entering == 1 && selected == 0 && heli == 0 && arrival == 0 && result == 1, "air arguments");
++        ++airCalls;
++        return 2;
++    }
++    return result;
++}
++void displayDispatch() {
++    static_assert(sizeof(Ja2MapDisplay) == 8);
++    DisplayFixture fixture;
++    alterDisplay = true;
++    for (unsigned cmd = 0; cmd <= 8; ++cmd) {
++        fixture.setup(0, cmd, 2);
++        fixture.buttons[8].uiFlags &= ~BUTTON_CLICKED_ON;
++        *fmDirty[3] = 0;
++        displayCommands[cmd]();
++        check(displayCalls == cmd + 1 && gusMapDisplayColourMode == 5 && fixture.order == 0, "display dispatch");
++        check(!*fmFlags[0] && *fmFlags[4] == 2 && (fixture.buttons[8].uiFlags & BUTTON_CLICKED_ON) &&
++              *fmDirty[3] == 1, "display mutation");
++    }
++    alterDisplay = false;
++    fixture.setup(0, 0, 4);
++    injection = 5;
++    ToggleAirspaceMode();
++    check(airCalls == 1 && fixture.order == 13, "air dispatch");
++    fixture.setup(0, 1, 4);
++    *fmModes[1] = 2;
++    *fmModes[2] = 3;
++    *fmModes[3] = 4;
++    injection = 4;
++    ToggleDiseaseFilter();
++    check(itemCalls == 1 && fixture.order == 1375, "overlay action dispatch");
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--display-dispatch")) {
++        displayDispatch();
++        std::cout << "PASS: " << checks << " display dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--display-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--display"))) {
++        displayMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " display checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+         filterDispatch();

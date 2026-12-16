@@ -1,0 +1,393 @@
+diff --git a/Utils/Sound Control.cpp b/Utils/Sound Control.cpp
+index ddcfe9f..6c1eafd 100644
+--- a/Utils/Sound Control.cpp	
++++ b/Utils/Sound Control.cpp	
+@@ -594,9 +594,21 @@ UINT32 PlaySoldierJA2Sample( SoldierID usID, UINT32 usNum, UINT32 usRate, UINT32
+ 
+ 
+ 
++#ifdef P710_RUST_AUDIO
++#include "ja2_audio.h"
++#include <cfenv>
++#include <type_traits>
++static_assert(std::is_same_v<FLOAT, float> && HIGHVOLUME == 127 && LOWVOLUME == 25 && SOUND_FAR_VOLUME_MOD == 25);
++static_assert(FARLEFT == 0 && LEFTSIDE == 96 && MIDDLE == 128 && MIDDLEPAN == 128 && RIGHTSIDE == 160 && FARRIGHT == 255);
++static_assert(sizeof(Ja2AudioGain) == 8 && sizeof(Ja2AudioProjection) == 12);
++#endif
+ void SetSpeechVolume( UINT32 uiNewVolume )
+ {
++#ifdef P710_RUST_AUDIO
++	guiSpeechVolume = ja2_audio_gain(0, uiNewVolume, 0).value;
++#else
+ 	guiSpeechVolume = __min( uiNewVolume, 127);
++#endif
+ }
+ 
+ 
+@@ -609,7 +621,11 @@ UINT32 GetSpeechVolume( )
+ 
+ void SetSoundEffectsVolume( UINT32 uiNewVolume )
+ {
++#ifdef P710_RUST_AUDIO
++	guiSoundEffectsVolume = ja2_audio_gain(1, uiNewVolume, 0).value;
++#else
+ 	guiSoundEffectsVolume = __min( uiNewVolume, 127);
++#endif
+ }
+ 
+ 
+@@ -621,11 +637,25 @@ UINT32 GetSoundEffectsVolume( )
+ 
+ UINT32 CalculateSpeechVolume( UINT32 uiVolume )
+ {
++#ifdef P710_RUST_AUDIO
++	if (std::fegetround() == FE_TONEAREST)
++	{
++		const auto step = ja2_audio_gain(2, uiVolume, guiSpeechVolume);
++		if (step.ok) return step.value;
++	}
++#endif
+ 	return( (UINT32) ( ( uiVolume / (FLOAT) HIGHVOLUME ) * guiSpeechVolume +.5 ) );
+ }
+ 
+ UINT32 CalculateSoundEffectsVolume( UINT32 uiVolume )
+ {
++#ifdef P710_RUST_AUDIO
++	if (std::fegetround() == FE_TONEAREST)
++	{
++		const auto step = ja2_audio_gain(3, uiVolume, guiSoundEffectsVolume);
++		if (step.ok) return step.value;
++	}
++#endif
+ 	return( (UINT32) ( ( uiVolume / (FLOAT) HIGHVOLUME ) * guiSoundEffectsVolume +.5 ) );
+ }
+ 
+@@ -636,8 +666,10 @@ INT32 SoundDir( INT32 sGridNo )
+ {
+ 	INT16 sWorldX, sWorldY;
+ 	INT16 sScreenX, sScreenY;
++#ifndef P710_RUST_AUDIO
+ 	INT16 sMiddleX;
+ 	INT16 sDif, sAbsDif;
++#endif
+ 	
+ 	if (TileIsOutOfBounds(sGridNo))
+ 	{
+@@ -649,6 +681,10 @@ INT32 SoundDir( INT32 sGridNo )
+ 
+ 	// Get screen coordinates for current position of soldier
+ 	GetWorldXYAbsoluteScreenXY( (INT16)(sWorldX), (INT16)(sWorldY), &sScreenX, &sScreenY);
++#ifdef P710_RUST_AUDIO
++	const Ja2AudioProjection area{gsTopLeftWorldX, gsBottomRightWorldX, sScreenX, 0, 0, 0};
++	return ja2_audio_space(0, area, 0);
++#else
+ 
+ 	// Get middle of where we are now....
+ 	sMiddleX = gsTopLeftWorldX + ( gsBottomRightWorldX - gsTopLeftWorldX ) / 2;
+@@ -681,6 +717,7 @@ INT32 SoundDir( INT32 sGridNo )
+ 	}
+ 	else // hardly any difference, so sound should be played from middle
+ 	return(MIDDLE);
++#endif
+ }
+ 
+ 
+@@ -688,9 +725,11 @@ INT32 SoundVolume( INT8 bInitialVolume, INT32 sGridNo )
+ {
+ 	INT16 sWorldX, sWorldY;
+ 	INT16 sScreenX, sScreenY;
++#ifndef P710_RUST_AUDIO
+ 	INT16	sMiddleX, sMiddleY;
+ 	INT16	sDifX, sAbsDifX;
+ 	INT16	sDifY, sAbsDifY;
++#endif
+ 	
+ 	if (TileIsOutOfBounds(sGridNo))
+ 	{
+@@ -702,6 +741,10 @@ INT32 SoundVolume( INT8 bInitialVolume, INT32 sGridNo )
+ 
+ 	// Get screen coordinates for current position of soldier
+ 	GetWorldXYAbsoluteScreenXY( (INT16)(sWorldX), (INT16)(sWorldY), &sScreenX, &sScreenY);
++#ifdef P710_RUST_AUDIO
++	const Ja2AudioProjection area{gsTopLeftWorldX, gsBottomRightWorldX, sScreenX, gsTopLeftWorldY, gsBottomRightWorldY, sScreenY};
++	return ja2_audio_space(2, area, bInitialVolume);
++#else
+ 
+ 	// Get middle of where we are now....
+ 	sMiddleX = gsTopLeftWorldX + ( gsBottomRightWorldX - gsTopLeftWorldX ) / 2;
+@@ -724,6 +767,7 @@ INT32 SoundVolume( INT8 bInitialVolume, INT32 sGridNo )
+ 		}
+ 	}
+ 	return( bInitialVolume );
++#endif
+ }
+ 
+ 
+@@ -959,8 +1003,10 @@ UINT8 PositionSoundDir( INT32 sGridNo )
+ {
+ 	INT16 sWorldX, sWorldY;
+ 	INT16 sScreenX, sScreenY;
++#ifndef P710_RUST_AUDIO
+ 	INT16	sMiddleX;
+ 	INT16	sDif, sAbsDif;
++#endif
+ 
+ 	if ( TileIsOutOfBounds( sGridNo ) )
+ 	{
+@@ -972,6 +1018,10 @@ UINT8 PositionSoundDir( INT32 sGridNo )
+ 
+ 	// Get screen coordinates for current position of soldier
+ 	GetWorldXYAbsoluteScreenXY( (INT16)(sWorldX), (INT16)(sWorldY), &sScreenX, &sScreenY );
++#ifdef P710_RUST_AUDIO
++	const Ja2AudioProjection area{gsTopLeftWorldX, gsBottomRightWorldX, sScreenX, 0, 0, 0};
++	return static_cast<UINT8>(ja2_audio_space(1, area, 0));
++#else
+ 
+ 	// Get middle of where we are now....
+ 	sMiddleX = gsTopLeftWorldX + (gsBottomRightWorldX - gsTopLeftWorldX) / 2;
+@@ -1006,6 +1056,7 @@ UINT8 PositionSoundDir( INT32 sGridNo )
+ 	}
+ 	else // hardly any difference, so sound should be played from middle
+ 		return(MIDDLE);
++#endif
+ }
+ 
+ 
+@@ -1029,6 +1080,15 @@ INT8 PositionSoundVolume( INT8 bInitialVolume, INT32 sGridNo )
+ 
+ 	// Get screen coordinates for current position of soldier
+ 	GetWorldXYAbsoluteScreenXY( (INT16)(sWorldX), (INT16)(sWorldY), &sScreenX, &sScreenY );
++#ifdef P710_RUST_AUDIO
++	if (std::fegetround() == FE_TONEAREST)
++	{
++		const Ja2AudioProjection area{gsTopLeftWorldX, gsBottomRightWorldX, sScreenX,
++		                              gsTopLeftWorldY, gsBottomRightWorldY, sScreenY};
++		const INT32 level = ja2_audio_space(3, area, bInitialVolume);
++		if (level != INT32_MIN) return static_cast<INT8>(level);
++	}
++#endif
+ 
+ 	// Get middle of where we are now....
+ 	sMiddleX = gsTopLeftWorldX + (gsBottomRightWorldX - gsTopLeftWorldX) / 2;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ad32fc5..647aa37 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -279,6 +279,8 @@ if(P710_RUST_AUDIO)
+   get_target_property(_p710_audio_include ja2_audio_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Music Control.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_AUDIO)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_audio_include}")
+   add_dependencies(p710_engine_Utils p710_rust_audio_header)
+ endif()
+ if(P710_RUST_EVENTS)
+@@ -2395,6 +2397,26 @@ if(P710_RUST_AUDIO)
+   add_test(NAME audio.music_abi COMMAND p710_native_music_tests --abi)
+   add_test(NAME audio.music_dispatch COMMAND p710_native_music_tests --dispatch)
+ endif()
++add_executable(p710_native_level_tests "${P710_ENGINE_ROOT}/tests/native-core/native_level_tests.cpp")
++target_link_libraries(p710_native_level_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_level_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_level_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_level_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_level_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME audio.level_matrix COMMAND p710_native_level_tests --matrix)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_level_tests p710_rust_audio_header)
++  target_compile_definitions(p710_native_level_tests PRIVATE P710_RUST_AUDIO)
++  target_include_directories(p710_native_level_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
++  target_link_libraries(p710_native_level_tests PRIVATE ja2_audio_ffi)
++  target_link_options(p710_native_level_tests PRIVATE "LINKER:--wrap=ja2_audio_gain" "LINKER:--wrap=ja2_audio_space")
++  add_test(NAME audio.level_abi COMMAND p710_native_level_tests --abi)
++  add_test(NAME audio.level_dispatch COMMAND p710_native_level_tests --dispatch)
++endif()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
+@@ -2588,6 +2610,9 @@ add_executable(p710_native_dialogue_audio_tests
+   "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp")
+ target_compile_options(p710_native_dialogue_audio_tests PRIVATE -ffunction-sections -fdata-sections)
+ target_link_options(p710_native_dialogue_audio_tests PRIVATE -Wl,--gc-sections)
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_native_dialogue_audio_tests p710_rust_audio_header)
++endif()
+ target_link_libraries(p710_native_dialogue_audio_tests PRIVATE p710_engine_contract
+   p710_sound p710_fileman p710_fileman_vfs p710_fileman_services p710_text bfVFS)
+ add_test(NAME audio.original_dialogue_gap_contracts COMMAND p710_native_dialogue_audio_tests)
+@@ -2652,6 +2677,9 @@ add_library(p710_engine_abi_compile OBJECT EXCLUDE_FROM_ALL
+   "${P710_ENGINE_ROOT}/Tactical/Faces.cpp"
+   "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+   "${P710_ENGINE_ROOT}/Utils/Sound Control.cpp")
++if(P710_RUST_AUDIO)
++  add_dependencies(p710_engine_abi_compile p710_rust_audio_header)
++endif()
+ target_link_libraries(p710_engine_abi_compile PRIVATE p710_engine_contract)
+ add_library(p710_engine_renderer_compile OBJECT EXCLUDE_FROM_ALL
+   "${P710_ENGINE_ROOT}/Ja2/HelpScreen.cpp"
+diff --git b/tests/native-core/native_level_tests.cpp b/tests/native-core/native_level_tests.cpp
+new file mode 100644
+index 0000000..3820546
+--- /dev/null
++++ b/tests/native-core/native_level_tests.cpp
+@@ -0,0 +1,156 @@
++#include <algorithm>
++#include <array>
++#include <cfenv>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <stdexcept>
++#include "Sound Control.cpp"
++
++INT32 guiWorldCols = 160, guiWorldRows = 160;
++INT16 gsTopLeftWorldX, gsBottomRightWorldX, gsTopLeftWorldY, gsBottomRightWorldY;
++
++namespace level_test {
++bool recording;
++unsigned checks = 0, converts = 0, projects = 0;
++std::uint64_t digest = 14695981039346656037ULL;
++INT16 screenX, screenY;
++void check(bool good, const char* message) {
++    ++checks;
++    if (!good) throw std::runtime_error(message);
++}
++void word(UINT32 value) {
++    if (recording) std::cout.write(reinterpret_cast<const char*>(&value), sizeof value);
++    digest = (digest ^ value) * 1099511628211ULL;
++}
++}
++
++void ConvertGridNoToXY(INT32 grid, INT16* x, INT16* y) {
++    level_test::check(grid == 25599 && x && y, "Ungueltige Kachel");
++    *x = 47;
++    *y = -9;
++    ++level_test::converts;
++}
++
++void GetWorldXYAbsoluteScreenXY(INT32 x, INT32 y, INT16* outX, INT16* outY) {
++    level_test::check(x == 47 && y == -9 && outX && outY, "Ungueltige Projektion");
++    *outX = level_test::screenX;
++    *outY = level_test::screenY;
++    ++level_test::projects;
++}
++
++namespace level_test {
++constexpr INT32 cell = 25599;
++void scale() {
++    check(GetSpeechVolume() == MIDVOLUME && GetSoundEffectsVolume() == MIDVOLUME, "Startpegel");
++    for (unsigned i = 0; i <= 130; ++i) {
++        const unsigned n = i == 130 ? UINT32_MAX : i;
++        const unsigned e = i == 129 ? UINT32_MAX : 130 - i;
++        SetSpeechVolume(n);
++        SetSoundEffectsVolume(e);
++        const auto speech = GetSpeechVolume();
++        const auto effects = GetSoundEffectsVolume();
++        check(speech == std::min(n,127u) && effects == std::min(e,127u), "Begrenzung");
++        word(speech); word(effects);
++        for (unsigned v = 0; v <= 255; ++v) {
++            const auto one = CalculateSpeechVolume(v);
++            const auto two = CalculateSoundEffectsVolume(v);
++            check(one == (v * speech + 63) / 127 && two == (v * effects + 63) / 127, "Kleine Pegel");
++            word(one); word(two);
++        }
++        for (auto v : {256u, 65535u, 65536u, 16777215u, 16777216u, 16777217u, 0x7fffffffu,
++                       0x80000000u, 0xfffffe00u, 0xffffff00u, UINT32_MAX}) {
++            if (v <= 0xfffffe00u || speech < 127) word(CalculateSpeechVolume(v));
++            if (v <= 0xfffffe00u || effects < 127) word(CalculateSoundEffectsVolume(v));
++        }
++    }
++}
++
++struct Area { INT16 l, r, t, b; };
++void viewport(Area v, INT16 x, INT16 y) {
++    gsTopLeftWorldX = v.l; gsBottomRightWorldX = v.r;
++    gsTopLeftWorldY = v.t; gsBottomRightWorldY = v.b;
++    screenX = x; screenY = y;
++}
++
++void space() {
++    for (INT32 bad : {-1, INT32_MIN, 25600, INT32_MAX}) {
++        check(SoundDir(bad) == MIDDLEPAN && PositionSoundDir(bad) == MIDDLEPAN &&
++              SoundVolume(-127, bad) == -127 && PositionSoundVolume(96, bad) == 96, "Kachelgrenze");
++    }
++    check(!converts && !projects, "Projektion ausserhalb der Karte");
++    constexpr Area examples[] = {{-100,100,-120,120}, {-100,100,-20,20}, {0,1279,0,719}, {0,1,0,1},
++        {0,0,-12,4}, {33,20,7,-4}, {-32768,-10923,32767,10922}, {21845,0,-20200,0},
++        {32000,32128,-32000,-32128}, {-127,127,7,9}, {4,-1,0,127}, {-32768,32767,-32768,32767}};
++    constexpr int delta[] = {-32768,-301,-160,-127,-121,-120,-119,-101,-100,-99,-65,-64,-63,-1,0,
++                             1,63,64,65,99,100,101,119,120,121,127,160,301,32767};
++    for (auto v : examples) {
++        const int halfX = (v.r-v.l)/2, halfY = (v.b-v.t)/2;
++        for (int dx : delta) {
++            for (int dy : delta) {
++                viewport(v, INT16(v.l+halfX-dx), INT16(v.t+halfY-dy));
++                const auto before = converts;
++                const auto pan = SoundDir(cell);
++                const auto continuous = PositionSoundDir(cell);
++                const auto distance = INT16(std::abs(dx));
++                const int side = distance <= 64 ? 128 :
++                    dx < 0 ? (distance <= halfX ? 160 : 255) : (distance <= halfX ? 96 : 0);
++                check(pan == continuous && side == pan, "Panorama oder Schwelle");
++                word(pan); word(continuous);
++                const bool valid = std::abs(v.r-v.l) <= 21845 && std::abs(v.b-v.t) <= 21845;
++                for (int initial : {-128,-5,0,24,25,26,49,50,51,65,127}) {
++                    const auto value = SoundVolume(INT8(initial), cell);
++                    const bool outside = distance > halfX || INT16(std::abs(dy)) > halfY;
++                    const bool away = std::max(distance,INT16(std::abs(dy))) > 64;
++                    check(value == (outside && away ? std::max(initial-25,25) : initial), "Abstand");
++                    word(value);
++                    if (valid) {
++                        const int step = PositionSoundVolume(INT8(initial), cell);
++                        check(step >= std::min(initial,0) && step <= std::max(initial,0), "Daempfung");
++                        if (!dx && !dy) check(step == initial, "Zentrum");
++                        word(step);
++                    }
++                }
++                check(converts == before + (valid ? 24 : 13) && projects == converts, "Projektionsfolge");
++            }
++        }
++    }
++    viewport({0,0,0,0},0,0);
++    check(PositionSoundVolume(-128,cell) == -128, "Entartetes Zentrum");
++}
++
++void matrix() {
++    scale();
++    space();
++}
++}
++
++#ifdef P710_RUST_AUDIO
++#include "levels_check.h"
++#endif
++
++int main(int argc, char** argv) {
++    using namespace level_test;
++    if (argc != 2) return 2;
++    try {
++        recording = std::strcmp(argv[1], "--record") == 0;
++        if (recording || !std::strcmp(argv[1], "--matrix")) {
++            matrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " level checks digest=0x" << std::hex << digest << "\n";
++#ifdef P710_RUST_AUDIO
++        } else if (!std::strcmp(argv[1], "--abi")) {
++            abi();
++            std::cout << "PASS: " << checks << " level ABI checks\n";
++        } else if (!std::strcmp(argv[1], "--dispatch")) {
++            dispatch();
++            std::cout << "PASS: " << checks << " level dispatch checks\n";
++#endif
++        } else return 2;
++        return std::cout ? 0 : 1;
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL: " << checks << " " << e.what() << '\n';
++        return 1;
++    }
++}

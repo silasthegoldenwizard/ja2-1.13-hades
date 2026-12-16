@@ -1,0 +1,309 @@
+diff --git a/sgp/NativeText.cpp b/sgp/NativeText.cpp
+index 89f9f2d..d31b6f6 100644
+--- a/sgp/NativeText.cpp
++++ b/sgp/NativeText.cpp
+@@ -124,6 +124,23 @@ bool sgp::NativeWideToUtf16LE(const wchar_t* source, std::size_t maxWireUnits,
+                               std::vector<unsigned char>& output) noexcept
+ {
+     if (!source || !maxWireUnits || maxWireUnits > static_cast<std::size_t>(INT_MAX) / 4) return false;
++#ifdef P710_RUST_NATIVE_TEXT
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    try {
++        const std::size_t count = std::char_traits<wchar_t>::length(source);
++        const Ja2TextDecodeResult query = ja2_text_native_wide_to_utf16le(
++            reinterpret_cast<const std::uint8_t*>(source), count, maxWireUnits, nullptr, 0);
++        if (query.status != JA2_TEXT_OK || query.length < 2 || query.length % 2 ||
++            query.length / 2 > maxWireUnits) return false;
++        std::vector<unsigned char> bytes(query.length);
++        const Ja2TextDecodeResult written = ja2_text_native_wide_to_utf16le(
++            reinterpret_cast<const std::uint8_t*>(source), count, maxWireUnits,
++            bytes.data(), bytes.size());
++        if (written.status != JA2_TEXT_OK || written.length != query.length) return false;
++        output.swap(bytes);
++        return true;
++    } catch (...) { return false; }
++#else
+     try {
+         const int size = NativeWideToUtf8(source, -1, nullptr, 0);
+         if (size <= 0 || static_cast<std::size_t>(size) > maxWireUnits * 4) return false;
+@@ -141,12 +158,31 @@ bool sgp::NativeWideToUtf16LE(const wchar_t* source, std::size_t maxWireUnits,
+         output.swap(bytes);
+         return true;
+     } catch (...) { return false; }
++#endif
+ }
+ 
+ bool sgp::Utf16LEToNativeWide(const unsigned char* source, std::size_t bytes,
+                               std::size_t maxWireUnits, std::wstring& output) noexcept
+ {
+     if (!source || bytes < 2 || bytes % 2 || bytes / 2 > maxWireUnits || bytes > INT_MAX) return false;
++#ifdef P710_RUST_NATIVE_TEXT
++    static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
++    try {
++        const Ja2TextDecodeResult query = ja2_text_utf16le_to_native_wide(
++            source, bytes, maxWireUnits, nullptr, 0);
++        if (query.status != JA2_TEXT_OK || query.length > static_cast<std::uint32_t>(INT_MAX))
++            return false;
++        std::wstring wide(query.length, 0);
++        if (query.length) {
++            const Ja2TextDecodeResult written = ja2_text_utf16le_to_native_wide(
++                source, bytes, maxWireUnits, reinterpret_cast<std::uint8_t*>(wide.data()),
++                wide.size());
++            if (written.status != JA2_TEXT_OK || written.length != query.length) return false;
++        }
++        output.swap(wide);
++        return true;
++    } catch (...) { return false; }
++#else
+     try {
+         std::vector<unsigned short> units;
+         units.reserve(bytes / 2);
+@@ -164,4 +200,5 @@ bool sgp::Utf16LEToNativeWide(const unsigned char* source, std::size_t bytes,
+         output.swap(wide);
+         return true;
+     } catch (...) { return false; }
++#endif
+ }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 56b8a47..06bf120 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -214,7 +214,9 @@ if(P710_VFS)
+     target_link_libraries(p710_native_text_tests PRIVATE ja2_text_ffi)
+     target_link_options(p710_native_text_tests PRIVATE
+       "LINKER:--wrap=ja2_text_utf8_to_native_wide"
+-      "LINKER:--wrap=ja2_text_native_wide_to_utf8")
++      "LINKER:--wrap=ja2_text_native_wide_to_utf8"
++      "LINKER:--wrap=ja2_text_native_wide_to_utf16le"
++      "LINKER:--wrap=ja2_text_utf16le_to_native_wide")
+   endif()
+   list(APPEND P710_NATIVE_TARGETS p710_text p710_native_text_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_text_tests)
+diff --git a/tests/native-core/native_text_tests.cpp b/tests/native-core/native_text_tests.cpp
+index a3a0051..6017c2d 100644
+--- a/tests/native-core/native_text_tests.cpp
++++ b/tests/native-core/native_text_tests.cpp
+@@ -8,6 +8,7 @@
+ #include <climits>
+ #include <cstdint>
+ #include <iostream>
++#include <limits>
+ #include <stdexcept>
+ #include <string>
+ #include <vector>
+@@ -43,6 +44,30 @@ std::uint64_t digest(const std::string& text)
+     return value;
+ }
+ 
++std::uint64_t digest(const std::vector<unsigned char>& bytes)
++{
++    std::uint64_t value = 1469598103934665603ull;
++    for (unsigned char byte : bytes) {
++        value ^= byte;
++        value *= 1099511628211ull;
++    }
++    return value;
++}
++
++void appendUtf16LE(std::vector<unsigned char>& output, std::uint32_t scalar)
++{
++    const auto append = [&output](std::uint16_t unit) {
++        output.push_back(static_cast<unsigned char>(unit));
++        output.push_back(static_cast<unsigned char>(unit >> 8));
++    };
++    if (scalar <= 0xffff) append(static_cast<std::uint16_t>(scalar));
++    else {
++        scalar -= 0x10000;
++        append(static_cast<std::uint16_t>(0xd800 | (scalar >> 10)));
++        append(static_cast<std::uint16_t>(0xdc00 | (scalar & 0x3ff)));
++    }
++}
++
+ std::uint64_t checkEveryScalar()
+ {
+     static_assert(sizeof(wchar_t) == sizeof(std::uint32_t));
+@@ -74,11 +99,43 @@ std::uint64_t checkEveryScalar()
+     return digest(encoded);
+ }
+ 
++std::uint64_t checkEveryScalarUtf16()
++{
++    std::wstring scalars;
++    std::vector<unsigned char> expected;
++    scalars.reserve(0x110000 - 0x801);
++    expected.reserve(2 * scalars.capacity());
++    for (std::uint32_t scalar = 1; scalar <= 0x10ffff; ++scalar) {
++        if (scalar >= 0xd800 && scalar <= 0xdfff) continue;
++        scalars.push_back(static_cast<wchar_t>(scalar));
++        appendUtf16LE(expected, scalar);
++    }
++    appendUtf16LE(expected, 0);
++    const std::size_t wireUnits = expected.size() / 2;
++    std::vector<unsigned char> actual{0xa5};
++    check(sgp::NativeWideToUtf16LE(scalars.c_str(), wireUnits, actual),
++          "all-scalar native wide to UTF16");
++    check(actual == expected, "all-scalar UTF16 bytes");
++    std::wstring roundtrip = L"guard";
++    check(sgp::Utf16LEToNativeWide(actual.data(), actual.size(), wireUnits, roundtrip),
++          "all-scalar UTF16 to native wide");
++    check(roundtrip == scalars, "all-scalar UTF16 native values");
++    return digest(expected);
++}
++
+ #ifdef P710_TEST_RUST_NATIVE_TEXT
+-enum class DispatchAction { Forward, SyntheticUtf8ToWide, SyntheticWideToUtf8 };
++enum class DispatchAction {
++    Forward,
++    SyntheticUtf8ToWide,
++    SyntheticWideToUtf8,
++    SyntheticWideToUtf16,
++    SyntheticUtf16ToWide
++};
+ DispatchAction dispatchAction = DispatchAction::Forward;
+ unsigned utf8ToWideCalls = 0;
+ unsigned wideToUtf8Calls = 0;
++unsigned wideToUtf16Calls = 0;
++unsigned utf16ToWideCalls = 0;
+ #endif
+ }
+ 
+@@ -87,6 +144,10 @@ extern "C" Ja2TextDecodeResult __real_ja2_text_utf8_to_native_wide(
+     const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t, std::uint32_t);
+ extern "C" Ja2TextDecodeResult __real_ja2_text_native_wide_to_utf8(
+     const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t, std::uint32_t);
++extern "C" Ja2TextDecodeResult __real_ja2_text_native_wide_to_utf16le(
++    const std::uint8_t*, std::size_t, std::size_t, std::uint8_t*, std::size_t);
++extern "C" Ja2TextDecodeResult __real_ja2_text_utf16le_to_native_wide(
++    const std::uint8_t*, std::size_t, std::size_t, std::uint8_t*, std::size_t);
+ 
+ extern "C" Ja2TextDecodeResult __wrap_ja2_text_utf8_to_native_wide(
+     const std::uint8_t* source, std::size_t sourceBytes, std::uint8_t* destination,
+@@ -110,6 +171,28 @@ extern "C" Ja2TextDecodeResult __wrap_ja2_text_native_wide_to_utf8(
+         source, sourceUnits, destination, capacity, terminate);
+ }
+ 
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_native_wide_to_utf16le(
++    const std::uint8_t* source, std::size_t sourceUnits, std::size_t maxWireUnits,
++    std::uint8_t* destination, std::size_t capacity)
++{
++    ++wideToUtf16Calls;
++    if (dispatchAction == DispatchAction::SyntheticWideToUtf16)
++        return {JA2_TEXT_INVALID, 0};
++    return __real_ja2_text_native_wide_to_utf16le(
++        source, sourceUnits, maxWireUnits, destination, capacity);
++}
++
++extern "C" Ja2TextDecodeResult __wrap_ja2_text_utf16le_to_native_wide(
++    const std::uint8_t* source, std::size_t sourceBytes, std::size_t maxWireUnits,
++    std::uint8_t* destination, std::size_t capacity)
++{
++    ++utf16ToWideCalls;
++    if (dispatchAction == DispatchAction::SyntheticUtf16ToWide)
++        return {JA2_TEXT_INVALID, 0};
++    return __real_ja2_text_utf16le_to_native_wide(
++        source, sourceBytes, maxWireUnits, destination, capacity);
++}
++
+ int runDispatch()
+ {
+     std::array<wchar_t, 4> wide; wide.fill(L'#');
+@@ -146,8 +229,27 @@ int runDispatch()
+     check(sgp::NativeWideToUtf8(shared.data(), 1, sharedBytes, sizeof(shared)) == 1 &&
+           sharedBytes[0] == 'A' && wideToUtf8Calls == wideCallsBeforeAlias,
+           "wide alias uses the defined C++ fallback");
++
++    std::vector<unsigned char> wire{0xa5};
++    check(sgp::NativeWideToUtf16LE(L"A", 2, wire) &&
++          wire == std::vector<unsigned char>({0x41, 0, 0, 0}) && wideToUtf16Calls == 2,
++          "native wide to UTF16 dispatch forwards query and write");
++    std::wstring decoded = L"guard";
++    check(sgp::Utf16LEToNativeWide(wire.data(), wire.size(), 2, decoded) && decoded == L"A" &&
++          utf16ToWideCalls == 2, "UTF16 to native wide dispatch forwards query and write");
++    const auto wireBefore = wire;
++    dispatchAction = DispatchAction::SyntheticWideToUtf16;
++    check(!sgp::NativeWideToUtf16LE(L"A", 2, wire) && wire == wireBefore &&
++          wideToUtf16Calls == 3, "native wide to UTF16 consumes a rejected Rust query");
++    const auto decodedBefore = decoded;
++    dispatchAction = DispatchAction::SyntheticUtf16ToWide;
++    check(!sgp::Utf16LEToNativeWide(wire.data(), wire.size(), 2, decoded) &&
++          decoded == decodedBefore && utf16ToWideCalls == 3,
++          "UTF16 to native wide consumes a rejected Rust query");
++    dispatchAction = DispatchAction::Forward;
+     std::cout << "PASS: " << checks << " native Unicode dispatch assertions; calls="
+-              << utf8ToWideCalls << '/' << wideToUtf8Calls << '\n';
++              << utf8ToWideCalls << '/' << wideToUtf8Calls << '/'
++              << wideToUtf16Calls << '/' << utf16ToWideCalls << '\n';
+     return 0;
+ }
+ #endif
+@@ -213,6 +315,7 @@ int main(int argc, char** argv)
+         check(sgp::NativeWideToUtf8(L"", -1, emptyUtf8.data(), 1) == 1 &&
+               emptyUtf8[0] == 0 && emptyUtf8[1] == '#', "empty wide string writes one terminator");
+         const std::uint64_t allScalarDigest = checkEveryScalar();
++        const std::uint64_t allScalarUtf16Digest = checkEveryScalarUtf16();
+         std::vector<unsigned char> wire{0xa5};
+         check(sgp::NativeWideToUtf16LE(expected.c_str(), 6, wire) &&
+               wire == std::vector<unsigned char>({0x41,0,0xe9,0,0x2d,0x4e,0x3d,0xd8,0,0xde,0,0}),
+@@ -225,6 +328,13 @@ int main(int argc, char** argv)
+               "UTF16 wire capacity failure preserves output");
+         check(!sgp::NativeWideToUtf16LE(bad, 6, wire) && wire == wireBefore,
+               "invalid native scalar preserves UTF16 output");
++        check(!sgp::NativeWideToUtf16LE(tooHigh, 6, wire) && wire == wireBefore,
++              "native scalar above Unicode range preserves UTF16 output");
++        const wchar_t lowSurrogate[] = {0xdc00, 0};
++        check(!sgp::NativeWideToUtf16LE(lowSurrogate, 6, wire) && wire == wireBefore,
++              "native low surrogate preserves UTF16 output");
++        check(!sgp::NativeWideToUtf16LE(L"A", static_cast<std::size_t>(INT_MAX) / 4 + 1,
++              wire) && wire == wireBefore, "native UTF16 maximum rejects before output");
+         check(sgp::NativeWideToUtf16LE(L"", 1, wire) && wire == std::vector<unsigned char>({0,0}),
+               "empty string is one UTF16 NUL unit");
+         check(sgp::Utf16LEToNativeWide(wire.data(), wire.size(), 1, native) && native.empty(),
+@@ -232,11 +342,37 @@ int main(int argc, char** argv)
+         native = L"guard";
+         for (const auto& invalid : std::vector<std::vector<unsigned char>>{
+                 {}, {0}, {0x41,0}, {0,0,0x41,0,0,0}, {0,0xd8,0,0}, {0,0xdc,0,0},
+-                {0,0xd8,0x41,0,0,0}})
++                {0,0xd8,0x41,0,0,0}, {0x41,0,0,0,0,0}, {0,0xd8,0,0xd8,0,0}})
+             check(!sgp::Utf16LEToNativeWide(invalid.data(), invalid.size(), 6, native) && native == L"guard",
+                   "invalid UTF16 field preserves output");
++        const std::vector<unsigned char> oneLetter{0x41, 0, 0, 0};
++        check(sgp::Utf16LEToNativeWide(oneLetter.data(), oneLetter.size(),
++              std::numeric_limits<std::size_t>::max(), native) && native == L"A",
++              "UTF16 input keeps the original unbounded maximum contract");
++        native = L"guard";
+         check(!sgp::Utf16LEToNativeWide(wireBefore.data(), wireBefore.size(), 5, native) && native == L"guard",
+               "UTF16 input wire bound is enforced");
++        std::wstring field128(127, L'A');
++        check(sgp::NativeWideToUtf16LE(field128.c_str(), 128, wire) && wire.size() == 256,
++              "127 BMP values and terminator fit 128 wire units");
++        const auto wire128 = wire;
++        check(!sgp::NativeWideToUtf16LE(field128.c_str(), 127, wire) && wire == wire128,
++              "128-unit field rejects one unit below its bound");
++        check(sgp::Utf16LEToNativeWide(wire128.data(), wire128.size(), 128, native) &&
++              native == field128, "128-unit field roundtrips");
++        std::wstring field512(509, L'B'); field512.push_back(static_cast<wchar_t>(0x1f600));
++        check(sgp::NativeWideToUtf16LE(field512.c_str(), 512, wire) && wire.size() == 1024,
++              "BMP values surrogate pair and terminator fit 512 wire units");
++        const auto wire512 = wire;
++        check(!sgp::NativeWideToUtf16LE(field512.c_str(), 511, wire) && wire == wire512,
++              "512-unit field rejects one unit below its bound");
++        check(sgp::Utf16LEToNativeWide(wire512.data(), wire512.size(), 512, native) &&
++              native == field512, "512-unit field roundtrips");
++        check(sgp::NativeWideToUtf16LE(L"\U0001f600", 3, wire) && wire.size() == 6,
++              "surrogate pair exactly fits with its terminator");
++        const auto pairWire = wire;
++        check(!sgp::NativeWideToUtf16LE(L"\U0001f600", 2, wire) && wire == pairWire,
++              "surrogate pair rejects one unit below its bound");
+         check(!sgp::NativeWideToUtf16LE(nullptr, 6, wire) &&
+               !sgp::NativeWideToUtf16LE(L"A", 0, wire) &&
+               !sgp::Utf16LEToNativeWide(nullptr, 2, 6, native), "UTF16 invalid arguments reject");
+@@ -254,7 +390,8 @@ int main(int argc, char** argv)
+               std::wstring(wcstok(nullptr, L",")) == L"two" &&
+               wcstok(nullptr, L",") == nullptr, "legacy wide tokenization state");
+         std::cout << "PASS: " << checks << " native UTF8/resource-text and CRT assertions; digest=0x"
+-                  << std::hex << allScalarDigest << std::dec << '\n';
++                  << std::hex << allScalarDigest << ", utf16=0x" << allScalarUtf16Digest
++                  << std::dec << '\n';
+         return 0;
+     } catch (const std::exception& error) { std::cerr << "FAIL after " << checks << ": " << error.what() << '\n'; return 1; }
+ }

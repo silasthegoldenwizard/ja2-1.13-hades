@@ -1,0 +1,223 @@
+diff --git a/Utils/INIReader.cpp b/Utils/INIReader.cpp
+index 73c4770..55d90ff 100644
+--- a/Utils/INIReader.cpp
++++ b/Utils/INIReader.cpp
+@@ -11,6 +11,7 @@
+ #ifdef P710_RUST_INI
+ #include "ja2_ini.h"
+ #include <stdexcept>
++#include <vector>
+ #endif
+ 
+ // Kaiden: INI reading function definitions:
+@@ -78,6 +79,45 @@ size_t IniTokens(CHAR8* text)
+ }
+ #endif
+ 
++#if defined(P710_RUST_INI) && !defined(_WIN32)
++static Ja2IniLayer ReadIniLayers(vfs::PropertyContainer& properties, const CHAR8* name, bool merge, bool alternate)
++{
++	std::vector<vfs::CVirtualProfile*> profiles;
++	if (merge)
++	{
++		auto it = getVFS()->getProfileStack()->begin();
++		for (; !it.end(); it.next()) profiles.push_back(it.value());
++	}
++	const uint8_t mode = (merge ? 1 : 0) | (alternate ? 2 : 0);
++	auto layer = ja2_ini_layer(profiles.size(), 0, 0, mode, 0);
++	for (;;)
++	{
++		bool loaded = true;
++		switch (layer.phase)
++		{
++			case 1:
++				loaded = properties.initFromIniFile(vfs::Path(name));
++				break;
++			case 2:
++			case 3:
++			{
++				auto* file = profiles.at(layer.index)->getFile(name);
++				if (file && layer.phase == 2)
++					loaded = properties.initFromIniFile(vfs::tReadableFile::cast(file));
++				break;
++			}
++			case 4:
++			case 5:
++				return layer;
++			default:
++				throw std::runtime_error("invalid INI layer");
++		}
++		layer = ja2_ini_layer(layer.index, static_cast<uint8_t>(layer.phase),
++		                      static_cast<uint8_t>(layer.found), mode, loaded);
++	}
++}
++#endif
++
+ void CIniReader::RegisterFileForMerging(vfs::Path const& filename)
+ {
+ 	m_merge_files.insert(filename);
+@@ -87,6 +127,12 @@ CIniReader::CIniReader(const CHAR8*	szFileName)
+ {
+ 	memset(m_szFileName,0,sizeof(m_szFileName));
+ 	strncpy(m_szFileName,szFileName, std::min<size_t>(strlen(szFileName), sizeof(m_szFileName)-1));
++#if defined(P710_RUST_INI) && !defined(_WIN32)
++	const bool merge = m_merge_files.find(szFileName) != m_merge_files.end();
++	const auto layer = ReadIniLayers(m_oProps, szFileName, merge, false);
++	CIniReader_File_Found = static_cast<BOOLEAN>(layer.found);
++	if (layer.phase == 5) return;
++#else
+ 	if(m_merge_files.find(szFileName) == m_merge_files.end())
+ 	{
+ 		CIniReader_File_Found = m_oProps.initFromIniFile(vfs::Path(szFileName));
+@@ -109,6 +155,7 @@ CIniReader::CIniReader(const CHAR8*	szFileName)
+ 			rev_order.pop();
+ 		}
+ 	}
++#endif
+ 	// check for override file
+ 	{
+ #if defined(_WIN32)
+@@ -142,6 +189,10 @@ CIniReader::CIniReader(const CHAR8*	szFileName, BOOLEAN Force_Custom_Data_Path)
+ 	// ary-05/05/2009 : force custom data path for potential non existing file -or- force default data path
+ 	//       : Also, flag file detection to allow functions to determine course of action for case of file [not found/is found].
+ 	strncpy(m_szFileName,szFileName, std::min<size_t>(strlen(szFileName), sizeof(m_szFileName)-1));
++#if defined(P710_RUST_INI) && !defined(_WIN32)
++	const bool merge = m_merge_files.find(szFileName) != m_merge_files.end();
++	CIniReader_File_Found = static_cast<BOOLEAN>(ReadIniLayers(m_oProps, szFileName, merge, true).found);
++#else
+ 	if(m_merge_files.find(szFileName) == m_merge_files.end())
+ 	{
+ 		CIniReader_File_Found = m_oProps.initFromIniFile(vfs::Path(szFileName));
+@@ -163,6 +214,7 @@ CIniReader::CIniReader(const CHAR8*	szFileName, BOOLEAN Force_Custom_Data_Path)
+ 			rev_order.pop();
+ 		}
+ 	}
++#endif
+ }
+ 
+ void CIniReader::Clear()
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index e79b5cf..9484e3e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -327,7 +327,7 @@ if(P710_VFS)
+     target_link_libraries(p710_ini PUBLIC ja2_ini_ffi)
+     add_dependencies(p710_native_ini_tests p710_rust_ini_header)
+     target_compile_definitions(p710_native_ini_tests PRIVATE P710_TEST_RUST_INI)
+-    foreach(symbol IN ITEMS i32 u32 f32 f64 boolean override_prefix text_len split_array)
++    foreach(symbol IN ITEMS i32 u32 f32 f64 boolean override_prefix text_len split_array layer)
+       target_link_options(p710_native_ini_tests PRIVATE "LINKER:--wrap=ja2_ini_${symbol}")
+     endforeach()
+     add_test(NAME configuration.ini_rust_abi COMMAND p710_native_ini_tests --abi)
+diff --git a/tests/native-core/native_ini_tests.cpp b/tests/native-core/native_ini_tests.cpp
+index 2853c34..9e00157 100644
+--- a/tests/native-core/native_ini_tests.cpp
++++ b/tests/native-core/native_ini_tests.cpp
+@@ -27,6 +27,20 @@ unsigned calls[8]{};
+ bool replaceInteger = false, rejectArray = false;
+ }
+ 
++unsigned layerCalls = 0, layerProbe = 0, layerFault = 0;
++extern "C" Ja2IniLayer __real_ja2_ini_layer(size_t, uint8_t, uint8_t, uint8_t, uint8_t);
++extern "C" Ja2IniLayer __wrap_ja2_ini_layer(size_t count, uint8_t phase, uint8_t found,
++                                         uint8_t mode, uint8_t loaded) {
++    ++layerCalls;
++    if (phase == 3) ++layerProbe;
++    if (layerFault == 1 && phase == 2 && count == 1) loaded = 0;
++    auto layer = __real_ja2_ini_layer(count, phase, found, mode, loaded);
++    if (layerFault == 2 && layer.phase == 4) layer.phase = 5;
++    if (layerFault == 3 && phase == 0) layer.phase = 6;
++    if (layerFault == 4 && phase == 0 && mode == 3) layer.index = 0;
++    return layer;
++}
++
+ #define INI_WRAP3(index, name, type) \
+     extern "C" Ja2IniResult __real_ja2_ini_##name(type, type, type); \
+     extern "C" Ja2IniResult __wrap_ja2_ini_##name(type a, type b, type c) { \
+@@ -315,10 +329,78 @@ void abi() {
+     reject(ja2_ini_split_array(bytes.data() + 1, 512));
+     check(before == bytes, "interior NUL before writes");
+ }
++void layerAbi() {
++    static_assert(sizeof(Ja2IniLayer) == 16 && offsetof(Ja2IniLayer, phase) == 8 &&
++                  offsetof(Ja2IniLayer, found) == 12);
++    auto expect = [](Ja2IniLayer layer, size_t index, uint32_t step, uint32_t found) {
++        check(layer.index == index && layer.phase == step && layer.found == found, "INI profile decision");
++    };
++    for (uint8_t mode = 0; mode <= 3; ++mode) {
++        const unsigned terminal = mode < 2 ? 4 : 5;
++        if (!(mode & 1)) {
++            expect(ja2_ini_layer(0, 0, 0, mode, 0), 0, 1, 0);
++            const uint8_t inputs[] = {0, 1, 255};
++            for (uint8_t result : inputs)
++                expect(ja2_ini_layer(0, 1, 0, mode, result), 0, terminal, result != 0);
++            continue;
++        }
++        expect(ja2_ini_layer(SIZE_MAX, 0, 0, mode, 0), SIZE_MAX - 1, 2, 1);
++        for (size_t n = 0; n <= 6; ++n) for (unsigned failed = 0; failed < (1u << n); ++failed) {
++            auto layer = ja2_ini_layer(n, 0, 0, mode, 0);
++            bool ok = true;
++            for (size_t offset = 0; offset < n; ++offset) {
++                expect(layer, n - 1 - offset, mode == 3 && !ok ? 3 : 2, ok);
++                const bool loaded = !(failed & (1u << offset));
++                layer = ja2_ini_layer(layer.index, static_cast<uint8_t>(layer.phase),
++                                      static_cast<uint8_t>(layer.found), mode, loaded);
++                ok = ok && loaded;
++            }
++            expect(layer, 0, terminal, ok);
++        }
++    }
++    const uint8_t modes[] = {0, 1, 2, 3, 4, 255};
++    const uint8_t phases[] = {4, 5, 6, 255};
++    for (uint8_t mode : modes)
++        for (uint8_t phase : phases)
++            expect(ja2_ini_layer(0, phase, 1, mode, 0), 0, 6, 0);
++    expect(ja2_ini_layer(0, 3, 1, 3, 0), 0, 6, 0);
++    expect(ja2_ini_layer(0, 0, 0, 4, 1), 0, 6, 0);
++}
++
++void layerDispatch() {
++    check(layerCalls > 0 && !layerProbe, "missing profile traversal");
++    std::cout << ' ' << layerCalls;
++    layerFault = 1;
++    CIniReader regular("Shared.ini");
++    check(!regular.Is_CIniReader_File_Found() && regular.ReadInteger("Scope", "topOnly", 0) == 8 &&
++          regular.ReadInteger("Scope", "common", 0) == 4 && !layerProbe, "continue after lower failure");
++    CIniReader yes("Shared.ini", TRUE), no("Shared.ini", FALSE);
++    for (auto* reader : {&yes, &no})
++        check(!reader->Is_CIniReader_File_Found() && reader->ReadInteger("Scope", "topOnly", 0) == 0 &&
++              reader->ReadInteger("Scope", "common", 0) == 1, "stop parsing after lower failure");
++    check(layerProbe == 2, "visit remaining profiles without parsing");
++    layerFault = 2;
++    CIniReader skip("Shared.ini");
++    check(skip.ReadInteger("Scope", "common", 0) == 2, "suppressed override");
++    layerFault = 4;
++    CIniReader highest("Shared.ini", TRUE);
++    check(highest.ReadInteger("Scope", "baseOnly", 0) == 0 &&
++          highest.ReadInteger("Scope", "common", 0) == 2, "selected profile");
++    layerFault = 3;
++    bool caught = false;
++    try {
++        CIniReader invalid("Shared.ini");
++    } catch (const std::runtime_error&) {
++        caught = true;
++    }
++    layerFault = 0;
++    check(caught, "invalid profile transition");
++}
+ void dispatch() {
+     for (unsigned count : calls) check(count > 0, "missing Rust INI call");
+     std::cout << "INI Rust dispatch:";
+     for (unsigned count : calls) std::cout << ' ' << count;
++    layerDispatch();
+     CIniReader reader("Values.ini", TRUE);
+     clearErrors();
+     replaceInteger = true;
+@@ -345,6 +427,7 @@ int main(int argc, char** argv) {
+ #ifdef P710_TEST_RUST_INI
+         if (argc == 2 && std::string(argv[1]) == "--abi") {
+             abi();
++            layerAbi();
+             std::cout << "INI Rust ABI: " << checks << " checks passed\n";
+             return 0;
+         }

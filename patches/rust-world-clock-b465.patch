@@ -1,0 +1,581 @@
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index a45f578..56275d8 100644
+--- a/Strategic/Game Clock.cpp	
++++ b/Strategic/Game Clock.cpp	
+@@ -21,6 +21,9 @@
+ #include "GameSettings.h"
+ #include "LuaInitNPCs.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_EVENTS
++#include "ja2_event.h"
++#endif
+ 
+ //#define DEBUG_GAME_CLOCK
+ 
+@@ -112,13 +115,39 @@ extern			UINT32		guiEnvDay;
+ 
+ 
+ 
++#ifdef P710_RUST_EVENTS
++static_assert(NUM_SEC_IN_DAY == 86400 && NUM_SEC_IN_HOUR == 3600 && NUM_SEC_IN_MIN == 60);
++
++void RefreshWorldClockFields()
++{
++	const auto fields = ja2_event_clock(guiGameClock);
++	guiDay = fields.day;
++	guiHour = fields.hour;
++	guiMin = fields.minute;
++}
++
++enum class RateUnit : UINT8 { Seconds, Minutes, Hours };
++
++static void ApplyWorldRate(RateUnit unit, UINT32 value)
++{
++	const auto rate = ja2_event_rate(static_cast<UINT8>(unit), value);
++	if (!rate.ok) return;
++	guiGameSecondsPerRealSecond = rate.seconds;
++	gubClockResolution = static_cast<UINT8>(rate.resolution);
++}
++#endif
++
+ void InitNewGameClock( )
+ {
+ 	guiGameClock = gGameExternalOptions.iGameStartingTime;
+ 	guiPreviousGameClock = gGameExternalOptions.iGameStartingTime;
++#ifdef P710_RUST_EVENTS
++	RefreshWorldClockFields();
++#else
+ 	guiDay = ( guiGameClock / NUM_SEC_IN_DAY );
+ 	guiHour = ( guiGameClock - ( guiDay * NUM_SEC_IN_DAY ) ) / NUM_SEC_IN_HOUR;
+ 	guiMin	= ( guiGameClock - ( ( guiDay * NUM_SEC_IN_DAY ) + ( guiHour * NUM_SEC_IN_HOUR ) ) ) / NUM_SEC_IN_MIN;
++#endif
+ 	swprintf( WORLDTIMESTR, L"%s %d, %02d:%02d", pDayStrings[ 0 ], guiDay, guiHour, guiMin );
+ 	guiTimeCurrentSectorWasLastLoaded = 0;
+ 	guiGameSecondsPerRealSecond = 0;
+@@ -128,7 +157,11 @@ void InitNewGameClock( )
+ 
+ UINT32 GetWorldTotalMin( )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_minutes(guiGameClock);
++#else
+ 	return( guiGameClock / NUM_SEC_IN_MIN );
++#endif
+ }
+ 
+ UINT32 GetWorldTotalSeconds( )
+@@ -144,7 +177,11 @@ UINT32 GetWorldHour( )
+ 
+ UINT32 GetWorldMinutesInDay( )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_minute_of_day(guiHour, guiMin);
++#else
+ 	return( ( guiHour * 60 ) + guiMin );
++#endif
+ }
+ 
+ UINT32 GetWorldDay( )
+@@ -154,23 +191,39 @@ UINT32 GetWorldDay( )
+ 
+ UINT32 GetWorldDayInSeconds( )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_day_start(guiDay);
++#else
+ 	return( guiDay * NUM_SEC_IN_DAY );
++#endif
+ }
+ 
+ UINT32 GetWorldDayInMinutes( )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_day_minutes(guiDay);
++#else
+ 	return( ( guiDay * NUM_SEC_IN_DAY ) / NUM_SEC_IN_MIN );
++#endif
+ }
+ 
+ UINT32 GetFutureDayInMinutes( UINT32 uiDay )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_day_minutes(uiDay);
++#else
+ 	return( ( uiDay * NUM_SEC_IN_DAY ) / NUM_SEC_IN_MIN );
++#endif
+ }
+ 
+ //this function returns the amount of minutes there has been from start of game to midnight of the uiDay.
+ UINT32 GetMidnightOfFutureDayInMinutes( UINT32 uiDay )
+ {
++#ifdef P710_RUST_EVENTS
++	return ja2_event_midnight(guiGameClock, guiHour, guiMin, uiDay);
++#else
+ 	return( GetWorldTotalMin() + ( uiDay * 1440 ) - GetWorldMinutesInDay( ) );
++#endif
+ }
+ 
+ // Not to be used too often by things other than internally
+@@ -247,9 +300,13 @@ void AdvanceClock( UINT8 ubWarpCode )
+ 
+ 
+ 	//Calculate the day, hour, and minutes.
++#ifdef P710_RUST_EVENTS
++	RefreshWorldClockFields();
++#else
+ 	guiDay = ( guiGameClock / NUM_SEC_IN_DAY );
+ 	guiHour = ( guiGameClock - ( guiDay * NUM_SEC_IN_DAY ) ) / NUM_SEC_IN_HOUR;
+ 	guiMin	= ( guiGameClock - ( ( guiDay * NUM_SEC_IN_DAY ) + ( guiHour * NUM_SEC_IN_HOUR ) ) ) / NUM_SEC_IN_MIN;
++#endif
+ 
+ 	swprintf( WORLDTIMESTR, L"%s %d, %02d:%02d", gpGameClockString[ STR_GAMECLOCK_DAY_NAME ], guiDay, guiHour, guiMin );
+ 
+@@ -563,6 +620,9 @@ void SetClockResolutionToCompressMode( INT32 iCompressMode )
+ 
+ 	// ok this is a bit confusing, but for time compression (e.g. 30x60) we want updates
+ 	// 30x per second, but for standard unpaused time, like in tactical, we want 1x per second
++#ifdef P710_RUST_EVENTS
++	ApplyWorldRate(RateUnit::Seconds, guiGameSecondsPerRealSecond);
++#else
+ 	if ( guiGameSecondsPerRealSecond == 0 )
+ 	{
+ 		SetClockResolutionPerSecond( 0 );
+@@ -571,6 +631,7 @@ void SetClockResolutionToCompressMode( INT32 iCompressMode )
+ 	{
+ 		SetClockResolutionPerSecond( (UINT8) __max( 1, (UINT8)(guiGameSecondsPerRealSecond / 60) ) );
+ 	}
++#endif
+ 
+ 	// if the compress mode is X0 or X1
+ 	if ( iCompressMode <= TIME_COMPRESS_X1 )
+@@ -593,6 +654,9 @@ void SetClockResolutionToCompressMode( INT32 iCompressMode )
+ void SetGameHoursPerSecond( UINT32 uiGameHoursPerSecond )
+ {
+ 	giTimeCompressMode = NOT_USING_TIME_COMPRESSION;
++#ifdef P710_RUST_EVENTS
++	ApplyWorldRate(RateUnit::Hours, uiGameHoursPerSecond);
++#else
+ 	guiGameSecondsPerRealSecond = uiGameHoursPerSecond * 3600;
+ 	if( uiGameHoursPerSecond == 1 )
+ 	{
+@@ -602,18 +666,26 @@ void SetGameHoursPerSecond( UINT32 uiGameHoursPerSecond )
+ 	{
+ 		SetClockResolutionPerSecond( 59 );
+ 	}
++#endif
+ }
+ 
+ void SetGameMinutesPerSecond( UINT32 uiGameMinutesPerSecond )
+ {
+ 	giTimeCompressMode = NOT_USING_TIME_COMPRESSION;
++#ifdef P710_RUST_EVENTS
++	ApplyWorldRate(RateUnit::Minutes, uiGameMinutesPerSecond);
++#else
+ 	guiGameSecondsPerRealSecond = uiGameMinutesPerSecond * 60;
+ 	SetClockResolutionPerSecond( (UINT8)uiGameMinutesPerSecond );
++#endif
+ }
+ 
+ void SetGameSecondsPerSecond( UINT32 uiGameSecondsPerSecond )
+ {
+ 	giTimeCompressMode = NOT_USING_TIME_COMPRESSION;
++#ifdef P710_RUST_EVENTS
++	ApplyWorldRate(RateUnit::Seconds, uiGameSecondsPerSecond);
++#else
+ 	guiGameSecondsPerRealSecond = uiGameSecondsPerSecond;
+ //	SetClockResolutionPerSecond( (UINT8)(guiGameSecondsPerRealSecond / 60) );
+ 	if ( guiGameSecondsPerRealSecond == 0 )
+@@ -624,6 +696,7 @@ void SetGameSecondsPerSecond( UINT32 uiGameSecondsPerSecond )
+ 	{
+ 		SetClockResolutionPerSecond( (UINT8) __max( 1, (UINT8)(guiGameSecondsPerRealSecond / 60) ) );
+ 	}
++#endif
+ 
+ }
+ 
+@@ -724,8 +797,12 @@ void SetClockResolutionToDefault()
+ //Valid range is 0 - 60 times per second.
+ void SetClockResolutionPerSecond( UINT8 ubNumTimesPerSecond )
+ {
++#ifdef P710_RUST_EVENTS
++	gubClockResolution = ja2_event_resolution(ubNumTimesPerSecond);
++#else
+ 	ubNumTimesPerSecond = (UINT8)(__max( 0, __min( 60, ubNumTimesPerSecond ) ));
+ 	gubClockResolution = ubNumTimesPerSecond;
++#endif
+ }
+ 
+ //Function for accessing the current rate
+@@ -975,9 +1052,13 @@ BOOLEAN LoadGameClock(CHAR8** ppBuffer)
+ 	}
+ 
+ 	//Update the game clock
++#ifdef P710_RUST_EVENTS
++	RefreshWorldClockFields();
++#else
+ 	guiDay = (guiGameClock / NUM_SEC_IN_DAY);
+ 	guiHour = (guiGameClock - (guiDay * NUM_SEC_IN_DAY)) / NUM_SEC_IN_HOUR;
+ 	guiMin = (guiGameClock - ((guiDay * NUM_SEC_IN_DAY) + (guiHour * NUM_SEC_IN_HOUR))) / NUM_SEC_IN_MIN;
++#endif
+ 
+ 	swprintf(WORLDTIMESTR, L"%s %d, %02d:%02d", pDayStrings[0], guiDay, guiHour, guiMin);
+ 
+@@ -1150,13 +1231,21 @@ void RenderPausedGameBox( void )
+ BOOLEAN DayTime()
+ {
+ 	//between 7AM and 9PM
++#ifdef P710_RUST_EVENTS
++	return ja2_event_daylight(guiHour);
++#else
+ 	return ( guiHour >= 7 && guiHour < 21 );
++#endif
+ }
+ 
+ BOOLEAN NightTime()
+ {
+ 	//before 7AM or after 9PM
++#ifdef P710_RUST_EVENTS
++	return !ja2_event_daylight(guiHour);
++#else
+ 	return ( guiHour < 7 || guiHour >= 21 );
++#endif
+ }
+ 
+ 
+diff --git a/Strategic/Game Events.cpp b/Strategic/Game Events.cpp
+index d9be166..38cbb50 100644
+--- a/Strategic/Game Events.cpp	
++++ b/Strategic/Game Events.cpp	
+@@ -12,6 +12,7 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_EVENTS
+ #include "ja2_event.h"
++extern void RefreshWorldClockFields();
+ #endif
+ 
+ #ifdef JA2TESTVERSION
+@@ -231,9 +232,13 @@ static void AdjustClockToEventStamp( STRATEGICEVENT *pEvent, UINT32 *puiAdjustme
+ 	*puiAdjustment -= uiDiff;
+ 
+ 	//Calculate the day, hour, and minutes.
++#ifdef P710_RUST_EVENTS
++	RefreshWorldClockFields();
++#else
+ 	guiDay = ( guiGameClock / NUM_SEC_IN_DAY );
+ 	guiHour = ( guiGameClock - ( guiDay * NUM_SEC_IN_DAY ) ) / NUM_SEC_IN_HOUR;
+ 	guiMin	= ( guiGameClock - ( ( guiDay * NUM_SEC_IN_DAY ) + ( guiHour * NUM_SEC_IN_HOUR ) ) ) / NUM_SEC_IN_MIN;
++#endif
+ 
+ 	#ifdef CRIPPLED_VERSION
+ 	if( guiDay >= 8 )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 84dae55..498c073 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -30,7 +30,7 @@ option(P710_RUST_INPUT "Resolve keyboard, mouse, binding and release events in R
+ option(P710_RUST_AUDIO "Mix cached and streamed stereo audio in Rust" OFF)
+ option(P710_RUST_FILEMAN "Resolve FileMan access and transfer rules in Rust" OFF)
+ option(P710_RUST_SAVE "Resolve save slots, filenames and header checks in Rust" OFF)
+-option(P710_RUST_EVENTS "Schedule strategic events in Rust" OFF)
++option(P710_RUST_EVENTS "Schedule strategic events and compute world clock values in Rust" OFF)
+ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   message(FATAL_ERROR "Use the installed clang++-19: its VFS handles original include case without changing engine headers")
+ endif()
+@@ -256,8 +256,10 @@ endforeach()
+ if(P710_RUST_EVENTS)
+   include("${P710_RUST_WORKSPACE}/cmake/Events.cmake")
+   get_target_property(_p710_event_include ja2_event_ffi INTERFACE_INCLUDE_DIRECTORIES)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_EVENTS)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_event_include}")
++  foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp" "${P710_ENGINE_ROOT}/Strategic/Game Clock.cpp")
++    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_EVENTS)
++    set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_event_include}")
++  endforeach()
+   add_dependencies(p710_engine_Strategic p710_rust_event_header)
+ endif()
+ if(P710_RUST_SAVE)
+@@ -550,13 +552,16 @@ add_executable(p710_native_event_time_tests
+ target_link_libraries(p710_native_event_time_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME events.schedule COMMAND p710_native_event_time_tests)
++add_test(NAME events.world COMMAND p710_native_event_time_tests --world)
+ if(P710_RUST_EVENTS)
+   add_dependencies(p710_native_event_time_tests p710_rust_event_header)
+   target_compile_definitions(p710_native_event_time_tests PRIVATE P710_RUST_EVENTS)
+-  foreach(symbol IN ITEMS schedule follow due allowed)
++  foreach(symbol IN ITEMS schedule follow due allowed
++      clock minutes minute_of_day day_start day_minutes midnight daylight resolution rate)
+     target_link_options(p710_native_event_time_tests PRIVATE "LINKER:--wrap=ja2_event_${symbol}")
+   endforeach()
+   add_test(NAME events.schedule_dispatch COMMAND p710_native_event_time_tests --dispatch)
++  add_test(NAME events.world_dispatch COMMAND p710_native_event_time_tests --world-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_event_time_tests.cpp b/tests/native-core/native_event_time_tests.cpp
+index 0aeba7c..8d2b3ba 100644
+--- a/tests/native-core/native_event_time_tests.cpp
++++ b/tests/native-core/native_event_time_tests.cpp
+@@ -1,5 +1,8 @@
+ #include "Game Events.h"
+ #include "Game Clock.h"
++#include "BufferMan.h"
++#include "Overhead.h"
++#include "GameSettings.h"
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+@@ -13,6 +16,9 @@
+ 
+ extern UINT32 guiGameClock, guiTimeStampOfCurrentlyExecutingEvent;
+ extern BOOLEAN gfProcessingGameEvents;
++extern UINT32 guiGameSecondsPerRealSecond, guiEnvDay;
++extern BOOLEAN gfTimeCompressionOn;
++extern void SetClockResolutionToCompressMode(INT32);
+ extern BOOLEAN GameEventsPending(UINT32);
+ extern void ProcessPendingGameEvents(UINT32, UINT8);
+ 
+@@ -285,9 +291,243 @@ void eventDispatch() {
+ }
+ #endif
+ 
++void loadWorld(UINT32 seconds) {
++    std::array<CHAR8, 62> bytes{};
++    static_assert(sizeof(BOOLEAN) == 1 && sizeof(CHAR8) == 1);
++    std::memcpy(bytes.data() + 8, &seconds, sizeof(seconds));
++    auto* cursor = bytes.data();
++    gpLoadBufferStart = cursor;
++    giLoadBufferSize = static_cast<INT32>(bytes.size());
++    gfBufferLoadFailed = FALSE;
++    const auto loaded = LoadGameClock(&cursor);
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    check(loaded && !gfBufferLoadFailed && cursor == bytes.data() + bytes.size() &&
++          guiGameClock == seconds, "load world");
++}
++
++void worldTransitions() {
++    gbPlayerNum = 0;
++    gTacticalStatus.Team[0].bFirstID = 1;
++    gTacticalStatus.Team[0].bLastID = 0;
++    DeleteAllStrategicEvents();
++    gGameExternalOptions.iGameStartingTime = 86399;
++    InitNewGameClock();
++    check(guiDay == 0 && guiHour == 23 && guiMin == 59, "world init");
++    guiEnvDay = 1;
++    WarpGameTime(1, WARPTIME_NO_PROCESSING_OF_EVENTS);
++    check(guiGameClock == 86400 && guiDay == 1 && guiHour == 0 && guiMin == 0, "world advance");
++    check(AddStrategicEventUsingSeconds(0, 90061, 0), "schedule clock adjustment");
++    ProcessPendingGameEvents(3661, WARPTIME_PROCESS_EVENTS_NORMALLY);
++    check(guiGameClock == 90061 && guiDay == 1 && guiHour == 1 && guiMin == 1, "event clock");
++    DeleteAllStrategicEvents();
++}
++
++
++void worldValue(UINT32 got, UINT32 expected, const char* name) {
++    record32(got);
++    check(got == expected, name);
++}
++
++void worldQueries(UINT32 seconds, UINT32 day, UINT32 hour, UINT32 minute) {
++    const UINT32 total = seconds / 60u;
++    const UINT32 minuteOfDay = hour * 60u + minute;
++    const UINT32 dayStart = day * 86400u;
++    const bool daylight = hour >= 7u && hour < 21u;
++    worldValue(GetWorldTotalMin(), total, "total minutes");
++    worldValue(GetWorldMinutesInDay(), minuteOfDay, "minutes in day");
++    worldValue(GetWorldDayInSeconds(), dayStart, "day start seconds");
++    worldValue(GetWorldDayInMinutes(), dayStart / 60u, "day start minutes");
++    worldValue(DayTime(), daylight, "daytime");
++    worldValue(NightTime(), !daylight, "nighttime");
++    for (UINT32 future : {0u, 1u, 49710u, 49711u, 0xffffffffu}) {
++        const UINT32 start = future * 86400u;
++        worldValue(GetFutureDayInMinutes(future), start / 60u, "future day");
++    }
++    for (UINT32 days : {0u, 1u, 2u, 2982616u, 2982617u, 0xffffffffu}) {
++        const UINT32 midnight = total + days * 1440u - minuteOfDay;
++        worldValue(GetMidnightOfFutureDayInMinutes(days), midnight, "future midnight");
++    }
++}
++
++UINT32 worldCap(UINT32 value) {
++    return value > 60u ? 60u : value;
++}
++
++UINT32 worldSecondsResolution(UINT32 value) {
++    const UINT32 low = (value / 60u) & 255u;
++    return value == 0u ? 0u : low == 0u ? 1u : worldCap(low);
++}
++
++void worldRate(void (*set)(UINT32), UINT32 input, UINT32 scale, UINT32 resolution) {
++    const UINT32 rate = input * scale;
++    giTimeCompressMode = 4;
++    guiGameSecondsPerRealSecond = rate ^ 0xffffffffu;
++    set(input);
++    worldValue(static_cast<UINT32>(giTimeCompressMode),
++               static_cast<UINT32>(NOT_USING_TIME_COMPRESSION), "manual mode");
++    worldValue(guiGameSecondsPerRealSecond, rate, "manual rate");
++    worldValue(ClockResolution(), resolution, "manual resolution");
++}
++
++void worldRates(UINT32 value) {
++    worldRate(SetGameSecondsPerSecond, value, 1u, worldSecondsResolution(value));
++    worldRate(SetGameMinutesPerSecond, value, 60u, worldCap(value & 255u));
++    worldRate(SetGameHoursPerSecond, value, 3600u, value == 1u ? 60u : 59u);
++}
++
++void worldMatrix() {
++    constexpr UINT32 max = 0xffffffffu;
++    for (UINT32 s : {0u, 1u, 59u, 60u, 3599u, 3600u, 25199u, 25200u, 25201u,
++                     75599u, 75600u, 75601u, 86399u, 86400u, 86401u, 172799u,
++                     172800u, 49710u * 86400u - 1u, 49710u * 86400u, max - 1u, max}) {
++        loadWorld(s);
++        const UINT32 d = s / 86400u, h = s / 3600u % 24u, m = s / 60u % 60u;
++        worldValue(guiGameClock, s, "loaded clock");
++        worldValue(guiDay, d, "loaded day");
++        worldValue(guiHour, h, "loaded hour");
++        worldValue(guiMin, m, "loaded minute");
++        worldQueries(s, d, h, m);
++        for (UINT32 x : {0u, 49711u, max}) { guiDay = x; worldQueries(s, x, h, m); }
++        guiDay = d;
++        for (UINT32 x : {0u, 6u, 7u, 20u, 21u, 24u, max}) { guiHour = x; worldQueries(s, d, x, m); }
++        guiHour = h;
++        for (UINT32 x : {0u, 1u, 59u, 60u, max}) { guiMin = x; worldQueries(s, d, h, x); }
++        guiMin = m;
++    }
++    for (UINT32 x = 0; x < 256u; ++x) {
++        SetClockResolutionPerSecond(static_cast<UINT8>(x));
++        worldValue(ClockResolution(), worldCap(x), "direct resolution");
++    }
++    for (UINT32 x = 0; x < 512u; ++x) {
++        worldRates(x);
++        worldRates(x * 60u);
++        worldRates(x * 60u + 59u);
++    }
++    for (UINT32 x : {1193046u, 1193047u, 71582788u, 71582789u, max - 59u, max - 1u, max})
++        worldRates(x);
++    constexpr UINT32 rates[] = {0u, 1u, 300u, 1800u, 3600u, 0u};
++    static_assert(sizeof(rates) / sizeof(*rates) == NUM_TIME_COMPRESS_SPEEDS);
++    for (INT32 mode = 0; mode < NUM_TIME_COMPRESS_SPEEDS; ++mode) {
++        const UINT32 rate = rates[mode];
++        gfTimeCompressionOn = mode <= 1;
++        SetClockResolutionToCompressMode(mode);
++        worldValue(static_cast<UINT32>(giTimeCompressMode),
++                   static_cast<UINT32>(NOT_USING_TIME_COMPRESSION), "unchanged mode");
++        worldValue(guiGameSecondsPerRealSecond, rate, "compress rate");
++        worldValue(ClockResolution(), worldSecondsResolution(rate), "compress resolution");
++        worldValue(gfTimeCompressionOn, mode > 1, "compression on");
++    }
++}
++
++#ifdef P710_RUST_EVENTS
++static_assert(sizeof(Ja2EventClock) == 12 && offsetof(Ja2EventClock, minute) == 8);
++static_assert(sizeof(Ja2EventRate) == 12 && offsetof(Ja2EventRate, resolution) == 8);
++bool changeWorld = false;
++extern "C" {
++Ja2EventClock __real_ja2_event_clock(uint32_t seconds);
++Ja2EventClock __wrap_ja2_event_clock(uint32_t seconds) {
++    const auto actual = __real_ja2_event_clock(seconds);
++    return changeWorld ? Ja2EventClock{0,7,11} : actual;
++}
++uint32_t __real_ja2_event_minutes(uint32_t seconds);
++uint32_t __wrap_ja2_event_minutes(uint32_t seconds) {
++    const auto actual = __real_ja2_event_minutes(seconds);
++    return changeWorld ? 11 : actual;
++}
++uint32_t __real_ja2_event_minute_of_day(uint32_t hour, uint32_t minute);
++uint32_t __wrap_ja2_event_minute_of_day(uint32_t hour, uint32_t minute) {
++    const auto actual = __real_ja2_event_minute_of_day(hour, minute);
++    return changeWorld ? 12 : actual;
++}
++uint32_t __real_ja2_event_day_start(uint32_t day);
++uint32_t __wrap_ja2_event_day_start(uint32_t day) {
++    const auto actual = __real_ja2_event_day_start(day);
++    return changeWorld ? 13 : actual;
++}
++uint32_t __real_ja2_event_day_minutes(uint32_t day);
++uint32_t __wrap_ja2_event_day_minutes(uint32_t day) {
++    const auto actual = __real_ja2_event_day_minutes(day);
++    return changeWorld ? 14 : actual;
++}
++uint32_t __real_ja2_event_midnight(uint32_t seconds, uint32_t hour, uint32_t minute, uint32_t days);
++uint32_t __wrap_ja2_event_midnight(uint32_t seconds, uint32_t hour, uint32_t minute, uint32_t days) {
++    const auto actual = __real_ja2_event_midnight(seconds, hour, minute, days);
++    return changeWorld ? 15 : actual;
++}
++uint8_t __real_ja2_event_daylight(uint32_t hour);
++uint8_t __wrap_ja2_event_daylight(uint32_t hour) {
++    const auto actual = __real_ja2_event_daylight(hour);
++    return changeWorld ? 0 : actual;
++}
++uint8_t __real_ja2_event_resolution(uint8_t ticks);
++uint8_t __wrap_ja2_event_resolution(uint8_t ticks) {
++    const auto actual = __real_ja2_event_resolution(ticks);
++    return changeWorld ? 16 : actual;
++}
++Ja2EventRate __real_ja2_event_rate(uint8_t unit, uint32_t value);
++Ja2EventRate __wrap_ja2_event_rate(uint8_t unit, uint32_t value) {
++    const auto actual = __real_ja2_event_rate(unit, value);
++    return changeWorld ? Ja2EventRate{1, 200u + unit, 17} : actual;
++}
++}
++
++void worldDispatch() {
++    changeWorld = true;
++    const auto changed = [] { return guiDay == 0 && guiHour == 7 && guiMin == 11; };
++    gGameExternalOptions.iGameStartingTime = 0;
++    InitNewGameClock();
++    check(changed(), "init fields");
++    guiEnvDay = guiHour = 0;
++    WarpGameTime(1, WARPTIME_NO_PROCESSING_OF_EVENTS);
++    check(changed(), "advance fields");
++    guiHour = 0;
++    check(AddStrategicEventUsingSeconds(0, 60, 0), "event");
++    ProcessPendingGameEvents(59, WARPTIME_PROCESS_EVENTS_NORMALLY);
++    check(changed(), "event fields");
++    guiHour = 0;
++    loadWorld(86400);
++    check(changed(), "load fields");
++    check(GetWorldTotalMin() == 11, "total");
++    check(GetWorldMinutesInDay() == 12, "in day");
++    check(GetWorldDayInSeconds() == 13, "day start");
++    check(GetWorldDayInMinutes() == 14, "day minutes");
++    check(GetFutureDayInMinutes(2) == 14, "future");
++    check(GetMidnightOfFutureDayInMinutes(1) == 15, "midnight");
++    check(!DayTime() && NightTime(), "daylight");
++    SetClockResolutionPerSecond(44);
++    check(ClockResolution() == 16, "resolution");
++    SetGameSecondsPerSecond(1);
++    check(guiGameSecondsPerRealSecond == 200 && ClockResolution() == 17, "seconds");
++    SetGameMinutesPerSecond(2);
++    check(guiGameSecondsPerRealSecond == 201 && ClockResolution() == 17, "minutes");
++    SetGameHoursPerSecond(3);
++    check(guiGameSecondsPerRealSecond == 202 && ClockResolution() == 17, "hours");
++    SetClockResolutionToCompressMode(TIME_COMPRESS_X1);
++    check(guiGameSecondsPerRealSecond == 200 && ClockResolution() == 17, "mode");
++    changeWorld = false;
++}
++#endif
++
+ }
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && (!std::strcmp(argv[1], "--world") || !std::strcmp(argv[1], "--world-record"))) {
++            recording = !std::strcmp(argv[1], "--world-record");
++            worldTransitions();
++            worldMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " world checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_EVENTS
++        if (argc == 2 && !std::strcmp(argv[1], "--world-dispatch")) {
++            worldDispatch();
++            DeleteAllStrategicEvents();
++            std::cout << "PASS: " << checks << " world dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--record");
+ #ifdef P710_RUST_EVENTS
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {

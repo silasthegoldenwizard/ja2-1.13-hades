@@ -1,0 +1,407 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index df23d61..52b1933 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -449,7 +449,13 @@ target_link_libraries(p710_native_xml_text_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_xml_text_tests PRIVATE
+   "LINKER:--wrap=XML_ParserCreate"
+-  "LINKER:--wrap=XML_ParserFree")
++  "LINKER:--wrap=XML_ParserFree"
++  "LINKER:--wrap=XML_Parse"
++  "LINKER:--wrap=_Z8FileOpenPcjhS_"
++  "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z8FileReadjPvjPj"
++  "LINKER:--wrap=_Z9FileClosej"
++  "LINKER:--wrap=_Z11LiveMessagePc")
+ if(P710_RUST_XML_TEXT)
+   target_compile_definitions(p710_native_xml_text_tests PRIVATE P710_TEST_RUST_XML_TEXT)
+   target_link_options(p710_native_xml_text_tests PRIVATE
+@@ -462,6 +468,8 @@ if(P710_RUST_XML_TEXT)
+     "LINKER:--wrap=ja2_text_xml_map_event"
+     "LINKER:--wrap=ja2_text_xml_table_event")
+ endif()
++add_test(NAME text.original_xml_file_matrix COMMAND p710_native_xml_text_tests
++  --file-matrix "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/files")
+ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+   "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/parity")
+ add_test(NAME text.original_xml_error_paths COMMAND p710_native_xml_text_tests
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index d706b2b..7b37d68 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -3626,11 +3626,348 @@ void mapDispatch(const fs::path& root)
+     gPostalService.Clear(false);
+ }
+ #endif
++
++namespace xml_io_test {
++
++enum class Mode : unsigned char { Missing, Normal, Localized, Malformed, Empty, Short };
++enum Event : unsigned char { Create = 1, Open, Size, Read, Close, Parse, ParserMessage, Free };
++
++struct Trace {
++    Mode mode;
++    const char* path;
++    const std::string& input;
++
++    std::array<Event, 24> events{};
++    unsigned used = 0;
++    bool sound = true;
++
++    XML_Parser parser = nullptr;
++    bool parserLive = false;
++    unsigned creates = 0, frees = 0;
++
++    std::array<HWFILE, 16> files{};
++    HWFILE opened = 0;
++    unsigned opens = 0, closes = 0;
++    UINT32 size = 0, requested = 0, forwarded = 0, count = 0;
++    BOOLEAN realRead = FALSE;
++    const void* readBuffer = nullptr;
++    bool readKnown = false;
++
++    int parseLength = 0, parseFinal = 0;
++    XML_Status parseStatus = XML_STATUS_ERROR;
++    bool exactInput = false;
++
++    std::array<char, 1024> message{};
++    std::size_t messageLength = 0;
++
++    void note(Event event) {
++        if (used < events.size())
++            events[used++] = event;
++        else
++            sound = false;
++    }
++
++    bool hasFile(HWFILE file) const {
++        return file != 0 && std::find(files.begin(), files.end(), file) != files.end();
++    }
++
++    unsigned liveFiles() const {
++        return static_cast<unsigned>(std::count_if(
++            files.begin(), files.end(), [](HWFILE file) { return file != 0; }));
++    }
++};
++
++Trace* active = nullptr;
++
++void observeCreate(XML_Parser parser) {
++    if (auto* t = active) {
++        t->note(Create);
++        if (++t->creates != 1 || !parser)
++            t->sound = false;
++        t->parser = parser;
++        t->parserLive = parser != nullptr;
++    }
++}
++
++void observeFree(XML_Parser parser) {
++    if (auto* t = active) {
++        t->note(Free);
++        ++t->frees;
++        if (!t->parserLive || parser != t->parser)
++            t->sound = false;
++        else
++            t->parserLive = false;
++    }
++}
++
++} // namespace xml_io_test
++} // namespace
++
++extern "C" {
++
++HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
++UINT32 __real__Z11FileGetSizej(HWFILE);
++BOOLEAN __real__Z8FileReadjPvjPj(HWFILE, PTR, UINT32, UINT32*);
++void __real__Z9FileClosej(HWFILE);
++void __real__Z11LiveMessagePc(CHAR8*);
++enum XML_Status __real_XML_Parse(XML_Parser, const char*, int, int);
++
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path, UINT32 options, BOOLEAN deletion, STR profile) {
++    using namespace xml_io_test;
++    auto* t = active;
++    if (!t)
++        return __real__Z8FileOpenPcjhS_(path, options, deletion, profile);
++
++    t->note(Open);
++    if (++t->opens != 1 || !path || std::strcmp(path, t->path) != 0 ||
++        options != 1 || deletion != 0 || profile != nullptr)
++        t->sound = false;
++
++    if (t->mode == Mode::Missing)
++        return 0;
++
++    HWFILE file = __real__Z8FileOpenPcjhS_(path, options, deletion, profile);
++    if (t->opens == 1)
++        t->opened = file;
++    if (file) {
++        auto slot = std::find(t->files.begin(), t->files.end(), HWFILE{0});
++        if (t->hasFile(file)) {
++            t->sound = false;
++        } else if (slot == t->files.end()) {
++            t->sound = false;
++            __real__Z9FileClosej(file);
++            return 0;
++        } else {
++            *slot = file;
++        }
++    }
++    return file;
++}
++
++UINT32 __wrap__Z11FileGetSizej(HWFILE file) {
++    using namespace xml_io_test;
++    auto* t = active;
++    if (!t)
++        return __real__Z11FileGetSizej(file);
++    t->note(Size);
++    if (!t->hasFile(file) || file != t->opened)
++        t->sound = false;
++    return t->size = __real__Z11FileGetSizej(file);
++}
++
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR buffer, UINT32 length, UINT32* count) {
++    using namespace xml_io_test;
++    auto* t = active;
++    if (!t)
++        return __real__Z8FileReadjPvjPj(file, buffer, length, count);
++
++    t->note(Read);
++    const bool shortRead = t->mode == Mode::Short;
++    const bool knownFile = t->hasFile(file) && file == t->opened;
++    if (!knownFile || !buffer || !count || length != t->input.size() || (shortRead && length == 0)) {
++        t->sound = false;
++        return FALSE;
++    }
++
++    t->requested = length;
++    t->forwarded = shortRead && length != 0 ? length - 1 : length;
++    t->realRead = __real__Z8FileReadjPvjPj(file, buffer, t->forwarded, count);
++    t->count = t->realRead && count ? *count : 0;
++    t->readBuffer = buffer;
++    t->readKnown = knownFile && buffer && count && t->realRead == TRUE &&
++                   t->count == t->forwarded;
++    return shortRead ? FALSE : t->realRead;
++}
++
++void __wrap__Z9FileClosej(HWFILE file) {
++    using namespace xml_io_test;
++    if (auto* t = active) {
++        t->note(Close);
++        ++t->closes;
++        if (!t->hasFile(file)) {
++            t->sound = false;
++            return;
++        }
++        if (file != t->opened)
++            t->sound = false;
++        *std::find(t->files.begin(), t->files.end(), file) = 0;
++    }
++    __real__Z9FileClosej(file);
++}
++
++enum XML_Status __wrap_XML_Parse(XML_Parser parser, const char* data, int length, int final) {
++    using namespace xml_io_test;
++    auto* t = active;
++    if (!t)
++        return __real_XML_Parse(parser, data, length, final);
++
++    t->note(Parse);
++    if (!t->parserLive || parser != t->parser || t->liveFiles() != 0)
++        t->sound = false;
++    t->parseLength = length;
++    t->parseFinal = final;
++    const auto n = t->input.size();
++    t->exactInput = t->readKnown && data == t->readBuffer &&
++                    length >= 0 && static_cast<std::size_t>(length) == n &&
++                    t->size == n && t->requested == n && t->count == n &&
++                    std::memcmp(data, t->input.c_str(), n + 1) == 0;
++    if (!t->sound || !t->exactInput || final != 1) return XML_STATUS_ERROR;
++    return t->parseStatus = __real_XML_Parse(parser, data, length, final);
++}
++
++void __wrap__Z11LiveMessagePc(CHAR8* message) {
++    using namespace xml_io_test;
++    if (auto* t = active) {
++        t->note(ParserMessage);
++        if (!message) {
++            t->sound = false;
++        } else {
++            const auto length = std::strlen(message);
++            if (length > t->message.size())
++                t->sound = false;
++            t->messageLength = std::min(length, t->message.size());
++            std::memcpy(t->message.data(), message, t->messageLength);
++        }
++    }
++    __real__Z11LiveMessagePc(message);
++}
++
++} // extern "C"
++
++namespace {
++namespace xml_io_test {
++
++constexpr bool releaseOnFailure = false;
++constexpr const char* labels[] = {
++    "SenderNameList.xml",
++    "History.xml",
++    "EmailMercAvailable.xml",
++    "EmailMercLevelUp.xml",
++    "Minerals.xml",
++    "CampaignStatsEvents.xml",
++    "LoadScreenHints.xml",
++    "OldAIMArchive.xml",
++    "IMPVoices.xml",
++    "Emails.xml",
++    "SquadNames.xml",
++    "BriefingRoom.xml",
++    "ShippingDestinations.xml",
++};
++
++BOOLEAN invoke(unsigned schema, STR path, BOOLEAN localized) {
++    static std::array<BRIEFINGROOM_M_DATA,2> table{};
++    switch (schema) {
++    case 0: return ReadInSenderNameList(path,localized);
++    case 1: return ReadInHistorys(path,localized);
++    case 2: return ReadInEmailMercAvailable(path,localized);
++    case 3: return ReadInEmailMercLevelUp(path,localized);
++    case 4: return ReadInMinerals(path,localized);
++    case 5: return ReadInCampaignStatsEvents(path,localized);
++    case 6: return ReadInLoadScreenHints(path,localized);
++    case 7: return ReadInAimOldArchive(path,localized);
++    case 8: return ReadInIMPVoices(path);
++    case 9: return ReadInExternalizedEmails(path,localized);
++    case 10: return ReadInSquadNamesStats(path);
++    case 11: return loadBriefing(path,localized,table,4);
++    case 12: return ReadInShippingDestinations(path,localized);
++    default: throw std::runtime_error("unknown loader");
++    }
++}
++
++void sample(unsigned schema, Mode mode, BOOLEAN localized, const std::string& data, bool record) {
++    const bool missing = mode == Mode::Missing, shortRead = mode == Mode::Short;
++    const bool parsed = !missing && !shortRead;
++    const bool error = mode == Mode::Malformed || mode == Mode::Empty;
++    const bool success = parsed && !error;
++    const bool optional = schema <= 4 || schema == 7 || schema == 9 || schema == 11;
++    const char* name = missing ? "missing.xml" : mode == Mode::Empty ? "empty.xml" :
++                       mode == Mode::Malformed ? "broken.xml" : "valid.xml";
++    std::string path(name);
++    Trace t{mode,name,data};
++    resetParserTracking();
++    active = &t;
++    BOOLEAN result = FALSE;
++    try {
++        result = invoke(schema,path.data(),localized);
++    } catch (...) {
++        active = nullptr;
++        throw;
++    }
++    active = nullptr;
++    std::vector<Event> want{Create,Open};
++    if (!missing) {
++        want.push_back(Size);
++        want.push_back(Read);
++        if (!shortRead || releaseOnFailure) want.push_back(Close);
++        if (!shortRead) want.push_back(Parse);
++    }
++    if (error) want.push_back(ParserMessage);
++    if (success || releaseOnFailure) want.push_back(Free);
++    for (HWFILE f : t.files) if (f) __real__Z9FileClosej(f);
++    check(t.sound && t.used == want.size() && std::equal(want.begin(), want.end(), t.events.begin()),
++          "loader IO and Expat sequence");
++    check(result == (missing && optional ? localized : static_cast<BOOLEAN>(success)), "raw loader result");
++    check(t.opens == 1 && (t.opened != 0) == !missing && t.liveFiles() == unsigned(shortRead && !releaseOnFailure),
++          "open handle accounting");
++    check(t.creates == 1 && t.parserLive == (!success && !releaseOnFailure), "parser lifetime");
++    verifyParserTracking(1, success || releaseOnFailure, !success && !releaseOnFailure, "tracked parser lifetime");
++    releaseTrackedParsers();
++    if (!missing) {
++        check(t.size == data.size() && t.requested == data.size() && t.readKnown &&
++              t.count == data.size() - unsigned(shortRead), "exact bytes read");
++    }
++    if (parsed) {
++        check(t.exactInput && t.parseFinal == 1 && t.parseLength == static_cast<int>(data.size()) &&
++              t.parseStatus == (error ? XML_STATUS_ERROR : XML_STATUS_OK), "terminator and parser result");
++    }
++    const std::string expected = error ? std::string("XML Parser Error in ") + labels[schema] +
++        ": " + XML_ErrorString(XML_ERROR_NO_ELEMENTS) + (mode == Mode::Empty ? " at line 1" : " at line 2") : "";
++    check(std::string_view(t.message.data(),t.messageLength) == expected, "complete parser diagnostic");
++    const auto emit = [&](std::uint32_t value) {
++        hashValue(value);
++        if (record) for (unsigned shift=0;shift<32;shift+=8)
++            std::cout.put(static_cast<char>((value>>shift)&0xffu));
++    };
++    emit(schema); emit(static_cast<unsigned>(mode)); emit(localized); emit(result);
++    emit(t.size); emit(t.count); emit(t.exactInput); emit(static_cast<unsigned>(t.parseStatus));
++    for (unsigned i=0;i<t.used;++i) {
++        const auto e = t.events[i];
++        if ((e != Free || success) && (e != Close || !shortRead)) emit(e);
++    }
++    emit(0);
++    emit(static_cast<std::uint32_t>(t.messageLength));
++    for (std::size_t i=0;i<t.messageLength;++i) hashValue(static_cast<unsigned char>(t.message[i]));
++    if (record) std::cout.write(t.message.data(),static_cast<std::streamsize>(t.messageLength));
++}
++}
++
++void fileMatrix(const fs::path& root, bool record) {
++    using namespace xml_io_test;
++    fs::current_path(root);
++    const std::string valid = "<IgnoredRoot/>", broken = "<IgnoredRoot>\n<n>", empty;
++    write(root/"valid.xml", valid);
++    write(root/"broken.xml", broken);
++    write(root/"empty.xml", empty);
++    mount(root);
++    for (unsigned i=0;i<13;++i) {
++        for (auto localized : {0,1,128,255}) {
++            if ((i==8 || i==10) && localized) continue;
++            sample(i, Mode::Missing,static_cast<BOOLEAN>(localized),empty,record);
++        }
++        sample(i,Mode::Normal,0,valid,record);
++        if (i!=8 && i!=10) sample(i,Mode::Localized,1,valid,record);
++        sample(i,Mode::Malformed,0,broken,record);
++        sample(i,Mode::Empty,0,empty,record);
++        sample(i,Mode::Short,0,valid,record);
++    }
++}
++
+ }
+ 
+ extern "C" XML_Parser __wrap_XML_ParserCreate(const XML_Char* encoding)
+ {
+     XML_Parser parser = __real_XML_ParserCreate(encoding);
++    xml_io_test::observeCreate(parser);
+     ++parserCreates;
+     if (parser) liveParsers.push_back(parser);
+     return parser;
+@@ -3638,6 +3975,7 @@ extern "C" XML_Parser __wrap_XML_ParserCreate(const XML_Char* encoding)
+ 
+ extern "C" void __wrap_XML_ParserFree(XML_Parser parser)
+ {
++    xml_io_test::observeFree(parser);
+     ++parserFrees;
+     const auto position = std::find(liveParsers.begin(), liveParsers.end(), parser);
+     if (position == liveParsers.end()) ++unknownParserFrees;
+@@ -4010,7 +4348,8 @@ int main(int argc, char** argv)
+         const fs::path root = fs::absolute(hasMode ? argv[2] : argv[1]);
+         fs::create_directories(root);
+ 
+-        if (mode == "--parity") parity(root);
++        if (mode == "--file-matrix" || mode == "--file-record") fileMatrix(root,mode == "--file-record");
++        else if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
+         else if (mode == "--list") listParity(root);
+         else if (mode == "--ui") uiParity(root);
+@@ -4036,6 +4375,7 @@ int main(int argc, char** argv)
+ 
+         releaseTrackedParsers();
+         cleanup();
++        if (mode == "--file-record") return std::cout ? 0 : 1;
+         std::cout << "PASS: " << checks << " XML text loader assertions; digest=0x"
+                   << std::hex << std::setw(16) << std::setfill('0') << digest << '\n';
+         return 0;

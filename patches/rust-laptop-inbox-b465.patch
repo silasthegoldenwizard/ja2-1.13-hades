@@ -1,0 +1,659 @@
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+index 1ddcac4..ddb10a2 100644
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -1,5 +1,10 @@
+ ﻿#include "laptop.h"
+ #include "email.h"
++#ifdef P710_RUST_LAPTOP
++#include "ja2_laptop.h"
++#include <new>
++static_assert(MAX_MESSAGES_PAGE == 18);
++#endif
+ #include "BufferMan.h"
+ #include "Utilities.h"
+ #include "WCheck.h"
+@@ -36,7 +41,9 @@ using namespace std;
+ 
+ //static EmailPtr pEmailList;
+ EmailPtr pEmailList;
++#ifndef P710_RUST_LAPTOP
+ static PagePtr	pPageList;
++#endif
+ static INT32 iLastPage=-1;
+ static INT32 iCurrentPage=0;
+ INT32 iDeleteId=0;
+@@ -388,9 +395,13 @@ static void DeleteEmailMouseRegions()
+ void GameInitEmail()
+ {
+ 	pEmailList=NULL;
++#ifdef P710_RUST_LAPTOP
++	iLastPage = ja2_laptop_inbox_clear();
++#else
+ 	pPageList=NULL;
+ 
+ 	iLastPage=-1;
++#endif
+ 
+ 	iCurrentPage=0;
+ 	iDeleteId=0;
+@@ -1218,6 +1229,7 @@ EmailPtr GetEmailMessage(INT32 iId)
+ }
+ 
+ 
++#ifndef P710_RUST_LAPTOP
+ static void AddEmailPage()
+ {
+ 	// simple adds a page to the list
+@@ -1308,9 +1320,15 @@ static void RemoveEmailPage(INT32 iPageId)
+ 	if(iLastPage !=0)
+ 	iLastPage--;
+ }
++#endif
+ 
+ void AddMessageToPages(INT32 iMessageId)
+ {
++#ifdef P710_RUST_LAPTOP
++	const INT32 last = ja2_laptop_inbox_add(iMessageId);
++	if (last < 0) throw std::bad_alloc();
++	iLastPage = last;
++#else
+ 	// go to end of page list
+ 	PagePtr pPage=pPageList;
+ 	INT32 iCounter=0;
+@@ -1337,6 +1355,7 @@ void AddMessageToPages(INT32 iMessageId)
+ 		pPage->iIds[iCounter]=iMessageId;
+ 	}
+ 	return;
++#endif
+ }
+ 
+ static void SortMessages(INT32 iCriteria)
+@@ -1554,6 +1573,9 @@ void SwapMessages(INT32 iIdA, INT32 iIdB)
+ 
+ static void ClearPages()
+ {
++#ifdef P710_RUST_LAPTOP
++	iLastPage = ja2_laptop_inbox_clear();
++#else
+ 	// run through list of message pages and set to -1
+ 	PagePtr pPage=pPageList;
+ 
+@@ -1573,6 +1595,7 @@ static void ClearPages()
+ 
+ 	pPageList=NULL;
+ 	iLastPage=-1;
++#endif
+ }
+ 
+ void PlaceMessagesinPages()
+@@ -1586,11 +1609,16 @@ void PlaceMessagesinPages()
+ 		pEmail=pEmail->Next;
+ 
+ 	}
++#ifdef P710_RUST_LAPTOP
++	iCurrentPage = ja2_laptop_inbox_step(iCurrentPage, 0);
++#else
+ 	if(iCurrentPage >iLastPage)
+ 		iCurrentPage=iLastPage;
++#endif
+ 	return;
+ }
+ 
++#ifndef P710_RUST_LAPTOP
+ static void DisplayMessageList(INT32 iPageNum)
+ {
+ 	// will display page with idNumber iPageNum
+@@ -1603,6 +1631,7 @@ static void DisplayMessageList(INT32 iPageNum)
+ 	}
+ 	// found page show it
+ }
++#endif
+ 
+ static void DrawLetterIcon(INT32 iCounter, BOOLEAN fRead)
+ {
+@@ -1730,6 +1759,12 @@ void DisplayEmailList()
+ {
+ 	INT32 iCounter=0;
+ 	// look at current page, and display
++#ifdef P710_RUST_LAPTOP
++	const auto page = ja2_laptop_inbox_page(iCurrentPage, 0);
++	if (page.index < 0) return;
++	if (iCurrentPage == -1) iCurrentPage = 0;
++	EmailPtr pEmail = NULL;
++#else
+ 	PagePtr pPage=pPageList;
+ 	EmailPtr pEmail=NULL;
+ 	
+@@ -1744,9 +1779,14 @@ void DisplayEmailList()
+ 	// loop until we get to the current page
+ 	while((pPage->iPageId!=iCurrentPage)&&(iCurrentPage <=iLastPage))
+ 		pPage=pPage->Next;
++#endif
+ 
+ 	// now we have current page, display it
++#ifdef P710_RUST_LAPTOP
++	pEmail = GetEmailMessage(page.ids[iCounter]);
++#else
+ 	pEmail=GetEmailMessage(pPage->iIds[iCounter]);
++#endif
+ 	SetFontShadow(NO_SHADOW);
+ 	SetFont(EMAIL_TEXT_FONT);
+ 	
+@@ -1792,7 +1832,11 @@ void DisplayEmailList()
+ 		if(iCounter >= MAX_MESSAGES_PAGE)
+ 			pEmail=NULL;
+ 		else
++#ifdef P710_RUST_LAPTOP
++			pEmail = GetEmailMessage(page.ids[iCounter]);
++#else
+ 			pEmail=GetEmailMessage(pPage->iIds[iCounter]);
++#endif
+ 	}
+ 	
+ 	InvalidateRegion(LAPTOP_SCREEN_UL_X,LAPTOP_SCREEN_UL_Y,LAPTOP_SCREEN_LR_X,LAPTOP_SCREEN_LR_Y);
+@@ -1832,7 +1876,9 @@ void LookForUnread()
+ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ {
+  INT32 iCount;
++#ifndef P710_RUST_LAPTOP
+  PagePtr pPage=pPageList;
++#endif
+  INT32 iId=0;
+  if (iReason & MSYS_CALLBACK_REASON_INIT)
+  {
+@@ -1847,6 +1893,11 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	iCount=MSYS_GetRegionUserData(pRegion, 0);
+ 	// check for valid email
+ 	// find surrent page
++#ifdef P710_RUST_LAPTOP
++	const auto page = ja2_laptop_inbox_page(iCurrentPage, 1);
++	if (page.index < 0 || iCount < 0 || iCount >= MAX_MESSAGES_PAGE) return;
++	iId = page.ids[iCount];
++#else
+ 	if(!pPage)
+ 		return;
+ 	while((pPage->Next)&&(pPage->iPageId!=iCurrentPage))
+@@ -1857,6 +1908,7 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 
+ 	// get id for element iCount
+ 	iId=pPage->iIds[iCount];
++#endif
+ 
+ 	// invalid message
+ 	if(iId==-1)
+@@ -1877,6 +1929,16 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	iCount=MSYS_GetRegionUserData(pRegion, 0);
+ 
+ 	// error check
++#ifdef P710_RUST_LAPTOP
++	const auto page = ja2_laptop_inbox_page(iCurrentPage, 1);
++	if (page.index < 0 || iCount < 0 || iCount >= MAX_MESSAGES_PAGE)
++	{
++		HandleRightButtonUpEvent();
++		return;
++	}
++	giMessagePage = 0;
++	iId = page.ids[iCount];
++#else
+ 	if(!pPage)
+ 	{
+ 		HandleRightButtonUpEvent( );
+@@ -1895,6 +1957,7 @@ void EmailBtnCallBack(MOUSE_REGION * pRegion, INT32 iReason )
+ 	// found page
+ 	// get id for element iCount
+ 	iId=pPage->iIds[iCount];
++#endif
+ 	if(!GetEmailMessage(iId))
+ 	{
+ 		// no mail here, handle right button up event
+@@ -2538,9 +2601,16 @@ void NextRegionButtonCallback(GUI_BUTTON *btn,INT32 reason )
+ 		btn->uiFlags&=~(BUTTON_CLICKED_ON);
+ 
+ 		// not on last page, move ahead one
++#ifdef P710_RUST_LAPTOP
++		const auto next = ja2_laptop_inbox_step(iCurrentPage, 1);
++		if (next != iCurrentPage)
++		{
++			iCurrentPage = next;
++#else
+ 			if(iCurrentPage <iLastPage)
+ 			{
+ 				iCurrentPage++;
++#endif
+ 				fReDraw=TRUE;
+ 				RenderEmail();
+ 				MarkButtonsDirty( );
+@@ -2642,9 +2712,16 @@ void PreviousRegionButtonCallback(GUI_BUTTON *btn,INT32 reason)
+ 		{
+ 		btn->uiFlags&=~(BUTTON_CLICKED_ON);
+ 			// if we are not on forst page, more back one
++#ifdef P710_RUST_LAPTOP
++		const auto previous = ja2_laptop_inbox_step(iCurrentPage, 2);
++		if (previous != iCurrentPage)
++		{
++			iCurrentPage = previous;
++#else
+ 			if(iCurrentPage>0)
+ 			{
+ 				iCurrentPage--;
++#endif
+ 				fReDraw=TRUE;
+ 				RenderEmail();
+ 				MarkButtonsDirty( );
+@@ -2891,8 +2968,12 @@ void DeleteEmail()
+ 	DrawLapTopIcons();
+ 
+ 	// if all of a sudden we are beyond last page, move back one
++#ifdef P710_RUST_LAPTOP
++	iCurrentPage = ja2_laptop_inbox_step(iCurrentPage, 0);
++#else
+ 	if(iCurrentPage > iLastPage)
+ 		iCurrentPage=iLastPage;
++#endif
+ 
+ 	// rerender mail list
+ 	RenderEmail();
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5174360..4365641 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -284,9 +284,11 @@ if(P710_RUST_LAPTOP)
+   include("${P710_RUST_WORKSPACE}/cmake/Laptop.cmake")
+   get_target_property(_p710_laptop_include ja2_laptop_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp"
++    "${P710_ENGINE_ROOT}/Laptop/email.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_LAPTOP)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+-    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++    "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp"
++    "${P710_ENGINE_ROOT}/Laptop/email.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
+@@ -847,11 +849,13 @@ add_test(NAME laptop.terms COMMAND p710_native_laptop_state_tests --terms)
+ add_test(NAME laptop.hire COMMAND p710_native_laptop_state_tests --hire)
+ add_test(NAME laptop.due COMMAND p710_native_laptop_state_tests --due)
+ add_test(NAME laptop.job COMMAND p710_native_laptop_state_tests --job)
++add_test(NAME laptop.inbox COMMAND p710_native_laptop_state_tests --inbox)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent price lights terms contract arrival outcome booking due_hour due_day due_check first_arrival contract_days contract_end employment
++      inbox_clear inbox_add inbox_page inbox_step)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -868,6 +872,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.hire_dispatch COMMAND p710_native_laptop_state_tests --hire-dispatch)
+   add_test(NAME laptop.due_dispatch COMMAND p710_native_laptop_state_tests --due-dispatch)
+   add_test(NAME laptop.job_dispatch COMMAND p710_native_laptop_state_tests --job-dispatch)
++  add_test(NAME laptop.inbox_dispatch COMMAND p710_native_laptop_state_tests --inbox-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 9dae0e9..0bd68ff 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,10 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++extern INT32 giMessageId, giPrevMessageId, giMessagePage, giMailPageButtons[2];
++void PlaceMessagesinPages();
++void UpdateStatusOfNextPreviousButtons();
++void EmailBtnCallBack(MOUSE_REGION*, INT32);
+ #include "NativeHireTime.h"
+ #include "Merc Contract.h"
+ extern bool is_networked;
+@@ -678,6 +682,8 @@ struct NavLabel {};
+ InputAtom navInput{};
+ unsigned navTaken, navPassed, navReads;
+ NativeUIPayload navData;
++bool inboxChecking;
++unsigned inboxEnabled, inboxDisabled;
+ STR16 navText;
+ MOUSE_REGION navArea{};
+ 
+@@ -1626,6 +1632,11 @@ extern "C" BOOLEAN __wrap__Z17AddStrategicEventhjj(UINT8 code, UINT32 minutes, U
+ 
+ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id)
+ {
++    if (inboxChecking) {
++        check(id == 71 || id == 72, "inbox page button");
++        inboxEnabled |= 1u << (id - 71);
++        return TRUE;
++    }
+     check(id == 20 + availEnabled, "enabled button");
+     ++availEnabled;
+     return TRUE;
+@@ -1633,6 +1644,11 @@ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id)
+ 
+ extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id)
+ {
++    if (inboxChecking) {
++        check(id == 71 || id == 72, "inbox page button");
++        inboxDisabled |= 1u << (id - 71);
++        return TRUE;
++    }
+     if (inHiring && id == 19) {
+         ++hireCloses;
+         return TRUE;
+@@ -3739,8 +3755,313 @@ void laptopDispatch()
+ #endif
+ }
+ 
++namespace {
++unsigned inboxButtons() {
++    giMailPageButtons[0] = 71;
++    giMailPageButtons[1] = 72;
++    inboxEnabled = inboxDisabled = 0;
++    inboxChecking = true;
++    UpdateStatusOfNextPreviousButtons();
++    inboxChecking = false;
++    check(inboxDisabled == 3, "both page buttons disabled first");
++    return inboxEnabled;
++}
++}
++
++namespace {
++void inboxTestButtons(unsigned expected)
++{
++    const auto actual = inboxButtons();
++    check(actual == expected, "inbox buttons");
++    record32(actual);
++}
++
++void inboxTestSelect(INT32 page, INT32 last)
++{
++    LaptopSaveInfo.iCurrentEmailPage = page;
++    check(!EnterEmail(), "expected stop");
++    inboxTestButtons((page < last ? 1u : 0u) | (page > 0 ? 2u : 0u));
++}
++
++void inboxTestClick(INT32 row, INT32 id,
++                    INT32 reason = MSYS_CALLBACK_REASON_LBUTTON_UP,
++                    bool displaying = false)
++{
++    constexpr INT32 oldId = 740001;
++    constexpr INT32 oldPrev = 740002;
++    fDisplayMessageFlag = displaying ? TRUE : FALSE;
++    giMessageId = oldId;
++    giPrevMessageId = oldPrev;
++    giMessagePage = 123;
++    navData = row;
++
++    EmailBtnCallBack(&navArea, reason);
++
++    const bool opened = !displaying && id != -1 &&
++                        reason == MSYS_CALLBACK_REASON_LBUTTON_UP;
++    check(fDisplayMessageFlag == (displaying || opened ? TRUE : FALSE),
++          "inbox display flag");
++    check(giMessageId == (opened ? id : oldId), "inbox clicked id");
++    check(giPrevMessageId == (opened ? oldId : oldPrev), "inbox previous id");
++    check(giMessagePage == (opened ? 0 : 123), "inbox message page");
++    record32(fDisplayMessageFlag ? 1u : 0u);
++    record32(static_cast<UINT32>(giMessageId));
++    record32(static_cast<UINT32>(giPrevMessageId));
++    record32(static_cast<UINT32>(giMessagePage));
++}
++
++INT32 inboxTestId(INT32 i)
++{
++    switch (i) {
++    case 0: return 0;
++    case 1: return -2147483647 - 1;
++    case 2: return 2147483647;
++    case 3:
++    case 4: return -2;
++    default: return 1000 + i;
++    }
++}
++
++void inboxTestRows(INT32 page, INT32 count)
++{
++    for (INT32 row = 0; row < 18; ++row) {
++        const INT32 slot = page * 18 + row;
++        inboxTestClick(row, slot < count ? inboxTestId(slot) : -1);
++    }
++}
++
++void inboxTestRebuild()
++{
++    std::array<Email, 37> nodes{};
++    for (unsigned i = 0; i < nodes.size(); ++i) {
++        nodes[i].iId = 4000 + static_cast<INT32>(i);
++        nodes[i].Next = i + 1 < nodes.size() ? &nodes[i + 1] : nullptr;
++    }
++    pEmailList = nodes.data();
++    PlaceMessagesinPages();
++    pEmailList = nullptr;
++}
++
++void inboxTestShutdown()
++{
++    pEmailList = nullptr;
++    ShutDownEmailList();
++}
++}
++
++void inboxMatrix()
++{
++    inboxTestShutdown();
++    GameInitEmail();
++    check(!fDisplayMessageFlag, "inbox init display flag");
++    inboxTestButtons(0);
++    inboxTestSelect(0, -1);
++    inboxTestRows(0, 0);
++    inboxTestSelect(3, -1);
++    inboxTestClick(0, -1);
++
++    constexpr std::array<INT32, 7> counts{{1, 17, 18, 19, 36, 37, 96}};
++    INT32 added = 0;
++    for (const auto count : counts) {
++        while (added < count)
++            AddMessageToPages(inboxTestId(added++));
++        const INT32 last = (count - 1) / 18;
++        for (INT32 page = 0; page <= last; ++page) {
++            inboxTestSelect(page, last);
++            inboxTestRows(page, count);
++        }
++    }
++
++    inboxTestSelect(0, 5);
++    inboxTestClick(1, inboxTestId(1), MSYS_CALLBACK_REASON_INIT);
++    inboxTestClick(1, inboxTestId(1), MSYS_CALLBACK_REASON_LBUTTON_UP, true);
++    inboxTestSelect(-7, 5);
++    inboxTestRows(5, 96);
++    inboxTestSelect(99, 5);
++    inboxTestRows(5, 96);
++
++    inboxTestSelect(5, 5);
++    inboxTestRebuild();
++    inboxTestButtons(2);
++    inboxTestClick(0, 4036);
++    inboxTestClick(1, -1);
++    inboxTestSelect(5, 2);
++    for (INT32 row = 0; row < 18; ++row)
++        inboxTestClick(row, row == 0 ? 4036 : -1);
++    inboxTestSelect(0, 2);
++    for (INT32 row = 0; row < 18; ++row)
++        inboxTestClick(row, 4000 + row);
++
++    inboxTestShutdown();
++    inboxTestSelect(0, -1);
++    inboxTestRows(0, 0);
++
++    AddMessageToPages(-1);
++    inboxTestSelect(0, 0);
++    inboxTestRows(0, 0);
++    for (INT32 i = 0; i < 18; ++i) {
++        if (i == 1)
++            AddMessageToPages(-1);
++        AddMessageToPages(inboxTestId(i));
++    }
++    inboxTestSelect(0, 0);
++    inboxTestRows(0, 18);
++
++    AddMessageToPages(-1);
++    inboxTestSelect(0, 1);
++    inboxTestRows(0, 18);
++    inboxTestSelect(1, 1);
++    inboxTestRows(1, 18);
++    AddMessageToPages(-1);
++    inboxTestButtons(2);
++    inboxTestRows(1, 18);
++    AddMessageToPages(inboxTestId(18));
++    inboxTestButtons(2);
++    inboxTestRows(1, 19);
++    inboxTestClick(0, inboxTestId(18));
++
++    inboxTestShutdown();
++    GameInitEmail();
++    check(!fDisplayMessageFlag, "inbox reset display flag");
++    inboxTestButtons(0);
++    inboxTestClick(0, -1);
++    AddMessageToPages(7001);
++    inboxTestButtons(0);
++    inboxTestClick(0, 7001);
++    inboxTestShutdown();
++    GameInitEmail();
++    inboxTestButtons(0);
++}
++
++#ifdef P710_RUST_LAPTOP
++namespace {
++enum InboxExport { InboxClear, InboxAdd, InboxPage, InboxStep };
++enum class InboxPatch { InboxNone, InboxClear, InboxAdd, InboxPage, InboxClamp };
++
++std::array<UINT32, 4> inboxTestCalls{};
++InboxPatch inboxTestPatch = InboxPatch::InboxNone;
++
++struct InboxProbe {
++    explicit InboxProbe(InboxPatch patch)
++    {
++        inboxTestCalls.fill(0);
++        inboxTestPatch = patch;
++    }
++
++    ~InboxProbe()
++    {
++        inboxTestPatch = InboxPatch::InboxNone;
++    }
++};
++}
++
++extern "C" {
++INT32 __real_ja2_laptop_inbox_clear();
++INT32 __real_ja2_laptop_inbox_add(INT32);
++Ja2InboxPage __real_ja2_laptop_inbox_page(INT32, UINT8);
++INT32 __real_ja2_laptop_inbox_step(INT32, UINT8);
++
++INT32 __wrap_ja2_laptop_inbox_clear()
++{
++    const auto result = __real_ja2_laptop_inbox_clear();
++    ++inboxTestCalls[InboxClear];
++    return inboxTestPatch == InboxPatch::InboxClear ? 2 : result;
++}
++
++INT32 __wrap_ja2_laptop_inbox_add(INT32 id)
++{
++    const auto result = __real_ja2_laptop_inbox_add(id);
++    ++inboxTestCalls[InboxAdd];
++    return inboxTestPatch == InboxPatch::InboxAdd ? 2 : result;
++}
++
++Ja2InboxPage __wrap_ja2_laptop_inbox_page(INT32 current, UINT8 hit)
++{
++    auto result = __real_ja2_laptop_inbox_page(current, hit);
++    ++inboxTestCalls[InboxPage];
++    if (inboxTestPatch == InboxPatch::InboxPage && current == 0)
++        result.ids[0] = 8002;
++    return result;
++}
++
++INT32 __wrap_ja2_laptop_inbox_step(INT32 current, UINT8 op)
++{
++    const auto result = __real_ja2_laptop_inbox_step(current, op);
++    ++inboxTestCalls[InboxStep];
++    return inboxTestPatch == InboxPatch::InboxClamp && op == 0 &&
++                   current == 5 && result == 2 ? 0 : result;
++}
++}
++
++void inboxDispatch()
++{
++    inboxTestShutdown();
++    GameInitEmail();
++    AddMessageToPages(8001);
++    {
++        InboxProbe probe(InboxPatch::InboxClear);
++        inboxTestShutdown();
++    GameInitEmail();
++        check(inboxTestCalls[InboxClear] != 0, "inbox clear dispatch");
++    }
++    inboxTestButtons(1);
++
++    inboxTestShutdown();
++    GameInitEmail();
++    inboxTestButtons(0);
++    {
++        InboxProbe probe(InboxPatch::InboxAdd);
++        AddMessageToPages(8001);
++        check(inboxTestCalls[InboxAdd] != 0, "inbox add dispatch");
++    }
++    inboxTestButtons(1);
++
++    inboxTestShutdown();
++    GameInitEmail();
++    AddMessageToPages(8001);
++    inboxTestSelect(0, 0);
++    {
++        InboxProbe probe(InboxPatch::InboxPage);
++        inboxTestClick(0, 8002);
++        check(inboxTestCalls[InboxPage] != 0, "inbox page dispatch");
++    }
++    inboxTestClick(0, 8001);
++
++    inboxTestShutdown();
++    GameInitEmail();
++    for (INT32 i = 0; i < 96; ++i)
++        AddMessageToPages(inboxTestId(i));
++    inboxTestSelect(5, 5);
++    {
++        InboxProbe probe(InboxPatch::InboxClamp);
++        inboxTestRebuild();
++        check(inboxTestCalls[InboxStep] != 0, "inbox clamp dispatch");
++    }
++    inboxTestButtons(1);
++    inboxTestClick(0, 4000);
++    inboxTestClick(17, 4017);
++    inboxTestShutdown();
++    GameInitEmail();
++    inboxTestButtons(0);
++    inboxTestCalls.fill(0);
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--inbox-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--inbox"))) {
++            inboxMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " inbox checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--inbox-dispatch")) {
++            inboxDispatch();
++            std::cout << "PASS: " << checks << " inbox dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--web-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--web"))) {
+             webMatrix();

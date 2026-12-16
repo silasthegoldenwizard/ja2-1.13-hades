@@ -1,0 +1,445 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0b56c24..19f6f52 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -22,6 +22,7 @@ option(P710_RUST_NATIVE_FORMAT "Translate native format strings in Rust" OFF)
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_FONT "Resolve bitmap glyphs, metrics and placement in Rust" OFF)
+ option(P710_RUST_SCROLL "Plan and apply native background and scroll operations in Rust" OFF)
++option(P710_RUST_VIEWPORT "Fit the game image and transform pointer coordinates in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+@@ -32,7 +33,7 @@ get_filename_component(P710_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
+ if(P710_RUST_KIT OR P710_RUST_CLOCK OR P710_RUST_GAME_TIMER OR P710_RUST_CAPABLE_ENEMY OR
+     P710_RUST_RECOIL OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_RUST_SURFACE OR
+-    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_SCROLL)
++    P710_RUST_PCX_TGA OR P710_RUST_PNG OR P710_RUST_INI OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   set(P710_RUST_WORKSPACE "${P710_ENGINE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+diff --git a/sgp/SDLPresentation.cpp b/sgp/SDLPresentation.cpp
+index 9f379ad..7eedea2 100644
+--- a/sgp/SDLPresentation.cpp
++++ b/sgp/SDLPresentation.cpp
+@@ -1,6 +1,90 @@
+ #include "SDLPresentation.h"
+ #include "himage.h"
+ #include <limits>
++#ifdef P710_RUST_VIEWPORT
++#include "ja2_blit.h"
++#endif
++
++namespace sgp {
++#ifdef P710_RUST_VIEWPORT
++namespace {
++Ja2Viewport viewport(const NativePresentationGeometry& g) noexcept
++{
++    return {g.logicalWidth, g.logicalHeight, g.windowWidth, g.windowHeight,
++            g.pixelWidth, g.pixelHeight, g.contentX, g.contentY, g.contentWidth, g.contentHeight};
++}
++
++bool publish(Ja2ViewportPoint point, double& x, double& y) noexcept
++{
++    if (!point.status) return false;
++    x = point.x;
++    y = point.y;
++    return point.status == 1 || (&x == &y && std::isfinite(y));
++}
++}
++
++bool MakeNativePresentationGeometry(int lw, int lh, int ww, int wh, int pw, int ph,
++                                    NativePresentationGeometry& out) noexcept
++{
++    const auto g = ja2_blt_viewport_fit(lw, lh, ww, wh, pw, ph);
++    if (!g.width) return false;
++    out = {g.logical_width, g.logical_height, g.window_width, g.window_height,
++           g.pixel_width, g.pixel_height, g.x, g.y, g.width, g.height};
++    return true;
++}
++
++bool NativeWindowToLogical(const NativePresentationGeometry& g, double x, double y,
++                           double& lx, double& ly) noexcept
++{
++    return publish(ja2_blt_viewport_to_logical(viewport(g), x, y), lx, ly);
++}
++
++bool NativeLogicalToWindow(const NativePresentationGeometry& g, double lx, double ly,
++                           double& x, double& y) noexcept
++{
++    return publish(ja2_blt_viewport_to_window(viewport(g), lx, ly), x, y);
++}
++
++bool NativePresentationContains(const NativePresentationGeometry& g, double x, double y) noexcept
++{
++    return ja2_blt_viewport_contains(viewport(g), x, y) != 0;
++}
++#else
++bool MakeNativePresentationGeometry(int lw,int lh,int ww,int wh,int pw,int ph,
++                                           NativePresentationGeometry& out) noexcept {
++    if (lw<=0 || lh<=0 || ww<=0 || wh<=0 || pw<=0 || ph<=0) return false;
++    NativePresentationGeometry g{lw,lh,ww,wh,pw,ph};
++    if (std::int64_t(pw)*lh<=std::int64_t(ph)*lw) {
++        g.contentWidth=pw; g.contentHeight=static_cast<int>(std::int64_t(pw)*lh/lw);
++    } else {
++        g.contentHeight=ph; g.contentWidth=static_cast<int>(std::int64_t(ph)*lw/lh);
++    }
++    if (!g.contentWidth || !g.contentHeight) return false;
++    g.contentX=(pw-g.contentWidth)/2;g.contentY=(ph-g.contentHeight)/2;
++    out=g;return true;
++}
++bool NativeWindowToLogical(const NativePresentationGeometry& g,double x,double y,
++                                  double& lx,double& ly) noexcept {
++    if (!std::isfinite(x) || !std::isfinite(y) || g.windowWidth<=0 || g.windowHeight<=0 || g.pixelWidth<=0 || g.pixelHeight<=0 ||
++        g.contentWidth<=0 || g.contentHeight<=0 || g.logicalWidth<=0 || g.logicalHeight<=0) return false;
++    lx=(x*g.pixelWidth/g.windowWidth-g.contentX)*g.logicalWidth/g.contentWidth;
++    ly=(y*g.pixelHeight/g.windowHeight-g.contentY)*g.logicalHeight/g.contentHeight;
++    return std::isfinite(lx) && std::isfinite(ly);
++}
++bool NativeLogicalToWindow(const NativePresentationGeometry& g,double lx,double ly,
++                                  double& x,double& y) noexcept {
++    if (!std::isfinite(lx) || !std::isfinite(ly) || g.pixelWidth<=0 || g.pixelHeight<=0 || g.windowWidth<=0 || g.windowHeight<=0 ||
++        g.contentWidth<=0 || g.contentHeight<=0 || g.logicalWidth<=0 || g.logicalHeight<=0) return false;
++    x=(g.contentX+lx*g.contentWidth/g.logicalWidth)*g.windowWidth/g.pixelWidth;
++    y=(g.contentY+ly*g.contentHeight/g.logicalHeight)*g.windowHeight/g.pixelHeight;
++    return std::isfinite(x) && std::isfinite(y);
++}
++bool NativePresentationContains(const NativePresentationGeometry& g,double x,double y) noexcept {
++    double lx=0,ly=0;
++    return NativeWindowToLogical(g,x,y,lx,ly) && lx>=0 && ly>=0 && lx<g.logicalWidth && ly<g.logicalHeight;
++}
++#endif
++}
+ 
+ namespace {
+ SDL_DisplayID selectDisplay(sgp::NativeDisplayTarget target, SDL_Rect& bounds)
+diff --git a/sgp/native_presentation.h b/sgp/native_presentation.h
+index e2d5f0a..336b311 100644
+--- a/sgp/native_presentation.h
++++ b/sgp/native_presentation.h
+@@ -19,38 +19,12 @@ inline bool operator==(const NativePresentationGeometry& a, const NativePresenta
+ inline bool operator!=(const NativePresentationGeometry& a, const NativePresentationGeometry& b) noexcept { return !(a==b); }
+ 
+ 
+-inline bool MakeNativePresentationGeometry(int lw,int lh,int ww,int wh,int pw,int ph,
+-                                           NativePresentationGeometry& out) noexcept {
+-    if (lw<=0 || lh<=0 || ww<=0 || wh<=0 || pw<=0 || ph<=0) return false;
+-    NativePresentationGeometry g{lw,lh,ww,wh,pw,ph};
+-    if (std::int64_t(pw)*lh<=std::int64_t(ph)*lw) {
+-        g.contentWidth=pw; g.contentHeight=static_cast<int>(std::int64_t(pw)*lh/lw);
+-    } else {
+-        g.contentHeight=ph; g.contentWidth=static_cast<int>(std::int64_t(ph)*lw/lh);
+-    }
+-    if (!g.contentWidth || !g.contentHeight) return false;
+-    g.contentX=(pw-g.contentWidth)/2;g.contentY=(ph-g.contentHeight)/2;
+-    out=g;return true;
+-}
+-inline bool NativeWindowToLogical(const NativePresentationGeometry& g,double x,double y,
+-                                  double& lx,double& ly) noexcept {
+-    if (!std::isfinite(x) || !std::isfinite(y) || g.windowWidth<=0 || g.windowHeight<=0 || g.pixelWidth<=0 || g.pixelHeight<=0 ||
+-        g.contentWidth<=0 || g.contentHeight<=0 || g.logicalWidth<=0 || g.logicalHeight<=0) return false;
+-    lx=(x*g.pixelWidth/g.windowWidth-g.contentX)*g.logicalWidth/g.contentWidth;
+-    ly=(y*g.pixelHeight/g.windowHeight-g.contentY)*g.logicalHeight/g.contentHeight;
+-    return std::isfinite(lx) && std::isfinite(ly);
+-}
+-inline bool NativeLogicalToWindow(const NativePresentationGeometry& g,double lx,double ly,
+-                                  double& x,double& y) noexcept {
+-    if (!std::isfinite(lx) || !std::isfinite(ly) || g.pixelWidth<=0 || g.pixelHeight<=0 || g.windowWidth<=0 || g.windowHeight<=0 ||
+-        g.contentWidth<=0 || g.contentHeight<=0 || g.logicalWidth<=0 || g.logicalHeight<=0) return false;
+-    x=(g.contentX+lx*g.contentWidth/g.logicalWidth)*g.windowWidth/g.pixelWidth;
+-    y=(g.contentY+ly*g.contentHeight/g.logicalHeight)*g.windowHeight/g.pixelHeight;
+-    return std::isfinite(x) && std::isfinite(y);
+-}
+-inline bool NativePresentationContains(const NativePresentationGeometry& g,double x,double y) noexcept {
+-    double lx=0,ly=0;
+-    return NativeWindowToLogical(g,x,y,lx,ly) && lx>=0 && ly>=0 && lx<g.logicalWidth && ly<g.logicalHeight;
+-}
++bool MakeNativePresentationGeometry(int lw,int lh,int ww,int wh,int pw,int ph,
++                                           NativePresentationGeometry& out) noexcept;
++bool NativeWindowToLogical(const NativePresentationGeometry& g,double x,double y,
++                                  double& lx,double& ly) noexcept;
++bool NativeLogicalToWindow(const NativePresentationGeometry& g,double lx,double ly,
++                                  double& x,double& y) noexcept;
++bool NativePresentationContains(const NativePresentationGeometry& g,double x,double y) noexcept;
+ }
+ #endif
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 4fb7544..4116643 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -13,6 +13,7 @@ option(P710_RUST_ETRLE_BLIT "Draw bounded transparent ETRLE sprites in Rust" OFF
+ option(P710_RUST_SURFACE "Run bounded native surface pixel operations in Rust" OFF)
+ option(P710_RUST_FONT "Resolve bitmap glyphs, metrics and placement in Rust" OFF)
+ option(P710_RUST_SCROLL "Plan and apply native background and scroll operations in Rust" OFF)
++option(P710_RUST_VIEWPORT "Fit the game image and transform pointer coordinates in Rust" OFF)
+ option(P710_RUST_PCX_TGA "Decode PCX and TGA raster data in Rust" OFF)
+ option(P710_RUST_PNG "Process JA2 PNG/JPC frames in Rust" OFF)
+ option(P710_RUST_INI "Apply INI reader value rules in Rust" OFF)
+@@ -36,7 +37,7 @@ if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
+   message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+-if((P710_RUST_FONT OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_PCX_TGA OR P710_RUST_PNG) AND
++if((P710_RUST_FONT OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT OR P710_RUST_PCX_TGA OR P710_RUST_PNG) AND
+     NOT P710_RESOURCE_MANAGERS)
+   message(FATAL_ERROR "Rust resource operations require P710_RESOURCE_MANAGERS")
+ endif()
+@@ -44,14 +45,14 @@ option(P710_SDL_PRESENTATION "Build the native SDL3 image presentation verifier"
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
++if(P710_RUST_INI OR P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT OR P710_RUST_PCX_TGA OR P710_RUST_PNG OR
+     P710_RUST_STCI OR P710_RUST_CLOCK OR
+     P710_RUST_GAME_TIMER OR P710_RUST_ENCRYPTED_TEXT OR P710_RUST_PALETTE OR P710_RUST_XML_TEXT OR
+     P710_RUST_NATIVE_TEXT OR P710_RUST_NATIVE_FORMAT OR P710_RUST_FONT OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+-if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL)
++if(P710_RUST_BLIT OR P710_RUST_ETRLE_BLIT OR P710_RUST_SURFACE OR P710_RUST_SCROLL OR P710_RUST_VIEWPORT)
+   include("${P710_RUST_WORKSPACE}/cmake/Blit.cmake")
+ endif()
+ if(P710_RUST_CLOCK OR P710_RUST_GAME_TIMER)
+@@ -714,6 +715,24 @@ if(P710_IMAGES)
+     add_library(p710_presentation OBJECT "${P710_SOURCE_ROOT}/sgp/SDLPresentation.cpp")
+     target_include_directories(p710_presentation PUBLIC "${P710_SOURCE_ROOT}/sgp")
+     target_link_libraries(p710_presentation PUBLIC SDL3::SDL3 p710_images)
++    add_executable(p710_native_viewport_tests native_viewport_tests.cpp)
++    target_link_libraries(p710_native_viewport_tests PRIVATE p710_presentation p710_images
++      p710_resources p710_fileman p710_fileman_vfs bfVFS)
++    list(APPEND P710_NATIVE_TARGETS p710_native_viewport_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_viewport_tests)
++    add_test(NAME video.viewport_geometry COMMAND p710_native_viewport_tests --matrix)
++    if(P710_RUST_VIEWPORT)
++      add_dependencies(p710_presentation p710_rust_blit_header)
++      target_compile_definitions(p710_presentation PRIVATE P710_RUST_VIEWPORT)
++      target_link_libraries(p710_presentation PUBLIC ja2_blit_ffi)
++      add_dependencies(p710_native_viewport_tests p710_rust_blit_header)
++      target_compile_definitions(p710_native_viewport_tests PRIVATE P710_TEST_RUST_VIEWPORT)
++      foreach(symbol IN ITEMS fit to_logical to_window contains)
++        target_link_options(p710_native_viewport_tests PRIVATE "LINKER:--wrap=ja2_blt_viewport_${symbol}")
++      endforeach()
++      add_test(NAME video.viewport_ffi_contract COMMAND p710_native_viewport_tests --abi)
++      add_test(NAME video.viewport_rust_dispatch COMMAND p710_native_viewport_tests --dispatch)
++    endif()
+     add_executable(p710_native_presentation_tests native_presentation_tests.cpp)
+     target_link_libraries(p710_native_presentation_tests PRIVATE p710_presentation p710_images
+       p710_resources p710_fileman p710_fileman_vfs bfVFS)
+@@ -902,6 +921,8 @@ if(P710_IMAGES)
+     set_tests_properties(ui.mouse_button_contracts ui.button_scene PROPERTIES
+       FIXTURES_REQUIRED button_inputs ENVIRONMENT "SDL_VIDEODRIVER=x11")
+     add_test(NAME input.manager_contracts COMMAND p710_native_input_tests)
++    set_tests_properties(input.manager_contracts video.presentation_fit video.borderless_lifecycle
++      PROPERTIES RESOURCE_LOCK p710_x11)
+     add_test(NAME input.authored_scene COMMAND p710_native_input_viewer
+       "${CMAKE_CURRENT_BINARY_DIR}/artifacts/input-scene" --scripted)
+     set_tests_properties(input.manager_contracts input.authored_scene PROPERTIES
+diff --git a/tests/native-core/native_viewport_tests.cpp b/tests/native-core/native_viewport_tests.cpp
+new file mode 100644
+index 0000000..3a79dce
+--- /dev/null
++++ b/tests/native-core/native_viewport_tests.cpp
+@@ -0,0 +1,201 @@
++#include "native_presentation.h"
++#include <array>
++#include <climits>
++#include <cstring>
++#include <iostream>
++#include <limits>
++#include <stdexcept>
++#ifdef P710_TEST_RUST_VIEWPORT
++#include "ja2_blit.h"
++#endif
++
++namespace {
++using Geometry = sgp::NativePresentationGeometry;
++using Sizes = std::array<int, 6>;
++unsigned checks = 0;
++std::uint64_t digest = 14695981039346656037ull;
++void check(bool ok)
++{
++    ++checks;
++    if (!ok) throw std::runtime_error("viewport contract");
++}
++
++void record(std::uint64_t word)
++{
++    digest = (digest ^ word) * 1099511628211ull;
++}
++
++std::uint64_t bits(double x)
++{
++    std::uint64_t word;
++    static_assert(sizeof(word) == sizeof(x));
++    std::memcpy(&word, &x, sizeof(word));
++    return word;
++}
++
++void point(const Geometry& g, double x, double y)
++{
++    record(sgp::NativePresentationContains(g, x, y));
++    for (auto map : {sgp::NativeWindowToLogical, sgp::NativeLogicalToWindow}) {
++        double a = 123.25, b = -456.5, shared = b;
++        const bool ok = map(g, x, y, a, b);
++        const bool alias = map(g, x, y, shared, shared);
++        record(ok); record(bits(a)); record(bits(b)); record(alias); record(bits(shared));
++        check(bits(shared) == bits(b) && (!ok || (alias && std::isfinite(a) && std::isfinite(b))));
++    }
++}
++
++void sample(const Sizes& s)
++{
++    const Geometry saved{1,2,3,4,5,6,7,8,9,10};
++    Geometry g = saved;
++    const bool ok = sgp::MakeNativePresentationGeometry(s[0],s[1],s[2],s[3],s[4],s[5],g);
++    record(ok);
++    for (int value : {g.logicalWidth,g.logicalHeight,g.windowWidth,g.windowHeight,g.pixelWidth,
++                      g.pixelHeight,g.contentX,g.contentY,g.contentWidth,g.contentHeight})
++        record(static_cast<std::uint32_t>(value));
++    if (!ok) { check(g == saved); return; }
++    check(g.contentWidth > 0 && g.contentHeight > 0 && g.contentX >= 0 && g.contentY >= 0 &&
++          g.contentWidth <= g.pixelWidth - g.contentX && g.contentHeight <= g.pixelHeight - g.contentY);
++    const double inf = std::numeric_limits<double>::infinity();
++    const double max = std::numeric_limits<double>::max();
++    const double nan = std::numeric_limits<double>::quiet_NaN();
++    for (double v : {-0.,0.,0.5,-1.25,max,-max,inf,-inf,nan,std::numeric_limits<double>::denorm_min()}) {
++        point(g, v, 1.5);
++        point(g, 2.25, v);
++    }
++    const double midX = g.windowWidth / 2., midY = g.windowHeight / 2.;
++    for (int edge : {g.contentX, g.contentX + g.contentWidth}) {
++        const double x = double(edge) * g.windowWidth / g.pixelWidth;
++        for (double v : {std::nextafter(x,-inf),x,std::nextafter(x,inf)}) point(g, v, midY);
++    }
++    for (int edge : {g.contentY, g.contentY + g.contentHeight}) {
++        const double y = double(edge) * g.windowHeight / g.pixelHeight;
++        for (double v : {std::nextafter(y,-inf),y,std::nextafter(y,inf)}) point(g, midX, v);
++    }
++}
++
++void matrix()
++{
++    const Sizes normal{1280,720,853,481,1707,961};
++    sample(normal);
++    sample({1,1,1,1,1,1});
++    sample({INT_MAX,INT_MAX,INT_MAX,INT_MAX,INT_MAX,INT_MAX});
++    sample({1,INT_MAX,1,1,1,1});
++    sample({INT_MAX,1,1,1,1,1});
++    for (unsigned i = 0; i < normal.size(); ++i)
++        for (int n : {INT_MIN,-1,0,1,INT_MAX}) {
++            auto sizes = normal; sizes[i] = n; sample(sizes);
++        }
++    for (auto field : {&Geometry::logicalWidth,&Geometry::logicalHeight,&Geometry::windowWidth,
++                       &Geometry::windowHeight,&Geometry::pixelWidth,&Geometry::pixelHeight,
++                       &Geometry::contentWidth,&Geometry::contentHeight,&Geometry::contentX,&Geometry::contentY})
++        for (int n : {INT_MIN,-1,0,INT_MAX}) {
++            Geometry g{19,23,29,31,37,41,43,47,53,59};
++            g.*field = n;
++            point(g, -1.25, 2.75);
++        }
++    std::uint32_t seed = 0x710;
++    for (int i = 0; i < 2048; ++i) {
++        Sizes sizes{};
++        for (int &n : sizes) {
++            seed = seed * 1664525u + 1013904223u;
++            n = 1 + static_cast<int>((seed >> 1) % (i % 2 ? 8192u : 2147483647u));
++        }
++        sample(sizes);
++    }
++}
++}
++
++#ifdef P710_TEST_RUST_VIEWPORT
++namespace {
++unsigned calls[4]{};
++bool alter = false;
++}
++extern "C" Ja2Viewport __real_ja2_blt_viewport_fit(int,int,int,int,int,int);
++extern "C" Ja2ViewportPoint __real_ja2_blt_viewport_to_logical(Ja2Viewport,double,double);
++extern "C" Ja2ViewportPoint __real_ja2_blt_viewport_to_window(Ja2Viewport,double,double);
++extern "C" std::uint32_t __real_ja2_blt_viewport_contains(Ja2Viewport,double,double);
++
++extern "C" Ja2Viewport __wrap_ja2_blt_viewport_fit(int lw,int lh,int ww,int wh,int pw,int ph)
++{
++    ++calls[0];
++    auto result = __real_ja2_blt_viewport_fit(lw,lh,ww,wh,pw,ph);
++    if (alter) result.x = 11;
++    return result;
++}
++extern "C" Ja2ViewportPoint __wrap_ja2_blt_viewport_to_logical(Ja2Viewport g,double x,double y)
++{
++    ++calls[1];
++    auto result = __real_ja2_blt_viewport_to_logical(g,x,y);
++    if (alter) result.y = -7.5;
++    return result;
++}
++extern "C" Ja2ViewportPoint __wrap_ja2_blt_viewport_to_window(Ja2Viewport g,double x,double y)
++{
++    ++calls[2];
++    auto result = __real_ja2_blt_viewport_to_window(g,x,y);
++    if (alter) result.x = 31.25;
++    return result;
++}
++extern "C" std::uint32_t __wrap_ja2_blt_viewport_contains(Ja2Viewport g,double x,double y)
++{
++    ++calls[3];
++    return __real_ja2_blt_viewport_contains(g,x,y) ^ unsigned(alter);
++}
++
++namespace {
++void abi()
++{
++    static_assert(sizeof(Ja2Viewport) == 40 && sizeof(Ja2ViewportPoint) == 24);
++    const auto v = ja2_blt_viewport_fit(32,20,256,192,512,384);
++    check(v.logical_width == 32 && v.logical_height == 20 && v.window_width == 256 && v.window_height == 192);
++    check(v.pixel_width == 512 && v.pixel_height == 384 && v.x == 0 && v.y == 32 && v.width == 512 && v.height == 320);
++    check(ja2_blt_viewport_fit(1,INT_MAX,1,1,1,1).width == 0);
++    const auto p = ja2_blt_viewport_to_logical(v,104,136);
++    check(p.status == 1 && p.x == 13 && p.y == 15);
++    const auto q = ja2_blt_viewport_to_window(v,p.x,p.y);
++    check(q.status == 1 && q.x == 104 && q.y == 136);
++    check(ja2_blt_viewport_contains(v,0,16) == 1);
++    check(ja2_blt_viewport_contains(v,0,176) == 0);
++    check(ja2_blt_viewport_contains(v,256,16) == 0);
++    check(ja2_blt_viewport_to_window(v,0,std::numeric_limits<double>::infinity()).status == 0);
++    check(ja2_blt_viewport_to_logical({},2,3).status == 0);
++    const auto huge = ja2_blt_viewport_to_logical(v,std::numeric_limits<double>::max(),136);
++    check(huge.status == 2 && std::isinf(huge.x) && huge.y == 15);
++}
++
++void dispatch()
++{
++    alter = true;
++    Geometry g{};
++    check(sgp::MakeNativePresentationGeometry(32,20,256,192,512,384,g) && g.contentX == 11);
++    g.contentX = 0;
++    double x = 0, y = 0;
++    check(sgp::NativeWindowToLogical(g,104,136,x,y) && x == 13 && y == -7.5);
++    check(sgp::NativeLogicalToWindow(g,13,15,x,y) && x == 31.25 && y == 136);
++    check(!sgp::NativePresentationContains(g,104,136));
++    for (auto count : calls) check(count == 1);
++}
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    try {
++        if (!std::strcmp(argv[1],"--matrix")) matrix();
++#ifdef P710_TEST_RUST_VIEWPORT
++        else if (!std::strcmp(argv[1],"--abi")) abi();
++        else if (!std::strcmp(argv[1],"--dispatch")) dispatch();
++#endif
++        else return 2;
++        std::cout << "PASS: " << checks << " viewport " << argv[1] << " checks";
++        if (!std::strcmp(argv[1],"--matrix")) std::cout << " digest=0x" << std::hex << digest;
++        std::cout << '\n';
++        return 0;
++    } catch (const std::exception& e) {
++        std::cerr << e.what() << " at check " << checks << '\n';
++        return 1;
++    }
++}

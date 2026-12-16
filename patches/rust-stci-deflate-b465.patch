@@ -1,0 +1,90 @@
+--- a/sgp/STCI.cpp
++++ b/sgp/STCI.cpp
+@@ -334,6 +334,9 @@
+ 
+ bool ValidateDeflate(const STCIHeader& h, const UINT8* pixels)
+ {
++#ifdef P710_RUST_STCI
++	return ja2_stci_validate_deflate(pixels, h.uiStoredSize, h.uiOriginalSize) == JA2_STCI_OK;
++#else
+ 	static_assert((std::numeric_limits<uInt>::max)() >= (std::numeric_limits<UINT32>::max)(),
+ 	              "zlib must support 32-bit input lengths");
+ 	z_stream stream{};
+@@ -359,6 +362,7 @@
+ 	}
+ 	inflateEnd(&stream);
+ 	return valid;
++#endif
+ }
+ 
+ bool ConvertRGB(const STCIHeader& h, STCIData& data)
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -10,12 +10,13 @@
+ option(P710_RUST_SLF "Decode SLF headers and directory entries in Rust" OFF)
+ option(P710_RUST_BLIT "Copy registered RGB565 buffers in Rust" OFF)
+-option(P710_RUST_STCI "Decode STCI headers and validate ETRLE subimages in Rust" OFF)
++option(P710_RUST_STCI "Decode STCI metadata and validate ETRLE/DEFLATE in Rust" OFF)
++option(P710_STCI_DEFLATE_COMPARE "Build the synthetic C++/Rust STCI DEFLATE comparison" OFF)
+ if(P710_RUST_SLF AND NOT P710_VFS)
+   message(FATAL_ERROR "P710_RUST_SLF requires P710_VFS")
+ endif()
+ option(P710_IMAGES "Build original STCI and scalar transparent sprite tests" ON)
+-if(P710_RUST_STCI AND NOT P710_IMAGES)
+-  message(FATAL_ERROR "P710_RUST_STCI requires P710_IMAGES")
++if((P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE) AND NOT P710_IMAGES)
++  message(FATAL_ERROR "STCI Rust and comparison targets require P710_IMAGES")
+ endif()
+ option(P710_RESOURCE_MANAGERS "Build production image readers and video-object ownership" ON)
+ if(P710_RUST_BLIT AND NOT P710_RESOURCE_MANAGERS)
+@@ -25,7 +26,7 @@
+ 
+ enable_testing()
+ get_filename_component(P710_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+-if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_STCI)
++if(P710_RUST_SLF OR P710_RUST_BLIT OR P710_RUST_STCI OR P710_STCI_DEFLATE_COMPARE)
+   set(P710_RUST_WORKSPACE "${P710_SOURCE_ROOT}/../rust" CACHE PATH
+     "Path to the JA2 Cargo workspace")
+ endif()
+@@ -175,7 +176,9 @@
+     target_link_libraries(p710_native_rust_stci_tests PRIVATE p710_images p710_fileman
+       p710_fileman_vfs bfVFS ja2_stci_ffi)
++    target_compile_definitions(p710_native_rust_stci_tests PRIVATE P710_TEST_RUST_STCI_DEFLATE)
+     target_link_options(p710_native_rust_stci_tests PRIVATE "LINKER:--wrap=ja2_stci_decode_header"
+-      "LINKER:--wrap=ja2_stci_decode_subimage" "LINKER:--wrap=inflate")
++      "LINKER:--wrap=ja2_stci_decode_subimage" "LINKER:--wrap=ja2_stci_validate_deflate"
++      "LINKER:--wrap=inflateInit_" "LINKER:--wrap=inflate" "LINKER:--wrap=inflateEnd")
+     list(APPEND P710_NATIVE_TARGETS p710_native_rust_stci_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_stci_tests)
+     add_test(NAME stci.rust_dispatch COMMAND p710_native_rust_stci_tests
+@@ -186,6 +188,30 @@
+   target_link_libraries(p710_native_image_tests PRIVATE p710_images p710_fileman p710_fileman_vfs bfVFS)
+   list(APPEND P710_NATIVE_TARGETS p710_images p710_native_image_tests)
+   list(APPEND P710_NATIVE_EXECUTABLES p710_native_image_tests)
++  if(P710_STCI_DEFLATE_COMPARE)
++    add_executable(p710_native_stci_deflate_tests
++      "${P710_RUST_WORKSPACE}/stci/deflate_compare.cpp")
++    target_link_libraries(p710_native_stci_deflate_tests PRIVATE p710_images p710_fileman
++      p710_fileman_vfs bfVFS)
++    if(P710_RUST_STCI)
++      target_compile_definitions(p710_native_stci_deflate_tests PRIVATE P710_TEST_RUST_STCI)
++      target_link_libraries(p710_native_stci_deflate_tests PRIVATE ja2_stci_ffi)
++      target_link_options(p710_native_stci_deflate_tests PRIVATE
++        "LINKER:--wrap=ja2_stci_validate_deflate" "LINKER:--wrap=inflateInit_"
++        "LINKER:--wrap=inflate" "LINKER:--wrap=inflateEnd")
++    endif()
++    list(APPEND P710_NATIVE_TARGETS p710_native_stci_deflate_tests)
++    list(APPEND P710_NATIVE_EXECUTABLES p710_native_stci_deflate_tests)
++    add_test(NAME stci.generate_deflate_fixtures COMMAND "${Python3_EXECUTABLE}" -B
++      "${P710_RUST_WORKSPACE}/stci/generate_deflate_fixtures.py"
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/stci-deflate")
++    set_tests_properties(stci.generate_deflate_fixtures PROPERTIES
++      FIXTURES_SETUP stci_deflate_inputs)
++    add_test(NAME stci.deflate_stream_parity COMMAND p710_native_stci_deflate_tests
++      "${CMAKE_CURRENT_BINARY_DIR}/artifacts/stci-deflate")
++    set_tests_properties(stci.deflate_stream_parity PROPERTIES
++      FIXTURES_REQUIRED stci_deflate_inputs)
++  endif()
+   if(P710_RESOURCE_MANAGERS)
+     find_package(EXPAT REQUIRED)
+     include("${P710_SOURCE_ROOT}/platform/linux/LibPng.cmake")

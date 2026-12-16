@@ -1,0 +1,2006 @@
+diff --git a/Ja2/MainMenuScreen.cpp b/Ja2/MainMenuScreen.cpp
+index 7eed1ea..a1a87de 100644
+--- a/Ja2/MainMenuScreen.cpp
++++ b/Ja2/MainMenuScreen.cpp
+@@ -96,135 +96,13 @@ UINT32	MainMenuScreenInit( )
+ 	return( TRUE );
+ }
+ 
+-UINT32	MainMenuScreenHandle( )
+-{
+-	UINT32 cnt;
+-	UINT32 uiTime;
+-
+-	if( guiSplashStartTime + 4000 > GetJA2Clock() )
+-	{
+-		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-		SetMusicMode( MUSIC_NONE );
+-		return MAINMENU_SCREEN;	//The splash screen hasn't been up long enough yet.
+-	}
+-	if( guiSplashFrameFade )
+-	{ 
+-		uiTime = GetJA2Clock();
+-		if( guiSplashFrameFade > 2 )
+-			ShadowVideoSurfaceRectUsingLowPercentTable( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+-		else if( guiSplashFrameFade > 1 )
+-			ColorFillVideoSurfaceArea( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0 );
+-		else
+-		{
+-			uiTime = GetJA2Clock();
+-			SetMusicMode( MUSIC_MAIN_MENU );
+-		}
+-
+-		guiSplashFrameFade--;
+-
+-		InvalidateScreen();
+-		EndFrameBufferRender();
+-
+-		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-
+-		return MAINMENU_SCREEN;
+-	}
+-
+-	SetCurrentCursorFromDatabase( CURSOR_NORMAL );
+-
+-	if( gfMainMenuScreenEntry )
+-	{
+-		InitMainMenu( );
+-		gfMainMenuScreenEntry = FALSE;
+-		gfMainMenuScreenExit = FALSE;
+-		guiMainMenuExitScreen = MAINMENU_SCREEN;
+-		SetMusicMode( MUSIC_MAIN_MENU );
+-	}
+-
+-	if ( fInitialRender )
+-	{
+-		ClearMainMenu();
+-		RenderMainMenu();
+-
+-		fInitialRender = FALSE;
+-	}
+-
+-	RestoreButtonBackGrounds();
+-
+-	// Render buttons
+-	for ( cnt = 0; cnt < NUM_MENU_ITEMS; cnt++ )
+-	{
+-		MarkAButtonDirty( iMenuButtons[ cnt ] );
+-	}
+-
+-	RenderButtons( );
+-
+-	EndFrameBufferRender( );
+-
+-	HandleMainMenuKeyboardInput();
+-	HandleMainMenuScreen();
+-
+-	if( gfMainMenuScreenExit )
+-	{
+-		ExitMainMenu( );
+-		gfMainMenuScreenExit = FALSE;
+-		gfMainMenuScreenEntry = TRUE;
+-	}
+-
+-	if( guiMainMenuExitScreen != MAINMENU_SCREEN )
+-		gfMainMenuScreenEntry = TRUE;
+-
+-	return( guiMainMenuExitScreen );
+-}
++#include "NativeMainMenu.inc"
+ 
+ UINT32	MainMenuScreenShutdown(	)
+ {
+ 	return( FALSE );
+ }
+ 
+-void HandleMainMenuScreen()
+-{
+-	if ( gbHandledMainMenu != 0 )
+-	{
+-		// Exit according to handled value!
+-		switch( gbHandledMainMenu )
+-		{
+-			case QUIT:
+-				gfMainMenuScreenExit = TRUE;
+-				gfProgramIsRunning = FALSE;
+-				break;
+-
+-			case NEW_GAME:
+-				break;
+-
+-			case NEW_MP_GAME:
+-				break;
+-
+-			case LOAD_GAME:
+-				// Select the game which is to be restored
+-				SetOptionsPreviousScreen(guiCurrentScreen);
+-				guiMainMenuExitScreen = SAVE_LOAD_SCREEN;
+-				gbHandledMainMenu = 0;
+-				gfSaveGame = FALSE;
+-				gfMainMenuScreenExit = TRUE;
+-				break;
+-
+-			case PREFERENCES:
+-				SetOptionsPreviousScreen(guiCurrentScreen);
+-				guiMainMenuExitScreen = OPTIONS_SCREEN;
+-				gbHandledMainMenu = 0;
+-				gfMainMenuScreenExit = TRUE;
+-				break;
+-
+-			case CREDITS:
+-				guiMainMenuExitScreen = CREDIT_SCREEN;
+-				gbHandledMainMenu = 0;
+-				gfMainMenuScreenExit = TRUE;
+-				break;
+-		}
+-	}
+-}
+-
+ BOOLEAN InitMainMenu( )
+ {
+ 	//VOBJECT_DESC	VObjectDesc;	
+@@ -304,7 +182,7 @@ BOOLEAN InitMainMenu( )
+ 		DisableButton( iMenuButtons[ LOAD_GAME ] );
+ 		
+ 		
+-	#ifdef JA113DEMO
++	#if defined(JA113DEMO) || defined(P710_SINGLEPLAYER_ONLY)
+ 		DisableButton( iMenuButtons[ NEW_MP_GAME ] );
+ 	#endif
+ 
+@@ -343,216 +221,6 @@ void ExitMainMenu( )
+ 	gMsgBox.uiExitScreen = MAINMENU_SCREEN;
+ }
+ 
+-// WANNE - MP: This method initializes variables that should be initialized
+-// differently for single and multiplayer
+-void InitDependingGameStyleOptions()
+-{
+-	// Yes, also initialize these ones, because of SP and MP game!
+-	InitStrategicEngine();
+-	InitStrategicMovementCosts();
+-	InitializeFaceGearGraphics();
+-	
+-	// WANNE: Initialize again, because if differs from SP to MP game!
+-	LoadGameSettings();
+-
+-	FreeGameExternalOptions();
+-
+-	// Load APBPConstants.ini
+-	LoadGameAPBPConstants();
+-	// Load ja2_options.ini
+-	LoadGameExternalOptions();
+-	// Load feature flags after external options, since it overwrites them (if enabled)
+-	LoadFeatureFlags();
+-	// Load new STOMP ini - SANDRO
+-	LoadSkillTraitsExternalSettings();
+-	// HEADROCK HAM 4: CTH constants
+-	LoadCTHConstants();
+-	// Load externalised taunts settings
+-	LoadTauntsSettings();
+-	// Load helicopter repair settings
+-	LoadHelicopterRepairRefuelSettings();
+-	// Load externalised morale settings
+-	LoadMoraleSettings();
+-	// Load externalised reputation settings
+-	LoadReputationSettings();
+-	// Load creatures settings
+-	LoadCreaturesSettings();
+-	// Load rebel command settings
+-	LoadRebelCommandSettings();
+-
+-#ifdef JA2UB
+-	LoadGameUBOptions(); // JA25 UB
+-#endif
+-
+-	InitSightRange(); //lal
+-
+-	ReStartingGame();	
+-}
+-
+-
+-// WANNE - MP: In this method we decide if we want to play a single or multiplayer game
+-void MenuButtonCallback(GUI_BUTTON *btn,INT32 reason)
+-{
+-	INT8	bID;
+-
+-	bID = (UINT8)btn->UserData[0];
+-
+-	if (!(btn->uiFlags & BUTTON_ENABLED))
+-		return;
+-
+-	if(reason & MSYS_CALLBACK_REASON_LBUTTON_UP )
+-	{
+-		// handle menu
+-		gbHandledMainMenu = bID;
+-		RenderMainMenu();
+-
+-		HandleMainMenuInput();		
+-
+-		btn->uiFlags &= (~BUTTON_CLICKED_ON );
+-	}
+-	if( reason & MSYS_CALLBACK_REASON_LBUTTON_DWN )
+-	{
+-		RenderMainMenu();
+-		btn->uiFlags |= BUTTON_CLICKED_ON;
+-	}
+-}
+-
+-static void MenuButtonMoveCallback(GUI_BUTTON *btn,INT32 reason)
+-{
+-	if(reason & MSYS_CALLBACK_REASON_LOST_MOUSE)
+-	{
+-		RenderMainMenu();
+-		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
+-	}
+-	if(reason & MSYS_CALLBACK_REASON_GAIN_MOUSE)
+-	{
+-		RenderMainMenu();
+-		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
+-	}
+-}
+-
+-void HandleMainMenuKeyboardInput()
+-{
+-	InputAtom	InputEvent;
+-
+-	// Check for esc
+-	while (DequeueSpecificEvent(&InputEvent, KEY_DOWN|KEY_UP|KEY_REPEAT))
+-	{
+-	if( InputEvent.usEvent == KEY_UP )
+-		{
+-			switch( InputEvent.usParam )
+-			{
+-//#ifdef JA2TESTVERSION
+-
+-				case 'n':
+-					gbHandledMainMenu = NEW_GAME;
+-					HandleMainMenuInput();
+-					break;
+-
+-				case 'm':
+-					gbHandledMainMenu = NEW_MP_GAME;
+-					HandleMainMenuInput();
+-					break;
+-
+-				case 'i':
+-					SetPendingNewScreen( INTRO_SCREEN );
+-					gfMainMenuScreenExit = TRUE;
+-					break;
+-//#endif
+-				case 'c':
+-					gbHandledMainMenu = LOAD_GAME;
+-					HandleMainMenuInput();
+-					break;
+-
+-				case 'o':
+-					gbHandledMainMenu = PREFERENCES;
+-					HandleMainMenuInput();
+-					break;
+-
+-				case 's':
+-					gbHandledMainMenu = CREDITS;
+-					HandleMainMenuInput();
+-					break;
+-
+-				case 'q':
+-					gbHandledMainMenu = QUIT;
+-					HandleMainMenuInput();
+-					break;
+-			}
+-		}
+-	}
+-}
+-
+-void HandleMainMenuInput()
+-{
+-	switch( gbHandledMainMenu )
+-	{
+-		case NEW_GAME:
+-			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
+-			if(is_networked)
+-			{
+-				is_networked = FALSE;
+-				// Snap: UN-Init MP save game directory
+-				if ( !InitSaveDir() )
+-				{
+-					//if something didnt work, dont even know how to make error code...//hayden
+-				}
+-			};
+-
+-			SetMainMenuExitScreen( GAME_INIT_OPTIONS_SCREEN );
+-
+-			InitDependingGameStyleOptions();
+-			break;
+-
+-		case NEW_MP_GAME:
+-			is_networked = TRUE;
+-
+-			// WANNE - MP: Only reset this here, because otherwise after a MP game ends and a new starts, we would receive the files again.
+-			fClientReceivedAllFiles = FALSE;
+-
+-			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 7;
+-
+-			// Snap: Re-Init MP save game directory
+-			if ( !InitSaveDir() )
+-			{
+-
+-				//if something didnt work, dont even know how to make error code...//hayden
+-			}
+-
+-			// WANNE: Removed, cause I don't think it is needed if we only want to play a multiplayer game!
+-			// Reload the external gameplay data, because maybe we started a MP game before!
+-			//LoadExternalGameplayData(TABLEDATA_DIRECTORY);
+-
+-			SetMainMenuExitScreen( MP_JOIN_SCREEN ); // OJW - 20081129
+-			//SetMainMenuExitScreen( GAME_INIT_OPTIONS_SCREEN );
+-
+-			InitDependingGameStyleOptions();
+-			break;
+-
+-		case LOAD_GAME:
+-			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
+-			if(is_networked)
+-			{	
+-				is_networked = FALSE;
+-				// Snap: UN-Init MP save game directory
+-				if ( !InitSaveDir() )
+-				{
+-
+-					//if something didnt work, dont even know how to make error code...//hayden
+-				}
+-			}
+-
+-			if( gfKeyState[ ALT ] )
+-				gfLoadGameUponEntry = TRUE;
+-
+-			InitDependingGameStyleOptions();
+-			break;
+-
+-	}
+-	// Buggler: subsequent code execution is in HandleMainMenuScreen()
+-}
+-
+-
+ void ClearMainMenu()
+ {
+ 	UINT32										uiDestPitchBYTES;
+diff --git b/Ja2/NativeMainMenu.inc b/Ja2/NativeMainMenu.inc
+new file mode 100644
+index 0000000..88c81fa
+--- /dev/null
++++ b/Ja2/NativeMainMenu.inc
+@@ -0,0 +1,616 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(KEY_UP == 2 && BUTTON_ENABLED == 1);
++static_assert(MSYS_CALLBACK_REASON_LBUTTON_UP == 8 &&
++              MSYS_CALLBACK_REASON_LBUTTON_DWN == 4 &&
++              MSYS_CALLBACK_REASON_LOST_MOUSE == 64 &&
++              MSYS_CALLBACK_REASON_GAIN_MOUSE == 128);
++static_assert(NEW_GAME == 0 && NEW_MP_GAME == 1 && LOAD_GAME == 2 &&
++              PREFERENCES == 3 && CREDITS == 4 && QUIT == 5);
++static_assert(sizeof(Ja2MenuButton) == 4);
++
++UINT32 MainMenuScreenHandle()
++{
++    const UINT32 started = guiSplashStartTime;
++    const UINT32 now = GetJA2Clock();
++    auto previous = MenuFrame_Done;
++
++    for (;;)
++    {
++        const UINT8 flags = (gfMainMenuScreenEntry ? 1 : 0) |
++                            (fInitialRender ? 2 : 0) |
++                            (gfMainMenuScreenExit ? 4 : 0) |
++                            (guiMainMenuExitScreen != MAINMENU_SCREEN ? 8 : 0);
++        const auto effect = ja2_platform_menu_frame(
++            static_cast<UINT8>(previous), now, started, guiSplashFrameFade, flags);
++
++        switch (effect)
++        {
++        case MenuFrame_Wait:
++            SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++            SetMusicMode(MUSIC_NONE);
++            return MAINMENU_SCREEN;
++        case MenuFrame_Tick:
++            (void)GetJA2Clock();
++            break;
++        case MenuFrame_Shade:
++            ShadowVideoSurfaceRectUsingLowPercentTable(
++                FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
++            break;
++        case MenuFrame_Black:
++            ColorFillVideoSurfaceArea(FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
++            break;
++        case MenuFrame_Music:
++            (void)GetJA2Clock();
++            SetMusicMode(MUSIC_MAIN_MENU);
++            break;
++        case MenuFrame_Splash:
++            --guiSplashFrameFade;
++            InvalidateScreen();
++            EndFrameBufferRender();
++            SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++            return MAINMENU_SCREEN;
++        case MenuFrame_Cursor:
++            SetCurrentCursorFromDatabase(CURSOR_NORMAL);
++            break;
++        case MenuFrame_Enter:
++            InitMainMenu();
++            gfMainMenuScreenEntry = FALSE;
++            gfMainMenuScreenExit = FALSE;
++            guiMainMenuExitScreen = MAINMENU_SCREEN;
++            SetMusicMode(MUSIC_MAIN_MENU);
++            break;
++        case MenuFrame_Draw:
++            ClearMainMenu();
++            RenderMainMenu();
++            fInitialRender = FALSE;
++            break;
++        case MenuFrame_Buttons:
++            RestoreButtonBackGrounds();
++            for (UINT32 cnt = 0; cnt < NUM_MENU_ITEMS; ++cnt)
++                MarkAButtonDirty(iMenuButtons[cnt]);
++            RenderButtons();
++            EndFrameBufferRender();
++            break;
++        case MenuFrame_Keys:
++            HandleMainMenuKeyboardInput();
++            break;
++        case MenuFrame_Choose:
++            HandleMainMenuScreen();
++            break;
++        case MenuFrame_Leave:
++            ExitMainMenu();
++            gfMainMenuScreenExit = FALSE;
++            gfMainMenuScreenEntry = TRUE;
++            break;
++        case MenuFrame_Rearm:
++            gfMainMenuScreenEntry = TRUE;
++            break;
++        case MenuFrame_Return:
++        case MenuFrame_Done:
++        default:
++            return guiMainMenuExitScreen;
++        }
++        previous = effect;
++    }
++}
++
++void HandleMainMenuScreen()
++{
++    auto previous = MenuChoice_Deferred;
++    for (;;)
++    {
++        const auto effect = ja2_platform_menu_choice(
++            static_cast<UINT8>(previous), gbHandledMainMenu, 0, 0);
++
++        switch (effect)
++        {
++        case MenuChoice_Quit:
++            gfMainMenuScreenExit = TRUE;
++            gfProgramIsRunning = FALSE;
++            break;
++        case MenuChoice_Saved:
++            SetOptionsPreviousScreen(guiCurrentScreen);
++            guiMainMenuExitScreen = SAVE_LOAD_SCREEN;
++            gbHandledMainMenu = 0;
++            gfSaveGame = FALSE;
++            gfMainMenuScreenExit = TRUE;
++            break;
++        case MenuChoice_Options:
++            SetOptionsPreviousScreen(guiCurrentScreen);
++            guiMainMenuExitScreen = OPTIONS_SCREEN;
++            gbHandledMainMenu = 0;
++            gfMainMenuScreenExit = TRUE;
++            break;
++        case MenuChoice_Credits:
++            guiMainMenuExitScreen = CREDIT_SCREEN;
++            gbHandledMainMenu = 0;
++            gfMainMenuScreenExit = TRUE;
++            break;
++        case MenuChoice_Stop:
++        default:
++            return;
++        }
++        previous = effect;
++    }
++}
++
++void InitDependingGameStyleOptions()
++{
++#ifdef JA2UB
++    constexpr UINT8 expansion = 1;
++#else
++    constexpr UINT8 expansion = 0;
++#endif
++    auto previous = MenuService_Done;
++    for (;;)
++    {
++        const auto effect = ja2_platform_menu_style(static_cast<UINT8>(previous), expansion);
++        switch (effect)
++        {
++        case MenuService_Strategy:   InitStrategicEngine(); break;
++        case MenuService_Movement:   InitStrategicMovementCosts(); break;
++        case MenuService_Faces:      InitializeFaceGearGraphics(); break;
++        case MenuService_Settings:   LoadGameSettings(); break;
++        case MenuService_FreeExternal: FreeGameExternalOptions(); break;
++        case MenuService_Points:     LoadGameAPBPConstants(); break;
++        case MenuService_External:   LoadGameExternalOptions(); break;
++        case MenuService_Features:   LoadFeatureFlags(); break;
++        case MenuService_Traits:     LoadSkillTraitsExternalSettings(); break;
++        case MenuService_Accuracy:   LoadCTHConstants(); break;
++        case MenuService_Taunts:     LoadTauntsSettings(); break;
++        case MenuService_Helicopter: LoadHelicopterRepairRefuelSettings(); break;
++        case MenuService_Morale:     LoadMoraleSettings(); break;
++        case MenuService_Reputation: LoadReputationSettings(); break;
++        case MenuService_Creatures:  LoadCreaturesSettings(); break;
++        case MenuService_Rebel:      LoadRebelCommandSettings(); break;
++#ifdef JA2UB
++        case MenuService_Expansion:  LoadGameUBOptions(); break;
++#endif
++        case MenuService_Sight:      InitSightRange(); break;
++        case MenuService_Restart:    ReStartingGame(); break;
++        case MenuService_Done:
++        default:
++            return;
++        }
++        previous = effect;
++    }
++}
++
++void MenuButtonCallback(GUI_BUTTON *btn, INT32 reason)
++{
++    const auto effect = ja2_platform_menu_button(
++        static_cast<UINT32>(btn->UserData[0]), btn->uiFlags, reason);
++    if (effect.release)
++    {
++        gbHandledMainMenu = effect.choice;
++        RenderMainMenu();
++        HandleMainMenuInput();
++        btn->uiFlags &= ~BUTTON_CLICKED_ON;
++    }
++    if (effect.press)
++    {
++        RenderMainMenu();
++        btn->uiFlags |= BUTTON_CLICKED_ON;
++    }
++}
++
++static void MenuButtonMoveCallback(GUI_BUTTON *btn, INT32 reason)
++{
++    for (auto redraws = ja2_platform_menu_button(0, 0, reason).redraws;
++         redraws != 0; --redraws)
++    {
++        RenderMainMenu();
++        InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY,
++                         btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
++    }
++}
++
++void HandleMainMenuKeyboardInput()
++{
++    InputAtom event;
++    while (DequeueSpecificEvent(&event, KEY_DOWN | KEY_UP | KEY_REPEAT))
++    {
++        switch (ja2_platform_menu_key(event.usEvent, event.usParam))
++        {
++        case MenuKey_New:     gbHandledMainMenu = NEW_GAME; break;
++        case MenuKey_Multi:   gbHandledMainMenu = NEW_MP_GAME; break;
++        case MenuKey_Load:    gbHandledMainMenu = LOAD_GAME; break;
++        case MenuKey_Options: gbHandledMainMenu = PREFERENCES; break;
++        case MenuKey_Credits: gbHandledMainMenu = CREDITS; break;
++        case MenuKey_Quit:    gbHandledMainMenu = QUIT; break;
++        case MenuKey_Intro:
++            SetPendingNewScreen(INTRO_SCREEN);
++            gfMainMenuScreenExit = TRUE;
++            continue;
++        case MenuKey_Ignore:
++            continue;
++        default:
++            return;
++        }
++        HandleMainMenuInput();
++    }
++}
++
++void HandleMainMenuInput()
++{
++    auto previous = MenuChoice_Stop;
++    for (;;)
++    {
++        const bool network = is_networked != 0;
++        const bool alt = ((previous == MenuChoice_LoadSlots && !network) ||
++                          previous == MenuChoice_ResetLoad) && gfKeyState[ALT];
++        const auto effect = ja2_platform_menu_choice(
++            static_cast<UINT8>(previous), gbHandledMainMenu, network, alt);
++
++        switch (effect)
++        {
++        case MenuChoice_NewSlots:
++        case MenuChoice_LoadSlots:
++            giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++            break;
++        case MenuChoice_Join:
++            is_networked = TRUE;
++            fClientReceivedAllFiles = FALSE;
++            giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 7;
++            (void)InitSaveDir();
++            break;
++        case MenuChoice_ResetNew:
++        case MenuChoice_ResetLoad:
++            is_networked = FALSE;
++            (void)InitSaveDir();
++            break;
++        case MenuChoice_StartNew:
++            SetMainMenuExitScreen(GAME_INIT_OPTIONS_SCREEN);
++            break;
++        case MenuChoice_StartJoin:
++            SetMainMenuExitScreen(MP_JOIN_SCREEN);
++            break;
++        case MenuChoice_AltLoad:
++            gfLoadGameUponEntry = TRUE;
++            break;
++        case MenuChoice_Settings:
++            InitDependingGameStyleOptions();
++            break;
++        case MenuChoice_Stop:
++        default:
++            return;
++        }
++        previous = effect;
++    }
++}
++#else
++UINT32	MainMenuScreenHandle( )
++{
++	UINT32 cnt;
++	UINT32 uiTime;
++
++	if( guiSplashStartTime + 4000 > GetJA2Clock() )
++	{
++		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++		SetMusicMode( MUSIC_NONE );
++		return MAINMENU_SCREEN;	//The splash screen hasn't been up long enough yet.
++	}
++	if( guiSplashFrameFade )
++	{
++		uiTime = GetJA2Clock();
++		if( guiSplashFrameFade > 2 )
++			ShadowVideoSurfaceRectUsingLowPercentTable( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
++		else if( guiSplashFrameFade > 1 )
++			ColorFillVideoSurfaceArea( FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0 );
++		else
++		{
++			uiTime = GetJA2Clock();
++			SetMusicMode( MUSIC_MAIN_MENU );
++		}
++
++		guiSplashFrameFade--;
++
++		InvalidateScreen();
++		EndFrameBufferRender();
++
++		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++
++		return MAINMENU_SCREEN;
++	}
++
++	SetCurrentCursorFromDatabase( CURSOR_NORMAL );
++
++	if( gfMainMenuScreenEntry )
++	{
++		InitMainMenu( );
++		gfMainMenuScreenEntry = FALSE;
++		gfMainMenuScreenExit = FALSE;
++		guiMainMenuExitScreen = MAINMENU_SCREEN;
++		SetMusicMode( MUSIC_MAIN_MENU );
++	}
++
++	if ( fInitialRender )
++	{
++		ClearMainMenu();
++		RenderMainMenu();
++
++		fInitialRender = FALSE;
++	}
++
++	RestoreButtonBackGrounds();
++
++	// Render buttons
++	for ( cnt = 0; cnt < NUM_MENU_ITEMS; cnt++ )
++	{
++		MarkAButtonDirty( iMenuButtons[ cnt ] );
++	}
++
++	RenderButtons( );
++
++	EndFrameBufferRender( );
++
++	HandleMainMenuKeyboardInput();
++	HandleMainMenuScreen();
++
++	if( gfMainMenuScreenExit )
++	{
++		ExitMainMenu( );
++		gfMainMenuScreenExit = FALSE;
++		gfMainMenuScreenEntry = TRUE;
++	}
++
++	if( guiMainMenuExitScreen != MAINMENU_SCREEN )
++		gfMainMenuScreenEntry = TRUE;
++
++	return( guiMainMenuExitScreen );
++}
++
++void HandleMainMenuScreen()
++{
++	if ( gbHandledMainMenu != 0 )
++	{
++		// Exit according to handled value!
++		switch( gbHandledMainMenu )
++		{
++			case QUIT:
++				gfMainMenuScreenExit = TRUE;
++				gfProgramIsRunning = FALSE;
++				break;
++
++			case NEW_GAME:
++				break;
++
++			case NEW_MP_GAME:
++				break;
++
++			case LOAD_GAME:
++				// Select the game which is to be restored
++				SetOptionsPreviousScreen(guiCurrentScreen);
++				guiMainMenuExitScreen = SAVE_LOAD_SCREEN;
++				gbHandledMainMenu = 0;
++				gfSaveGame = FALSE;
++				gfMainMenuScreenExit = TRUE;
++				break;
++
++			case PREFERENCES:
++				SetOptionsPreviousScreen(guiCurrentScreen);
++				guiMainMenuExitScreen = OPTIONS_SCREEN;
++				gbHandledMainMenu = 0;
++				gfMainMenuScreenExit = TRUE;
++				break;
++
++			case CREDITS:
++				guiMainMenuExitScreen = CREDIT_SCREEN;
++				gbHandledMainMenu = 0;
++				gfMainMenuScreenExit = TRUE;
++				break;
++		}
++	}
++}
++
++// WANNE - MP: This method initializes variables that should be initialized
++// differently for single and multiplayer
++void InitDependingGameStyleOptions()
++{
++	// Yes, also initialize these ones, because of SP and MP game!
++	InitStrategicEngine();
++	InitStrategicMovementCosts();
++	InitializeFaceGearGraphics();
++
++	// WANNE: Initialize again, because if differs from SP to MP game!
++	LoadGameSettings();
++
++	FreeGameExternalOptions();
++
++	// Load APBPConstants.ini
++	LoadGameAPBPConstants();
++	// Load ja2_options.ini
++	LoadGameExternalOptions();
++	// Load feature flags after external options, since it overwrites them (if enabled)
++	LoadFeatureFlags();
++	// Load new STOMP ini - SANDRO
++	LoadSkillTraitsExternalSettings();
++	// HEADROCK HAM 4: CTH constants
++	LoadCTHConstants();
++	// Load externalised taunts settings
++	LoadTauntsSettings();
++	// Load helicopter repair settings
++	LoadHelicopterRepairRefuelSettings();
++	// Load externalised morale settings
++	LoadMoraleSettings();
++	// Load externalised reputation settings
++	LoadReputationSettings();
++	// Load creatures settings
++	LoadCreaturesSettings();
++	// Load rebel command settings
++	LoadRebelCommandSettings();
++
++#ifdef JA2UB
++	LoadGameUBOptions(); // JA25 UB
++#endif
++
++	InitSightRange(); //lal
++
++	ReStartingGame();
++}
++
++
++// WANNE - MP: In this method we decide if we want to play a single or multiplayer game
++void MenuButtonCallback(GUI_BUTTON *btn,INT32 reason)
++{
++	INT8	bID;
++
++	bID = (UINT8)btn->UserData[0];
++
++	if (!(btn->uiFlags & BUTTON_ENABLED))
++		return;
++
++	if(reason & MSYS_CALLBACK_REASON_LBUTTON_UP )
++	{
++		// handle menu
++		gbHandledMainMenu = bID;
++		RenderMainMenu();
++
++		HandleMainMenuInput();
++
++		btn->uiFlags &= (~BUTTON_CLICKED_ON );
++	}
++	if( reason & MSYS_CALLBACK_REASON_LBUTTON_DWN )
++	{
++		RenderMainMenu();
++		btn->uiFlags |= BUTTON_CLICKED_ON;
++	}
++}
++
++static void MenuButtonMoveCallback(GUI_BUTTON *btn,INT32 reason)
++{
++	if(reason & MSYS_CALLBACK_REASON_LOST_MOUSE)
++	{
++		RenderMainMenu();
++		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
++	}
++	if(reason & MSYS_CALLBACK_REASON_GAIN_MOUSE)
++	{
++		RenderMainMenu();
++		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
++	}
++}
++
++void HandleMainMenuKeyboardInput()
++{
++	InputAtom	InputEvent;
++
++	// Check for esc
++	while (DequeueSpecificEvent(&InputEvent, KEY_DOWN|KEY_UP|KEY_REPEAT))
++	{
++	if( InputEvent.usEvent == KEY_UP )
++		{
++			switch( InputEvent.usParam )
++			{
++//#ifdef JA2TESTVERSION
++
++				case 'n':
++					gbHandledMainMenu = NEW_GAME;
++					HandleMainMenuInput();
++					break;
++
++				case 'm':
++					gbHandledMainMenu = NEW_MP_GAME;
++					HandleMainMenuInput();
++					break;
++
++				case 'i':
++					SetPendingNewScreen( INTRO_SCREEN );
++					gfMainMenuScreenExit = TRUE;
++					break;
++//#endif
++				case 'c':
++					gbHandledMainMenu = LOAD_GAME;
++					HandleMainMenuInput();
++					break;
++
++				case 'o':
++					gbHandledMainMenu = PREFERENCES;
++					HandleMainMenuInput();
++					break;
++
++				case 's':
++					gbHandledMainMenu = CREDITS;
++					HandleMainMenuInput();
++					break;
++
++				case 'q':
++					gbHandledMainMenu = QUIT;
++					HandleMainMenuInput();
++					break;
++			}
++		}
++	}
++}
++
++void HandleMainMenuInput()
++{
++	switch( gbHandledMainMenu )
++	{
++		case NEW_GAME:
++			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++			if(is_networked)
++			{
++				is_networked = FALSE;
++				// Snap: UN-Init MP save game directory
++				if ( !InitSaveDir() )
++				{
++					//if something didnt work, dont even know how to make error code...//hayden
++				}
++			};
++
++			SetMainMenuExitScreen( GAME_INIT_OPTIONS_SCREEN );
++
++			InitDependingGameStyleOptions();
++			break;
++
++		case NEW_MP_GAME:
++			is_networked = TRUE;
++
++			// WANNE - MP: Only reset this here, because otherwise after a MP game ends and a new starts, we would receive the files again.
++			fClientReceivedAllFiles = FALSE;
++
++			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 7;
++
++			// Snap: Re-Init MP save game directory
++			if ( !InitSaveDir() )
++			{
++
++				//if something didnt work, dont even know how to make error code...//hayden
++			}
++
++			// WANNE: Removed, cause I don't think it is needed if we only want to play a multiplayer game!
++			// Reload the external gameplay data, because maybe we started a MP game before!
++			//LoadExternalGameplayData(TABLEDATA_DIRECTORY);
++
++			SetMainMenuExitScreen( MP_JOIN_SCREEN ); // OJW - 20081129
++			//SetMainMenuExitScreen( GAME_INIT_OPTIONS_SCREEN );
++
++			InitDependingGameStyleOptions();
++			break;
++
++		case LOAD_GAME:
++			giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++			if(is_networked)
++			{
++				is_networked = FALSE;
++				// Snap: UN-Init MP save game directory
++				if ( !InitSaveDir() )
++				{
++
++					//if something didnt work, dont even know how to make error code...//hayden
++				}
++			}
++
++			if( gfKeyState[ ALT ] )
++				gfLoadGameUponEntry = TRUE;
++
++			InitDependingGameStyleOptions();
++			break;
++
++	}
++	// Buggler: subsequent code execution is in HandleMainMenuScreen()
++}
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3c806c2..13b0e8a 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -208,26 +208,11 @@ set(GIT_SHA "3394695-native")
+ set(GAME_BUILD_INFORMATION "P710 native integration, uncommitted at 3394695")
+ set(P710_MAIN_MENU_SOURCE "${P710_ENGINE_ROOT}/Ja2/MainMenuScreen.cpp")
+ if(NOT P710_MULTIPLAYER)
+-
+-
+-
+-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+-    "${P710_MAIN_MENU_SOURCE}")
+-  file(READ "${P710_MAIN_MENU_SOURCE}" _p710_main_menu_text)
+-  string(REPLACE "\r\n" "\n" _p710_main_menu_text "${_p710_main_menu_text}")
+-  set(_p710_mp_guard_old
+-    "\t#ifdef JA113DEMO\n\t\tDisableButton( iMenuButtons[ NEW_MP_GAME ] );\n\t#endif")
+-  set(_p710_mp_guard_new
+-    "\t#if defined(JA113DEMO) || defined(P710_SINGLEPLAYER_ONLY)\n\t\tDisableButton( iMenuButtons[ NEW_MP_GAME ] );\n\t#endif")
+-  string(REPLACE "${_p710_mp_guard_old}" "${_p710_mp_guard_new}"
+-    _p710_main_menu_text_patched "${_p710_main_menu_text}")
+-  if(_p710_main_menu_text_patched STREQUAL _p710_main_menu_text)
+-    message(FATAL_ERROR "MainMenuScreen multiplayer guard no longer matches the pinned source")
+-  endif()
+-  set(P710_MAIN_MENU_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/MainMenuScreen.singleplayer.cpp")
+-  file(WRITE "${P710_MAIN_MENU_SOURCE}" "${_p710_main_menu_text_patched}")
+-  set_source_files_properties("${P710_MAIN_MENU_SOURCE}"
+-    PROPERTIES COMPILE_DEFINITIONS P710_SINGLEPLAYER_ONLY)
++  set_property(SOURCE "${P710_MAIN_MENU_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS P710_SINGLEPLAYER_ONLY)
++endif()
++if(P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_MAIN_MENU_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_MAIN_MENU_SOURCE}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+ endif()
+ set(P710_REPLACED_SGP
+   "Button System.cpp" "Button Sound Control.cpp" DEBUG.cpp "DirectDraw Calls.cpp" "DirectX Common.cpp"
+@@ -2368,6 +2353,12 @@ endfunction()
+ p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
+ p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ p710_platform_matrix(p710_native_screen_tests native_screen_tests.cpp screen ja2_platform_screen)
++p710_platform_matrix(p710_native_menu_tests native_menu_tests.cpp menu ja2_platform_menu_frame)
++if(P710_RUST_PLATFORM)
++  foreach(op key button choice style)
++    target_link_options(p710_native_menu_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
++  endforeach()
++endif()
+ p710_platform_matrix(p710_native_fade_tests native_fade_tests.cpp fade ja2_platform_fade_request)
+ target_sources(p710_native_fade_tests PRIVATE "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp")
+ target_link_libraries(p710_native_fade_tests PRIVATE p710_engine_contract)
+@@ -2638,8 +2629,8 @@ foreach(pair "menu|MainMenuScreen.cpp" "loop|gameloop.cpp" "init|Init.cpp" "scre
+   add_library(p710_engine_${short}_compile OBJECT EXCLUDE_FROM_ALL
+     "${P710_ENGINE_ROOT}/Ja2/${source}")
+   target_link_libraries(p710_engine_${short}_compile PRIVATE p710_engine_contract)
+-  if(P710_RUST_PLATFORM AND short STREQUAL "loop")
+-    add_dependencies(p710_engine_loop_compile p710_rust_platform_header)
++  if(P710_RUST_PLATFORM AND (short STREQUAL "loop" OR short STREQUAL "menu"))
++    add_dependencies(p710_engine_${short}_compile p710_rust_platform_header)
+   endif()
+   if(P710_RUST_XML_TEXT AND short STREQUAL "init")
+     add_dependencies(p710_engine_init_compile p710_rust_text_header)
+diff --git b/tests/native-core/native_menu_tests.cpp b/tests/native-core/native_menu_tests.cpp
+new file mode 100644
+index 0000000..e6e98af
+--- /dev/null
++++ b/tests/native-core/native_menu_tests.cpp
+@@ -0,0 +1,951 @@
++#include <algorithm>
++#include <array>
++#include <type_traits>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++#include <string>
++#include <cstddef>
++#include <cstdint>
++#include <initializer_list>
++#include <stdexcept>
++#include <vector>
++
++using UINT8 = std::uint8_t;
++using UINT16 = std::uint16_t;
++using UINT32 = std::uint32_t;
++using INT8 = std::int8_t;
++using INT16 = std::int16_t;
++using INT32 = std::int32_t;
++using BOOLEAN = UINT8;
++
++#include "../../Ja2/screenids.h"
++
++constexpr BOOLEAN FALSE = 0, TRUE = 1;
++constexpr UINT16 KEY_DOWN = 1, KEY_UP = 2, KEY_REPEAT = 4;
++constexpr UINT32 BUTTON_ENABLED = 1, BUTTON_CLICKED_ON = 2;
++constexpr INT32 MSYS_CALLBACK_REASON_LBUTTON_UP = 8;
++constexpr INT32 MSYS_CALLBACK_REASON_LBUTTON_DWN = 4;
++constexpr INT32 MSYS_CALLBACK_REASON_LOST_MOUSE = 64;
++constexpr INT32 MSYS_CALLBACK_REASON_GAIN_MOUSE = 128;
++constexpr unsigned ALT = 18;
++
++// Die Bildschirmkennungen stammen aus screenids.h.
++constexpr UINT32 VIDEO_NO_CURSOR = 0xffff, CURSOR_NORMAL = 0;
++constexpr UINT8 MUSIC_NONE = 0, MUSIC_MAIN_MENU = 2;
++constexpr UINT32 FRAME_BUFFER = 0xfffffff2u;
++constexpr INT32 SCREEN_WIDTH = 1280, SCREEN_HEIGHT = 720;
++constexpr UINT16 CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS = 260;
++
++enum { NEW_GAME = 0, NEW_MP_GAME, LOAD_GAME, PREFERENCES,
++       CREDITS, QUIT, NUM_MENU_ITEMS };
++
++struct InputAtom {
++    UINT16 usEvent;
++    UINT32 usParam;
++};
++
++struct GUI_BUTTON {
++    struct MouseArea {
++        INT16 RegionTopLeftX, RegionTopLeftY;
++        INT16 RegionBottomRightX, RegionBottomRightY;
++    } Area;
++    UINT32 uiFlags;
++    std::intptr_t UserData[4];
++};
++
++GUI_BUTTON button{};
++UINT8 gfKeyState[256]{};
++INT8 gbHandledMainMenu{};
++INT32 iMenuButtons[NUM_MENU_ITEMS]{};
++UINT16 giMAXIMUM_NUMBER_OF_PLAYER_SLOTS{};
++UINT32 guiSplashStartTime{}, guiSplashFrameFade{};
++UINT32 guiMainMenuExitScreen{}, guiCurrentScreen{};
++BOOLEAN gfMainMenuScreenEntry{}, gfMainMenuScreenExit{}, fInitialRender{};
++BOOLEAN gfProgramIsRunning{}, gfSaveGame{}, gfLoadGameUponEntry{};
++bool is_networked{};
++BOOLEAN fClientReceivedAllFiles{};
++
++UINT32 MainMenuScreenHandle();
++void HandleMainMenuScreen();
++void InitDependingGameStyleOptions();
++void MenuButtonCallback(GUI_BUTTON*, INT32);
++[[maybe_unused]] static void MenuButtonMoveCallback(GUI_BUTTON*, INT32);
++void HandleMainMenuKeyboardInput();
++void HandleMainMenuInput();
++void SetMainMenuExitScreen(UINT32 uiNewScreen);
++
++enum class Event : UINT8 {
++    Clock = 1, Cursor = 2, Music = 3, Shadow = 4, Fill = 5,
++    InvalidateScreen = 6, EndFrame = 7, InitMenu = 8, ClearMenu = 9,
++    RenderMenu = 10, RestoreButtons = 11, DirtyButton = 12,
++    RenderButtons = 13, ExitMenu = 14, PreviousScreen = 15,
++    InvalidateRegion = 16, Dequeue = 17, PendingScreen = 18,
++    InitSaveDir = 19, BackgroundMouseMask = 20,
++    StrategicEngine = 32, MovementCosts = 33, FaceGear = 34,
++    GameSettings = 35, FreeExternalOptions = 36, APBP = 37,
++    ExternalOptions = 38, FeatureFlags = 39, SkillTraits = 40,
++    CTH = 41, Taunts = 42, Helicopter = 43, Morale = 44,
++    Reputation = 45, Creatures = 46, RebelCommand = 47,
++    UBOptions = 48, SightRange = 49, Restart = 50
++};
++
++static std::vector<Event> events;
++static std::vector<std::vector<UINT32>> eventArgs;
++static std::vector<UINT8> record;
++static unsigned checks{};
++
++static void check(bool ok, unsigned line = __builtin_LINE())
++{
++    ++checks;
++    if (!ok)
++        throw std::runtime_error("Prüfung " + std::to_string(checks) + " in Zeile " + std::to_string(line) + " fehlgeschlagen");
++}
++
++static void note(Event id, std::initializer_list<UINT32> args = {})
++{
++    events.push_back(id);
++    eventArgs.emplace_back(args);
++}
++
++namespace {
++std::vector<InputAtom> inputEvents;
++std::size_t inputRead{};
++}
++
++[[maybe_unused]] static void queueInput(UINT16 type, UINT32 param)
++{
++    inputEvents.push_back({type, param});
++}
++
++template<class T>
++struct Override {
++    BOOLEAN enabled{};
++    T value{};
++
++    void apply(T& target) const
++    {
++        if (enabled)
++            target = value;
++    }
++};
++
++struct ClockEffect {
++    Override<UINT32> time;
++    Override<UINT32> fade;
++};
++
++struct MenuControls {
++    ClockEffect firstClock, secondClock;
++    Override<BOOLEAN> initInitialRender, initExit;
++    Override<UINT32> initTarget, exitTarget;
++    BOOLEAN saveDirResult{TRUE};
++    BOOLEAN toggleAlt{};
++    Override<INT8> renderHandled;
++    Override<GUI_BUTTON::MouseArea> renderArea;
++    Override<UINT32> musicFade;
++    Override<BOOLEAN> musicInitialRender;
++};
++
++static MenuControls controls{};
++static UINT32 menuClock{}, clockReads{};
++
++UINT32 GetJA2Clock()
++{
++    const ClockEffect* effect = nullptr;
++    if (clockReads == 0)
++        effect = &controls.firstClock;
++    else if (clockReads == 1)
++        effect = &controls.secondClock;
++    ++clockReads;
++    if (effect) {
++        effect->time.apply(menuClock);
++        effect->fade.apply(guiSplashFrameFade);
++    }
++    note(Event::Clock, {menuClock});
++    return menuClock;
++}
++
++void SetCurrentCursorFromDatabase(UINT32 cursor) { note(Event::Cursor, {cursor}); }
++
++BOOLEAN SetMusicMode(UINT8 mode)
++{
++    note(Event::Music, {mode});
++    controls.musicFade.apply(guiSplashFrameFade);
++    controls.musicInitialRender.apply(fInitialRender);
++    return TRUE;
++}
++
++BOOLEAN ShadowVideoSurfaceRectUsingLowPercentTable(
++    UINT32 surface, INT32 x1, INT32 y1, INT32 x2, INT32 y2)
++{
++    note(Event::Shadow, {surface, UINT32(x1), UINT32(y1), UINT32(x2), UINT32(y2)});
++    return TRUE;
++}
++
++BOOLEAN ColorFillVideoSurfaceArea(
++    UINT32 surface, INT32 x1, INT32 y1, INT32 x2, INT32 y2, UINT16 color)
++{
++    note(Event::Fill, {surface, UINT32(x1), UINT32(y1), UINT32(x2), UINT32(y2), color});
++    return TRUE;
++}
++
++void InvalidateScreen() { note(Event::InvalidateScreen); }
++void EndFrameBufferRender() { note(Event::EndFrame); }
++
++BOOLEAN InitMainMenu()
++{
++    note(Event::InitMenu);
++    controls.initInitialRender.apply(fInitialRender);
++    controls.initExit.apply(gfMainMenuScreenExit);
++    controls.initTarget.apply(guiMainMenuExitScreen);
++    return TRUE;
++}
++
++void ClearMainMenu() { note(Event::ClearMenu); }
++
++void RenderMainMenu()
++{
++    note(Event::RenderMenu, {button.uiFlags});
++    controls.renderHandled.apply(gbHandledMainMenu);
++    controls.renderArea.apply(button.Area);
++}
++
++void RestoreButtonBackGrounds() { note(Event::RestoreButtons); }
++void MarkAButtonDirty(INT32 id) { note(Event::DirtyButton, {UINT32(id)}); }
++void RenderButtons() { note(Event::RenderButtons); }
++
++void ExitMainMenu()
++{
++    note(Event::ExitMenu);
++    controls.exitTarget.apply(guiMainMenuExitScreen);
++}
++
++void SetOptionsPreviousScreen(UINT32 screen) { note(Event::PreviousScreen, {screen}); }
++
++void InvalidateRegion(INT32 x1, INT32 y1, INT32 x2, INT32 y2)
++{
++    note(Event::InvalidateRegion, {UINT32(x1), UINT32(y1), UINT32(x2), UINT32(y2)});
++}
++
++BOOLEAN DequeueSpecificEvent(InputAtom* out, UINT16 mask)
++{
++    // Die Ereignisfolge beginnt mit Maske und Abfrageergebnis.
++    check(mask == (KEY_DOWN | KEY_UP | KEY_REPEAT));
++    if (inputRead == inputEvents.size()) {
++        note(Event::Dequeue, {mask, FALSE});
++        return FALSE;
++    }
++    *out = inputEvents[inputRead++];
++    note(Event::Dequeue, {mask, TRUE, out->usEvent, out->usParam});
++    return TRUE;
++}
++
++void SetPendingNewScreen(UINT32 screen) { note(Event::PendingScreen, {screen}); }
++
++BOOLEAN InitSaveDir()
++{
++    note(Event::InitSaveDir, {controls.saveDirResult});
++    if (controls.toggleAlt)
++        gfKeyState[ALT] = gfKeyState[ALT] ? FALSE : TRUE;
++    return controls.saveDirResult;
++}
++
++void CreateDestroyBackGroundMouseMask(BOOLEAN create)
++{
++    note(Event::BackgroundMouseMask, {create});
++}
++
++void InitStrategicEngine() { note(Event::StrategicEngine); }
++void InitStrategicMovementCosts() { note(Event::MovementCosts); }
++void InitializeFaceGearGraphics() { note(Event::FaceGear); }
++void LoadGameSettings() { note(Event::GameSettings); }
++void FreeGameExternalOptions() { note(Event::FreeExternalOptions); }
++void LoadGameAPBPConstants() { note(Event::APBP); }
++void LoadGameExternalOptions() { note(Event::ExternalOptions); }
++void LoadFeatureFlags() { note(Event::FeatureFlags); }
++void LoadSkillTraitsExternalSettings() { note(Event::SkillTraits); }
++void LoadCTHConstants() { note(Event::CTH); }
++void LoadTauntsSettings() { note(Event::Taunts); }
++void LoadHelicopterRepairRefuelSettings() { note(Event::Helicopter); }
++void LoadMoraleSettings() { note(Event::Morale); }
++void LoadReputationSettings() { note(Event::Reputation); }
++void LoadCreaturesSettings() { note(Event::Creatures); }
++void LoadRebelCommandSettings() { note(Event::RebelCommand); }
++#ifdef JA2UB
++void LoadGameUBOptions() { note(Event::UBOptions); }
++#endif
++void InitSightRange() { note(Event::SightRange); }
++void ReStartingGame() { note(Event::Restart); }
++
++void SetMainMenuExitScreen( UINT32 uiNewScreen )
++{
++	guiMainMenuExitScreen = uiNewScreen;
++
++	//REmove the background region
++	CreateDestroyBackGroundMouseMask( FALSE );
++
++	gfMainMenuScreenExit = TRUE;
++}
++
++#include "../../Ja2/NativeMainMenu.inc"
++
++[[maybe_unused]] static void resetMenu()
++{
++    button = {{-31, 17, 213, 129}, BUTTON_ENABLED, {NEW_GAME, -123, 456, -789}};
++    for (auto& key : gfKeyState)
++        key = FALSE;
++    gbHandledMainMenu = -77;
++    for (INT32 i = 0; i < NUM_MENU_ITEMS; ++i)
++        iMenuButtons[i] = 701 + 17 * i;
++    giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 203;
++    guiSplashStartTime = 0x1234;
++    guiSplashFrameFade = 0;
++    guiMainMenuExitScreen = MAINMENU_SCREEN;
++    guiCurrentScreen = INTRO_SCREEN;
++    gfMainMenuScreenEntry = TRUE;
++    gfMainMenuScreenExit = FALSE;
++    fInitialRender = TRUE;
++    gfProgramIsRunning = TRUE;
++    gfSaveGame = TRUE;
++    gfLoadGameUponEntry = FALSE;
++    is_networked = FALSE;
++    fClientReceivedAllFiles = TRUE;
++    controls = MenuControls{};
++    menuClock = 0x5678;
++    clockReads = 0;
++    inputEvents.clear();
++    inputRead = 0;
++    events.clear();
++    eventArgs.clear();
++}
++
++static void half(UINT16 value)
++{
++    record.push_back(UINT8(value));
++    record.push_back(UINT8(value >> 8));
++}
++
++static void word(UINT32 value)
++{
++    half(UINT16(value));
++    half(UINT16(value >> 16));
++}
++
++[[maybe_unused]] static void snapshotMenu()
++{
++    half(UINT16(button.Area.RegionTopLeftX));
++    half(UINT16(button.Area.RegionTopLeftY));
++    half(UINT16(button.Area.RegionBottomRightX));
++    half(UINT16(button.Area.RegionBottomRightY));
++    word(button.uiFlags);
++    for (const auto data : button.UserData) {
++        const auto bits = std::uint64_t(static_cast<std::int64_t>(data));
++        word(UINT32(bits));
++        word(UINT32(bits >> 32));
++    }
++
++    record.insert(record.end(), gfKeyState, gfKeyState + 256);
++    record.push_back(UINT8(gbHandledMainMenu));
++    for (const auto id : iMenuButtons)
++        word(UINT32(id));
++    word(UINT32(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS));
++    word(guiSplashStartTime);
++    word(guiSplashFrameFade);
++    word(menuClock);
++    word(clockReads);
++    word(guiMainMenuExitScreen);
++    word(guiCurrentScreen);
++    record.insert(record.end(), {
++        gfMainMenuScreenEntry, gfMainMenuScreenExit, fInitialRender,
++        gfProgramIsRunning, gfSaveGame, gfLoadGameUponEntry,
++        is_networked, fClientReceivedAllFiles
++    });
++
++    word(UINT32(inputRead));
++    word(UINT32(inputEvents.size()));
++    for (const auto& atom : inputEvents) {
++        half(atom.usEvent);
++        word(atom.usParam);
++    }
++
++    word(UINT32(events.size()));
++    for (std::size_t i = 0; i < events.size(); ++i) {
++        record.push_back(UINT8(events[i]));
++        word(UINT32(eventArgs[i].size()));
++        for (const auto arg : eventArgs[i])
++            word(arg);
++    }
++}
++
++struct MatrixTrace {
++    std::size_t pos{};
++    void next(Event id, std::initializer_list<UINT32> args = {}, unsigned line = __builtin_LINE())
++    {
++        check(pos < events.size(), line);
++        check(events[pos] == id, line);
++        check(eventArgs[pos].size() == args.size(), line);
++        check(std::equal(args.begin(), args.end(), eventArgs[pos].begin()), line);
++        ++pos;
++    }
++    void done() const { check(pos == events.size()); }
++};
++
++static void matrixReload(MatrixTrace& t)
++{
++    for (auto e : {Event::StrategicEngine, Event::MovementCosts, Event::FaceGear,
++                   Event::GameSettings, Event::FreeExternalOptions, Event::APBP,
++                   Event::ExternalOptions, Event::FeatureFlags, Event::SkillTraits,
++                   Event::CTH, Event::Taunts, Event::Helicopter, Event::Morale,
++                   Event::Reputation, Event::Creatures, Event::RebelCommand})
++        t.next(e);
++#ifdef JA2UB
++    t.next(Event::UBOptions);
++#endif
++    t.next(Event::SightRange);
++    t.next(Event::Restart);
++}
++
++static void matrixReturn(UINT32 expected)
++{
++    const UINT32 actual = MainMenuScreenHandle();
++    word(actual);
++    check(actual == expected);
++}
++
++static void matrixDequeue(MatrixTrace& t, UINT16 type = 0, UINT32 key = 0)
++{
++    constexpr UINT32 mask = KEY_DOWN | KEY_UP | KEY_REPEAT;
++    if (type) t.next(Event::Dequeue, {mask, TRUE, type, key});
++    else t.next(Event::Dequeue, {mask, FALSE});
++}
++
++static void matrixDraw(MatrixTrace& t, bool render)
++{
++    if (render) {
++        t.next(Event::ClearMenu);
++        t.next(Event::RenderMenu, {BUTTON_ENABLED});
++    }
++    t.next(Event::RestoreButtons);
++    for (INT32 i = 0; i < NUM_MENU_ITEMS; ++i)
++        t.next(Event::DirtyButton, {UINT32(701 + 17 * i)});
++    t.next(Event::RenderButtons);
++    t.next(Event::EndFrame);
++}
++
++static void matrixFadeEnd(MatrixTrace& t)
++{
++    t.next(Event::InvalidateScreen);
++    t.next(Event::EndFrame);
++    t.next(Event::Cursor, {VIDEO_NO_CURSOR});
++}
++
++static void matrix()
++{
++    constexpr UINT32 top = std::numeric_limits<UINT32>::max();
++    for (UINT32 start : {0u, top - 4000u, top - 3999u, top - 1u, top}) {
++        const UINT32 end = start + 4000u;
++        for (UINT32 now : {0u, 1u, end - 1u, end, end + 1u, top - 1u, top})
++        for (UINT32 fade : {0u, 1u, 2u, 3u, top}) {
++            resetMenu();
++            guiSplashStartTime = start; guiSplashFrameFade = fade; menuClock = now;
++            queueInput(KEY_UP, '?');
++            matrixReturn(MAINMENU_SCREEN);
++            MatrixTrace t;
++            t.next(Event::Clock, {now});
++            if (now < end) {
++                t.next(Event::Cursor, {VIDEO_NO_CURSOR}); t.next(Event::Music, {MUSIC_NONE});
++                check(clockReads == 1); check(guiSplashFrameFade == fade);
++            } else if (fade) {
++                t.next(Event::Clock, {now});
++                if (fade > 2) t.next(Event::Shadow, {FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT});
++                else if (fade == 2) t.next(Event::Fill, {FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0});
++                else { t.next(Event::Clock, {now}); t.next(Event::Music, {MUSIC_MAIN_MENU}); }
++                matrixFadeEnd(t);
++                check(clockReads == (fade == 1 ? 3u : 2u)); check(guiSplashFrameFade == fade - 1u);
++            } else {
++                t.next(Event::Cursor, {CURSOR_NORMAL}); t.next(Event::InitMenu);
++                t.next(Event::Music, {MUSIC_MAIN_MENU}); matrixDraw(t, true);
++                matrixDequeue(t, KEY_UP, '?'); matrixDequeue(t);
++                check(clockReads == 1); check(guiSplashFrameFade == 0);
++            }
++            const bool normal = now >= end && fade == 0;
++            check(inputRead == (normal ? 1u : 0u)); check(bool(fInitialRender) == !normal);
++            check(bool(gfMainMenuScreenEntry) == !normal); check(!gfMainMenuScreenExit);
++            t.done(); snapshotMenu();
++        }
++    }
++    for (UINT32 secondFade : {0u, 1u, 2u, 5u})
++    for (UINT32 musicFade : {0u, 9u, top}) {
++        resetMenu();
++        menuClock = 0;
++        controls.firstClock = {{TRUE, 0x5678u}, {TRUE, 4u}};
++        controls.secondClock = {{TRUE, 17u}, {TRUE, secondFade}};
++        controls.musicFade = {TRUE, musicFade};
++        matrixReturn(MAINMENU_SCREEN);
++        MatrixTrace t;
++        t.next(Event::Clock, {0x5678u}); t.next(Event::Clock, {17u});
++        if (secondFade > 2) t.next(Event::Shadow, {FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT});
++        else if (secondFade == 2) t.next(Event::Fill, {FRAME_BUFFER, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0});
++        else { t.next(Event::Clock, {17u}); t.next(Event::Music, {MUSIC_MAIN_MENU}); }
++        matrixFadeEnd(t);
++        check(clockReads == (secondFade <= 1 ? 3u : 2u));
++        check(menuClock == 17u); check(guiSplashFrameFade == (secondFade <= 1 ? musicFade : secondFade) - 1u);
++        check(gfMainMenuScreenEntry); check(fInitialRender); t.done(); snapshotMenu();
++    }
++    for (INT8 id : {INT8(-128), INT8(-1), INT8(0), INT8(1), INT8(2), INT8(3), INT8(4), INT8(5), INT8(6), INT8(127)})
++    for (unsigned bits = 0; bits < 32; ++bits) {
++        resetMenu();
++        gbHandledMainMenu = id; is_networked = bool(bits & 1);
++        gfKeyState[ALT] = BOOLEAN(bool(bits & 2)); controls.toggleAlt = BOOLEAN(bool(bits & 4));
++        controls.saveDirResult = BOOLEAN(bool(bits & 8)); gfLoadGameUponEntry = BOOLEAN(bool(bits & 16));
++        const bool mp = id == NEW_MP_GAME, load = id == LOAD_GAME, sp = id == NEW_GAME;
++        const bool save = mp || ((sp || load) && is_networked);
++        const bool alt = bool(bits & 2) != (save && bool(bits & 4));
++        HandleMainMenuInput();
++        MatrixTrace t;
++        if (save) t.next(Event::InitSaveDir, {controls.saveDirResult});
++        if (sp || mp) t.next(Event::BackgroundMouseMask, {FALSE});
++        if (sp || mp || load) matrixReload(t);
++        check(gbHandledMainMenu == id); check(bool(gfKeyState[ALT]) == alt);
++        check(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS == (mp ? 7 : sp || load ? CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS : 203));
++        check(is_networked == (mp || (!sp && !load && bool(bits & 1))));
++        check(bool(fClientReceivedAllFiles) == !mp);
++        check(bool(gfLoadGameUponEntry) == (bool(bits & 16) || (load && alt)));
++        check(bool(gfMainMenuScreenExit) == (sp || mp));
++        check(guiMainMenuExitScreen == UINT32(mp ? MP_JOIN_SCREEN : sp ? GAME_INIT_OPTIONS_SCREEN : MAINMENU_SCREEN));
++        check(gfSaveGame); check(gfProgramIsRunning); t.done(); snapshotMenu();
++    }
++    for (int low : {0, 1, 2, 3, 4, 5, 6, 128, 255})
++    for (unsigned bits = 0; bits < 64; ++bits) {
++        resetMenu();
++        const bool enabled = bits & 1, clicked = bits & 2, up = bits & 4, down = bits & 8;
++        UINT32 flags = 0x80000000u | (enabled ? BUTTON_ENABLED : 0u) | (clicked ? BUTTON_CLICKED_ON : 0u);
++        button.uiFlags = flags;
++        std::intptr_t high = 0x5a00;
++        if constexpr (std::numeric_limits<std::intptr_t>::digits > 40)
++            high = static_cast<std::intptr_t>(std::uint64_t{0x123} << 32) + high;
++        button.UserData[0] = (bits & 16) ? high + low : low - 256;
++        if (bits & 32) controls.renderHandled = {TRUE, NEW_MP_GAME};
++        const int choice = (bits & 32) ? NEW_MP_GAME : low < 128 ? low : low - 256;
++        MenuButtonCallback(&button, 0x100 | (up ? MSYS_CALLBACK_REASON_LBUTTON_UP : 0)
++                                         | (down ? MSYS_CALLBACK_REASON_LBUTTON_DWN : 0));
++        MatrixTrace t;
++        if (enabled && up) {
++            t.next(Event::RenderMenu, {flags});
++            if (choice == NEW_MP_GAME) t.next(Event::InitSaveDir, {TRUE});
++            if (choice == NEW_GAME || choice == NEW_MP_GAME) t.next(Event::BackgroundMouseMask, {FALSE});
++            if (choice >= NEW_GAME && choice <= LOAD_GAME) matrixReload(t);
++            flags &= ~BUTTON_CLICKED_ON;
++        }
++        if (enabled && down) { t.next(Event::RenderMenu, {flags}); flags |= BUTTON_CLICKED_ON; }
++        check(button.uiFlags == flags);
++        check(gbHandledMainMenu == (enabled && up ? choice : enabled && down && (bits & 32) ? NEW_MP_GAME : -77));
++        check(is_networked == (enabled && up && choice == NEW_MP_GAME));
++        check(bool(gfMainMenuScreenExit) == (enabled && up && (choice == NEW_GAME || choice == NEW_MP_GAME)));
++        t.done(); snapshotMenu();
++    }
++    for (unsigned bits = 0; bits < 16; ++bits) {
++        resetMenu();
++        button.uiFlags = (bits & 1) ? BUTTON_ENABLED : BUTTON_CLICKED_ON;
++        if (bits & 2) controls.renderArea = {TRUE, {-32768, 32767, -1, 0}};
++        MenuButtonMoveCallback(&button, 0x100 | ((bits & 4) ? MSYS_CALLBACK_REASON_LOST_MOUSE : 0)
++                                             | ((bits & 8) ? MSYS_CALLBACK_REASON_GAIN_MOUSE : 0));
++        MatrixTrace t;
++        for (unsigned bit : {4u, 8u}) if (bits & bit) {
++            t.next(Event::RenderMenu, {(bits & 1) ? BUTTON_ENABLED : BUTTON_CLICKED_ON});
++            if (bits & 2) t.next(Event::InvalidateRegion, {UINT32(-32768), 32767, top, 0});
++            else t.next(Event::InvalidateRegion, {UINT32(-31), 17, 213, 129});
++        }
++        check(gbHandledMainMenu == -77); check(!gfMainMenuScreenExit);
++        check(button.Area.RegionTopLeftX == ((bits & 2) && (bits & 12) ? -32768 : -31));
++        t.done(); snapshotMenu();
++    }
++    for (int id : {-128, -1, 0, 1, 2, 3, 4, 5, 6, 127})
++    for (bool presetExit : {false, true}) {
++        resetMenu();
++        gbHandledMainMenu = INT8(id); gfMainMenuScreenExit = BOOLEAN(presetExit);
++        HandleMainMenuScreen();
++        MatrixTrace t;
++        if (id == LOAD_GAME || id == PREFERENCES) t.next(Event::PreviousScreen, {INTRO_SCREEN});
++        const bool page = id == LOAD_GAME || id == PREFERENCES || id == CREDITS;
++        check(guiMainMenuExitScreen == UINT32(id == LOAD_GAME ? SAVE_LOAD_SCREEN : id == PREFERENCES ? OPTIONS_SCREEN :
++                                             id == CREDITS ? CREDIT_SCREEN : MAINMENU_SCREEN));
++        check(gbHandledMainMenu == (page ? 0 : id)); check(bool(gfSaveGame) == (id != LOAD_GAME));
++        check(bool(gfMainMenuScreenExit) == (presetExit || page || id == QUIT));
++        check(bool(gfProgramIsRunning) == (id != QUIT)); check(gfMainMenuScreenEntry);
++        t.done(); snapshotMenu();
++    }
++    for (unsigned bits = 0; bits < 8; ++bits) {
++        resetMenu();
++        gfMainMenuScreenExit = TRUE; fInitialRender = BOOLEAN(!(bits & 1));
++        controls.initInitialRender = {TRUE, BOOLEAN(bool(bits & 1))};
++        controls.initExit = {TRUE, TRUE}; controls.initTarget = {TRUE, OPTIONS_SCREEN};
++        controls.musicInitialRender = {BOOLEAN(bool(bits & 2)), BOOLEAN(bool(bits & 4))};
++        matrixReturn(MAINMENU_SCREEN);
++        MatrixTrace t;
++        t.next(Event::Clock, {0x5678}); t.next(Event::Cursor, {CURSOR_NORMAL});
++        t.next(Event::InitMenu); t.next(Event::Music, {MUSIC_MAIN_MENU});
++        matrixDraw(t, (bits & 2) ? bool(bits & 4) : bool(bits & 1)); matrixDequeue(t);
++        check(!gfMainMenuScreenEntry); check(!gfMainMenuScreenExit); check(!fInitialRender);
++        check(guiMainMenuExitScreen == MAINMENU_SCREEN); t.done(); snapshotMenu();
++    }
++
++    for (unsigned bits = 0; bits < 8; ++bits) {
++        resetMenu();
++        gfMainMenuScreenEntry = FALSE;
++        fInitialRender = (bits & 1) != 0;
++        gfMainMenuScreenExit = (bits & 2) != 0;
++        guiMainMenuExitScreen = bits & 4 ? CREDIT_SCREEN : MAINMENU_SCREEN;
++        matrixReturn(guiMainMenuExitScreen);
++        MatrixTrace frame;
++        frame.next(Event::Clock, {0x5678});
++        frame.next(Event::Cursor, {CURSOR_NORMAL});
++        matrixDraw(frame, bits & 1);
++        matrixDequeue(frame);
++        if (bits & 2) frame.next(Event::ExitMenu);
++        check(bool(gfMainMenuScreenEntry) == bool(bits & 6));
++        check(!gfMainMenuScreenExit && !fInitialRender);
++        frame.done();
++        snapshotMenu();
++    }
++    for (UINT32 key = 0; key < 256; ++key) {
++        resetMenu();
++        gfMainMenuScreenEntry = FALSE;
++        fInitialRender = FALSE;
++        queueInput(KEY_UP, key);
++        const auto result = MainMenuScreenHandle();
++        word(result);
++        check(inputRead == 1 && !gfMainMenuScreenExit);
++        check(bool(gfProgramIsRunning) == (key != 'q'));
++        check(bool(gfSaveGame) == (key != 'c'));
++        const UINT32 target = key == 'n' ? GAME_INIT_OPTIONS_SCREEN : key == 'm' ? MP_JOIN_SCREEN :
++            key == 'o' ? OPTIONS_SCREEN : key == 's' ? CREDIT_SCREEN :
++            key == 'c' ? SAVE_LOAD_SCREEN : MAINMENU_SCREEN;
++        check(result == target);
++        check(bool(gfMainMenuScreenEntry) == (target != MAINMENU_SCREEN || key == 'q' || key == 'i'));
++        check(std::count(events.begin(), events.end(), Event::PendingScreen) == (key == 'i' ? 1 : 0));
++        snapshotMenu();
++    }
++    resetMenu();
++    queueInput(KEY_UP, 0x100u + 'n');
++    queueInput(KEY_UP, 0xffff0063u);
++    queueInput(KEY_UP, 0x10000u + 'o');
++    HandleMainMenuKeyboardInput();
++    check(gbHandledMainMenu == -77 && inputRead == 3 && events.size() == 4);
++    snapshotMenu();
++    resetMenu();
++    controls.toggleAlt = TRUE; controls.saveDirResult = FALSE;
++    for (const auto atom : {InputAtom{KEY_DOWN, 'q'}, {KEY_REPEAT, 'm'}, {KEY_DOWN | KEY_UP, 'i'},
++                            {KEY_UP, 'm'}, {KEY_UP, 'n'}, {KEY_UP, 'm'}, {KEY_UP, 'c'}, {KEY_UP, 'i'},
++                            {KEY_UP, 'o'}, {KEY_UP, 's'}, {KEY_UP, '?'}, {KEY_UP, 'q'}})
++        queueInput(atom.usEvent, atom.usParam);
++    matrixReturn(MP_JOIN_SCREEN);
++    MatrixTrace t;
++    t.next(Event::Clock, {0x5678}); t.next(Event::Cursor, {CURSOR_NORMAL});
++    t.next(Event::InitMenu); t.next(Event::Music, {MUSIC_MAIN_MENU}); matrixDraw(t, true);
++    for (const auto& atom : inputEvents) {
++        matrixDequeue(t, atom.usEvent, atom.usParam);
++        if (atom.usEvent != KEY_UP) continue;
++        if (atom.usParam == 'm' || atom.usParam == 'n' || atom.usParam == 'c') {
++            t.next(Event::InitSaveDir, {FALSE});
++            if (atom.usParam != 'c') t.next(Event::BackgroundMouseMask, {FALSE});
++            matrixReload(t);
++        } else if (atom.usParam == 'i') t.next(Event::PendingScreen, {INTRO_SCREEN});
++    }
++    matrixDequeue(t); t.next(Event::ExitMenu);
++    check(inputRead == inputEvents.size()); check(gbHandledMainMenu == QUIT); check(!gfProgramIsRunning);
++    check(!is_networked); check(!fClientReceivedAllFiles); check(!gfKeyState[ALT]); check(!gfLoadGameUponEntry);
++    check(gfSaveGame); check(gfMainMenuScreenEntry); check(!gfMainMenuScreenExit);
++    gbHandledMainMenu = -77; gfProgramIsRunning = TRUE;
++    controls.initInitialRender = {TRUE, TRUE}; controls.exitTarget = {TRUE, CREDIT_SCREEN};
++    queueInput(KEY_UP, 'i'); matrixReturn(CREDIT_SCREEN);
++    t.next(Event::Clock, {0x5678}); t.next(Event::Cursor, {CURSOR_NORMAL}); t.next(Event::InitMenu);
++    t.next(Event::Music, {MUSIC_MAIN_MENU}); matrixDraw(t, true);
++    matrixDequeue(t, KEY_UP, 'i'); t.next(Event::PendingScreen, {INTRO_SCREEN});
++    matrixDequeue(t); t.next(Event::ExitMenu);
++    check(gbHandledMainMenu == -77); check(gfMainMenuScreenEntry); check(!gfMainMenuScreenExit);
++    matrixReturn(MAINMENU_SCREEN);
++    t.next(Event::Clock, {0x5678}); t.next(Event::Cursor, {CURSOR_NORMAL}); t.next(Event::InitMenu);
++    t.next(Event::Music, {MUSIC_MAIN_MENU}); matrixDraw(t, true); matrixDequeue(t);
++    check(!gfMainMenuScreenEntry); check(!gfMainMenuScreenExit); check(gfProgramIsRunning);
++    t.done(); snapshotMenu();
++}
++
++#ifdef P710_RUST_PLATFORM
++template<class T> static constexpr bool abi_u8() {
++    if constexpr (std::is_enum_v<T>) return abi_u8<std::underlying_type_t<T>>();
++    else return sizeof(T) == 1 && alignof(T) == 1 && std::numeric_limits<T>::is_integer &&
++                !std::numeric_limits<T>::is_signed && std::numeric_limits<T>::digits == 8;
++}
++template<class T, std::size_t N> static void abi_codes(const T (&a)[N]) {
++    check(abi_u8<T>());
++    for (std::size_t i = 0; i < N; ++i) check(static_cast<unsigned>(a[i]) == i);
++}
++static std::int8_t abi_i8(unsigned b) {
++    return static_cast<std::int8_t>(static_cast<int>(b & 255u) - ((b & 128u) ? 256 : 0));
++}
++static void abi() {
++    using U = std::uint32_t;
++    using B = std::uint8_t;
++    using I = std::int32_t;
++    constexpr U hi = std::numeric_limits<U>::max();
++    const MenuFrame f[] = {MenuFrame_Done, MenuFrame_Wait, MenuFrame_Tick, MenuFrame_Shade,
++        MenuFrame_Black, MenuFrame_Music, MenuFrame_Splash, MenuFrame_Cursor, MenuFrame_Enter,
++        MenuFrame_Draw, MenuFrame_Buttons, MenuFrame_Keys, MenuFrame_Choose, MenuFrame_Leave,
++        MenuFrame_Rearm, MenuFrame_Return};
++    const MenuKey k[] = {MenuKey_New, MenuKey_Multi, MenuKey_Load, MenuKey_Options,
++        MenuKey_Credits, MenuKey_Quit, MenuKey_Intro, MenuKey_Ignore};
++    const MenuChoice c[] = {MenuChoice_Stop, MenuChoice_Deferred, MenuChoice_NewSlots,
++        MenuChoice_LoadSlots, MenuChoice_Join, MenuChoice_ResetNew, MenuChoice_ResetLoad,
++        MenuChoice_StartNew, MenuChoice_StartJoin, MenuChoice_AltLoad, MenuChoice_Settings,
++        MenuChoice_Saved, MenuChoice_Options, MenuChoice_Credits, MenuChoice_Quit};
++    const MenuService s[] = {MenuService_Done, MenuService_Strategy, MenuService_Movement,
++        MenuService_Faces, MenuService_Settings, MenuService_FreeExternal, MenuService_Points,
++        MenuService_External, MenuService_Features, MenuService_Traits, MenuService_Accuracy,
++        MenuService_Taunts, MenuService_Helicopter, MenuService_Morale, MenuService_Reputation,
++        MenuService_Creatures, MenuService_Rebel, MenuService_Expansion, MenuService_Sight,
++        MenuService_Restart};
++    abi_codes(f); abi_codes(k); abi_codes(c); abi_codes(s);
++    check(sizeof(Ja2MenuButton) == 4 && alignof(Ja2MenuButton) == 1 &&
++          offsetof(Ja2MenuButton, choice) == 0 && offsetof(Ja2MenuButton, release) == 1 &&
++          offsetof(Ja2MenuButton, press) == 2 && offsetof(Ja2MenuButton, redraws) == 3);
++    check(std::numeric_limits<decltype(Ja2MenuButton::choice)>::is_integer &&
++          std::numeric_limits<decltype(Ja2MenuButton::choice)>::is_signed &&
++          std::numeric_limits<decltype(Ja2MenuButton::choice)>::digits == 7 &&
++          abi_u8<decltype(Ja2MenuButton::release)>() && abi_u8<decltype(Ja2MenuButton::press)>() &&
++          abi_u8<decltype(Ja2MenuButton::redraws)>());
++
++    // Die Referenz prüft die Zeitgrenze mit 64 Bit und reduziert das Ergebnis auf 32 Bit.
++    const unsigned next[] = {1, 0, 5, 6, 6, 6, 0, 10, 10, 10, 11, 12, 15, 15, 15, 0};
++    auto frame = [&](B p, B bits) {
++        unsigned want = p < 16 ? next[p] : 0;
++        if (p == 7) want = (bits & 1) ? 8 : (bits & 2) ? 9 : 10;
++        if (p == 8) want = (bits & 2) ? 9 : 10;
++        if (p == 12 || p == 13) want = (p == 12 && (bits & 4)) ? 13 : (bits & 8) ? 14 : 15;
++        check(ja2_platform_menu_frame(p, 0, 0, 1, bits) == f[want]);
++    };
++    for (unsigned p = 0; p < 256; ++p) { frame(B(p), 0); frame(B(p), 255); }
++    for (B p : {7, 8, 12, 13})
++        for (unsigned b = 0; b < 16; ++b)
++            for (unsigned noise : {0, 16, 32, 64, 128, 240}) frame(p, B(b | noise));
++    for (U fade : {0u, 1u, 2u, 3u, 4u, 0x80000000u, hi}) {
++        check(ja2_platform_menu_frame(2, 0, 0, fade, 255) == f[fade <= 1 ? 5 : fade == 2 ? 4 : 3]);
++        for (U start : {0u, 1u, hi - 4000u, hi - 3999u, hi - 3998u, hi}) {
++            const U limit = U((std::uint64_t(start) + 4000u) % (std::uint64_t{1} << 32));
++            for (U now : {0u, hi, limit - 1u, limit, limit + 1u})
++                check(ja2_platform_menu_frame(0, now, start, fade, 255) ==
++                      f[now < limit ? 1 : fade != 0 ? 2 : 7]);
++        }
++    }
++    B phase = 0;
++    auto step = [&](U now, U fade, B bits, unsigned want) {
++        const auto got = ja2_platform_menu_frame(phase, now, 0, fade, bits);
++        check(got == f[want]); phase = B(got);
++    };
++    step(4000, 0, 0, 7); step(0, 99, 1, 8); step(0, 99, 2, 9); step(0, 99, 0, 10);
++    step(0, 0, 0, 11); step(0, 0, 0, 12); step(0, 0, 4, 13); step(0, 0, 8, 14);
++    step(0, 0, 0, 15); step(0, 0, 255, 0);
++    step(4000, 1, 0, 2); step(0, 3, 0, 3); step(0, 0, 255, 6); step(0, 0, 255, 0);
++
++    // Ereignisbreite und Parameterbreite getrennt prüfen.
++    constexpr char keys[] = "nmcosqi";
++    for (unsigned e = 0; e < 65536; ++e)
++        check(ja2_platform_menu_key(std::uint16_t(e), U(keys[e % 7])) == k[e == 2 ? 2 : 7]);
++    for (U v = 0; v < 256; ++v) {
++        unsigned want = 7;
++        for (unsigned j = 0; j < 7; ++j) if (v == U(keys[j])) want = j;
++        check(ja2_platform_menu_key(2, v) == k[want]);
++    }
++    for (unsigned j = 0; j < 7; ++j)
++        for (unsigned bit = 8; bit < 32; ++bit)
++            check(ja2_platform_menu_key(2, U(keys[j]) | (U{1} << bit)) == k[7]);
++
++    // Alle niedrigen Reason-Bits, dazu positive und negative hohe Bits.
++    auto button = [&](U id, U flags, I reason) {
++        const auto got = ja2_platform_menu_button(id, flags, reason);
++        const U r = U(reason);
++        check(got.choice == abi_i8(id) && got.release == ((flags & 1) && (r & 8)) &&
++              got.press == ((flags & 1) && (r & 4)) && got.redraws == ((r >> 6) & 1) + ((r >> 7) & 1));
++    };
++    for (unsigned b = 0; b < 256; ++b)
++        for (I high : {0, 0x7fffff00, std::numeric_limits<I>::min(), -256})
++            for (U flags : {0u, 1u, hi - 1u, hi}) button(b, flags, high + I(b));
++    for (U id : {0u, 127u, 128u, 255u, 256u, hi})
++        for (unsigned bit = 0; bit < 32; ++bit) {
++            button(id, U{1} << bit, -1); button(id, hi ^ (U{1} << bit), -1);
++        }
++
++    // Sofortwahl und verzögerte Wahl haben getrennte Tabellen.
++    const unsigned first[] = {2, 4, 3}, deferred[] = {0, 0, 11, 12, 13, 14};
++    const unsigned follow[] = {0, 0, 7, 10, 8, 7, 10, 10, 10, 10};
++    for (unsigned p = 0; p < 256; ++p)
++        for (unsigned v = 0; v < 256; ++v) {
++            const unsigned want = p == 0 ? (v < 3 ? first[v] : 0) :
++                p == 1 ? (v < 6 ? deferred[v] : 0) : p < 10 ? follow[p] : 0;
++            check(ja2_platform_menu_choice(B(p), abi_i8(v), 0, 0) == c[want]);
++        }
++    for (unsigned b = 0; b < 256; ++b) {
++        check(ja2_platform_menu_choice(2, -128, B(b), 255) == c[b ? 5 : 7]);
++        check(ja2_platform_menu_choice(3, -1, B(b), 128) == c[b ? 6 : 9]);
++        check(ja2_platform_menu_choice(3, 0, 0, B(b)) == c[b ? 9 : 10]);
++        check(ja2_platform_menu_choice(6, 5, 255, B(b)) == c[b ? 9 : 10]);
++        check(ja2_platform_menu_style(16, B(b)) == s[b ? 17 : 18]);
++        check(ja2_platform_menu_style(17, B(b)) == s[18]);
++    }
++    for (B alt : {0, 128, 255}) {
++        const auto load = ja2_platform_menu_choice(0, 2, 255, B(!alt));
++        check(load == c[3]);
++        const auto reset = ja2_platform_menu_choice(B(load), -1, 255, B(!alt));
++        check(reset == c[6]);
++        check(ja2_platform_menu_choice(B(reset), 0, 0, alt) == c[alt ? 9 : 10]);
++    }
++    for (unsigned p = 0; p < 256; ++p)
++        for (B exp : {0, 255})
++            check(ja2_platform_menu_style(B(p), exp) == s[p == 16 && !exp ? 18 : p < 19 ? p + 1 : 0]);
++}
++#endif
++
++#ifdef P710_RUST_PLATFORM
++namespace menu_probe {
++enum class Mode { off, control, frame, key, button, choice, style };
++static Mode mode = Mode::off;
++static unsigned budget;
++static void step()
++{
++    if (mode == Mode::off) return;
++    if (budget == 0) throw std::runtime_error("Aufrufgrenze der Menüprobe überschritten");
++    --budget;
++}
++
++extern "C" decltype(ja2_platform_menu_frame) __real_ja2_platform_menu_frame;
++extern "C" decltype(ja2_platform_menu_key) __real_ja2_platform_menu_key;
++extern "C" decltype(ja2_platform_menu_button) __real_ja2_platform_menu_button;
++extern "C" decltype(ja2_platform_menu_choice) __real_ja2_platform_menu_choice;
++extern "C" decltype(ja2_platform_menu_style) __real_ja2_platform_menu_style;
++
++extern "C" MenuFrame __wrap_ja2_platform_menu_frame(UINT8 p, UINT32 n, UINT32 s, UINT32 f, UINT8 bits)
++{
++    step();
++    const auto r = __real_ja2_platform_menu_frame(p, n, s, f, bits);
++    return mode == Mode::frame && p == 0 && r == MenuFrame_Cursor ? MenuFrame_Wait : r;
++}
++extern "C" MenuKey __wrap_ja2_platform_menu_key(UINT16 e, UINT32 c)
++{
++    step();
++    const auto r = __real_ja2_platform_menu_key(e, c);
++    return mode == Mode::key && e == KEY_UP && c == 'o' && r == MenuKey_Options ? MenuKey_Credits : r;
++}
++extern "C" Ja2MenuButton __wrap_ja2_platform_menu_button(UINT32 id, UINT32 bits, INT32 why)
++{
++    step();
++    auto r = __real_ja2_platform_menu_button(id, bits, why);
++    if (mode == Mode::button && r.release) r.release = 0;
++    if (mode == Mode::button && r.redraws == 1) r.redraws = 2;
++    return r;
++}
++extern "C" MenuChoice __wrap_ja2_platform_menu_choice(UINT8 p, INT8 c, UINT8 net, UINT8 alt)
++{
++    step();
++    const auto r = __real_ja2_platform_menu_choice(p, c, net, alt);
++    return mode == Mode::choice && p == MenuChoice_ResetLoad && alt && r == MenuChoice_AltLoad
++        ? MenuChoice_Settings : r;
++}
++extern "C" MenuService __wrap_ja2_platform_menu_style(UINT8 p, UINT8 e)
++{
++    step();
++    const auto r = __real_ja2_platform_menu_style(p, e);
++    return mode == Mode::style && p == MenuService_Movement && r == MenuService_Faces
++        ? MenuService_Done : r;
++}
++
++static void dispatch()
++{
++    check(mode == Mode::off);
++    struct Disarm { ~Disarm() { mode = Mode::off; } } disarm;
++    const auto reset = [](Mode next) {
++        resetMenu();
++        ::button.uiFlags |= BUTTON_CLICKED_ON;
++        ::button.UserData[0] = NEW_GAME;
++        guiSplashStartTime = 0;
++        menuClock = 4000;
++        gfMainMenuScreenEntry = fInitialRender = FALSE;
++        budget = 128; mode = next;
++    };
++    const auto saw = [](Event e) { return std::find(events.begin(), events.end(), e) != events.end(); };
++
++    for (bool altered : {false, true}) {
++        reset(altered ? Mode::frame : Mode::control);
++        check(MainMenuScreenHandle() == MAINMENU_SCREEN);
++        const std::vector<UINT32> cursor{altered ? VIDEO_NO_CURSOR : CURSOR_NORMAL};
++        check(events.size() >= 2 && events[0] == Event::Clock && events[1] == Event::Cursor);
++        check(eventArgs[1] == cursor && saw(Event::RenderButtons) != altered);
++        if (altered) {
++            check(events == std::vector<Event>{Event::Clock, Event::Cursor, Event::Music});
++            check(eventArgs[2] == std::vector<UINT32>{MUSIC_NONE});
++        }
++
++        reset(altered ? Mode::key : Mode::control);
++        gfMainMenuScreenEntry = TRUE;
++        controls.initInitialRender = {TRUE, TRUE};
++        queueInput(KEY_UP, 'o');
++        check(MainMenuScreenHandle() == (altered ? CREDIT_SCREEN : OPTIONS_SCREEN));
++        check(saw(Event::InitMenu) && saw(Event::RenderMenu) && saw(Event::ExitMenu));
++        check(saw(Event::PreviousScreen) != altered && gfMainMenuScreenEntry && !gfMainMenuScreenExit);
++
++        reset(altered ? Mode::button : Mode::control);
++        MenuButtonCallback(&::button, MSYS_CALLBACK_REASON_LBUTTON_UP);
++        check(gbHandledMainMenu == (altered ? -77 : NEW_GAME));
++        check(guiMainMenuExitScreen == (altered ? MAINMENU_SCREEN : GAME_INIT_OPTIONS_SCREEN));
++        check(bool(::button.uiFlags & BUTTON_CLICKED_ON) == altered);
++        events.clear(); eventArgs.clear();
++        MenuButtonMoveCallback(&::button, MSYS_CALLBACK_REASON_GAIN_MOUSE);
++        check(events == (altered ? std::vector<Event>{Event::RenderMenu, Event::InvalidateRegion,
++                                                     Event::RenderMenu, Event::InvalidateRegion}
++                                 : std::vector<Event>{Event::RenderMenu, Event::InvalidateRegion}));
++        check(eventArgs.back() == std::vector<UINT32>{static_cast<UINT32>(-31), 17, 213, 129});
++
++        reset(altered ? Mode::choice : Mode::control);
++        gbHandledMainMenu = LOAD_GAME; is_networked = true; controls.toggleAlt = TRUE;
++        HandleMainMenuInput();
++        check(!is_networked && gfKeyState[ALT] && bool(gfLoadGameUponEntry) != altered);
++        check(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS == CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS);
++        const auto save = std::find(events.begin(), events.end(), Event::InitSaveDir);
++        const auto style = std::find(events.begin(), events.end(), Event::StrategicEngine);
++        check(save != events.end() && style != events.end() && save < style);
++
++        reset(altered ? Mode::style : Mode::control);
++        InitDependingGameStyleOptions();
++        const std::vector<Event> prefix{Event::StrategicEngine, Event::MovementCosts};
++        check(events.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), events.begin()));
++        if (altered) check(events == prefix);
++        else check(events.size() > 2 && events[2] == Event::FaceGear && saw(Event::SightRange) && events.back() == Event::Restart);
++    }
++    reset(Mode::control);
++    guiSplashFrameFade = 3; controls.secondClock.fade = {TRUE, 2};
++    check(MainMenuScreenHandle() == MAINMENU_SCREEN);
++    check(clockReads == 2 && saw(Event::Fill) && !saw(Event::Shadow));
++    check(saw(Event::InvalidateScreen) && guiSplashFrameFade == 1);
++}
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    try {
++        if (mode == "--matrix" || mode == "--record") matrix();
++#ifdef P710_RUST_PLATFORM
++        else if (mode == "--abi") abi();
++        else if (mode == "--dispatch") menu_probe::dispatch();
++#endif
++        else return 2;
++        if (mode == "--record")
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++        std::printf("%u native menu checks passed\n", checks);
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "menu: %s\n", e.what());
++        return 1;
++    }
++}

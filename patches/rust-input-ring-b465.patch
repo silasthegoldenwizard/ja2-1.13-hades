@@ -1,0 +1,663 @@
+diff --git a/sgp/NativeInput.cpp b/sgp/NativeInput.cpp
+index abb4cef..c2c0b77 100644
+--- a/sgp/NativeInput.cpp
++++ b/sgp/NativeInput.cpp
+@@ -24,8 +24,12 @@ BOOLEAN gfSGPInputReceived=FALSE, gfTrackMousePos=FALSE;
+ namespace {
+ 
+ std::uint64_t resetGeneration=0;
++#ifdef P710_RUST_INPUT
++Ja2InputRing ring{};
++#else
+ std::array<InputAtom,256> fifo{};
+ std::size_t head=0, tail=0, count=0;
++#endif
+ bool active=false, focused=false, terminal=false;
+ SDL_WindowID bound=0;
+ UINT16 modifiers=0;
+@@ -38,26 +42,24 @@ std::array<int,SDL_SCANCODE_COUNT> heldScan{};
+ std::array<unsigned,256> heldCount{};
+ UINT32 position() { return static_cast<UINT16>(gusMouseXPos) | (static_cast<UINT32>(static_cast<UINT16>(gusMouseYPos))<<16); }
+ UINT32 translated(unsigned key) { return gsKeyTranslationTable[key+((modifiers & SHIFT_DOWN)==TRUE ? 256u : 0u)]; }
+-void discard() { head=tail=count=0; }
+ #ifdef P710_RUST_INPUT
+-enum class QueueOp : UINT8 { Push, Pop, Filter, Peek, Mouse };
++enum class QueueOp : UINT8 { Push, Pop, Filter, Peek, Mouse, Discard, Empty, Available };
+ bool queueStep(QueueOp op, InputAtom* atom=nullptr, UINT32 mask=0) {
+-    static_assert(fifo.size()==256);
+-    if (head>=fifo.size() || tail>=fifo.size() || count>fifo.size()) return false;
+-    const UINT16 front=count && op!=QueueOp::Push ? fifo[head].usEvent : 0;
+-    const auto next=ja2_input_queue(static_cast<UINT16>(head),static_cast<UINT16>(tail),
+-                                    static_cast<UINT16>(count),front,mask,static_cast<UINT8>(op));
+-    if (next.head>=fifo.size() || next.tail>=fifo.size() || next.count>fifo.size()) return false;
++    Ja2InputAtom incoming{};
+     if (op==QueueOp::Push) {
+-        if (!atom || !next.success) return false;
+-        fifo[tail]={static_cast<UINT32>(SDL_GetTicks()),modifiers,atom->usEvent,atom->usParam,atom->uiParam};
+-    } else if (next.copy) {
+-        if (!atom || !count) return false;
+-        *atom=fifo[head];
++        if (!atom || !ja2_input_queue(&ring,{},0,static_cast<UINT8>(QueueOp::Available)).success) return false;
++        incoming={static_cast<UINT32>(SDL_GetTicks()),modifiers,atom->usEvent,atom->usParam,atom->uiParam};
++    }
++    const auto result=ja2_input_queue(&ring,incoming,mask,static_cast<UINT8>(op));
++    if (result.copy && atom) {
++        const auto& a=result.atom;
++        *atom={a.time,a.state,a.event,a.param,a.point};
+     }
+-    head=next.head; tail=next.tail; count=next.count;
+-    return next.success!=0;
++    return result.success!=0;
+ }
++void discard() { queueStep(QueueOp::Discard); }
++#else
++void discard() { head=tail=count=0; }
+ #endif
+ #ifdef P710_RUST_INPUT
+ static_assert(SDL_BUTTON_LEFT == 1 && SDL_BUTTON_MIDDLE == 2 && SDL_BUTTON_RIGHT == 3 &&
+@@ -80,18 +82,13 @@ void release(bool flush)
+     if (resetGeneration!=std::numeric_limits<std::uint64_t>::max()) ++resetGeneration;
+ #ifdef P710_RUST_INPUT
+     Ja2InputReset state{};
+-    static_assert(std::size(state.keys) == std::size(gfKeyState) && std::size(state.pending.events) == fifo.size());
++    static_assert(std::size(state.keys) == std::size(gfKeyState) && std::size(state.pending.events) == std::size(ring.cells));
+     std::copy_n(gfKeyState,std::size(state.keys),state.keys);
+     std::copy_n(gsKeyTranslationTable,std::size(state.translation),state.translation);
+     state.buttons = buttonMask();
+     state.flush = flush;
+     if (flush) {
+-        state.pending.count = static_cast<UINT32>(count);
+-        for (std::size_t i = 0; i < count; ++i) {
+-            const auto& atom = fifo[(head+i)%fifo.size()];
+-            state.pending.events[i] = atom.usEvent;
+-            state.pending.params[i] = atom.usParam;
+-        }
++        state.pending = ja2_input_queue_pending(&ring);
+         discard();
+     }
+ #else
+@@ -380,7 +377,11 @@ bool DequeueNativeGameMouseEvent(InputAtom* out) {
+     *out=fifo[head]; head=(head+1)%fifo.size(); --count; return true;
+ #endif
+ }
++#ifdef P710_RUST_INPUT
++bool NativeInputQueueEmpty() { return queueStep(QueueOp::Empty); }
++#else
+ bool NativeInputQueueEmpty() { return count==0; }
++#endif
+ }
+ extern "C" BOOLEAN InitializeInputManager(void)
+ {
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 628f08a..428c60e 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -892,9 +892,10 @@ if(P710_IMAGES)
+     list(APPEND P710_NATIVE_TARGETS p710_native_keyboard_tests)
+     list(APPEND P710_NATIVE_EXECUTABLES p710_native_keyboard_tests)
+     add_test(NAME input.keyboard_matrix COMMAND p710_native_keyboard_tests --matrix)
+-    target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
++    target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=SDL_GetTicks" "LINKER:--wrap=_ZN3sgp20NativeVideoInputInfoERjRiS1_S1_S1_"
+       "LINKER:--wrap=_ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePresentationGeometryE")
+     add_test(NAME input.mouse_matrix COMMAND p710_native_keyboard_tests --mouse)
++    add_test(NAME input.ring_sequence COMMAND p710_native_keyboard_tests --ring)
+     add_test(NAME input.queue_matrix COMMAND p710_native_keyboard_tests --queue)
+     if(P710_RUST_INPUT)
+       foreach(target IN ITEMS p710_input p710_native_keyboard_tests)
+@@ -902,7 +903,7 @@ if(P710_IMAGES)
+         target_compile_definitions(${target} PRIVATE P710_RUST_INPUT)
+         target_link_libraries(${target} PUBLIC ja2_input_ffi)
+       endforeach()
+-      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release queue inside)
++      foreach(symbol IN ITEMS decode modifiers step direct binding button wheel is_mouse release queue queue_pending inside)
+         target_link_options(p710_native_keyboard_tests PRIVATE "LINKER:--wrap=ja2_input_${symbol}")
+       endforeach()
+       add_test(NAME input.keyboard_abi COMMAND p710_native_keyboard_tests --abi)
+diff --git a/tests/native-core/native_keyboard_tests.cpp b/tests/native-core/native_keyboard_tests.cpp
+index f215efa..e3baecc 100644
+--- a/tests/native-core/native_keyboard_tests.cpp
++++ b/tests/native-core/native_keyboard_tests.cpp
+@@ -14,8 +14,35 @@ constexpr SDL_Scancode ms[]={SDL_SCANCODE_LSHIFT,SDL_SCANCODE_RSHIFT,
+ constexpr SDL_Keymod num[]={0,SDL_KMOD_NUM};
+ constexpr UINT32 xy=0x34561234u;
+ 
++constexpr std::size_t queueCapacity=256;
++#ifdef P710_RUST_INPUT
++auto& head=ring.head;
++auto& tail=ring.tail;
++auto& count=ring.count;
++InputAtom queueSlot(std::size_t index) {
++    const auto& a=ring.cells[index];
++    return {a.time,a.state,a.event,a.param,a.point};
++}
++void setSlot(std::size_t index,InputAtom a) {
++    ring.cells[index]={a.uiTimeStamp,a.usKeyState,a.usEvent,a.usParam,a.uiParam};
++}
++#else
++InputAtom queueSlot(std::size_t index) { return fifo[index]; }
++void setSlot(std::size_t index,InputAtom a) { fifo[index]=a; }
++#endif
++std::array<InputAtom,queueCapacity> queueSlots() {
++    std::array<InputAtom,queueCapacity> slots{};
++    for (std::size_t i=0;i<slots.size();++i) slots[i]=queueSlot(i);
++    return slots;
++}
++
+ void reset() {
+-    resetGeneration=0; fifo.fill({}); head=tail=count=0;
++    resetGeneration=0;
++#ifdef P710_RUST_INPUT
++    ring={};
++#else
++    fifo.fill({}); head=tail=count=0;
++#endif
+     active=focused=true; terminal=false; bound=1; modifiers=0;
+     requestedRestriction={}; restrictionRequested=false; restrictionGeometry={};
+     sides.fill(false); heldScan.fill(0); heldCount.fill(0);
+@@ -33,9 +60,9 @@ void snapshot() {
+     for (auto v:heldCount) mix(v);
+     for (auto v:gfKeyState) mix(v);
+     mix(head); mix(tail); mix(count);
+-    check(count<=fifo.size() && head<fifo.size() && tail<fifo.size());
++    check(count<=queueCapacity && head<queueCapacity && tail<queueCapacity);
+     for (std::size_t i=0;i<count;++i) {
+-        const auto& a=fifo[(head+i)%fifo.size()];
++        const auto& a=queueSlot((head+i)%queueCapacity);
+         mix(a.usKeyState); mix(a.usEvent); mix(a.usParam); mix(a.uiParam);
+     }
+ }
+@@ -57,10 +84,10 @@ void state(int scan, int h, unsigned bits, bool received) {
+     }
+ }
+ void queued(std::size_t before, UINT16 event=0, int h=0) {
+-    check(head==0 && count==before+(event!=0) && tail==count%fifo.size());
++    check(head==0 && count==before+(event!=0) && tail==count%queueCapacity);
+     if (!event) return;
+     check(h>0 && h<=256);
+-    const auto& a=fifo[before];
++    const auto& a=queueSlot(before);
+     const auto value=gsKeyTranslationTable[h-1+((modifiers&SHIFT_DOWN)==TRUE?256:0)];
+     check(a.usKeyState==modifiers && a.usEvent==event && a.usParam==value && a.uiParam==xy);
+ }
+@@ -102,11 +129,11 @@ void matrix() {
+     key(SDL_SCANCODE_KP_ENTER,false); queued(3); check(!binding(13));
+ 
+     reset();
+-    for (UINT32 i=0;i<fifo.size();++i) QueueEvent(KEY_UP,i,xy);
++    for (UINT32 i=0;i<queueCapacity;++i) QueueEvent(KEY_UP,i,xy);
+     key(SDL_SCANCODE_RETURN,true); state(SDL_SCANCODE_RETURN,14,0,true); queued(256);
+     key(SDL_SCANCODE_RETURN,false); state(-1,0,0,true); queued(256);
+-    for (std::size_t i=0;i<fifo.size();++i)
+-        check(fifo[i].usKeyState==0 && fifo[i].usEvent==KEY_UP && fifo[i].usParam==i && fifo[i].uiParam==xy);
++    for (std::size_t i=0;i<queueCapacity;++i)
++        check(queueSlot(i).usKeyState==0 && queueSlot(i).usEvent==KEY_UP && queueSlot(i).usParam==i && queueSlot(i).uiParam==xy);
+ 
+     reset();
+     for (unsigned j=0;j<6;j+=2) {
+@@ -226,7 +253,7 @@ void dispatch() {
+     check(modifiers == CTRL_DOWN && !gfKeyState[SHIFT] && gfKeyState[CTRL]);
+     reset(); mutations = 3;
+     key(SDL_SCANCODE_A,true);
+-    check(count == 1 && fifo[0].usEvent == KEY_UP && gfKeyState[65]);
++    check(count == 1 && queueSlot(0).usEvent == KEY_UP && gfKeyState[65]);
+     mutations = 4;
+     check(sgp::NativeBindingKeyDown(1));
+     mutations = 5;
+@@ -254,6 +281,113 @@ extern "C" bool __wrap__ZN3sgp31NativeVideoPresentationGeometryERNS_26NativePres
+ }
+ 
+ namespace input_test {
++extern "C" Uint64 SDLCALL __real_SDL_GetTicks();
++static bool ringClockActive = false;
++static Uint64 ringClockCalls = 0;
++extern "C" Uint64 SDLCALL __wrap_SDL_GetTicks() {
++    return ringClockActive ? 0xffffff01ULL + ringClockCalls++ : __real_SDL_GetTicks();
++}
++
++void ringSequence(bool record) {
++    struct ClockScope {
++        ClockScope() { ringClockCalls = 0; ringClockActive = true; }
++        ~ClockScope() { ringClockActive = false; }
++    } clockScope;
++    auto le = [&](Uint64 value, unsigned bytes) {
++        if (record) for (; bytes; --bytes, value >>= 8)
++            std::cout.put(static_cast<char>(value & 255u));
++    };
++    auto emit = [&](const InputAtom& a) {
++        le(a.uiTimeStamp, 4); le(a.usKeyState, 2); le(a.usEvent, 2);
++        le(a.usParam, 4); le(a.uiParam, 4);
++    };
++    auto stage = [&] {
++        le(head, 4); le(tail, 4); le(count, 4); le(ringClockCalls, 8);
++        for (std::size_t i = 0; i < 256; ++i) emit(queueSlot(i));
++    };
++    auto same = [&](const InputAtom& a, const InputAtom& b) {
++        check(a.uiTimeStamp == b.uiTimeStamp && a.usKeyState == b.usKeyState &&
++              a.usEvent == b.usEvent && a.usParam == b.usParam && a.uiParam == b.uiParam);
++    };
++    auto cursor = [&](unsigned h, unsigned t, unsigned n, Uint64 calls) {
++        check(head == h && tail == t && count == n && ringClockCalls == calls);
++    };
++    InputAtom saved[256]{};
++    auto save = [&] { for (std::size_t i = 0; i < 256; ++i) saved[i] = queueSlot(i); };
++    auto intact = [&] { for (std::size_t i = 0; i < 256; ++i) same(queueSlot(i), saved[i]); };
++    auto push = [&](UINT16 e, UINT32 p, UINT32 point) {
++        const auto slot = tail;
++        const auto calls = ringClockCalls;
++        QueueEvent(e, p, point);
++        check(ringClockCalls == calls + 1);
++        same(queueSlot(slot), InputAtom{static_cast<UINT32>(0xffffff01ULL + calls), modifiers, e, p, point});
++    };
++    const InputAtom sentinel{0x76543210u, 0x1234u, 0x5678u, 0x89abcdefu, 0xfedcba98u};
++    InputAtom out = sentinel;
++    auto done = [&](const InputAtom& expected) { same(out, expected); stage(); emit(out); };
++
++    reset();
++    cursor(0, 0, 0, 0); check(sgp::NativeInputQueueEmpty()); intact(); stage();
++    modifiers = 3;
++    for (UINT32 i = 0; i < 255; ++i)
++        push(i == 3 ? LEFT_BUTTON_UP : KEY_DOWN, 0x81000000u + i, 0x12340000u + i);
++    cursor(0, 255, 255, 255); check(queueSlot(254).uiTimeStamp == 0xffffffffu); stage();
++    push(KEY_UP, 0x810000ffu, 0x123400ffu);
++    cursor(0, 0, 256, 256); check(queueSlot(255).uiTimeStamp == 0); stage();
++    save(); QueueEvent(KEY_UP, 0xdeadc0deu, 0x56780001u);
++    cursor(0, 0, 256, 256); intact(); stage();
++    for (unsigned i = 0; i < 2; ++i) {
++        const InputAtom expected = queueSlot(i);
++        out = sentinel; check(DequeueEvent(&out));
++        cursor(i + 1, i, 255, 256 + i); done(expected);
++        push(KEY_UP, 0xa0000000u + i, 0x43210000u + i);
++        cursor(i + 1, i + 1, 256, 257 + i); stage();
++    }
++    save();
++    const UINT32 miss = KEY_UP | LEFT_BUTTON_UP;
++    const UINT32 hit = KEY_DOWN | KEY_UP;
++    check(!PeekSpecificEvent(miss)); cursor(2, 2, 256, 258); intact(); stage();
++    out = sentinel; check(!DequeueSpecificEvent(&out, miss));
++    cursor(2, 2, 256, 258); intact(); done(saved[2]);
++    out = sentinel; check(!sgp::DequeueNativeGameMouseEvent(&out));
++    cursor(2, 2, 256, 258); intact(); done(sentinel);
++    check(PeekSpecificEvent(hit)); cursor(2, 2, 256, 258); intact(); stage();
++    out = sentinel; check(DequeueSpecificEvent(&out, hit));
++    cursor(3, 2, 255, 258); done(saved[2]);
++    out = sentinel; check(sgp::DequeueNativeGameMouseEvent(&out));
++    cursor(4, 2, 254, 258); done(saved[3]);
++
++    reset(); cursor(0, 0, 0, 258); stage();
++    head = tail = 253; modifiers = 5;
++    const UINT32 p = 0x81234567u, q = 0xfedc4567u;
++    push(KEY_DOWN, p, 0x11110001u);
++    push(KEY_UP, p, 0x11110002u);
++    push(LEFT_BUTTON_UP, p, 0x11110003u);
++    modifiers = 6;
++    push(KEY_UP, p, 0x11110004u);
++    push(KEY_UP, q, 0x11110005u);
++    push(LEFT_BUTTON_UP, p, 0x11110006u);
++    push(LEFT_BUTTON_UP, q, 0x11110007u);
++    push(KEY_DOWN, q, 0x11110008u);
++    cursor(253, 5, 8, 266); save(); stage();
++    release(false); cursor(253, 5, 8, 266); intact(); stage();
++    const UINT32 packed = position();
++    release(true);
++    constexpr unsigned h = 0, t = 4;
++    cursor(h, t, 4, 270); check(!sgp::NativeInputQueueEmpty()); stage();
++    const UINT16 events[] = {KEY_UP, LEFT_BUTTON_UP, KEY_UP, LEFT_BUTTON_UP};
++    for (unsigned i = 0; i < 4; ++i) {
++        out = sentinel; check(DequeueEvent(&out));
++        cursor((h + i + 1) % 256, t, 3 - i, 270);
++        done(InputAtom{11u + i, 0, events[i], i < 2 ? p : q, packed});
++    }
++    check(sgp::NativeInputQueueEmpty());
++    push(KEY_DOWN, p, 0x56780001u); push(KEY_UP, q, 0x56780002u);
++    cursor(t, (t + 2) % 256, 2, 272); save(); stage();
++    DequeueAllKeyBoardEvents();
++    cursor(0, 0, 0, 272); intact(); check(sgp::NativeInputQueueEmpty()); stage();
++}
++
+ void queueMatrix() {
+     const auto same = [](const InputAtom& a, const InputAtom& b) {
+         return a.uiTimeStamp == b.uiTimeStamp && a.usKeyState == b.usKeyState &&
+@@ -273,15 +407,14 @@ void queueMatrix() {
+         active = on;
+         modifiers = 0x91a5u;
+         const auto t = (h + n) % 256;
+-        head = h; tail = t; count = n;
++        head = static_cast<UINT16>(h); tail = static_cast<UINT16>(t); count = static_cast<UINT16>(n);
+         for (UINT32 i = 0; i < 256; ++i)
+-            fifo[i] = {0x10203000u + i, UINT16(0x100u + i), UINT16(0x4000u + i),
+-                       0xaabb0000u + i, 0xc0000000u + i * 257u};
+-        fifo[h].usEvent = e;
+-        const auto saved = fifo;
++            setSlot(i,{0x10203000u + i, UINT16(0x100u + i), i==h ? e : UINT16(0x4000u + i),
++                       0xaabb0000u + i, 0xc0000000u + i * 257u});
++        const auto saved = queueSlots();
+         const auto slots = [&](bool pushed) {
+             for (std::size_t i = 0; i < saved.size(); ++i)
+-                if (!pushed || i != t) check(same(fifo[i], saved[i]));
++                if (!pushed || i != t) check(same(queueSlot(i), saved[i]));
+         };
+         const bool ready = on && n != 0;
+         const auto next = [&](std::size_t used) {
+@@ -291,7 +424,7 @@ void queueMatrix() {
+             result(DequeueEvent(&out) != 0, take);
+             check(same(out, take ? saved[pos] : sentinel));
+             state((pos + take) % 256, t, n - used - take);
+-            head = h; count = n;
++            head = static_cast<UINT16>(h); count = static_cast<UINT16>(n);
+         };
+         result(DequeueEvent(nullptr) != 0, false);
+         state(h, t, n);
+@@ -327,7 +460,7 @@ void queueMatrix() {
+         state(h, (t + pushed) % 256, n + pushed);
+         slots(pushed);
+         if (pushed) {
+-            const auto& a = fifo[t];
++            const auto& a = queueSlot(t);
+             check(a.usKeyState == 0x91a5u && a.usEvent == 0x8010u &&
+                   a.usParam == 0xfedcba98u && a.uiParam == 0x8000ffffu);
+         }
+@@ -355,66 +488,212 @@ void queueMatrix() {
+ }
+ 
+ #ifdef P710_RUST_INPUT
+-static_assert(sizeof(Ja2InputQueue)==8 && alignof(Ja2InputQueue)==2);
+-static_assert(offsetof(Ja2InputQueue,head)==0 && offsetof(Ja2InputQueue,tail)==2 &&
+-              offsetof(Ja2InputQueue,count)==4 && offsetof(Ja2InputQueue,success)==6 &&
+-              offsetof(Ja2InputQueue,copy)==7);
++static_assert(sizeof(Ja2InputAtom)==16 && alignof(Ja2InputAtom)==4 &&
++              offsetof(Ja2InputAtom,time)==0 && offsetof(Ja2InputAtom,state)==4 &&
++              offsetof(Ja2InputAtom,event)==6 && offsetof(Ja2InputAtom,param)==8 &&
++              offsetof(Ja2InputAtom,point)==12);
++static_assert(sizeof(Ja2InputRing)==4104 && alignof(Ja2InputRing)==4 &&
++              offsetof(Ja2InputRing,cells)==0 && offsetof(Ja2InputRing,head)==4096 &&
++              offsetof(Ja2InputRing,tail)==4098 && offsetof(Ja2InputRing,count)==4100);
++static_assert(sizeof(Ja2InputQueue)==20 && alignof(Ja2InputQueue)==4 &&
++              offsetof(Ja2InputQueue,atom)==0 && offsetof(Ja2InputQueue,success)==16 &&
++              offsetof(Ja2InputQueue,copy)==17);
++static_assert(sizeof(Ja2InputReleases)==1540 && alignof(Ja2InputReleases)==4 &&
++              offsetof(Ja2InputReleases,events)==0 && offsetof(Ja2InputReleases,params)==512 &&
++              offsetof(Ja2InputReleases,count)==1536);
+ 
+-extern "C" Ja2InputQueue __real_ja2_input_queue(UINT16,UINT16,UINT16,UINT16,UINT32,UINT8);
++extern "C" Ja2InputQueue __real_ja2_input_queue(Ja2InputRing*,Ja2InputAtom,UINT32,UINT8);
++extern "C" Ja2InputReleases __real_ja2_input_queue_pending(const Ja2InputRing*);
+ extern "C" UINT32 __real_ja2_input_inside(UINT32,UINT32,UINT32,UINT32,UINT32);
+-std::array<unsigned,6> queueCalls{};
++
++std::array<unsigned,10> queueCalls{};
+ bool replaceQueue=false;
+-extern "C" Ja2InputQueue __wrap_ja2_input_queue(UINT16 h,UINT16 t,UINT16 n,UINT16 event,UINT32 mask,UINT8 op) {
+-    auto q=__real_ja2_input_queue(h,t,n,event,mask,op);
+-    if (op<5) ++queueCalls[op];
++bool blockAvailable=false;
++bool replacePending=false;
++
++extern "C" Ja2InputQueue __wrap_ja2_input_queue(Ja2InputRing* r,Ja2InputAtom atom,UINT32 mask,UINT8 op) {
++    if (op<8) ++queueCalls[op];
+     if (replaceQueue) {
+-        if (op==0) return {h,t,n,0,0};
+-        if (op==1) return {h,t,n,1,0};
+-        if (op==2) return {h,t,n,0,0};
+-        if (op==3) q.success^=1;
+-        if (op==4) return {static_cast<UINT16>((h+1)%256),t,static_cast<UINT16>(n-1),1,1};
++        switch (op) {
++            case 0: return {};
++            case 1: return {{},1,0};
++            case 2: {
++                auto scratch=*r;
++                auto q=__real_ja2_input_queue(&scratch,atom,mask,op);
++                q.success=0;
++                return q;
++            }
++            case 3:
++            case 6: {
++                auto q=__real_ja2_input_queue(r,atom,mask,op);
++                q.success^=1;
++                return q;
++            }
++            case 4: return __real_ja2_input_queue(r,atom,mask,1);
++            case 5: return {{},1,0};
++            case 7: if (blockAvailable) return {}; break;
++        }
++    }
++    return __real_ja2_input_queue(r,atom,mask,op);
++}
++
++extern "C" Ja2InputReleases __wrap_ja2_input_queue_pending(const Ja2InputRing* r) {
++    ++queueCalls[8];
++    auto p=__real_ja2_input_queue_pending(r);
++    if (replacePending && p.count) {
++        p.events[0]=LEFT_BUTTON_UP;
++        p.params[0]^=0x80000000u;
+     }
+-    return q;
++    return p;
+ }
++
+ extern "C" UINT32 __wrap_ja2_input_inside(UINT32 xy,UINT32 l,UINT32 t,UINT32 r,UINT32 b) {
+-    ++queueCalls[5];
++    ++queueCalls[9];
+     return __real_ja2_input_inside(xy,l,t,r,b)^static_cast<UINT32>(replaceQueue);
+ }
+ 
++bool queueSameAtom(const Ja2InputAtom& a,const Ja2InputAtom& b) {
++    return a.time==b.time && a.state==b.state && a.event==b.event &&
++           a.param==b.param && a.point==b.point;
++}
++
++bool queueSameCells(const Ja2InputRing& a,const Ja2InputRing& b) {
++    return std::memcmp(a.cells,b.cells,sizeof a.cells)==0;
++}
++
++bool queueSameRing(const Ja2InputRing& a,const Ja2InputRing& b) {
++    return a.head==b.head && a.tail==b.tail && a.count==b.count && queueSameCells(a,b);
++}
++
++bool queueResult(const Ja2InputQueue& q,bool success,bool copy,const Ja2InputAtom& atom={}) {
++    return q.success==success && q.copy==copy && queueSameAtom(q.atom,atom);
++}
++
++bool queuePendingResult(const Ja2InputReleases& p,const Ja2InputRing& r,unsigned n) {
++    bool ok=p.count==n;
++    for (unsigned i=0;i<256;++i) {
++        const auto a=i<n ? r.cells[(r.head+i)%256] : Ja2InputAtom{};
++        ok&=p.events[i]==a.event && p.params[i]==a.param;
++    }
++    return ok;
++}
++
+ void queueAbi() {
+-    for (unsigned h=0;h<256;++h) for (unsigned n=0;n<=256;++n) {
+-        const unsigned t=(h+n)%256;
+-        for (unsigned op=0;op<5;++op) {
+-            const auto v=__real_ja2_input_queue(h,t,n,0x8010,0x10,op);
++    const Ja2InputAtom input{0xfedcba98u,0xabcd,0x1234,0x87654321u,0xdeadbeefu};
++    const Ja2InputAtom zero{};
++    Ja2InputRing seed{};
++    for (unsigned i=0;i<256;++i)
++        seed.cells[i]={0x10203000u+i,static_cast<UINT16>(0x4000+i),
++                       static_cast<UINT16>((i&1) ? 0x8010 : LEFT_BUTTON_UP),0x50607000u+i,0x8090a000u+i};
++
++    for (UINT16 h=0;h<256;++h) for (UINT16 n=0;n<=256;++n) {
++        const auto t=static_cast<UINT16>((h+n)%256);
++        auto before=seed;
++        before.head=h;
++        before.tail=t;
++        before.count=n;
++        auto r=before;
++        const auto pending=__real_ja2_input_queue_pending(&r);
++        check(queuePendingResult(pending,before,n) && queueSameRing(r,before));
++
++        for (UINT8 op=0;op<8;++op) {
+             const bool push=op==0 && n<256;
+-            const bool pop=op!=0 && op!=3 && n!=0;
+-            check(v.head==(h+pop)%256 && v.tail==(t+push)%256 && v.count==n+push-pop &&
+-                  v.copy==pop && v.success==(op==0 ? push : n!=0));
++            const bool pop=(op==1 || op==2 || op==4) && n!=0;
++            const bool discardOp=op==5;
++            const bool success=op==0 ? push : op==5 ? true : op==6 ? n==0 : op==7 ? n<256 : n!=0;
++            r=before;
++            const auto q=__real_ja2_input_queue(&r,input,0x10,op);
++            auto expected=before;
++            if (push) expected.cells[t]=input;
++            check(queueResult(q,success,pop,pop ? before.cells[h] : zero) &&
++                  r.head==(discardOp ? 0 : (h+pop)%256) &&
++                  r.tail==(discardOp ? 0 : (t+push)%256) &&
++                  r.count==(discardOp ? 0 : n+push-pop) && queueSameCells(r,expected));
+         }
+     }
+-    for (auto v:std::array<std::array<UINT16,4>,6>{{
+-              {256,0,0,0},{0,256,1,2},{0,0,257,1},{65535,65535,65535,3},{8,10,1,4},{8,9,1,255}}}) {
+-        const auto q=__real_ja2_input_queue(v[0],v[1],v[2],8,8,v[3]);
+-        check(q.head==v[0] && q.tail==v[1] && q.count==v[2] && !q.copy && !q.success);
++
++    auto wrapped=seed;
++    wrapped.head=255;
++    wrapped.count=1;
++    for (const UINT8 op:std::array<UINT8,2>{2,3}) {
++        auto r=wrapped;
++        const auto q=__real_ja2_input_queue(&r,input,0x20,op);
++        check(queueResult(q,false,op==2,op==2 ? wrapped.cells[255] : zero) &&
++              queueSameRing(r,wrapped));
+     }
++
++    for (const auto& v:std::array<std::array<UINT16,3>,5>{{
++             {256,0,0},{0,256,1},{0,0,257},{65535,65535,65535},{8,10,1}}}) {
++        auto before=seed;
++        before.head=v[0];
++        before.tail=v[1];
++        before.count=v[2];
++        for (UINT8 op=0;op<8;++op) {
++            auto r=before;
++            const auto q=__real_ja2_input_queue(&r,input,0x10,op);
++            check(queueResult(q,false,false) && queueSameRing(r,before));
++        }
++        auto r=before;
++        const auto p=__real_ja2_input_queue_pending(&r);
++        check(queuePendingResult(p,before,0) && queueSameRing(r,before));
++    }
++    for (const UINT8 op:std::array<UINT8,2>{8,255}) {
++        auto r=wrapped;
++        const auto q=__real_ja2_input_queue(&r,input,0x10,op);
++        check(queueResult(q,false,false) && queueSameRing(r,wrapped));
++    }
++    for (const UINT8 op:std::array<UINT8,10>{0,1,2,3,4,5,6,7,8,255})
++        check(queueResult(__real_ja2_input_queue(nullptr,input,0x10,op),false,false));
++    check(queuePendingResult(__real_ja2_input_queue_pending(nullptr),seed,0));
+     check(__real_ja2_input_inside(0xffff8000,32768,65535,32768,65535)==1);
+     check(__real_ja2_input_inside(0xffff8000,32768,65536,32768,65536)==0);
+ }
+ 
+ void queueDispatch() {
+     reset();
++    queueCalls={};
+     replaceQueue=true;
++    const auto empty=ring;
++    blockAvailable=true;
++    QueueEvent(8,1,2);
++    check(queueCalls[7]==1 && queueCalls[0]==0 && queueSameRing(ring,empty));
++    blockAvailable=false;
+     QueueEvent(8,1,2);
+-    check(count==0 && !tail && !fifo[0].usEvent);
+-    count=tail=1; fifo[0].usEvent=KEY_UP;
++    check(queueCalls[7]==2 && queueCalls[0]==1 && queueSameRing(ring,empty));
++
++    count=tail=1;
++    ring.cells[0]={0,0,KEY_UP,17,0};
++    const auto occupied=ring;
++    check(sgp::NativeInputQueueEmpty() && queueSameRing(ring,occupied));
++    discard();
++    check(queueSameRing(ring,occupied));
++
+     InputAtom out{};
+-    check(DequeueEvent(&out) && !out.usEvent && count==1);
+-    check(!DequeueSpecificEvent(&out,KEY_UP) && !out.usEvent && count==1);
+-    check(!PeekSpecificEvent(KEY_UP) && count==1);
+-    check(sgp::DequeueNativeGameMouseEvent(&out) && out.usEvent==KEY_UP && head==1 && !count);
++    out.usEvent=8;
++    check(DequeueEvent(&out) && out.usEvent==8 && queueSameRing(ring,occupied));
++    out.usEvent=0;
++    check(!DequeueSpecificEvent(&out,KEY_UP) && out.usEvent==KEY_UP &&
++          queueSameRing(ring,occupied));
++    check(!PeekSpecificEvent(KEY_UP) && queueSameRing(ring,occupied));
++    out.usEvent=0;
++    check(sgp::DequeueNativeGameMouseEvent(&out) && out.usEvent==KEY_UP &&
++          head==1 && tail==1 && !count && queueSameCells(ring,occupied));
+     check(!InputEventInside(&out,0,0,0,0));
+-    check(queueCalls==std::array<unsigned,6>{1,1,1,1,1,1});
++
+     replaceQueue=false;
++    discard();
++    check(!head && !tail && !count && queueSameCells(ring,occupied));
++    check(sgp::NativeInputQueueEmpty());
++    check(queueCalls==std::array<unsigned,10>{1,1,1,1,1,2,2,2,0,1});
++
++    QueueEvent(KEY_UP,17,xy);
++    replacePending=true;
++    release(true);
++    replacePending=false;
++    check(queueCalls[8]==1 && count==1 && ring.cells[0].event==LEFT_BUTTON_UP &&
++          ring.cells[0].param==0x80000011u);
++    release(false);
++    check(queueCalls[8]==1 && count==1);
+ }
+ #endif
+ 
+@@ -437,7 +716,7 @@ void mouseMatrix()
+ 
+     const auto atom=[&](std::size_t i, UINT16 event, UINT32 param, UINT16 mods, UINT32 pos) {
+         check(i<count);
+-        const auto& a=fifo[(head+i)%fifo.size()];
++        const auto& a=queueSlot((head+i)%queueCapacity);
+         check(a.usEvent==event && a.usParam==param && a.usKeyState==mods && a.uiParam==pos);
+     };
+     constexpr UINT16 mods=SHIFT_DOWN | CTRL_DOWN | ALT_DOWN;
+@@ -520,7 +799,7 @@ void mouseMatrix()
+         if (dense) for (unsigned i=25;i<256;++i) put(KEY_UP,maxParam-i);
+         const auto oldCount=count;
+         check(head==251 && oldCount==(dense?256u:25u) && tail==(251+oldCount)%256);
+-        const auto pending=fifo;
++        const auto pending=queueSlots();
+         if (!flush) for (std::size_t i=0;i<oldCount;++i) {
+             const auto& a=pending[(251+i)%256]; append(a.usEvent,a.usParam,false);
+         }
+@@ -614,14 +893,14 @@ void mouseDispatch() {
+     e.type = SDL_EVENT_MOUSE_BUTTON_DOWN; e.button.button = SDL_BUTTON_LEFT;
+     e.button.x = 11; e.button.y = 12;
+     sink(nullptr,&e);
+-    check(gfSGPInputReceived && !gfLeftButtonState && count == 1 && fifo[0].usEvent == X2_BUTTON_UP);
++    check(gfSGPInputReceived && !gfLeftButtonState && count == 1 && queueSlot(0).usEvent == X2_BUTTON_UP);
+     reset(); mouseChange = 2;
+     sink(nullptr,&e);
+     check(!gfSGPInputReceived && !count && position() == 0x00020001u);
+     reset(); mouseChange = 3;
+     e = {}; e.type = SDL_EVENT_MOUSE_WHEEL; e.wheel.y = 1; e.wheel.mouse_x = 11; e.wheel.mouse_y = 12;
+     sink(nullptr,&e);
+-    check(gsMouseWheelDeltaValue == -17 && count == 1 && fifo[0].usEvent == MOUSE_WHEEL_DOWN);
++    check(gsMouseWheelDeltaValue == -17 && count == 1 && queueSlot(0).usEvent == MOUSE_WHEEL_DOWN);
+     reset(); mouseChange = 4;
+     sink(nullptr,&e);
+     check(!gfSGPInputReceived && !count && position() == xy);
+@@ -630,7 +909,7 @@ void mouseDispatch() {
+     reset(); mouseChange = 6;
+     gfKeyState[65] = TRUE;
+     release(true);
+-    check(count == 1 && fifo[0].usEvent == X1_BUTTON_UP && fifo[0].usParam == UINT32_MAX);
++    check(count == 1 && queueSlot(0).usEvent == X1_BUTTON_UP && queueSlot(0).usParam == UINT32_MAX);
+     mouseChange = 7;
+     release(true);
+     check(!count);
+@@ -646,6 +925,13 @@ int main(int argc,char** argv) {
+         const bool matrix = !std::strcmp(argv[1],"--matrix");
+         const bool mouse = !std::strcmp(argv[1],"--mouse");
+         const bool queue = !std::strcmp(argv[1],"--queue");
++        const bool ringRecord = !std::strcmp(argv[1],"--ring-record");
++        if (ringRecord || !std::strcmp(argv[1],"--ring")) {
++            input_test::ringSequence(ringRecord);
++            SDL_Quit();
++            if (!ringRecord) std::cout<<"PASS: "<<input_test::checks<<" input ring checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (queue) input_test::queueMatrix();
+         else if (matrix) input_test::matrix();
+         else if (mouse) input_test::mouseMatrix();

@@ -1,0 +1,1578 @@
+diff --git a/Ja2/Intro.cpp b/Ja2/Intro.cpp
+index f30bbd8..c3f025c 100644
+--- a/Ja2/Intro.cpp
++++ b/Ja2/Intro.cpp
+@@ -327,80 +327,7 @@ UINT32	IntroScreenShutdown( void )
+ }
+ 
+ 
+-UINT32	IntroScreenHandle( void )
+-{
+-	if( gfIntroScreenEntry )
+-	{
+-		EnterIntroScreen();
+-		gfIntroScreenEntry = FALSE;
+-		gfIntroScreenExit = FALSE;
+-
+-		InvalidateRegion( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+-	}
+-
+-	//RestoreBackgroundRects();//shadooow: fixes graphical artefacts visible around end game videos
+-
+-
+-	GetIntroScreenUserInput();
+-
+-	HandleIntroScreen();
+-
+-	ExecuteBaseDirtyRectQueue();
+-	EndFrameBufferRender();
+-
+-
+-	if( gfIntroScreenExit )
+-	{
+-		ExitIntroScreen();
+-		gfIntroScreenExit = FALSE;
+-		gfIntroScreenEntry = TRUE;
+-	}
+-
+-	return( guiIntroExitScreen );
+-}
+-
+-
+-BOOLEAN EnterIntroScreen()
+-{
+-
+-Test = 0;
+-
+-	ClearMainMenu();
+-
+-	SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-
+-	// Don't play music....
+-	SetMusicMode( MUSIC_NONE );
+-
+-	// WANNE: No we have an INI option for the choise if the intro should be played
+-	if (!iPlayIntro && gbIntroScreenMode != INTRO_ENDING)
+-	{
+-		PrepareToExitIntroScreen();
+-		return( TRUE );
+-	}
+-
+-	//initialize video player
+-	s_VP.Initialize();
+-
+-	//get the index opf the first video to watch
+-	EGameVideos iFirstVideoID = GetNextIntroVideo( INTRO_FIRST_VIDEO );
+-
+-	if( iFirstVideoID != -1 )
+-	{
+-		StartPlayingIntroFlic( iFirstVideoID );
+-
+-		guiIntroExitScreen = INTRO_SCREEN;
+-	}
+-
+-	//Got no intro video, exit
+-	else
+-	{
+-		PrepareToExitIntroScreen();
+-	}
+-
+-
+-	return( TRUE );
+-}
++#include "NativeIntro.inc"
+ 
+ void RenderIntroScreen()
+ {
+@@ -417,110 +344,6 @@ void StopIntroVideo()
+ 	s_VP.stopVideo();
+ }
+ 
+-void HandleIntroScreen()
+-{
+-	//if we are exiting this screen, this frame, dont update the screen
+-	if( gfIntroScreenExit )
+-		return;
+-
+-	//handle video in each frame
+-	BOOLEAN	fFlicStillPlaying = s_VP.isPlaying();
+-
+-	//if the flic is not playing
+-	if( !fFlicStillPlaying )
+-	{
+-		EGameVideos iNextVideoToPlay = GetNextIntroVideo( giCurrentIntroBeingPlayed );
+-
+-		if( iNextVideoToPlay != -1 )
+-		{
+-			StartPlayingIntroFlic( iNextVideoToPlay );
+-		}
+-		else
+-		{
+-			PrepareToExitIntroScreen();
+-			giCurrentIntroBeingPlayed = INTRO_NO_VIDEO;
+-		}
+-	}
+-
+-	InvalidateScreen();
+-}
+-
+-
+-
+-void GetIntroScreenUserInput()
+-{
+-	InputAtom Event;
+-#if defined(_WIN32)
+-	POINT	MousePos;
+-
+-	GetCursorPos(&MousePos);
+-	ScreenToClient(ghWindow, &MousePos); // In window coords!
+-#else
+-	SGPPoint logical;
+-	GetMousePos(&logical);
+-	struct { INT32 x, y; } MousePos{logical.iX, logical.iY};
+-#endif
+-
+-	while( DequeueEvent( &Event ) )
+-	{
+-		// HOOK INTO MOUSE HOOKS
+-		switch( Event.usEvent)
+-		{
+-			case LEFT_BUTTON_DOWN:
+-				MouseSystemHook(LEFT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+-				break;
+-			case LEFT_BUTTON_UP:
+-				MouseSystemHook(LEFT_BUTTON_UP, (INT16)MousePos.x, (INT16)MousePos.y ,_LeftButtonDown, _RightButtonDown);
+-				break;
+-			case RIGHT_BUTTON_DOWN:
+-				MouseSystemHook(RIGHT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+-				break;
+-			case RIGHT_BUTTON_UP:
+-				MouseSystemHook(RIGHT_BUTTON_UP, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+-				break;
+-			case RIGHT_BUTTON_REPEAT:
+-				MouseSystemHook(RIGHT_BUTTON_REPEAT, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+-				break;
+-			case LEFT_BUTTON_REPEAT:
+-				MouseSystemHook(LEFT_BUTTON_REPEAT, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+-				break;
+-		}
+-
+-		if( Event.usEvent == KEY_UP )
+-		{
+-			switch( Event.usParam )
+-			{
+-				case ESC:
+-					s_VP.stopVideo();
+-					PrepareToExitIntroScreen();
+-					break;
+-				case SPACE:
+-					s_VP.stopVideo();
+-					break;
+-
+-#ifdef JA2TESTVERSION
+-
+-				case 'r':
+-					break;
+-
+-				case 'i':
+-					InvalidateRegion( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
+-					break;
+-
+-#endif
+-			}
+-		}
+-	}
+-
+-	// if the user presses either mouse button
+-	if( gfLeftButtonState || gfRightButtonState )
+-	{
+-		//advance to the next flic
+-		s_VP.stopVideo();
+-	}
+-}
+-
+-
+ void PrepareToExitIntroScreen()
+ {
+ #ifdef LUA_INTRO
+@@ -648,23 +471,6 @@ EGameVideos GetNextIntroVideo( EGameVideos uiCurrentVideo )
+ }
+ 
+ 
+-void StartPlayingIntroFlic( EGameVideos iIndexOfFlicToPlay )
+-{
+-	if( iIndexOfFlicToPlay != -1 )
+-	{
+-		giCurrentIntroBeingPlayed = iIndexOfFlicToPlay;
+-		//start playing a flic
+-		if(s_VP.startVideo( s_VFN[iIndexOfFlicToPlay] ))
+-		{
+-			if(!s_VP.isValid())
+-			{
+-				PrepareToExitIntroScreen();
+-			}
+-		}
+-	}
+-}
+-
+-
+ void SetIntroType( INT8 bIntroType )
+ {
+ #ifdef LUA_INTRO
+diff --git b/Ja2/NativeBoot.inc b/Ja2/NativeBoot.inc
+new file mode 100644
+index 0000000..cb24828
+--- /dev/null
++++ b/Ja2/NativeBoot.inc
+@@ -0,0 +1,106 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(sizeof(Ja2BootPlan) == 2 && sizeof(BootAction) == 1);
++
++static UINT32 AdvanceInitScreen(UINT8& phase)
++{
++    const bool english = phase == 255 && g_lang == i18n::Lang::en;
++    const auto plan = ja2_platform_boot(phase, english, english && gfDoneWithSplashScreen);
++    switch (plan.action)
++    {
++        case BootAction_Intro:
++            SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++            return INTRO_SCREEN;
++        case BootAction_Header:
++            if (strcmp(gzCommandLine, "-NODD") == 0)
++                gfDontUseDDBlits = TRUE;
++            phase = plan.next;
++            RenderInitHeader();
++            break;
++        case BootAction_Initialize:
++            phase = plan.next;
++            return InitializeJA2();
++        case BootAction_Menu:
++            InitMainMenu();
++            phase = plan.next;
++            break;
++        case BootAction_Pause:
++            phase = plan.next;
++            SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++            break;
++        case BootAction_New:
++            SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++            InitNewGame(FALSE);
++            break;
++        case BootAction_Idle:
++            break;
++    }
++    return INIT_SCREEN;
++}
++#else
++static UINT32 AdvanceInitScreen(UINT8& ubCurrentScreen)
++{
++	if ( ubCurrentScreen == 255 )
++	{
++	if( g_lang == i18n::Lang::en ) {
++		if( gfDoneWithSplashScreen )
++		{
++			ubCurrentScreen = 0;
++		}
++		else
++		{
++			SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++			return( INTRO_SCREEN );
++		}
++	} else {
++		ubCurrentScreen = 0;
++	}
++	}
++
++	if ( ubCurrentScreen == 0 )
++	{
++		if ( strcmp( gzCommandLine, "-NODD" ) == 0 )
++		{
++			gfDontUseDDBlits = TRUE;
++		}
++
++		// Load version number....
++		//HandleLimitedNumExecutions( );
++
++		ubCurrentScreen = 1;
++
++		RenderInitHeader();
++
++		return( INIT_SCREEN );
++	}
++
++	if ( ubCurrentScreen == 1 )
++	{
++		ubCurrentScreen = 2;
++		return( InitializeJA2( ) );
++	}
++
++	if ( ubCurrentScreen == 2 )
++	{
++		InitMainMenu( );
++		ubCurrentScreen = 3;
++		return( INIT_SCREEN );
++	}
++
++	// Let one frame pass....
++	if ( ubCurrentScreen == 3 )
++	{
++		ubCurrentScreen = 4;
++		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++		return( INIT_SCREEN );
++	}
++
++	if ( ubCurrentScreen == 4 )
++	{
++		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++		InitNewGame( FALSE );
++	}
++	return( INIT_SCREEN );
++}
++#endif
+diff --git b/Ja2/NativeIntro.inc b/Ja2/NativeIntro.inc
+new file mode 100644
+index 0000000..24282e5
+--- /dev/null
++++ b/Ja2/NativeIntro.inc
+@@ -0,0 +1,392 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++
++static_assert(sizeof(UINT8) == 1 && sizeof(INT8) == 1 &&
++              sizeof(UINT16) == 2 && sizeof(INT16) == 2 &&
++              sizeof(UINT32) == 4 && sizeof(INT32) == 4 && sizeof(int) == 4);
++static_assert(sizeof(IntroFrame) == 1 && sizeof(IntroMedia) == 1 && sizeof(IntroEvent) == 1);
++static_assert(IntroFrame_Done == 0 && IntroFrame_Enter == 1 &&
++              IntroFrame_Input == 2 && IntroFrame_Update == 3 &&
++              IntroFrame_Queue == 4 && IntroFrame_End == 5 &&
++              IntroFrame_Leave == 6 && IntroFrame_Return == 7);
++static_assert(IntroMedia_Enter == 0 && IntroMedia_Update == 1 &&
++              IntroMedia_Start == 2 && IntroMedia_Initialize == 3 &&
++              IntroMedia_First == 4 && IntroMedia_PlayFirst == 5 &&
++              IntroMedia_Prepare == 6 && IntroMedia_Poll == 7 &&
++              IntroMedia_Next == 8 && IntroMedia_PlayNext == 9 &&
++              IntroMedia_Finish == 10 && IntroMedia_Invalidate == 11 &&
++              IntroMedia_Open == 12 && IntroMedia_Validate == 13 &&
++              IntroMedia_Done == 14);
++static_assert(IntroEvent_Ignore == 0 && IntroEvent_Mouse == 1 &&
++              IntroEvent_Exit == 2 && IntroEvent_Stop == 3 &&
++              IntroEvent_Redraw == 4);
++static_assert(INTRO_ENDING == 1 && KEY_UP == 2 &&
++              ESC == 27 && SPACE == 32 && 'i' == 105);
++static_assert(LEFT_BUTTON_DOWN == 8 && LEFT_BUTTON_UP == 16 &&
++              LEFT_BUTTON_REPEAT == 64);
++static_assert(RIGHT_BUTTON_DOWN == 128 && RIGHT_BUTTON_UP == 256 && RIGHT_BUTTON_REPEAT == 512);
++
++// Abfragewert und Medienkennung bleiben je Aufruf lokal.
++static void RunIntroMedia(IntroMedia previous, INT32 value, INT8 mode,
++                          EGameVideos video = {})
++{
++    for (;;)
++    {
++        const auto command = ja2_platform_intro_media(
++            static_cast<UINT8>(previous), value, mode);
++        switch (command)
++        {
++        case IntroMedia_Initialize:
++            s_VP.Initialize();
++            break;
++        case IntroMedia_First:
++            video = GetNextIntroVideo(INTRO_FIRST_VIDEO);
++            value = static_cast<INT32>(video);
++            break;
++        case IntroMedia_PlayFirst:
++            StartPlayingIntroFlic(video);
++            guiIntroExitScreen = INTRO_SCREEN;
++            break;
++        case IntroMedia_Prepare:
++            PrepareToExitIntroScreen();
++            break;
++        case IntroMedia_Poll:
++            value = static_cast<INT32>(s_VP.isPlaying());
++            break;
++        case IntroMedia_Next:
++            video = GetNextIntroVideo(giCurrentIntroBeingPlayed);
++            value = static_cast<INT32>(video);
++            break;
++        case IntroMedia_PlayNext:
++            StartPlayingIntroFlic(video);
++            break;
++        case IntroMedia_Finish:
++            PrepareToExitIntroScreen();
++            giCurrentIntroBeingPlayed = INTRO_NO_VIDEO;
++            break;
++        case IntroMedia_Invalidate:
++            InvalidateScreen();
++            break;
++        case IntroMedia_Open:
++            giCurrentIntroBeingPlayed = video;
++            value = static_cast<INT32>(s_VP.startVideo(s_VFN[video]));
++            break;
++        case IntroMedia_Validate:
++            value = static_cast<INT32>(s_VP.isValid());
++            break;
++        case IntroMedia_Done:
++        default:
++            return;
++        }
++        previous = command;
++    }
++}
++
++UINT32 IntroScreenHandle(void)
++{
++    auto previous = IntroFrame_Done;
++    for (;;)
++    {
++        // Status nach jedem Schritt neu lesen.
++        const auto command = ja2_platform_intro_frame(
++            static_cast<UINT8>(previous),
++            static_cast<UINT8>(gfIntroScreenEntry),
++            static_cast<UINT8>(gfIntroScreenExit));
++        switch (command)
++        {
++        case IntroFrame_Enter:
++            EnterIntroScreen();
++            gfIntroScreenEntry = FALSE;
++            gfIntroScreenExit = FALSE;
++            InvalidateRegion(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
++            break;
++        case IntroFrame_Input:
++            GetIntroScreenUserInput();
++            break;
++        case IntroFrame_Update:
++            HandleIntroScreen();
++            break;
++        case IntroFrame_Queue:
++            ExecuteBaseDirtyRectQueue();
++            break;
++        case IntroFrame_End:
++            EndFrameBufferRender();
++            break;
++        case IntroFrame_Leave:
++            ExitIntroScreen();
++            gfIntroScreenExit = FALSE;
++            gfIntroScreenEntry = TRUE;
++            break;
++        case IntroFrame_Return:
++        case IntroFrame_Done:
++        default:
++            return guiIntroExitScreen;
++        }
++        previous = command;
++    }
++}
++
++BOOLEAN EnterIntroScreen()
++{
++    Test = 0;
++    ClearMainMenu();
++    SetCurrentCursorFromDatabase(VIDEO_NO_CURSOR);
++    SetMusicMode(MUSIC_NONE);
++    const int playIntro = iPlayIntro;
++    const INT8 mode = gbIntroScreenMode;
++    RunIntroMedia(IntroMedia_Enter, static_cast<INT32>(playIntro), mode);
++    return TRUE;
++}
++
++void HandleIntroScreen()
++{
++    RunIntroMedia(IntroMedia_Update, static_cast<INT32>(gfIntroScreenExit), 0);
++}
++
++void GetIntroScreenUserInput()
++{
++    InputAtom Event;
++#if defined(_WIN32)
++    POINT MousePos;
++    GetCursorPos(&MousePos);
++    ScreenToClient(ghWindow, &MousePos);
++#else
++    SGPPoint logical;
++    GetMousePos(&logical);
++    struct { INT32 x, y; } MousePos{logical.iX, logical.iY};
++#endif
++#ifdef JA2TESTVERSION
++    constexpr UINT8 testing = 1;
++#else
++    constexpr UINT8 testing = 0;
++#endif
++    while (DequeueEvent(&Event))
++    {
++        const UINT16 event = Event.usEvent;
++        const UINT32 param = event == KEY_UP ? Event.usParam : UINT32{0};
++        switch (ja2_platform_intro_event(event, param, testing))
++        {
++        case IntroEvent_Mouse:
++            MouseSystemHook(event, static_cast<INT16>(MousePos.x),
++                            static_cast<INT16>(MousePos.y),
++                            _LeftButtonDown, _RightButtonDown);
++            break;
++        case IntroEvent_Exit:
++            s_VP.stopVideo();
++            PrepareToExitIntroScreen();
++            break;
++        case IntroEvent_Stop:
++            s_VP.stopVideo();
++            break;
++        case IntroEvent_Redraw:
++            InvalidateRegion(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
++            break;
++        case IntroEvent_Ignore:
++        default:
++            break;
++        }
++    }
++    if (gfLeftButtonState || gfRightButtonState)
++        s_VP.stopVideo();
++}
++
++void StartPlayingIntroFlic(EGameVideos iIndexOfFlicToPlay)
++{
++    RunIntroMedia(IntroMedia_Start, static_cast<INT32>(iIndexOfFlicToPlay),
++                  0, iIndexOfFlicToPlay);
++}
++#else
++UINT32	IntroScreenHandle( void )
++{
++	if( gfIntroScreenEntry )
++	{
++		EnterIntroScreen();
++		gfIntroScreenEntry = FALSE;
++		gfIntroScreenExit = FALSE;
++
++		InvalidateRegion( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
++	}
++
++	//RestoreBackgroundRects();//shadooow: fixes graphical artefacts visible around end game videos
++
++
++	GetIntroScreenUserInput();
++
++	HandleIntroScreen();
++
++	ExecuteBaseDirtyRectQueue();
++	EndFrameBufferRender();
++
++
++	if( gfIntroScreenExit )
++	{
++		ExitIntroScreen();
++		gfIntroScreenExit = FALSE;
++		gfIntroScreenEntry = TRUE;
++	}
++
++	return( guiIntroExitScreen );
++}
++
++
++BOOLEAN EnterIntroScreen()
++{
++
++Test = 0;
++
++	ClearMainMenu();
++
++	SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++
++	// Don't play music....
++	SetMusicMode( MUSIC_NONE );
++
++	// WANNE: No we have an INI option for the choise if the intro should be played
++	if (!iPlayIntro && gbIntroScreenMode != INTRO_ENDING)
++	{
++		PrepareToExitIntroScreen();
++		return( TRUE );
++	}
++
++	//initialize video player
++	s_VP.Initialize();
++
++	//get the index opf the first video to watch
++	EGameVideos iFirstVideoID = GetNextIntroVideo( INTRO_FIRST_VIDEO );
++
++	if( iFirstVideoID != -1 )
++	{
++		StartPlayingIntroFlic( iFirstVideoID );
++
++		guiIntroExitScreen = INTRO_SCREEN;
++	}
++
++	//Got no intro video, exit
++	else
++	{
++		PrepareToExitIntroScreen();
++	}
++
++
++	return( TRUE );
++}
++
++void HandleIntroScreen()
++{
++	//if we are exiting this screen, this frame, dont update the screen
++	if( gfIntroScreenExit )
++		return;
++
++	//handle video in each frame
++	BOOLEAN	fFlicStillPlaying = s_VP.isPlaying();
++
++	//if the flic is not playing
++	if( !fFlicStillPlaying )
++	{
++		EGameVideos iNextVideoToPlay = GetNextIntroVideo( giCurrentIntroBeingPlayed );
++
++		if( iNextVideoToPlay != -1 )
++		{
++			StartPlayingIntroFlic( iNextVideoToPlay );
++		}
++		else
++		{
++			PrepareToExitIntroScreen();
++			giCurrentIntroBeingPlayed = INTRO_NO_VIDEO;
++		}
++	}
++
++	InvalidateScreen();
++}
++
++
++
++void GetIntroScreenUserInput()
++{
++	InputAtom Event;
++#if defined(_WIN32)
++	POINT	MousePos;
++
++	GetCursorPos(&MousePos);
++	ScreenToClient(ghWindow, &MousePos); // In window coords!
++#else
++	SGPPoint logical;
++	GetMousePos(&logical);
++	struct { INT32 x, y; } MousePos{logical.iX, logical.iY};
++#endif
++
++	while( DequeueEvent( &Event ) )
++	{
++		// HOOK INTO MOUSE HOOKS
++		switch( Event.usEvent)
++		{
++			case LEFT_BUTTON_DOWN:
++				MouseSystemHook(LEFT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
++				break;
++			case LEFT_BUTTON_UP:
++				MouseSystemHook(LEFT_BUTTON_UP, (INT16)MousePos.x, (INT16)MousePos.y ,_LeftButtonDown, _RightButtonDown);
++				break;
++			case RIGHT_BUTTON_DOWN:
++				MouseSystemHook(RIGHT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
++				break;
++			case RIGHT_BUTTON_UP:
++				MouseSystemHook(RIGHT_BUTTON_UP, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
++				break;
++			case RIGHT_BUTTON_REPEAT:
++				MouseSystemHook(RIGHT_BUTTON_REPEAT, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
++				break;
++			case LEFT_BUTTON_REPEAT:
++				MouseSystemHook(LEFT_BUTTON_REPEAT, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
++				break;
++		}
++
++		if( Event.usEvent == KEY_UP )
++		{
++			switch( Event.usParam )
++			{
++				case ESC:
++					s_VP.stopVideo();
++					PrepareToExitIntroScreen();
++					break;
++				case SPACE:
++					s_VP.stopVideo();
++					break;
++
++#ifdef JA2TESTVERSION
++
++				case 'r':
++					break;
++
++				case 'i':
++					InvalidateRegion( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT );
++					break;
++
++#endif
++			}
++		}
++	}
++
++	// if the user presses either mouse button
++	if( gfLeftButtonState || gfRightButtonState )
++	{
++		//advance to the next flic
++		s_VP.stopVideo();
++	}
++}
++
++void StartPlayingIntroFlic( EGameVideos iIndexOfFlicToPlay )
++{
++	if( iIndexOfFlicToPlay != -1 )
++	{
++		giCurrentIntroBeingPlayed = iIndexOfFlicToPlay;
++		//start playing a flic
++		if(s_VP.startVideo( s_VFN[iIndexOfFlicToPlay] ))
++		{
++			if(!s_VP.isValid())
++			{
++				PrepareToExitIntroScreen();
++			}
++		}
++	}
++}
++#endif
+diff --git a/Ja2/jascreens.cpp b/Ja2/jascreens.cpp
+index 97ba2f1..e51077e 100644
+--- a/Ja2/jascreens.cpp
++++ b/Ja2/jascreens.cpp
+@@ -309,39 +309,8 @@ UINT32 InitScreenInitialize(void)
+ 	return( TRUE );
+ }
+ 
+-UINT32 InitScreenHandle(void)
++static void RenderInitHeader()
+ {
+-	static UINT8					ubCurrentScreen = 255;
+-
+-	if ( ubCurrentScreen == 255 )
+-	{
+-	if( g_lang == i18n::Lang::en ) {
+-		if( gfDoneWithSplashScreen )
+-		{
+-			ubCurrentScreen = 0;
+-		}
+-		else
+-		{
+-			SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-			return( INTRO_SCREEN );
+-		}
+-	} else {
+-		ubCurrentScreen = 0;
+-	}
+-	}
+-
+-	if ( ubCurrentScreen == 0 )
+-	{
+-		if ( strcmp( gzCommandLine, "-NODD" ) == 0 )
+-		{
+-			gfDontUseDDBlits = TRUE;
+-		}
+-
+-		// Load version number....
+-		//HandleLimitedNumExecutions( );
+-
+-		ubCurrentScreen = 1;
+-
+ 		// Init screen
+ 
+ 		// Set Font
+@@ -406,37 +375,14 @@ UINT32 InitScreenHandle(void)
+ 		InvalidateScreen( );
+ 
+ 		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
++}
+ 
+-		return( INIT_SCREEN );
+-	}
+-
+-	if ( ubCurrentScreen == 1 )
+-	{
+-		ubCurrentScreen = 2;
+-		return( InitializeJA2( ) );
+-	}
+-
+-	if ( ubCurrentScreen == 2 )
+-	{
+-		InitMainMenu( );
+-		ubCurrentScreen = 3;
+-		return( INIT_SCREEN );
+-	}
+-
+-	// Let one frame pass....
+-	if ( ubCurrentScreen == 3 )
+-	{
+-		ubCurrentScreen = 4;
+-		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-		return( INIT_SCREEN );
+-	}
++#include "NativeBoot.inc"
+ 
+-	if ( ubCurrentScreen == 4 )
+-	{
+-		SetCurrentCursorFromDatabase( VIDEO_NO_CURSOR );
+-		InitNewGame( FALSE );
+-	}
+-	return( INIT_SCREEN );
++UINT32 InitScreenHandle(void)
++{
++	static UINT8					ubCurrentScreen = 255;
++	return AdvanceInitScreen(ubCurrentScreen);
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index e35c0a9..fdceccd 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -151,6 +151,10 @@ if(P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  foreach(source Intro.cpp jascreens.cpp)
++    set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++    set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  endforeach()
+   target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
+ endif()
+ if(P710_RUST_INI)
+@@ -2359,6 +2363,12 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_widgets_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_intro_tests native_intro_tests.cpp intro ja2_platform_boot)
++if(P710_RUST_PLATFORM)
++  foreach(op frame media event)
++    target_link_options(p710_native_intro_tests PRIVATE "LINKER:--wrap=ja2_platform_intro_${op}")
++  endforeach()
++endif()
+ p710_platform_matrix(p710_native_menu_tests native_menu_tests.cpp menu ja2_platform_menu_frame)
+ if(P710_RUST_PLATFORM)
+   foreach(op key button choice style)
+diff --git b/tests/native-core/native_intro_tests.cpp b/tests/native-core/native_intro_tests.cpp
+new file mode 100644
+index 0000000..5ed3128
+--- /dev/null
++++ b/tests/native-core/native_intro_tests.cpp
+@@ -0,0 +1,724 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <map>
++#include <vector>
++
++using UINT8 = std::uint8_t;
++using UINT16 = std::uint16_t;
++using UINT32 = std::uint32_t;
++using INT8 = std::int8_t;
++using INT16 = std::int16_t;
++using INT32 = std::int32_t;
++using BOOLEAN = UINT8;
++int checks = 0;
++#define CHECK(expr) do {                                                         \
++    ++checks;                                                                    \
++    if (!(expr)) {                                                               \
++        std::fprintf(stderr, "Zeile %d: %s\n", __LINE__, #expr);                   \
++        std::exit(1);                                                            \
++    }                                                                            \
++} while (false)
++std::vector<UINT8> record;
++
++using std::strcmp;
++constexpr BOOLEAN FALSE = 0, TRUE = 1;
++constexpr UINT32 INIT_SCREEN = 0x10203040u, INTRO_SCREEN = 0x50607080u;
++constexpr UINT32 otherScreen = 0x91a2b3c4u, preparedScreen = 0xe1d2c3b4u;
++constexpr int VIDEO_NO_CURSOR = 73, MUSIC_NONE = 6, SCREEN_WIDTH = 640, SCREEN_HEIGHT = 480;
++constexpr INT8 INTRO_ENDING = 1;
++constexpr UINT16 KEY_UP = 2, LEFT_BUTTON_DOWN = 8, LEFT_BUTTON_UP = 16,
++                 LEFT_BUTTON_REPEAT = 64, RIGHT_BUTTON_DOWN = 128,
++                 RIGHT_BUTTON_UP = 256, RIGHT_BUTTON_REPEAT = 512;
++constexpr UINT32 ESC = 27, SPACE = 32;
++enum EGameVideos : int { INTRO_NO_VIDEO = -1, INTRO_FIRST_VIDEO = 255 };
++constexpr auto video0 = static_cast<EGameVideos>(0);
++constexpr auto video254 = static_cast<EGameVideos>(254);
++namespace i18n { enum class Lang { en, de }; }
++
++static UINT8 bootPhase;
++static i18n::Lang g_lang;
++static BOOLEAN gfDoneWithSplashScreen, gfDontUseDDBlits;
++static char gzCommandLine[64];
++static UINT32 initResult;
++static BOOLEAN gfIntroScreenEntry, gfIntroScreenExit;
++static INT8 Test, gbIntroScreenMode;
++static int iPlayIntro;
++static UINT32 guiIntroExitScreen;
++static EGameVideos giCurrentIntroBeingPlayed, firstVideo;
++static std::map<EGameVideos, EGameVideos> following;
++static std::map<EGameVideos, int> s_VFN;
++struct InputAtom { UINT16 usEvent; UINT32 usParam; };
++struct SGPPoint { INT32 iX, iY; };
++static SGPPoint mouse;
++static std::vector<InputAtom> input;
++static UINT32 inputAt;
++static BOOLEAN _LeftButtonDown, _RightButtonDown, gfLeftButtonState, gfRightButtonState;
++static BOOLEAN playing, vpLive, startResult, validResult;
++static int endExit, hookHeld;
++static bool writePlay, writeMode;
++static int musicPlay;
++static INT8 musicMode;
++
++enum Trace : UINT8 {
++    tReturn, tCursor, tHeader, tInit, tMenu, tNew, tClear, tMusic, tPrepare,
++    tVPInit, tNext, tStart, tValid, tPlaying, tStop, tShutdown,
++    tRegion, tScreen, tMouse, tDequeue, tHook, tDirty, tEnd
++};
++static void le32(UINT32 v)
++{
++    for (unsigned shift = 0; shift < 32; shift += 8)
++        record.push_back(static_cast<UINT8>(v >> shift));
++}
++static UINT32 bits(INT32 v) { return static_cast<UINT32>(v); }
++
++static void emit(Trace tag, std::initializer_list<UINT32> args = {})
++{
++    record.push_back(tag);
++    record.push_back(bootPhase);
++    record.push_back(static_cast<UINT8>(args.size()));
++    for (UINT32 v : args) le32(v);
++    // Zustandsbild nach dem Dienst; keine C++-Objektrepräsentationen.
++    for (UINT8 v : {gfDoneWithSplashScreen, gfDontUseDDBlits,
++                    gfIntroScreenEntry, gfIntroScreenExit,
++                    static_cast<UINT8>(Test), static_cast<UINT8>(gbIntroScreenMode),
++                    _LeftButtonDown, _RightButtonDown, gfLeftButtonState, gfRightButtonState,
++                    playing, vpLive})
++        record.push_back(v);
++    for (UINT32 v : {guiIntroExitScreen, bits(giCurrentIntroBeingPlayed),
++                     bits(iPlayIntro), bits(mouse.iX), bits(mouse.iY), inputAt})
++        le32(v);
++}
++static void SetCurrentCursorFromDatabase(int id) { emit(tCursor, {bits(id)}); }
++static void RenderInitHeader() { emit(tHeader); }
++static UINT32 InitializeJA2() { emit(tInit, {initResult}); return initResult; }
++static void InitMainMenu() { emit(tMenu); }
++static void InitNewGame(BOOLEAN fresh) { emit(tNew, {fresh}); }
++static void ClearMainMenu() { emit(tClear); }
++static void SetMusicMode(int mode)
++{
++    if (writePlay) iPlayIntro = musicPlay;
++    if (writeMode) gbIntroScreenMode = musicMode;
++    emit(tMusic, {bits(mode)});
++}
++static void PrepareToExitIntroScreen()
++{
++    gfIntroScreenExit = TRUE;
++    guiIntroExitScreen = preparedScreen;
++    emit(tPrepare);
++}
++static EGameVideos GetNextIntroVideo(EGameVideos id)
++{
++    const auto it = following.find(id);
++    const auto next = id == INTRO_FIRST_VIDEO ? firstVideo :
++        (it == following.end() ? INTRO_NO_VIDEO : it->second);
++    emit(tNext, {bits(id), bits(next)});
++    return next;
++}
++static struct {
++    void Initialize() { vpLive = TRUE; emit(tVPInit); }
++    BOOLEAN startVideo(int id)
++    {
++        if (startResult) playing = startResult;
++        emit(tStart, {bits(id), startResult});
++        return startResult;
++    }
++    BOOLEAN isValid() { emit(tValid, {validResult}); return validResult; }
++    BOOLEAN isPlaying() { emit(tPlaying, {playing}); return playing; }
++    void stopVideo() { playing = FALSE; emit(tStop); }
++    void Shutdown() { playing = vpLive = FALSE; emit(tShutdown); }
++} s_VP;
++static void ExitIntroScreen() { s_VP.Shutdown(); }
++static void InvalidateRegion(int x, int y, int w, int h)
++{
++    emit(tRegion, {bits(x), bits(y), bits(w), bits(h)});
++}
++static void InvalidateScreen() { emit(tScreen); }
++static void GetMousePos(SGPPoint* point)
++{
++    *point = mouse;
++    emit(tMouse, {bits(point->iX), bits(point->iY)});
++}
++static BOOLEAN DequeueEvent(InputAtom* event)
++{
++    if (inputAt == input.size()) { emit(tDequeue, {0}); return FALSE; }
++    *event = input[inputAt++];
++    emit(tDequeue, {1, event->usEvent, event->usParam});
++    return TRUE;
++}
++static void MouseSystemHook(UINT16 event, INT16 x, INT16 y, BOOLEAN left, BOOLEAN right)
++{
++    _LeftButtonDown = !left;
++    _RightButtonDown = !right;
++    mouse.iX += 9;
++    mouse.iY -= 7;
++    if (hookHeld >= 0) {
++        gfLeftButtonState = static_cast<BOOLEAN>(hookHeld & 1);
++        gfRightButtonState = static_cast<BOOLEAN>((hookHeld >> 1) & 1);
++    }
++    emit(tHook, {event, bits(x), bits(y), left, right});
++}
++static void ExecuteBaseDirtyRectQueue() { emit(tDirty); }
++static void EndFrameBufferRender()
++{
++    if (endExit >= 0) gfIntroScreenExit = static_cast<BOOLEAN>(endExit);
++    emit(tEnd);
++}
++
++static UINT32 AdvanceInitScreen(UINT8&);
++UINT32 IntroScreenHandle();
++BOOLEAN EnterIntroScreen();
++void HandleIntroScreen();
++void GetIntroScreenUserInput();
++void StartPlayingIntroFlic(EGameVideos);
++
++#include "../../Ja2/NativeBoot.inc"
++#include "../../Ja2/NativeIntro.inc"
++
++struct ExpectedCall {
++    Trace tag;
++    std::initializer_list<UINT32> args = {};
++    UINT8 phase = 0;
++};
++static std::size_t readAt;
++static void expect(std::initializer_list<ExpectedCall> calls, UINT32 result = 0)
++{
++    emit(tReturn, {result});
++    const auto match = [](const ExpectedCall& call) {
++        CHECK(readAt <= record.size() && record.size() - readAt >= 3 + 4 * call.args.size() + 36);
++        CHECK(record[readAt++] == call.tag);
++        CHECK(record[readAt++] == call.phase);
++        CHECK(record[readAt++] == call.args.size());
++        for (UINT32 v : call.args)
++            for (unsigned shift = 0; shift < 32; shift += 8)
++                CHECK(record[readAt++] == static_cast<UINT8>(v >> shift));
++        readAt += 36;
++    };
++    for (const auto& call : calls) match(call);
++    match({tReturn, {result}, bootPhase});
++    CHECK(readAt == record.size());
++}
++static void resetBoot(UINT8 phase = 0)
++{
++    bootPhase = phase;
++    g_lang = i18n::Lang::en;
++    gfDoneWithSplashScreen = gfDontUseDDBlits = FALSE;
++    gzCommandLine[0] = '\0';
++    initResult = otherScreen;
++}
++static void resetIntro()
++{
++    bootPhase = 0;
++    gfIntroScreenEntry = gfIntroScreenExit = FALSE;
++    Test = -9; gbIntroScreenMode = 0; iPlayIntro = 1;
++    guiIntroExitScreen = otherScreen; giCurrentIntroBeingPlayed = INTRO_NO_VIDEO;
++    firstVideo = video0; following = {{video0, video254}};
++    s_VFN = {{video0, 0x1234}, {video254, 0x5678}, {INTRO_FIRST_VIDEO, 0x789a}};
++    input.clear(); inputAt = 0; mouse = {65537, -65538};
++    _LeftButtonDown = gfLeftButtonState = gfRightButtonState = 0; _RightButtonDown = 1;
++    playing = vpLive = FALSE; startResult = 1; validResult = 1;
++    endExit = hookHeld = -1;
++    writePlay = writeMode = false; musicPlay = 0; musicMode = 0;
++}
++
++static void matrix()
++{
++    record.clear(); readAt = 0;
++    for (unsigned p = 0; p < 256; ++p) {
++        resetBoot(static_cast<UINT8>(p));
++        const UINT32 result = AdvanceInitScreen(bootPhase);
++        CHECK(result == (p == 255 ? INTRO_SCREEN : p == 1 ? otherScreen : INIT_SCREEN));
++        CHECK(bootPhase == (p < 4 ? p + 1 : p));
++        CHECK(gfDontUseDDBlits == FALSE);
++        switch (p) {
++        case 0: expect({{tHeader, {}, 1}}, result); break;
++        case 1: expect({{tInit, {otherScreen}, 2}}, result); break;
++        case 2: expect({{tMenu, {}, 2}}, result); break;
++        case 3: expect({{tCursor, {73}, 4}}, result); break;
++        case 4: expect({{tCursor, {73}, 4}, {tNew, {0}, 4}}, result); break;
++        case 255: expect({{tCursor, {73}, 255}}, result); break;
++        default: expect({}, result); break;
++        }
++    }
++    for (const auto lang : {i18n::Lang::en, i18n::Lang::de})
++        for (const UINT8 splash : {0, 1, 9})
++            for (const UINT8 preset : {0, 1, 7})
++                for (const char* cmd : {"-NODD", "-nodd", "-NODD ", " -NODD", "-NOD", ""}) {
++                    resetBoot(255);
++                    g_lang = lang; gfDoneWithSplashScreen = splash; gfDontUseDDBlits = preset;
++                    std::strcpy(gzCommandLine, cmd);
++                    const bool wait = lang == i18n::Lang::en && splash == 0;
++                    const UINT32 result = AdvanceInitScreen(bootPhase);
++                    CHECK(result == (wait ? INTRO_SCREEN : INIT_SCREEN));
++                    CHECK(bootPhase == (wait ? 255 : 1));
++                    CHECK(gfDontUseDDBlits == (!wait && strcmp(cmd, "-NODD") == 0 ? 1 : preset));
++                    if (wait) expect({{tCursor, {73}, 255}}, result);
++                    else expect({{tHeader, {}, 1}}, result);
++                }
++    resetBoot(255);
++    UINT32 result = AdvanceInitScreen(bootPhase);
++    CHECK(result == INTRO_SCREEN && bootPhase == 255); expect({{tCursor, {73}, 255}}, result);
++    gfDoneWithSplashScreen = 255; std::strcpy(gzCommandLine, "-NODD");
++    result = AdvanceInitScreen(bootPhase);
++    CHECK(result == INIT_SCREEN && bootPhase == 1 && gfDontUseDDBlits == 1);
++    expect({{tHeader, {}, 1}}, result);
++    initResult = 0xfedcba98u;
++    result = AdvanceInitScreen(bootPhase);
++    CHECK(result == 0xfedcba98u && bootPhase == 2); expect({{tInit, {0xfedcba98u}, 2}}, result);
++    result = AdvanceInitScreen(bootPhase);
++    CHECK(result == INIT_SCREEN && bootPhase == 3); expect({{tMenu, {}, 2}}, result);
++    result = AdvanceInitScreen(bootPhase);
++    CHECK(result == INIT_SCREEN && bootPhase == 4); expect({{tCursor, {73}, 4}}, result);
++    for (int n = 0; n < 2; ++n) {
++        result = AdvanceInitScreen(bootPhase);
++        CHECK(result == INIT_SCREEN && bootPhase == 4 && gfDontUseDDBlits == 1);
++        expect({{tCursor, {73}, 4}, {tNew, {0}, 4}}, result);
++    }
++    for (const INT8 mode : {0, 1, 2, -1})
++        for (const int play : {0, 2, -7}) {
++            resetIntro(); gbIntroScreenMode = mode; iPlayIntro = play;
++            const BOOLEAN entered = EnterIntroScreen();
++            CHECK(entered == TRUE && Test == 0 && iPlayIntro == play && gbIntroScreenMode == mode);
++            if (play == 0 && mode != INTRO_ENDING) {
++                CHECK(gfIntroScreenExit == 1 && guiIntroExitScreen == preparedScreen);
++                CHECK(!vpLive && giCurrentIntroBeingPlayed == INTRO_NO_VIDEO);
++                expect({{tClear}, {tCursor, {73}}, {tMusic, {6}}, {tPrepare}}, entered);
++            } else {
++                CHECK(gfIntroScreenExit == 0 && guiIntroExitScreen == INTRO_SCREEN);
++                CHECK(vpLive == 1 && playing == 1 && giCurrentIntroBeingPlayed == video0);
++                expect({{tClear}, {tCursor, {73}}, {tMusic, {6}}, {tVPInit},
++                        {tNext, {255, 0}}, {tStart, {0x1234, 1}}, {tValid, {1}}}, entered);
++            }
++        }
++
++    resetIntro(); iPlayIntro = 0; writeMode = true; musicMode = INTRO_ENDING;
++    firstVideo = INTRO_NO_VIDEO;
++    result = EnterIntroScreen();
++    CHECK(result == TRUE && gbIntroScreenMode == 1 && vpLive && Test == 0);
++    CHECK(gfIntroScreenExit == 1 && guiIntroExitScreen == preparedScreen);
++    CHECK(giCurrentIntroBeingPlayed == INTRO_NO_VIDEO);
++    expect({{tClear}, {tCursor, {73}}, {tMusic, {6}}, {tVPInit},
++            {tNext, {255, 0xffffffffu}}, {tPrepare}}, result);
++
++    resetIntro(); StartPlayingIntroFlic(INTRO_NO_VIDEO);
++    CHECK(giCurrentIntroBeingPlayed == INTRO_NO_VIDEO && guiIntroExitScreen == otherScreen);
++    expect({});
++    startResult = 0; StartPlayingIntroFlic(video0);
++    CHECK(giCurrentIntroBeingPlayed == video0 && !playing && !gfIntroScreenExit);
++    expect({{tStart, {0x1234, 0}}});
++    startResult = 9; validResult = 0; StartPlayingIntroFlic(INTRO_FIRST_VIDEO);
++    CHECK(giCurrentIntroBeingPlayed == INTRO_FIRST_VIDEO && playing == 9);
++    CHECK(gfIntroScreenExit == 1 && guiIntroExitScreen == preparedScreen);
++    expect({{tStart, {0x789a, 9}}, {tValid, {0}}, {tPrepare}});
++
++    resetIntro(); giCurrentIntroBeingPlayed = video0; gfIntroScreenExit = 8;
++    HandleIntroScreen();
++    CHECK(gfIntroScreenExit == 8 && giCurrentIntroBeingPlayed == video0); expect({});
++    gfIntroScreenExit = 0; playing = 7; HandleIntroScreen();
++    CHECK(giCurrentIntroBeingPlayed == video0 && playing == 7);
++    expect({{tPlaying, {7}}, {tScreen}});
++    playing = 0; validResult = 6; HandleIntroScreen();
++    CHECK(giCurrentIntroBeingPlayed == video254 && playing == 1 && !gfIntroScreenExit);
++    expect({{tPlaying, {0}}, {tNext, {0, 254}}, {tStart, {0x5678, 1}},
++            {tValid, {6}}, {tScreen}});
++    playing = 0; HandleIntroScreen();
++    CHECK(giCurrentIntroBeingPlayed == INTRO_NO_VIDEO && gfIntroScreenExit == 1);
++    CHECK(guiIntroExitScreen == preparedScreen);
++    expect({{tPlaying, {0}}, {tNext, {254, 0xffffffffu}}, {tPrepare}, {tScreen}});
++
++    const ExpectedCall mouseCall{tMouse, {65537, 0xfffefffeu}};
++    const ExpectedCall emptyCall{tDequeue, {0}};
++    const ExpectedCall regionCall{tRegion, {0, 0, 640, 480}};
++    resetIntro(); gfIntroScreenEntry = 7; gfIntroScreenExit = 9;
++    writePlay = true; musicPlay = 0; playing = 3;
++    result = IntroScreenHandle();
++    CHECK(result == preparedScreen && Test == 0 && iPlayIntro == 0 && !vpLive);
++    CHECK(gfIntroScreenEntry == 0 && gfIntroScreenExit == 0 && playing == 3);
++    expect({{tClear}, {tCursor, {73}}, {tMusic, {6}}, {tPrepare}, regionCall,
++            mouseCall, emptyCall, {tPlaying, {3}}, {tScreen}, {tDirty}, {tEnd}}, result);
++
++    resetIntro(); gfIntroScreenEntry = 255; gfIntroScreenExit = 2;
++    validResult = 0; endExit = 5;
++    result = IntroScreenHandle();
++    CHECK(result == INTRO_SCREEN && giCurrentIntroBeingPlayed == video0 && Test == 0);
++    CHECK(gfIntroScreenEntry == 1 && gfIntroScreenExit == 0 && !playing && !vpLive);
++    expect({{tClear}, {tCursor, {73}}, {tMusic, {6}}, {tVPInit}, {tNext, {255, 0}},
++            {tStart, {0x1234, 1}}, {tValid, {0}}, {tPrepare}, regionCall, mouseCall,
++            emptyCall, {tPlaying, {1}}, {tScreen}, {tDirty}, {tEnd}, {tShutdown}}, result);
++
++    resetIntro(); gfIntroScreenExit = 8; endExit = 0; vpLive = playing = 1;
++    result = IntroScreenHandle();
++    CHECK(result == otherScreen && gfIntroScreenEntry == 0 && gfIntroScreenExit == 0);
++    CHECK(Test == -9 && vpLive == 1 && playing == 1);
++    expect({mouseCall, emptyCall, {tDirty}, {tEnd}}, result);
++    input = {{KEY_UP, ESC}};
++    endExit = -1; result = IntroScreenHandle();
++    CHECK(result == preparedScreen && gfIntroScreenEntry == 1 && gfIntroScreenExit == 0);
++    CHECK(!vpLive && !playing && Test == -9);
++    expect({mouseCall, {tDequeue, {1, 2, 27}}, {tStop}, {tPrepare}, emptyCall,
++            {tDirty}, {tEnd}, {tShutdown}}, result);
++
++    resetIntro(); hookHeld = 2; gfLeftButtonState = 7;
++    input = {{8, 0x12345678u}, {16, 0}, {64, 0}, {128, 0}, {256, 0}, {512, 0},
++             {32, 27}, {65535, 32}, {24, 27}, {1, 27}, {2, 0x1001bu},
++             {2, 0x80000020u}, {2, 105}, {2, 114}, {2, 27}, {2, 32}, {2, 27}, {8, 0}};
++    GetIntroScreenUserInput();
++    CHECK(inputAt == 18 && mouse.iX == 65600 && mouse.iY == -65587);
++    CHECK(_LeftButtonDown == 1 && _RightButtonDown == 0);
++    CHECK(gfLeftButtonState == 0 && gfRightButtonState == 1);
++    CHECK(gfIntroScreenExit == 1 && guiIntroExitScreen == preparedScreen);
++    expect({
++        mouseCall,
++        {tDequeue, {1, 8, 0x12345678u}}, {tHook, {8, 1, 0xfffffffeu, 0, 1}},
++        {tDequeue, {1, 16, 0}}, {tHook, {16, 1, 0xfffffffeu, 1, 0}},
++        {tDequeue, {1, 64, 0}}, {tHook, {64, 1, 0xfffffffeu, 0, 1}},
++        {tDequeue, {1, 128, 0}}, {tHook, {128, 1, 0xfffffffeu, 1, 0}},
++        {tDequeue, {1, 256, 0}}, {tHook, {256, 1, 0xfffffffeu, 0, 1}},
++        {tDequeue, {1, 512, 0}}, {tHook, {512, 1, 0xfffffffeu, 1, 0}},
++        {tDequeue, {1, 32, 27}}, {tDequeue, {1, 65535, 32}},
++        {tDequeue, {1, 24, 27}}, {tDequeue, {1, 1, 27}},
++        {tDequeue, {1, 2, 0x1001bu}}, {tDequeue, {1, 2, 0x80000020u}},
++        {tDequeue, {1, 2, 105}},
++#ifdef JA2TESTVERSION
++        regionCall,
++#endif
++        {tDequeue, {1, 2, 114}}, {tDequeue, {1, 2, 27}}, {tStop}, {tPrepare},
++        {tDequeue, {1, 2, 32}}, {tStop}, {tDequeue, {1, 2, 27}}, {tStop}, {tPrepare},
++        {tDequeue, {1, 8, 0}}, {tHook, {8, 1, 0xfffffffeu, 0, 1}}, emptyCall, {tStop}
++    });
++    for (const unsigned held : {0u, 1u, 2u, 3u}) {
++        resetIntro(); gfLeftButtonState = held & 1; gfRightButtonState = held & 2;
++        _LeftButtonDown = _RightButtonDown = held ? 0 : 1; playing = 6;
++        GetIntroScreenUserInput();
++        CHECK(playing == (held ? 0 : 6) && gfIntroScreenExit == 0);
++        if (held) expect({mouseCall, emptyCall, {tStop}});
++        else expect({mouseCall, emptyCall});
++    }
++}
++
++#ifdef P710_RUST_PLATFORM
++namespace check_values {
++inline bool boot(uint8_t phase, uint8_t english, uint8_t finished, Ja2BootPlan actual)
++{
++    auto action = BootAction_Idle;
++    unsigned next = phase;
++    switch (phase) {
++        case 255:
++            if (english != 0 && finished == 0) {
++                action = BootAction_Intro;
++                break;
++            }
++            [[fallthrough]];
++        case 0: action = BootAction_Header;     next = 1; break;
++        case 1: action = BootAction_Initialize; next = 2; break;
++        case 2: action = BootAction_Menu;       next = 3; break;
++        case 3: action = BootAction_Pause;      next = 4; break;
++        case 4: action = BootAction_New;                   break;
++    }
++    return actual.action == action && actual.next == next;
++}
++
++inline bool introFrame(uint8_t previous, uint8_t entry, uint8_t exit, IntroFrame actual)
++{
++    switch (previous) {
++        case IntroFrame_Done:   return actual == (entry != 0 ? IntroFrame_Enter : IntroFrame_Input);
++        case IntroFrame_Enter:  return actual == IntroFrame_Input;
++        case IntroFrame_Input:  return actual == IntroFrame_Update;
++        case IntroFrame_Update: return actual == IntroFrame_Queue;
++        case IntroFrame_Queue:  return actual == IntroFrame_End;
++        case IntroFrame_End:    return actual == (exit != 0 ? IntroFrame_Leave : IntroFrame_Return);
++        case IntroFrame_Leave:  return actual == IntroFrame_Return;
++        default:                return actual == IntroFrame_Done;
++    }
++}
++
++inline bool introMedia(uint8_t previous, int32_t value, int8_t mode, IntroMedia actual)
++{
++    switch (previous) {
++        case IntroMedia_Enter:
++            return actual == (value == 0 && mode != 1 ? IntroMedia_Prepare : IntroMedia_Initialize);
++        case IntroMedia_Initialize: return actual == IntroMedia_First;
++        case IntroMedia_First:      return actual == (value == -1 ? IntroMedia_Prepare : IntroMedia_PlayFirst);
++        case IntroMedia_Update:     return actual == (value != 0 ? IntroMedia_Done : IntroMedia_Poll);
++        case IntroMedia_Poll:       return actual == (value != 0 ? IntroMedia_Invalidate : IntroMedia_Next);
++        case IntroMedia_Next:       return actual == (value == -1 ? IntroMedia_Finish : IntroMedia_PlayNext);
++        case IntroMedia_PlayNext:
++        case IntroMedia_Finish:     return actual == IntroMedia_Invalidate;
++        case IntroMedia_Start:      return actual == (value == -1 ? IntroMedia_Done : IntroMedia_Open);
++        case IntroMedia_Open:       return actual == (value == 0 ? IntroMedia_Done : IntroMedia_Validate);
++        case IntroMedia_Validate:   return actual == (value == 0 ? IntroMedia_Prepare : IntroMedia_Done);
++        default:                    return actual == IntroMedia_Done;
++    }
++}
++
++inline bool introEvent(uint16_t event, uint32_t param, uint8_t testing, IntroEvent actual)
++{
++    switch (event) {
++        case 8: case 16: case 64: case 128: case 256: case 512:
++            return actual == IntroEvent_Mouse;
++        case 2:
++            if (param == 27) return actual == IntroEvent_Exit;
++            if (param == 32) return actual == IntroEvent_Stop;
++            if (param == 105 && testing != 0) return actual == IntroEvent_Redraw;
++            break;
++    }
++    return actual == IntroEvent_Ignore;
++}
++}
++
++namespace {
++enum class DispatchEdit { None, Boot, Frame, Media, Event };
++
++struct DispatchProbe {
++    DispatchEdit edit;
++    unsigned calls = 0;
++    unsigned hits = 0;
++};
++
++DispatchProbe* activeDispatch = nullptr;
++
++void dispatchTick()
++{
++    if (activeDispatch != nullptr) CHECK(++activeDispatch->calls <= 64);
++}
++
++bool dispatchHit(DispatchEdit edit)
++{
++    if (activeDispatch == nullptr || activeDispatch->edit != edit) return false;
++    CHECK(++activeDispatch->hits == 1);
++    return true;
++}
++
++template<class Run>
++void runDispatch(DispatchEdit edit, Run run)
++{
++    CHECK(activeDispatch == nullptr);
++    DispatchProbe probe{edit};
++    activeDispatch = &probe;
++    run();
++    activeDispatch = nullptr;
++    CHECK(probe.calls != 0);
++    CHECK(probe.hits == (edit == DispatchEdit::None ? 0u : 1u));
++}
++
++void dispatchTrace(std::initializer_list<Trace> tags)
++{
++    constexpr std::size_t fixed = 3 + 12 + 6 * 4;
++    std::size_t at = 0;
++    for (const auto tag : tags) {
++        CHECK(at <= record.size() && record.size() - at >= fixed);
++        CHECK(record[at] == tag);
++        const std::size_t size = fixed + 4u * record[at + 2];
++        CHECK(record.size() - at >= size);
++        at += size;
++    }
++    CHECK(at == record.size());
++}
++}
++
++extern "C" {
++Ja2BootPlan __real_ja2_platform_boot(UINT8, UINT8, UINT8);
++IntroFrame __real_ja2_platform_intro_frame(UINT8, UINT8, UINT8);
++IntroMedia __real_ja2_platform_intro_media(UINT8, INT32, INT8);
++IntroEvent __real_ja2_platform_intro_event(UINT16, UINT32, UINT8);
++
++Ja2BootPlan __wrap_ja2_platform_boot(UINT8 phase, UINT8 english, UINT8 finished)
++{
++    dispatchTick();
++    auto actual = __real_ja2_platform_boot(phase, english, finished);
++    if (phase == 2 && english == 0 && finished == 0 && dispatchHit(DispatchEdit::Boot)) {
++        CHECK(actual.action == BootAction_Menu && actual.next == 3);
++        actual.next = 201;
++    }
++    return actual;
++}
++
++IntroFrame __wrap_ja2_platform_intro_frame(UINT8 previous, UINT8 entry, UINT8 exit)
++{
++    dispatchTick();
++    const auto actual = __real_ja2_platform_intro_frame(previous, entry, exit);
++    if (previous == IntroFrame_End && entry == 0 && exit == 128 &&
++        dispatchHit(DispatchEdit::Frame)) {
++        CHECK(actual == IntroFrame_Leave);
++        return IntroFrame_Return;
++    }
++    return actual;
++}
++
++IntroMedia __wrap_ja2_platform_intro_media(UINT8 previous, INT32 value, INT8 mode)
++{
++    dispatchTick();
++    const auto actual = __real_ja2_platform_intro_media(previous, value, mode);
++    if (previous == IntroMedia_Open && value == 128 && mode == 0 &&
++        dispatchHit(DispatchEdit::Media)) {
++        CHECK(actual == IntroMedia_Validate);
++        return IntroMedia_Done;
++    }
++    return actual;
++}
++
++IntroEvent __wrap_ja2_platform_intro_event(UINT16 event, UINT32 param, UINT8 testing)
++{
++    dispatchTick();
++    const auto actual = __real_ja2_platform_intro_event(event, param, testing);
++    if (event == KEY_UP && param == ESC && dispatchHit(DispatchEdit::Event)) {
++        CHECK(actual == IntroEvent_Exit);
++        return IntroEvent_Redraw;
++    }
++    return actual;
++}
++}
++
++static void abi()
++{
++    CHECK(activeDispatch == nullptr);
++    constexpr UINT8 flags[] = {0, 1, 2, 127, 128, 254, 255};
++    constexpr INT8 modes[] = {-128, -2, -1, 0, 1, 2, 127};
++    constexpr INT32 values[] = {
++        INT32_MIN, INT32_MIN + 1, -257, -256, -255, -2, -1, 0, 1, 2,
++        127, 128, 255, 256, 257, 65535, 65536, INT32_MAX
++    };
++    constexpr UINT32 params[] = {0, 27, 32, 105, 0x10069u, UINT32_MAX};
++
++    for (unsigned n = 0; n < 256; ++n) {
++        const auto raw = static_cast<UINT8>(n);
++        for (const auto a : flags) {
++            for (const auto b : flags) {
++                CHECK(check_values::boot(raw, a, b, ja2_platform_boot(raw, a, b)));
++                CHECK(check_values::introFrame(raw, a, b, ja2_platform_intro_frame(raw, a, b)));
++            }
++        }
++        for (const auto value : values) {
++            for (const auto mode : modes) {
++                CHECK(check_values::introMedia(raw, value, mode,
++                                               ja2_platform_intro_media(raw, value, mode)));
++            }
++        }
++    }
++
++    for (int n = -128; n <= 127; ++n) {
++        const auto mode = static_cast<INT8>(n);
++        constexpr UINT8 enter = IntroMedia_Enter;
++        for (const auto value : values) {
++            CHECK(check_values::introMedia(enter, value, mode,
++                                           ja2_platform_intro_media(enter, value, mode)));
++        }
++    }
++
++    for (unsigned n = 0; n <= 0xffffu; ++n) {
++        const auto event = static_cast<UINT16>(n);
++        for (const auto param : params) {
++            for (const UINT8 testing : {UINT8{0}, UINT8{255}}) {
++                CHECK(check_values::introEvent(event, param, testing,
++                                               ja2_platform_intro_event(event, param, testing)));
++            }
++        }
++    }
++
++    constexpr UINT32 keyEdges[] = {
++        0, 26, 27, 28, 31, 32, 33, 73, 104, 105, 106,
++        0x11bu, 0x120u, 0x169u, 0x1001bu, 0x10020u, 0x10069u,
++        0x80000069u, UINT32_MAX
++    };
++    for (unsigned n = 0; n < 256; ++n) {
++        const auto testing = static_cast<UINT8>(n);
++        for (const auto param : keyEdges) {
++            CHECK(check_values::introEvent(KEY_UP, param, testing,
++                                           ja2_platform_intro_event(KEY_UP, param, testing)));
++        }
++    }
++}
++
++static void dispatch()
++{
++    std::vector<UINT8> savedRecord;
++    savedRecord.swap(record);
++
++    for (const bool edit : {false, true}) {
++        resetBoot(2);
++        record.clear();
++        runDispatch(edit ? DispatchEdit::Boot : DispatchEdit::None, [&] {
++            CHECK(AdvanceInitScreen(bootPhase) == INIT_SCREEN);
++        });
++        dispatchTrace({tMenu});
++        CHECK(record[1] == 2); // Das Menü sieht noch die alte Phase.
++        CHECK(bootPhase == (edit ? 201 : 3));
++
++        resetIntro();
++        gfIntroScreenEntry = 7;
++        iPlayIntro = 0;
++        gbIntroScreenMode = -128;
++        playing = 9;
++        vpLive = TRUE;
++        endExit = 128;
++        record.clear();
++        runDispatch(edit ? DispatchEdit::Frame : DispatchEdit::None, [&] {
++            CHECK(IntroScreenHandle() == preparedScreen);
++        });
++        // Enter setzt Exit über Prepare; erst der Renderabschluss setzt es erneut.
++        if (edit) {
++            dispatchTrace({tClear, tCursor, tMusic, tPrepare, tRegion, tMouse,
++                           tDequeue, tPlaying, tScreen, tDirty, tEnd});
++            CHECK(gfIntroScreenEntry == FALSE && gfIntroScreenExit == 128);
++            CHECK(playing == 9 && vpLive == TRUE);
++        } else {
++            dispatchTrace({tClear, tCursor, tMusic, tPrepare, tRegion, tMouse,
++                           tDequeue, tPlaying, tScreen, tDirty, tEnd, tShutdown});
++            CHECK(gfIntroScreenEntry == TRUE && gfIntroScreenExit == FALSE);
++            CHECK(playing == FALSE && vpLive == FALSE);
++        }
++
++        resetIntro();
++        startResult = 128;
++        validResult = 0;
++        record.clear();
++        runDispatch(edit ? DispatchEdit::Media : DispatchEdit::None, [] {
++            StartPlayingIntroFlic(video254);
++        });
++        CHECK(giCurrentIntroBeingPlayed == video254 && playing == 128);
++        if (edit) {
++            dispatchTrace({tStart});
++            CHECK(gfIntroScreenExit == FALSE && guiIntroExitScreen == otherScreen);
++        } else {
++            dispatchTrace({tStart, tValid, tPrepare});
++            CHECK(gfIntroScreenExit == TRUE && guiIntroExitScreen == preparedScreen);
++        }
++
++        resetIntro();
++        input = {{KEY_UP, ESC}};
++        playing = TRUE;
++        record.clear();
++        runDispatch(edit ? DispatchEdit::Event : DispatchEdit::None, [] {
++            GetIntroScreenUserInput();
++        });
++        if (edit) {
++            dispatchTrace({tMouse, tDequeue, tRegion, tDequeue});
++            CHECK(playing && !gfIntroScreenExit && guiIntroExitScreen == otherScreen);
++        } else {
++            dispatchTrace({tMouse, tDequeue, tStop, tPrepare, tDequeue});
++            CHECK(!playing && gfIntroScreenExit && guiIntroExitScreen == preparedScreen);
++        }
++    }
++    record.swap(savedRecord);
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const bool output = std::strcmp(argv[1], "--record") == 0;
++    if (output || std::strcmp(argv[1], "--matrix") == 0) matrix();
++#ifdef P710_RUST_PLATFORM
++    else if (std::strcmp(argv[1], "--abi") == 0) abi();
++    else if (std::strcmp(argv[1], "--dispatch") == 0) dispatch();
++#endif
++    else return 2;
++    if (output) return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++    std::printf("%d native intro checks passed\n", checks);
++}

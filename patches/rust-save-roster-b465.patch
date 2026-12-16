@@ -1,0 +1,579 @@
+diff --git a/Tactical/Squads.cpp b/Tactical/Squads.cpp
+index f24e576..7883992 100644
+--- a/Tactical/Squads.cpp
++++ b/Tactical/Squads.cpp
+@@ -150,6 +150,43 @@ void InitSquads( void )
+ 	return;
+ }
+ 
++#ifdef P710_RUST_SAVE
++static_assert(NUMBER_OF_SQUADS == 40 && NUMBER_OF_SOLDIERS_PER_SQUAD == 10);
++static_assert(IN_TRANSIT == 44 && ASSIGNMENT_POW == 59 && ASSIGNMENT_MINIEVENT == 83 && ASSIGNMENT_REBELCOMMAND == 84);
++
++static Ja2RosterSlots RosterSlots(INT8 squad, const SOLDIERTYPE* target = nullptr, UINT8 limit = 0)
++{
++	UINT16 mask = 0;
++	for (unsigned i = 0; i < NUMBER_OF_SOLDIERS_PER_SQUAD; ++i)
++	{
++		const auto* member = Squad[squad][i];
++		if (member && (!target || target == member)) mask |= 1u << i;
++	}
++	return ja2_save_roster_slots(mask, limit);
++}
++
++static Ja2RosterRows RosterRows(const SOLDIERTYPE* target = nullptr)
++{
++	uint64_t mask = 0;
++	for (unsigned i = 0; i < NUMBER_OF_SQUADS; ++i)
++	{
++		for (const auto* member : Squad[i])
++		{
++			if (!member || (target && target != member)) continue;
++			mask |= uint64_t{1} << i;
++			break;
++		}
++	}
++	return ja2_save_roster_rows(mask);
++}
++
++static const SOLDIERTYPE* FirstSquadMember(INT8 squad)
++{
++	const INT8 slot = RosterSlots(squad).first;
++	return slot >= 0 && slot < NUMBER_OF_SOLDIERS_PER_SQUAD ? Squad[squad][slot] : nullptr;
++}
++#endif
++
+ BOOLEAN IsThisSquadFull( INT8 bSquadValue )
+ {
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+@@ -158,12 +195,16 @@ BOOLEAN IsThisSquadFull( INT8 bSquadValue )
+ 	}
+ 
+ 	//SQUAD10 FIX:  Number of taken slots should not exceed 6/8/10 depending on resolution
++#ifdef P710_RUST_SAVE
++	return RosterSlots(bSquadValue, nullptr, gGameOptions.ubSquadSize).full;
++#else
+ 	if ( NumberOfPeopleInSquad( bSquadValue ) >= gGameOptions.ubSquadSize )
+ 	{
+ 		return( true );
+ 	}
+ 
+ 	return ( false );
++#endif
+ 
+ /*
+ 	INT32 iCounter = 0;
+@@ -186,6 +227,10 @@ BOOLEAN IsThisSquadFull( INT8 bSquadValue )
+ 
+ INT8 GetFirstEmptySquad( void )
+ {
++#ifdef P710_RUST_SAVE
++	const INT8 first = RosterRows().empty;
++	if (first >= 0) return first;
++#else
+ 	UINT8 ubCounter = 0;
+ 
+ 	for( ubCounter = 0; ubCounter < NUMBER_OF_SQUADS; ubCounter++ )
+@@ -196,6 +241,7 @@ INT8 GetFirstEmptySquad( void )
+ 			return( ubCounter );
+ 		}
+ 	}
++#endif
+ 
+ 	// not found - none are completely empty (shouldn't ever happen!)
+ 	Assert( FALSE );
+@@ -630,12 +676,17 @@ void SortSquadByID( INT8 bSquadValue )
+ BOOLEAN SquadIsEmpty( INT8 bSquadValue )
+ {
+ 	// run through this squad's slots and find if they ALL are empty
++#ifndef P710_RUST_SAVE
+ 	INT32 iCounter = 0;
++#endif
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+ 		return( TRUE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	return RosterSlots(bSquadValue).count == 0;
++#else
+ 	for( iCounter = 0; iCounter < NUMBER_OF_SOLDIERS_PER_SQUAD ; iCounter++ )
+ 	{
+ 		if( Squad[ bSquadValue ][ iCounter ] != NULL )
+@@ -645,6 +696,7 @@ BOOLEAN SquadIsEmpty( INT8 bSquadValue )
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -764,13 +816,18 @@ BOOLEAN RemoveCharacterFromASquad( SOLDIERTYPE *pCharacter, INT8 bSquadValue )
+ 
+ BOOLEAN IsCharacterInSquad( SOLDIERTYPE *pCharacter, INT8 bSquadValue )
+ {
++#ifndef P710_RUST_SAVE
+ 	INT32 iCounter =0;
++#endif
+ 	if( pCharacter == NULL || bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+ 		return( FALSE );
+ 	}
+ 
+ 		// find character in particular squad..return if successful
++#ifdef P710_RUST_SAVE
++	return RosterSlots(bSquadValue, pCharacter).first >= 0;
++#else
+ 	for( iCounter = 0; iCounter < NUMBER_OF_SOLDIERS_PER_SQUAD ; iCounter++ )
+ 	{
+ 		// check if on current squad and current slot?
+@@ -783,17 +840,23 @@ BOOLEAN IsCharacterInSquad( SOLDIERTYPE *pCharacter, INT8 bSquadValue )
+ 
+ 	// not found
+ 	return ( FALSE );
++#endif
+ }
+ 
+ INT8 SlotCharacterIsInSquad( SOLDIERTYPE *pCharacter, INT8 bSquadValue )
+ {
++#ifndef P710_RUST_SAVE
+ 	INT8 bCounter =0;
++#endif
+ 	if( pCharacter == NULL || bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+ 		return( -1 );
+ 	}
+ 
+ 	// find character in particular squad..return slot if successful, else -1
++#ifdef P710_RUST_SAVE
++	return RosterSlots(bSquadValue, pCharacter).first;
++#else
+ 	for( bCounter = 0; bCounter < NUMBER_OF_SOLDIERS_PER_SQUAD ; bCounter++ )
+ 	{
+ 		// check if on current squad and current slot?
+@@ -806,18 +869,24 @@ INT8 SlotCharacterIsInSquad( SOLDIERTYPE *pCharacter, INT8 bSquadValue )
+ 
+ 	// not found
+ 	return ( -1 );
++#endif
+ }
+ 
+ INT8 SquadCharacterIsIn( SOLDIERTYPE *pCharacter )
+ {
+ 	// returns which squad character is in, -1 if none found
++#ifndef P710_RUST_SAVE
+ 	INT8 iCounterA =0, iCounter = 0;
++#endif
+ 	if( pCharacter == NULL )
+ 	{
+ 		return( -1 );
+ 	}
+ 
+ 	// squad?
++#ifdef P710_RUST_SAVE
++	return RosterRows(pCharacter).first;
++#else
+ 	for( iCounterA = 0; iCounterA < NUMBER_OF_SQUADS ; iCounterA++ )
+ 	{
+ 		// slot?
+@@ -835,12 +904,15 @@ INT8 SquadCharacterIsIn( SOLDIERTYPE *pCharacter )
+ 
+ 	// return failure
+ 	return ( -1 );
++#endif
+ }
+ 
+ INT8 NumberOfPeopleInSquad( INT8 bSquadValue )
+ {
++#ifndef P710_RUST_SAVE
+ 	INT8 bCounter = 0;
+ 	INT8 bSquadCount = 0;
++#endif
+ 
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+@@ -848,6 +920,9 @@ INT8 NumberOfPeopleInSquad( INT8 bSquadValue )
+ 	}
+ 
+ 	// find number of characters in particular squad.
++#ifdef P710_RUST_SAVE
++	return RosterSlots(bSquadValue).count;
++#else
+ 	for( bCounter = 0; bCounter < NUMBER_OF_SOLDIERS_PER_SQUAD; ++bCounter )
+ 	{
+ 		// valid slot?
+@@ -860,6 +935,7 @@ INT8 NumberOfPeopleInSquad( INT8 bSquadValue )
+ 
+ 	// return number found
+ 	return( bSquadCount );
++#endif
+ }
+ 
+ INT8 NumberOfNonEPCsInSquad( INT8 bSquadValue )
+@@ -914,7 +990,9 @@ BOOLEAN IsRobotControllerInSquad( INT8 bSquadValue )
+ BOOLEAN SectorSquadIsIn(INT8 bSquadValue, INT16 *sMapX, INT16 *sMapY, INT16 *sMapZ )
+ {
+ 	// returns if there is anyone on the squad and what sector ( strategic ) they are in
++#ifndef P710_RUST_SAVE
+ 	INT8 bCounter =0;
++#endif
+ 
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS ||
+ 		sMapX == NULL || sMapY == NULL || sMapZ == NULL )
+@@ -922,6 +1000,14 @@ BOOLEAN SectorSquadIsIn(INT8 bSquadValue, INT16 *sMapX, INT16 *sMapY, INT16 *sMa
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const auto* member = FirstSquadMember(bSquadValue);
++	if (!member) return FALSE;
++	*sMapX = member->sSectorX;
++	*sMapY = member->sSectorY;
++	*sMapZ = member->bSectorZ;
++	return TRUE;
++#else
+ 	for( bCounter = 0; bCounter < NUMBER_OF_SOLDIERS_PER_SQUAD ; ++bCounter )
+ 	{
+ 		// if valid soldier, get current sector and return
+@@ -937,6 +1023,7 @@ BOOLEAN SectorSquadIsIn(INT8 bSquadValue, INT16 *sMapX, INT16 *sMapY, INT16 *sMa
+ 
+ 	// return there is no squad
+ 	return ( FALSE );
++#endif
+ }
+ 
+ 
+@@ -1327,6 +1414,9 @@ void SetDefaultSquadOnSectorEntry( BOOLEAN fForce )
+ 
+ INT32 GetLastSquadActive( void )
+ {
++#ifdef P710_RUST_SAVE
++	return RosterRows().last;
++#else
+ 	// find id of last squad in the list with active mercs in it
+ 	INT32 iCounter =0, iCounterB = 0;
+ 	INT32 iLastSquad = 0;
+@@ -1343,6 +1433,7 @@ INT32 GetLastSquadActive( void )
+ 	}
+ 
+ 	return ( iLastSquad );
++#endif
+ }
+ 
+ 
+@@ -1533,12 +1624,18 @@ void GetLocationOfSquad( INT16 *sX, INT16 *sY, INT8 *bZ, INT8 bSquadValue )
+ 
+ BOOLEAN IsThisSquadOnTheMove( INT8 bSquadValue )
+ {
++#ifndef P710_RUST_SAVE
+ 	INT32 iCounter = 0;
++#endif
+ 	if( bSquadValue < 0 || bSquadValue >= NUMBER_OF_SQUADS )
+ 	{
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const auto* member = FirstSquadMember(bSquadValue);
++	return member ? member->flags.fBetweenSectors : FALSE;
++#else
+ 	for( iCounter = 0; iCounter < NUMBER_OF_SOLDIERS_PER_SQUAD; iCounter++ )
+ 	{
+ 		if( Squad[ bSquadValue ][ iCounter ] )
+@@ -1548,6 +1645,7 @@ BOOLEAN IsThisSquadOnTheMove( INT8 bSquadValue )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ // rebuild this squad after someone has been removed, to 'squeeze' together any empty spots
+@@ -1626,6 +1724,15 @@ BOOLEAN IsSquadInSector( SOLDIERTYPE *pSoldier, UINT8 ubSquad )
+ 		return( FALSE );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	const INT8 assignment = pSoldier->bAssignment;
++	const UINT8 moving = pSoldier->flags.fBetweenSectors;
++	if (!ja2_save_roster_sector({0, 0, 0, moving}, assignment, 0, {})) return FALSE;
++	const auto* leader = FirstSquadMember(static_cast<INT8>(ubSquad));
++	if (!leader) return TRUE;
++	return ja2_save_roster_sector({pSoldier->sSectorX, pSoldier->sSectorY, pSoldier->bSectorZ, moving},
++		assignment, 1, {leader->sSectorX, leader->sSectorY, leader->bSectorZ, leader->flags.fBetweenSectors});
++#else
+ 	if( pSoldier->flags.fBetweenSectors == TRUE )
+ 	{
+ 		return( FALSE );
+@@ -1680,6 +1787,7 @@ BOOLEAN IsSquadInSector( SOLDIERTYPE *pSoldier, UINT8 ubSquad )
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3f19c57..ef14c48 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -928,6 +928,7 @@ add_test(NAME saves.original_bullet_table_lifecycle COMMAND p710_native_bullet_s
+ add_test(NAME saves.original_squad_table_lifecycle COMMAND p710_native_squad_save_tests)
+ add_test(NAME save.squads_matrix COMMAND p710_native_squad_save_tests --squads)
+ target_link_options(p710_native_squad_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++add_test(NAME save.roster_matrix COMMAND p710_native_squad_save_tests --roster)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_squad_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_squad_save_tests PRIVATE P710_RUST_SAVE)
+@@ -935,6 +936,10 @@ if(P710_RUST_SAVE)
+     target_link_options(p710_native_squad_save_tests PRIVATE "LINKER:--wrap=ja2_save_squad_${symbol}")
+   endforeach()
+   add_test(NAME save.squads_dispatch COMMAND p710_native_squad_save_tests --squads-dispatch)
++  foreach(symbol IN ITEMS slots rows sector)
++    target_link_options(p710_native_squad_save_tests PRIVATE "LINKER:--wrap=ja2_save_roster_${symbol}")
++  endforeach()
++  add_test(NAME save.roster_dispatch COMMAND p710_native_squad_save_tests --roster-dispatch)
+ endif()
+ add_test(NAME saves.original_militia_movement_lifecycle COMMAND p710_native_militia_movement_save_tests)
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+diff --git a/tests/native-core/native_squad_save_tests.cpp b/tests/native-core/native_squad_save_tests.cpp
+index 8425f6b..6ab6b01 100644
+--- a/tests/native-core/native_squad_save_tests.cpp
++++ b/tests/native-core/native_squad_save_tests.cpp
+@@ -2,6 +2,7 @@
+ #include "Auto Bandage.h"
+ #include "BufferMan.h"
+ #include "Food.h"
++#include "GameSettings.h"
+ #include "interface Dialogue.h"
+ #include "Overhead.h"
+ #include "Quests.h"
+@@ -899,9 +900,229 @@ void squadsDispatch() {
+ }
+ #endif
+ 
++namespace {
++SOLDIERTYPE* rosterMan(int i, INT16 x, INT16 y, INT8 z, BOOLEAN moving) {
++    auto* p = &Menptr[i];
++    p->ubID.i = static_cast<UINT16>(i);
++    p->sSectorX = x;
++    p->sSectorY = y;
++    p->bSectorZ = z;
++    p->bAssignment = 0;
++    p->flags.fBetweenSectors = moving;
++    return p;
++}
++
++void rosterLocation(INT8 row, const SOLDIERTYPE* expected) {
++    INT16 x = 123, y = 124, z = 125;
++    squadsEq(SectorSquadIsIn(row, &x, &y, &z), expected != nullptr, "location");
++    squadsEq(x, expected ? expected->sSectorX : 123, "sector x");
++    squadsEq(y, expected ? expected->sSectorY : 124, "sector y");
++    squadsEq(z, expected ? expected->bSectorZ : 125, "sector z");
++}
++}
++
++void rosterMatrix() {
++    const UINT8 saved = gGameOptions.ubSquadSize;
++    clearState();
++    std::array<SOLDIERTYPE*, 10> men{};
++    for (int i = 0; i < 10; ++i)
++        men[i] = rosterMan(i, 10 + i, -20 - i, i - 5, i % 2);
++    auto* twin = rosterMan(10, -6, 7, -2, 0);
++    twin->ubID.i = men[0]->ubID.i;
++
++    for (unsigned mask = 0; mask < 1024; ++mask) {
++        int count = 0, first = -1;
++        for (int i = 0; i < 10; ++i) {
++            const bool present = (mask & (1u << i)) != 0;
++            Squad[39][i] = present ? men[i] : nullptr;
++            if (present && count++ == 0) first = i;
++        }
++        for (UINT8 limit : std::array<UINT8, 7>{0, 1, 6, 8, 10, 11, 255}) {
++            gGameOptions.ubSquadSize = limit;
++            squadsEq(IsThisSquadFull(39), count >= limit, "matrix full");
++        }
++        squadsEq(NumberOfPeopleInSquad(39), count, "matrix count");
++        squadsEq(SquadIsEmpty(39), count == 0, "matrix empty");
++        squadsEq(GetLastSquadActive(), count ? 39 : 0, "matrix last");
++        squadsEq(GetFirstEmptySquad(), 0, "matrix first empty");
++        rosterLocation(39, first < 0 ? nullptr : men[first]);
++        squadsEq(IsThisSquadOnTheMove(39), first < 0 ? 0 : first % 2, "matrix moving");
++        for (int i = 0; i < 10; ++i) {
++            const bool present = (mask & (1u << i)) != 0;
++            squadsEq(IsCharacterInSquad(men[i], 39), present, "matrix member");
++            squadsEq(SlotCharacterIsInSquad(men[i], 39), present ? i : -1, "matrix slot");
++        }
++    }
++    gGameOptions.ubSquadSize = 0;
++    for (INT8 row : std::array<INT8, 2>{-1, 40}) {
++        squadsEq(SquadIsEmpty(row), 1, "invalid empty");
++        squadsEq(IsThisSquadFull(row), 0, "invalid full");
++        squadsEq(NumberOfPeopleInSquad(row), 0, "invalid count");
++        squadsEq(IsCharacterInSquad(men[0], row), 0, "invalid member");
++        squadsEq(SlotCharacterIsInSquad(men[0], row), -1, "invalid slot");
++        squadsEq(IsThisSquadOnTheMove(row), 0, "invalid moving");
++        squadsEq(IsSquadInSector(men[0], static_cast<UINT8>(row)), 0, "invalid sector");
++        rosterLocation(row, nullptr);
++    }
++    squadsEq(IsCharacterInSquad(nullptr, 39), 0, "null member");
++    squadsEq(SlotCharacterIsInSquad(nullptr, 39), -1, "null slot");
++    squadsEq(SquadCharacterIsIn(nullptr), -1, "null row");
++    squadsEq(IsSquadInSector(nullptr, 39), 0, "null sector");
++
++    clearState();
++    gGameOptions.ubSquadSize = 2;
++    for (INT8 row = 0; row < 40; ++row) {
++        squadsEq(GetFirstEmptySquad(), row, "next empty row");
++        Squad[row][3] = Squad[row][9] = men[0];
++        squadsEq(GetLastSquadActive(), row, "last occupied row");
++        squadsEq(SquadIsEmpty(row), 0, "occupied row");
++        squadsEq(NumberOfPeopleInSquad(row), 2, "duplicate count");
++        squadsEq(IsThisSquadFull(row), 1, "duplicate full");
++        squadsEq(IsCharacterInSquad(men[0], row), 1, "duplicate member");
++        squadsEq(SlotCharacterIsInSquad(men[0], row), 3, "first duplicate slot");
++        squadsEq(IsCharacterInSquad(twin, row), 0, "equal id not member");
++        squadsEq(SlotCharacterIsInSquad(twin, row), -1, "equal id not slot");
++        squadsEq(SquadCharacterIsIn(men[0]), 0, "first duplicate row");
++    }
++    squadsEq(SquadCharacterIsIn(twin), -1, "equal id not row");
++    Squad[0][3] = twin;
++    squadsEq(SlotCharacterIsInSquad(men[0], 0), 9, "skip equal id slot");
++    for (INT8 row = 0; row < 40; ++row) {
++        squadsEq(SquadCharacterIsIn(men[0]), row, "next matching row");
++        Squad[row][3] = Squad[row][9] = nullptr;
++    }
++    squadsEq(SquadCharacterIsIn(men[0]), -1, "no matching row");
++    squadsEq(GetLastSquadActive(), 0, "all empty last");
++
++    auto* leader = rosterMan(0, 10, -20, -3, 0);
++    auto* later = rosterMan(1, 10, -20, -3, 0);
++    auto* candidate = rosterMan(10, 10, -20, -3, 0);
++    Squad[39][3] = leader;
++    Squad[39][9] = later;
++    for (int assignment = -128; assignment <= 127; ++assignment) {
++        candidate->bAssignment = static_cast<INT8>(assignment);
++        const bool allowed = assignment != 44 && assignment != 59 &&
++                             assignment != 83 && assignment != 84;
++        squadsEq(IsSquadInSector(candidate, 39), allowed, "assignment occupied");
++        squadsEq(IsSquadInSector(candidate, 38), allowed, "assignment empty");
++    }
++    candidate->bAssignment = 0;
++    candidate->sSectorX = 11;
++    squadsEq(IsSquadInSector(candidate, 39), 0, "x mismatch");
++    candidate->sSectorX = 10;
++    candidate->sSectorY = -21;
++    squadsEq(IsSquadInSector(candidate, 39), 0, "y mismatch");
++    candidate->sSectorY = -20;
++    candidate->bSectorZ = -4;
++    squadsEq(IsSquadInSector(candidate, 39), 0, "z mismatch");
++    candidate->bSectorZ = -3;
++    candidate->flags.fBetweenSectors = 1;
++    squadsEq(IsSquadInSector(candidate, 39), 0, "candidate moving");
++    squadsEq(IsSquadInSector(candidate, 38), 0, "candidate moving empty");
++    candidate->flags.fBetweenSectors = 0;
++    leader->flags.fBetweenSectors = 1;
++    squadsEq(IsSquadInSector(candidate, 39), 0, "first leader moving");
++    Squad[39][3] = nullptr;
++    squadsEq(IsSquadInSector(candidate, 39), 1, "next leader stationary");
++    Squad[39][9] = nullptr;
++    squadsEq(IsSquadInSector(candidate, 39), 1, "no leader");
++    candidate->flags.fBetweenSectors = 2;
++    leader->flags.fBetweenSectors = 2;
++    Squad[39][3] = leader;
++    squadsEq(IsSquadInSector(candidate, 39), 1, "exact movement flags");
++    squadsEq(IsThisSquadOnTheMove(39), 2, "raw movement flag");
++    leader->flags.fBetweenSectors = candidate->flags.fBetweenSectors = 0;
++    clearState();
++    gGameOptions.ubSquadSize = saved;
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++enum class RosterEdit { none, count, full, slot, row, empty, last, sector, position };
++RosterEdit rosterEdit = RosterEdit::none;
++std::array<unsigned, 3> rosterCalls{};
++}
++extern "C" Ja2RosterSlots __real_ja2_save_roster_slots(UINT16, UINT8);
++extern "C" Ja2RosterRows __real_ja2_save_roster_rows(std::uint64_t);
++extern "C" UINT8 __real_ja2_save_roster_sector(Ja2RosterPosition, INT8, UINT8, Ja2RosterPosition);
++extern "C" Ja2RosterSlots __wrap_ja2_save_roster_slots(UINT16 mask, UINT8 limit) {
++    ++rosterCalls[0];
++    auto out = __real_ja2_save_roster_slots(mask, limit);
++    if (rosterEdit == RosterEdit::count) out.count = 1;
++    if (rosterEdit == RosterEdit::full) out.full = 1;
++    if (rosterEdit == RosterEdit::slot) out.first = 7;
++    return out;
++}
++extern "C" Ja2RosterRows __wrap_ja2_save_roster_rows(std::uint64_t mask) {
++    ++rosterCalls[1];
++    auto out = __real_ja2_save_roster_rows(mask);
++    if (rosterEdit == RosterEdit::row) out.first = 39;
++    if (rosterEdit == RosterEdit::empty) out.empty = 1;
++    if (rosterEdit == RosterEdit::last) out.last = 2;
++    return out;
++}
++extern "C" UINT8 __wrap_ja2_save_roster_sector(Ja2RosterPosition p, INT8 a, UINT8 n, Ja2RosterPosition q) {
++    ++rosterCalls[2];
++    const auto out = __real_ja2_save_roster_sector(p, a, n, q);
++    if (rosterEdit == RosterEdit::sector || (n && rosterEdit == RosterEdit::position)) return 0;
++    return out;
++}
++
++void rosterDispatch() {
++    using E = RosterEdit;
++    const UINT8 saved = gGameOptions.ubSquadSize;
++    clearState();
++    gGameOptions.ubSquadSize = 6;
++    auto* p = rosterMan(0, 10, -20, -3, 0);
++    auto* q = rosterMan(1, 12, -24, 4, 1);
++    Squad[2][2] = Squad[39][2] = p;
++    Squad[39][7] = q;
++    auto probe = [](E edit, unsigned s, unsigned r, unsigned t, auto query, const char* label) {
++        rosterCalls = {};
++        rosterEdit = edit;
++        query();
++        rosterEdit = E::none;
++        check(rosterCalls == std::array<unsigned, 3>{s, r, t}, label);
++    };
++    probe(E::count, 1, 0, 0, [&]{ squadsEq(NumberOfPeopleInSquad(39), 1, "wrapped count"); }, "count dispatch");
++    probe(E::full, 1, 0, 0, [&]{ squadsEq(IsThisSquadFull(39), 1, "wrapped full"); }, "full dispatch");
++    probe(E::count, 1, 0, 0, [&]{ squadsEq(SquadIsEmpty(0), 0, "wrapped nonempty"); }, "empty dispatch");
++    probe(E::slot, 1, 0, 0, [&]{ squadsEq(IsCharacterInSquad(q, 2), 1, "wrapped member"); }, "member dispatch");
++    probe(E::slot, 1, 0, 0, [&]{ squadsEq(SlotCharacterIsInSquad(p, 39), 7, "wrapped match slot"); }, "slot dispatch");
++    probe(E::slot, 1, 0, 0, [&]{ rosterLocation(39, q); }, "location dispatch");
++    probe(E::slot, 1, 0, 0, [&]{ squadsEq(IsThisSquadOnTheMove(39), 1, "wrapped moving"); }, "move dispatch");
++    probe(E::row, 0, 1, 0, [&]{ squadsEq(SquadCharacterIsIn(p), 39, "wrapped first row"); }, "row dispatch");
++    probe(E::empty, 0, 1, 0, [&]{ squadsEq(GetFirstEmptySquad(), 1, "wrapped empty"); }, "empty dispatch");
++    probe(E::last, 0, 1, 0, [&]{ squadsEq(GetLastSquadActive(), 2, "wrapped last"); }, "last dispatch");
++    probe(E::none, 1, 0, 2, [&]{ squadsEq(IsSquadInSector(p, 39), 1, "sector accepted"); }, "sector dispatch");
++    probe(E::sector, 0, 0, 1, [&]{ squadsEq(IsSquadInSector(p, 39), 0, "wrapped assignment"); }, "assignment dispatch");
++    probe(E::position, 1, 0, 2, [&]{ squadsEq(IsSquadInSector(p, 39), 0, "wrapped position"); }, "position dispatch");
++    clearState();
++    gGameOptions.ubSquadSize = saved;
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
+     if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--roster-dispatch")) {
++            rosterDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " roster dispatch checks\n";
++            return 0;
++        }
++#endif
++        squadsRecording = !std::strcmp(argv[1], "--roster-record");
++        if (squadsRecording || !std::strcmp(argv[1], "--roster")) {
++            rosterMatrix();
++            if (failures || !std::cout) return 1;
++            if (!squadsRecording)
++                std::cout << "PASS: " << checks << " roster checks digest=0x" << std::hex << squadsDigest << "\n";
++            return 0;
++        }
++    }
++    if (argc == 2) {
+ #ifdef P710_RUST_SAVE
+         if (!std::strcmp(argv[1], "--squads-dispatch")) {
+             squadsDispatch();

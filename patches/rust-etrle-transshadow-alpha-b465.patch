@@ -1,0 +1,475 @@
+--- a/sgp/NativeShadowBlitters.cpp
++++ b/sgp/NativeShadowBlitters.cpp
+@@ -5,6 +5,7 @@
+ #include "ja2_blit.h"
+ #endif
+ #include <algorithm>
++#include <cfenv>
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
+@@ -148,10 +149,20 @@
+     const bool rustClipFits=l>=std::numeric_limits<INT32>::min() &&
+         t>=std::numeric_limits<INT32>::min() && r<=std::numeric_limits<INT32>::max() &&
+         b<=std::numeric_limits<INT32>::max();
+-    if(!alpha && rustClipFits) {
++    // C++ blendWithAlpha follows the process rounding mode, while the integer
++    // Rust equivalent intentionally models the engine's normal nearest mode.
++    const bool rustAlphaRoundingFits=(!alpha && policy!=Policy::ObscuredTest) || std::fegetround()==FE_TONEAREST;
++    if(rustClipFits && rustAlphaRoundingFits) {
+         const bool usesDepth=policy!=Policy::Plain;
+         const Ja2Rgb565Surface depthSurface=usesDepth ?
+             Ja2Rgb565Surface{z.bytes,z.pitch,z.width,z.height} : Ja2Rgb565Surface{};
++        if(alpha) return ja2_blt_etrle_trans_shadow_alpha_to_16(color.data,
++            {color.bytes,color.pitch,color.width,color.height},usesDepth?z.data:nullptr,depthSurface,
++            sprite.data,sprite.length,alphaSprite.data,alphaSprite.length,palette,256,
++            ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++            {sprite.x,sprite.y,sprite.object->usWidth,sprite.object->usHeight},
++            {static_cast<INT32>(l),static_cast<INT32>(t),static_cast<INT32>(r),static_cast<INT32>(b)},
++            depth,static_cast<UINT8>(policy),ignore ? UINT8(1) : UINT8(0));
+         return ja2_blt_etrle_trans_shadow_to_16(color.data,
+             {color.bytes,color.pitch,color.width,color.height},usesDepth?z.data:nullptr,depthSurface,
+             sprite.data,sprite.length,palette,256,ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -390,7 +390,8 @@
+         p710_shadow_blitters p710_raw_blitters p710_world_blitters p710_background
+         p710_render p710_resources p710_images p710_fileman p710_fileman_vfs bfVFS)
+       target_link_options(p710_native_rust_transshadow_dispatch_tests PRIVATE
+-        "LINKER:--wrap=ja2_blt_etrle_trans_shadow_to_16")
++        "LINKER:--wrap=ja2_blt_etrle_trans_shadow_to_16"
++        "LINKER:--wrap=ja2_blt_etrle_trans_shadow_alpha_to_16")
+       list(APPEND P710_NATIVE_TARGETS p710_native_rust_transshadow_dispatch_tests)
+       list(APPEND P710_NATIVE_EXECUTABLES p710_native_rust_transshadow_dispatch_tests)
+       add_test(NAME rendering.etrle_transshadow_rust_dispatch
+--- a/tests/native-core/native_shadow_blitters_tests.cpp
++++ b/tests/native-core/native_shadow_blitters_tests.cpp
+@@ -7,6 +7,7 @@
+ #endif
+ #include <algorithm>
+ #include <array>
++#include <cfenv>
+ #include <cstdint>
+ #include <cstring>
+ #include <functional>
+@@ -18,6 +19,8 @@
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+ unsigned rustCalls=0;
+ std::array<unsigned,5> rustPolicyCalls{};
++unsigned rustAlphaCalls=0;
++std::array<unsigned,5> rustAlphaPolicyCalls{};
+ bool rejectRust=false;
+ UINT8 lastPolicy=255,lastIgnore=255;
+ Ja2Rgb565Surface lastColorSurface{},lastDepthSurface{};
+@@ -25,6 +28,8 @@
+ Ja2ClipRect lastClip{};
+ const UINT16* lastPalette=nullptr;
+ const UINT16* lastShadeTable=nullptr;
++const UINT8* lastAlpha=nullptr;
++std::size_t lastAlphaLength=0;
+ extern "C" UINT8 __real_ja2_blt_etrle_trans_shadow_to_16(
+     UINT8*,Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
+     const UINT16*,std::size_t,const UINT16*,std::size_t,Ja2EtrleFrame,
+@@ -45,6 +50,27 @@
+         depthSurface,encoded,encodedLength,selectedPalette,paletteLength,
+         shadeTable,shadeTableLength,frame,clip,depthValue,policy,ignore);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_trans_shadow_alpha_to_16(
++    UINT8*,Ja2Rgb565Surface,UINT8*,Ja2Rgb565Surface,const UINT8*,std::size_t,
++    const UINT8*,std::size_t,const UINT16*,std::size_t,const UINT16*,std::size_t,
++    Ja2EtrleFrame,Ja2ClipRect,UINT16,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_trans_shadow_alpha_to_16(
++    UINT8* destination,Ja2Rgb565Surface surface,UINT8* depth,
++    Ja2Rgb565Surface depthSurface,const UINT8* encoded,std::size_t encodedLength,
++    const UINT8* alpha,std::size_t alphaLength,const UINT16* selectedPalette,
++    std::size_t paletteLength,const UINT16* shadeTable,std::size_t shadeTableLength,
++    Ja2EtrleFrame frame,Ja2ClipRect clip,UINT16 depthValue,UINT8 policy,UINT8 ignore)
++{
++    ++rustAlphaCalls;if(policy<rustAlphaPolicyCalls.size())++rustAlphaPolicyCalls[policy];
++    lastPolicy=policy;lastIgnore=ignore;lastColorSurface=surface;
++    lastDepthSurface=depthSurface;lastFrame=frame;lastClip=clip;
++    lastPalette=selectedPalette;lastShadeTable=shadeTable;
++    lastAlpha=alpha;lastAlphaLength=alphaLength;
++    if(rejectRust)return 0;
++    return __real_ja2_blt_etrle_trans_shadow_alpha_to_16(destination,surface,depth,
++        depthSurface,encoded,encodedLength,alpha,alphaLength,selectedPalette,paletteLength,
++        shadeTable,shadeTableLength,frame,clip,depthValue,policy,ignore);
++}
+ #endif
+ void check(bool ok,const char* why) { ++checks;if(!ok) throw std::runtime_error(why); }
+ struct Sprite {
+@@ -73,32 +99,34 @@
+     SGPRect clip{0,0,8,4};
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+     const auto callsBefore=rustCalls;
++    const auto alphaCallsBefore=rustAlphaCalls;
+     const auto policiesBefore=rustPolicyCalls;
++    const auto alphaPoliciesBefore=rustAlphaPolicyCalls;
+ #endif
+     using Call=std::function<BOOLEAN()>;
+-    struct Case{const char* name;Call draw;unsigned policy;bool rust;UINT8 rustPolicy;};
++    struct Case{const char* name;Call draw;unsigned policy;bool alpha;UINT8 rustPolicy;};
+ #define COMMON b.color,16,b.z,10,&s.value
+ #define TAIL 0,0,0,palette.data(),FALSE
+ #define CTAIl 0,0,0,&clip,palette.data(),FALSE
+     std::vector<Case> cases{
+-        {"plain",[&]{return Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,TAIL);},0,true,0},
+-        {"plain alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,TAIL);},0,false,0},
+-        {"plain clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,CTAIl);},0,true,0},
+-        {"plain clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,CTAIl);},0,false,0},
+-        {"Z",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZ(COMMON,TAIL);},1,true,1},
+-        {"Z alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZAlpha(COMMON,&a.value,TAIL);},1,false,1},
+-        {"Z clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClip(COMMON,CTAIl);},1,true,1},
+-        {"Z clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClipAlpha(COMMON,&a.value,CTAIl);},1,false,1},
+-        {"NB",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNB(COMMON,TAIL);},2,true,2},
+-        {"NB alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBAlpha(COMMON,&a.value,TAIL);},2,false,2},
+-        {"NB clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClip(COMMON,CTAIl);},2,true,2},
+-        {"NB clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClipAlpha(COMMON,&a.value,CTAIl);},2,false,2},
+-        {"obscured",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscured(COMMON,TAIL);},3,true,3},
+-        {"obscured alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredAlpha(COMMON,&a.value,TAIL);},3,false,3},
+-        {"obscured test",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(COMMON,TAIL);},4,true,4},
+-        {"obscured clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(COMMON,CTAIl);},3,true,3},
+-        {"obscured clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClipAlpha(COMMON,&a.value,CTAIl);},3,false,3},
+-        {"below or equal",[&]{return Blt8BPPDataTo16BPPBufferTransShadowBelowOrEqualZNBClip(COMMON,0,0,0,&clip,palette.data());},2,true,2}
++        {"plain",[&]{return Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,TAIL);},0,false,0},
++        {"plain alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,TAIL);},0,true,0},
++        {"plain clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,CTAIl);},0,false,0},
++        {"plain clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,CTAIl);},0,true,0},
++        {"Z",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZ(COMMON,TAIL);},1,false,1},
++        {"Z alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZAlpha(COMMON,&a.value,TAIL);},1,true,1},
++        {"Z clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClip(COMMON,CTAIl);},1,false,1},
++        {"Z clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZClipAlpha(COMMON,&a.value,CTAIl);},1,true,1},
++        {"NB",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNB(COMMON,TAIL);},2,false,2},
++        {"NB alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBAlpha(COMMON,&a.value,TAIL);},2,true,2},
++        {"NB clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClip(COMMON,CTAIl);},2,false,2},
++        {"NB clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBClipAlpha(COMMON,&a.value,CTAIl);},2,true,2},
++        {"obscured",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscured(COMMON,TAIL);},3,false,3},
++        {"obscured alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredAlpha(COMMON,&a.value,TAIL);},3,true,3},
++        {"obscured test",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(COMMON,TAIL);},4,false,4},
++        {"obscured clip",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(COMMON,CTAIl);},3,false,3},
++        {"obscured clip alpha",[&]{return Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClipAlpha(COMMON,&a.value,CTAIl);},3,true,3},
++        {"below or equal",[&]{return Blt8BPPDataTo16BPPBufferTransShadowBelowOrEqualZNBClip(COMMON,0,0,0,&clip,palette.data());},2,false,2}
+     };
+     const UINT16 expected[5][6]{
+         {0xf800,0x7bcf,0xf800,0x7bcf,0xf800,0xf800},
+@@ -110,12 +138,16 @@
+     for(auto& c:cases) {
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+         const auto callsBeforeEntry=rustCalls;
++        const auto alphaCallsBeforeEntry=rustAlphaCalls;
+ #endif
+         b.reset();check(c.draw(),c.name);
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+-        check(rustCalls==callsBeforeEntry+(c.rust?1:0),
+-              "each export uses exactly its intended C++ or Rust provider");
+-        if(c.rust)check(lastPolicy==c.rustPolicy,"each Rust export uses its intended policy");
++        check(rustCalls==callsBeforeEntry+(c.alpha?0:1)&&
++              rustAlphaCalls==alphaCallsBeforeEntry+(c.alpha?1:0),
++              "each export uses exactly its intended Rust ABI");
++        check(lastPolicy==c.rustPolicy,"each Rust export uses its intended policy");
++        if(c.alpha)check(lastAlpha==a.data.data()&&lastAlphaLength==a.data.size(),
++                         "each alpha export passes its complete raw sidecar");
+ #endif
+         for(unsigned i=0;i<32;++i) {
+             check(b.color[i]==(i<6?expected[c.policy][i]:0xffff),c.name);
+@@ -134,12 +166,22 @@
+         check(lastIgnore==(ignore?1:0),"C++ normalizes the historical ignore byte for Rust");
+ #endif
+     }
++    for(BOOLEAN ignore:{BOOLEAN(0),BOOLEAN(1),BOOLEAN(2),BOOLEAN(255)}) {
++        b.reset();check(Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,0,0,0,palette.data(),ignore),"all historical alpha ignore values");
++        check(b.color[1]==(ignore?0xffff:0x7bcf),"every nonzero alpha ignore value suppresses marker shading");
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++        check(lastIgnore==(ignore?1:0),"C++ normalizes the historical alpha ignore byte for Rust");
++#endif
++    }
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+     const std::array<unsigned,5> expectedDelta{6,3,4,2,1};
++    const std::array<unsigned,5> expectedAlphaDelta{6,2,2,2,0};
+     check(rustCalls==callsBefore+16,"all ten non-alpha exports and ignore cases reach Rust once");
++    check(rustAlphaCalls==alphaCallsBefore+12,"all eight alpha exports and ignore cases reach Rust once");
+     for(std::size_t policy=0;policy<expectedDelta.size();++policy)
+-        check(rustPolicyCalls[policy]==policiesBefore[policy]+expectedDelta[policy],
+-              "each non-alpha policy reaches its Rust discriminator");
++        check(rustPolicyCalls[policy]==policiesBefore[policy]+expectedDelta[policy]&&
++              rustAlphaPolicyCalls[policy]==alphaPoliciesBefore[policy]+expectedAlphaDelta[policy],
++              "each policy reaches its intended Rust discriminator");
+     check(lastPolicy==0&&lastColorSurface.bytes==64&&lastColorSurface.pitch==16&&
+           lastColorSurface.width==8&&lastColorSurface.height==4&&
+           lastDepthSurface.bytes==0&&lastDepthSurface.pitch==0&&
+@@ -156,9 +198,7 @@
+ void alphaAndClips()
+ {
+     Buffers b;
+-
+-
+-
++    const std::vector<UINT16> resetColor(b.color,b.color+32),resetDepth(b.z,b.z+32);
+     Sprite s(5,2,{0x81,1,1,1,2,2,3,4,0,0x81,1,1,1,2,2,3,4,0});
+     Sprite a(5,2,{99,11,22,0,255,33,44,55,66,0,255,77,88,99,110,121,132,143});
+     SGPRect clip{3,0,5,2};
+@@ -170,12 +210,52 @@
+     check(Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&simple.value,&alpha.value,0,0,0,&top,palette.data(),FALSE),"top clip alpha cursor");
+     const UINT16 row[5]{0xffff,0xf800,0xfbef,0xfc10,0xffff};
+     for(unsigned i=0;i<32;++i) check(b.color[i]==(i>=8&&i<13?row[i-8]:0xffff),"independent alpha 0/255/128/127 samples and untouched rows");
++    const auto blended=[](UINT8 alpha){return blendWithAlpha(0xf800,0xffff,alpha);};
++    auto expected=std::array<UINT16,32>{};expected.fill(0xffff);
++    b.reset();SGPRect boundary{2,0,5,2};
++    expected[2]=blended(22);expected[3]=blended(255);expected[4]=blended(33);
++    expected[10]=blended(0);expected[11]=blended(77);expected[12]=blended(88);
++    check(Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,0,0,0,&boundary,palette.data(),FALSE),
++          "alpha left clip at a run boundary");
++    check(std::equal(expected.begin(),expected.end(),b.color),
++          "left-boundary alpha cursor remains cumulative across rows");
++    b.reset();expected.fill(0xffff);SGPRect right{0,0,4,2};
++    expected[1]=blended(22);expected[2]=blended(255);expected[3]=blended(44);
++    expected[9]=blended(77);expected[10]=blended(99);expected[11]=blended(121);
++    check(Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,0,0,0,&right,palette.data(),FALSE),
++          "alpha right clip keeps the raw cursor");
++    check(std::equal(expected.begin(),expected.end(),b.color),
++          "right-clipped alpha preserves complete target and cursor offsets");
++    b.reset();expected.fill(0xffff);SGPRect combined{3,1,5,2};
++    expected[11]=blended(88);expected[12]=blended(99);
++    check(Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&a.value,0,0,0,&combined,palette.data(),FALSE),
++          "combined top and left alpha clip");
++    check(std::equal(expected.begin(),expected.end(),b.color),
++          "vertically hidden rows keep raw offsets without adding left shift");
++    Sprite exactAlpha=a;exactAlpha.value.pPixData=exactAlpha.data.data();exactAlpha.value.pETRLEObject=&exactAlpha.object;
++    exactAlpha.object.uiDataLength=12;exactAlpha.value.uiSizePixData=12;
++    b.reset();check(Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&exactAlpha.value,0,0,0,&clip,palette.data(),FALSE),
++                    "alpha cursor accepts its exact shifted extent");
++    exactAlpha.object.uiDataLength=11;exactAlpha.value.uiSizePixData=11;
++    b.reset();check(!Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&exactAlpha.value,0,0,0,&clip,palette.data(),FALSE),
++                     "alpha cursor rejects one byte below its shifted extent");
++    check(std::equal(resetColor.begin(),resetColor.end(),b.color)&&
++          std::equal(resetDepth.begin(),resetDepth.end(),b.z),
++          "short shifted alpha rejection preserves complete targets");
++    Sprite bottomAlpha=a;bottomAlpha.value.pPixData=bottomAlpha.data.data();bottomAlpha.value.pETRLEObject=&bottomAlpha.object;
++    bottomAlpha.object.uiDataLength=17;bottomAlpha.value.uiSizePixData=17;
++    b.reset();SGPRect bottom{0,0,5,1};
++    check(!Blt8BPPDataTo16BPPBufferTransShadowClipAlpha(b.color,16,&s.value,&bottomAlpha.value,0,0,0,&bottom,palette.data(),FALSE),
++          "bottom clipping still requires the complete unshifted alpha extent");
++    check(std::equal(resetColor.begin(),resetColor.end(),b.color)&&
++          std::equal(resetDepth.begin(),resetDepth.end(),b.z),
++          "bottom-clipped short alpha rejection preserves complete targets");
+     b.reset();SGPRect odd{0,1,5,2};
+     check(Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredClip(b.color,16,b.z,10,&simple.value,0,0,0,&odd,palette.data(),FALSE),"deterministic clipped checker top phase");
+     for(unsigned i=0;i<5;++i)check(b.color[8+i]==(i%2?0xf800:0xffff),"original address bit matches odd row phase");
+ 
+-    b.reset();Sprite zero(5,2,{5,1,1,1,0,1,0,5,1,1,1,1,1,0});SGPRect right{0,0,2,2};
+-    check(Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&zero.value,0,0,0,&right,palette.data(),FALSE),"bounded structural row traversal");
++    b.reset();Sprite zero(5,2,{5,1,1,1,0,1,0,5,1,1,1,1,1,0});SGPRect narrowRight{0,0,2,2};
++    check(Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&zero.value,0,0,0,&narrowRight,palette.data(),FALSE),"bounded structural row traversal");
+     check(b.color[0]==0xf800&&b.color[1]==0xf800&&b.color[8]==0xf800&&b.color[9]==0xf800&&b.color[2]==0xffff,"literal-zero right-skip regression");
+ }
+ void realSurfaceAndZ()
+@@ -222,6 +302,7 @@
+     const std::vector<UINT16> color(b.color,b.color+32),depth(b.z,b.z+32);
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+     const auto callsBefore=rustCalls;
++    const auto alphaCallsBefore=rustAlphaCalls;
+ #endif
+     for(const auto dimensions:{std::array<UINT16,2>{0,0},std::array<UINT16,2>{0,2},std::array<UINT16,2>{5,0}}) {
+         Sprite s(dimensions[0],dimensions[1],{}),alpha(dimensions[0],dimensions[1],{});
+@@ -232,16 +313,22 @@
+         check(std::equal(color.begin(),color.end(),b.color)&&std::equal(depth.begin(),depth.end(),b.z),
+               "blank shadow/alpha frame preserves entire color and depth buffers");
+     }
+-    Sprite malformed(2,2,{1});
++    Sprite malformed(2,2,{1}),invalidAlpha(0,0,{});
+     for(auto silentClip:{SGPRect{7,0,8,4},SGPRect{7,0,6,4}}) {
+         check(Blt8BPPDataTo16BPPBufferTransShadowZNBClip(b.color,16,b.z,10,
+                   &malformed.value,0,0,0,&silentClip,palette.data(),FALSE),
+               "outside and inverted clips remain early no-ops for malformed frames");
+         check(std::equal(color.begin(),color.end(),b.color)&&std::equal(depth.begin(),depth.end(),b.z),
+               "fully clipped malformed frames preserve complete targets");
++        check(Blt8BPPDataTo16BPPBufferTransShadowZNBClipAlpha(b.color,16,b.z,10,
++                  &malformed.value,&invalidAlpha.value,0,0,0,&silentClip,palette.data(),FALSE),
++              "fully clipped malformed frames ignore invalid alpha metadata");
++        check(std::equal(color.begin(),color.end(),b.color)&&std::equal(depth.begin(),depth.end(),b.z),
++              "fully clipped malformed alpha frames preserve complete targets");
+     }
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+-    check(rustCalls==callsBefore,"blank clipped frames remain C++ early no-ops");
++    check(rustCalls==callsBefore&&rustAlphaCalls==alphaCallsBefore,
++          "blank clipped frames remain C++ early no-ops");
+ #endif
+ }
+ void rejectionAndGeometry()
+@@ -250,16 +337,27 @@
+     const std::vector<UINT16> before(b.color,b.color+32),zbefore(b.z,b.z+32);
+     auto atomic=[&]{check(std::equal(before.begin(),before.end(),b.color)&&std::equal(zbefore.begin(),zbefore.end(),b.z),"rejection is atomic for entire buffers");};
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+-    const auto callsBefore=rustCalls;rejectRust=true;
++    const auto callsBefore=rustCalls;
++    const auto alphaCallsBefore=rustAlphaCalls;
++    rejectRust=true;
+     check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.z,10,&s.value,0,0,0,palette.data(),FALSE),
+           "forced Rust rejection is final");
++    check(!Blt8BPPDataTo16BPPBufferTransShadowZAlpha(b.color,16,b.z,10,&s.value,&a.value,0,0,0,palette.data(),FALSE),
++          "forced alpha Rust rejection is final");
+     rejectRust=false;atomic();check(rustCalls==callsBefore+1,"forced rejection has no C++ retry");
++    check(rustAlphaCalls==alphaCallsBefore+1,"forced alpha rejection has no C++ retry");
+ #endif
+     s.data.back()=1;
+     check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.z,10,&s.value,0,0,0,palette.data(),FALSE),"malformed later row rejects before first row");atomic();s.data.back()=0;
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+     check(rustCalls==callsBefore+2,"malformed later row reaches Rust exactly once");
+ #endif
++    s.data.back()=1;
++    check(!Blt8BPPDataTo16BPPBufferTransShadowZAlpha(b.color,16,b.z,10,&s.value,&a.value,0,0,0,palette.data(),FALSE),
++          "malformed later row with alpha rejects before first row");atomic();s.data.back()=0;
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    check(rustAlphaCalls==alphaCallsBefore+2,"malformed later alpha row reaches Rust exactly once");
++#endif
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,7,0,0,palette.data(),FALSE),"out of actual width rejects");atomic();
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(b.color,18,&s.value,0,0,0,palette.data(),FALSE),"mismatched actual pitch rejects");atomic();
+     check(!Blt8BPPDataTo16BPPBufferTransShadowZ(b.color,16,b.color,10,&s.value,0,0,0,palette.data(),FALSE),"color/depth alias rejects");atomic();
+@@ -268,14 +366,36 @@
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(b.color,16,&s.value,0,0,0,palette.data(),FALSE),"encoded source destination alias rejects");atomic();s.value.pPixData=saved;
+     a.object.uiDataLength=7;a.value.uiSizePixData=7;
+     check(!Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,0,0,0,palette.data(),FALSE),"actual alpha stream short rejects");atomic();
++    a.object.uiDataLength=8;a.value.uiSizePixData=8;
+     check(!Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,nullptr,0,0,0,palette.data(),FALSE),"required alpha cannot silently become opaque");atomic();
++    ++a.object.usWidth;
++    check(!Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,0,0,0,palette.data(),FALSE),
++          "alpha dimensions must match the source frame");atomic();--a.object.usWidth;
++    auto* savedAlpha=a.value.pPixData;a.value.pPixData=b.color;
++    check(!Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&s.value,&a.value,0,0,0,palette.data(),FALSE),
++          "alpha payload cannot alias the color target");atomic();
++    a.value.pPixData=b.z;
++    check(!Blt8BPPDataTo16BPPBufferTransShadowZAlpha(b.color,16,b.z,10,&s.value,&a.value,0,0,0,palette.data(),FALSE),
++          "alpha payload cannot alias the depth target");atomic();a.value.pPixData=savedAlpha;
+     UINT16 foreign[32]{};
+     check(!Blt8BPPDataTo16BPPBufferTransShadow(foreign,16,&s.value,0,0,0,palette.data(),FALSE),"unregistered pointer rejects");atomic();
++    b.reset();Sprite readAlias(2,2,{2,200,200,0,2,200,200,0});
++    const auto readAliasBytes=readAlias.data;
++    check(Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&readAlias.value,&readAlias.value,0,0,0,palette.data(),FALSE),
++          "source and alpha may share one read-only payload");
++    auto aliasExpected=std::array<UINT16,32>{};aliasExpected.fill(0xffff);
++    const auto aliasPixel=blendWithAlpha(0xf800,0xffff,200);
++    aliasExpected[0]=aliasExpected[1]=aliasExpected[8]=aliasExpected[9]=aliasPixel;
++    check(std::equal(aliasExpected.begin(),aliasExpected.end(),b.color)&&readAlias.data==readAliasBytes,
++          "read-only source-alpha alias preserves the source and complete target");
++    b.reset();
+     SGPRect clip{0,0,8,4};s.object.sOffsetX=-1;s.object.sOffsetY=-1;
+     check(Blt8BPPDataTo16BPPBufferTransShadowClip(b.color,16,&s.value,0,0,0,&clip,palette.data(),FALSE),"negative offsets clipped into real allocation");
+     check(b.color[0]==0xf800&&b.color[1]==0xffff&&b.color[8]==0xffff,"literal clipped source offset result");
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+     check(rustCalls==callsBefore+3,"C++ prevalidation rejects invalid ownership before Rust");
++    check(rustAlphaCalls==alphaCallsBefore+4,
++          "only valid or Rust-owned alpha rejections reach the alpha ABI");
+ #endif
+ }
+ void shadeTableMatrix()
+@@ -378,6 +498,96 @@
+     }
+     palette=originalPalette;
+ }
++void externalAlphaMatrix()
++{
++    const auto originalPalette=palette;
++    for(const auto [shift,limit]:{std::array<unsigned,2>{0,32},
++                                  std::array<unsigned,2>{5,64},
++                                  std::array<unsigned,2>{11,32}}) {
++        const unsigned inner=limit*limit,rows=256;
++        auto* color=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(inner+2,rows+2));
++        check(color,"external-alpha production buffer");
++        sgp::BackgroundView view;
++        check(sgp::BackgroundBufferView(color,&view),"external-alpha registered view");
++        std::memset(view.data,0xa5,view.bytes);
++        std::vector<UINT8> encoded,alphaBytes;
++        for(unsigned alpha=0;alpha<rows;++alpha) {
++            unsigned column=0;
++            while(column<inner) {
++                const auto run=std::min<unsigned>(127,inner-column);
++                encoded.push_back(static_cast<UINT8>(run));alphaBytes.push_back(0xcc);
++                for(unsigned pixel=0;pixel<run;++pixel,++column) {
++                    encoded.push_back(static_cast<UINT8>(column%limit));
++                    alphaBytes.push_back(static_cast<UINT8>(alpha));
++                }
++            }
++            encoded.push_back(0);alphaBytes.push_back(0xdd);
++        }
++        ETRLEObject object{};object.usWidth=static_cast<UINT16>(inner);
++        object.usHeight=static_cast<UINT16>(rows);
++        object.uiDataLength=static_cast<UINT32>(encoded.size());
++        SGPVObject source{};source.pPixData=encoded.data();
++        source.uiSizePixData=static_cast<UINT32>(encoded.size());
++        source.pETRLEObject=&object;source.usNumberOfObjects=1;source.ubBitDepth=8;
++        ETRLEObject alphaObject=object;
++        alphaObject.uiDataLength=static_cast<UINT32>(alphaBytes.size());
++        SGPVObject alphaSource{};alphaSource.pPixData=alphaBytes.data();
++        alphaSource.uiSizePixData=static_cast<UINT32>(alphaBytes.size());
++        alphaSource.pETRLEObject=&alphaObject;alphaSource.usNumberOfObjects=1;
++        alphaSource.ubBitDepth=8;
++        for(unsigned fresh=0;fresh<limit;++fresh)
++            palette[fresh]=static_cast<UINT16>(fresh<<shift);
++        std::vector<UINT8> expected(view.data,view.data+view.bytes);
++        for(unsigned alpha=0;alpha<rows;++alpha)for(unsigned old=0;old<limit;++old)
++            for(unsigned fresh=0;fresh<limit;++fresh) {
++                const auto x=std::size_t(old)*limit+fresh+1;
++                const auto offset=std::size_t(alpha+1)*view.pitch+x*2;
++                const UINT16 oldPixel=static_cast<UINT16>(old<<shift);
++                std::memcpy(view.data+offset,&oldPixel,2);
++                const UINT16 value=blendWithAlpha(palette[fresh],oldPixel,alpha);
++                std::memcpy(expected.data()+offset,&value,2);
++            }
++        const auto encodedBefore=encoded,alphaBefore=alphaBytes;
++        check(Blt8BPPDataTo16BPPBufferTransShadowAlpha(color,view.pitch,&source,
++                  &alphaSource,1,1,0,palette.data(),FALSE),
++              "all external-alpha RGB565 channel cases reach production TransShadow");
++        check(!std::memcmp(view.data,expected.data(),view.bytes),
++              "external alpha matches the C++ oracle for every byte and channel pair");
++        check(encoded==encodedBefore&&alphaBytes==alphaBefore,
++              "external-alpha matrix preserves both raw sources");
++        check(sgp::FreeBackgroundBuffer(color),"external-alpha buffer cleanup");
++    }
++    palette=originalPalette;
++}
++void alphaRoundingFallback()
++{
++    Buffers b;Sprite source(1,1,{1,1,0}),alpha(1,1,{0,200,0});
++    const auto originalPalette=palette;palette[1]=1;b.color[0]=b.color[1]=0;
++    const std::vector<UINT16> initialColor(b.color,b.color+32),initialDepth(b.z,b.z+32);
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    const auto callsBefore=rustCalls,alphaCallsBefore=rustAlphaCalls;
++#endif
++    const int originalMode=std::fegetround();const bool changed=originalMode!=-1&&std::fesetround(FE_DOWNWARD)==0;
++    UINT16 expected=0xffff,fixedExpected=0xffff;BOOLEAN result=FALSE,fixedResult=FALSE;
++    if(changed) {
++        expected=blendWithAlpha(1,0,200);
++        result=Blt8BPPDataTo16BPPBufferTransShadowAlpha(b.color,16,&source.value,
++            &alpha.value,0,0,0,palette.data(),FALSE);
++        palette[1]=2;fixedExpected=blendWithAlpha(2,0,127);fixedResult=Blt8BPPDataTo16BPPBufferTransShadowZNBObscuredTest(b.color,16,b.z,10,&source.value,1,0,0,palette.data(),FALSE);
++    }
++    const bool restored=originalMode!=-1&&std::fesetround(originalMode)==0;
++    palette=originalPalette;
++    check(changed&&restored,"alpha rounding fixture controls and restores the process mode");
++    check(expected==0&&fixedExpected==0,"downward rounding distinguishes both C++ alpha paths from nearest-mode Rust");
++    check(result&&fixedResult&&b.color[0]==expected&&b.color[1]==fixedExpected&&
++          std::equal(initialColor.begin()+2,initialColor.end(),b.color+2)&&
++          std::equal(initialDepth.begin(),initialDepth.end(),b.z),
++          "non-nearest alpha paths preserve the P710 C++ results and complete guards");
++#ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
++    check(rustCalls==callsBefore&&rustAlphaCalls==alphaCallsBefore,
++          "non-nearest fixed and external alpha deliberately remain on the C++ fallback");
++#endif
++}
+ void checkerPitchAndDepthEdges()
+ {
+     auto* color=reinterpret_cast<UINT16*>(sgp::AllocateBackgroundBuffer(7,2));
+@@ -420,10 +630,12 @@
+         ConfigureRGB565ImageFormat();BuildShadeTable();palette.fill(0xf800);
+         check(ShadeTable[0xffff]==0x7bcf,"real production shade table literal reference");
+         exportsAndDepth();alphaAndClips();blankFrames();rejectionAndGeometry();realSurfaceAndZ();
+-        shadeTableMatrix();fixedAlphaMatrix();checkerPitchAndDepthEdges();
++        shadeTableMatrix();fixedAlphaMatrix();externalAlphaMatrix();alphaRoundingFallback();checkerPitchAndDepthEdges();
+ #ifdef P710_TEST_RUST_TRANSSHADOW_DISPATCH
+         check(rustCalls==27&&rustPolicyCalls==std::array<unsigned,5>{9,6,4,4,4},
+               "all and only the expected non-alpha TransShadow calls reach Rust");
++        check(rustAlphaCalls==27&&rustAlphaPolicyCalls==std::array<unsigned,5>{19,4,2,2,0},
++              "all nearest-mode alpha calls and only those calls reach Rust");
+ #endif
+         std::cout<<"PASS: "<<checks<<" portable TransShadow production-provider checks\n";return 0;
+     }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}

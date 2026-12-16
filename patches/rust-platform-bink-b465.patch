@@ -1,0 +1,818 @@
+diff --git b/Utils/NativeBinkPlay.inc b/Utils/NativeBinkPlay.inc
+new file mode 100644
+index 0000000..3db3fdf
+--- /dev/null
++++ b/Utils/NativeBinkPlay.inc
+@@ -0,0 +1,223 @@
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++
++namespace {
++constexpr unsigned Slots=4;
++std::array<BINKFLIC,Slots> list{};
++struct Playback {
++    std::unique_ptr<NativeVideoDecoder> decoder;
++    NativeVideoDecoder::Frame pending{};
++    std::string filename;
++    UINT32 sound=NO_SAMPLE,previous=0;
++    std::uint64_t elapsed=0,endTime=0;
++    bool anchored=false,hasFrame=false,eof=false;
++};
++std::array<Playback,Slots> state{};
++UINT32 screenHeight=0;
++std::string lastError;
++int slot(BINKFLIC* p) { for(unsigned i=0;i<Slots;++i) if(p==&list[i]) return static_cast<int>(i); return -1; }
++bool readNext(Playback& s) {
++    const auto result=s.decoder->ReadFrame(s.pending);
++    s.hasFrame=result.frame; s.eof=result.eof;
++#ifdef P710_RUST_PLATFORM
++    const auto status = ja2_platform_bink_read(result.frame, result.eof, result.error);
++    if (status == BinkRead_DecoderError) { lastError=s.decoder->Error(); return false; }
++    if (status == BinkRead_Stalled) { lastError="Movie decoder made no progress"; return false; }
++#else
++    if(result.error) { lastError=s.decoder->Error(); return false; }
++    if(!result.frame && !result.eof) { lastError="Movie decoder made no progress"; return false; }
++#endif
++    return true;
++}
++bool startSound(Playback& s) {
++
++
++    if(!s.decoder->HasAudio() || !NativeSoundPlaybackEnabled()) return true;
++    SOUNDPARMS params; std::memset(&params,0xff,sizeof(params));
++    params.uiVolume=SoundGetDefaultVolume(); params.uiLoop=1;
++    params.EOSCallback=nullptr; params.pCallbackData=nullptr;
++    s.sound=SoundPlayStreamedFile(const_cast<char*>(s.filename.c_str()),&params);
++    if(s.sound==SOUND_ERROR) { lastError=std::string("Movie audio: ")+NativeSoundLastError(); return false; }
++    return true;
++}
++}
++void BinkInitialize(void*,UINT32 width,UINT32 height) { BinkShutdown(); (void)width; screenHeight=height; lastError.clear(); }
++void BinkShutdown() { for(auto& f:list) BinkCloseFlic(&f); }
++void BinkShutdownVideo() { BinkShutdown(); screenHeight=0; }
++void BinkSetupVideo() {   }
++const char* NativeBinkLastError() { return lastError.c_str(); }
++#ifdef P710_RUST_PLATFORM
++BINKFLIC* BinkGetFreeFlic()
++{
++    std::uint8_t open = 0;
++    for (unsigned i = 0; i < Slots; ++i)
++        if (list[i].uiFlags & BINK_FLIC_OPEN)
++            open |= static_cast<std::uint8_t>(1u << i);
++    const auto index = ja2_platform_bink_slot(open);
++    return index < Slots ? &list[index] : nullptr;
++}
++#else
++BINKFLIC* BinkGetFreeFlic() { for(auto& f:list) if(!(f.uiFlags&BINK_FLIC_OPEN)) return &f; return nullptr; }
++#endif
++BINKFLIC* BinkOpenFlic(const CHAR8* filename) {
++    lastError.clear(); auto* f=BinkGetFreeFlic();
++    if(!f) { lastError="Bink movie slot limit reached (four)"; return nullptr; }
++    const int i=slot(f); auto decoder=NativeVideoDecoder::OpenFile(filename,lastError);
++    if(!decoder) return nullptr;
++    Playback candidate; candidate.decoder=std::move(decoder); candidate.filename=filename;
++    if(!readNext(candidate) || !candidate.hasFrame) { if(lastError.empty()) lastError="Movie has no decodable frames"; return nullptr; }
++    state[i]=std::move(candidate); *f={}; f->cFilename=state[i].filename.c_str(); f->uiFlags=BINK_FLIC_OPEN;
++    return f;
++}
++void BinkSetBlitPosition(BINKFLIC* f,UINT32 left,UINT32 top) { if(slot(f)>=0 && (f->uiFlags&BINK_FLIC_OPEN)) { f->uiLeft=left; f->uiTop=top; } }
++void BinkCloseFlic(BINKFLIC* f) {
++    const int i=slot(f); if(i<0) return;
++    if(state[i].sound!=NO_SAMPLE) SoundStop(state[i].sound);
++    state[i]=Playback{}; *f={};
++}
++BINKFLIC* BinkPlayFlic(const CHAR8* filename,UINT32 left,UINT32 top,UINT32 flags) {
++    auto* f=BinkOpenFlic(filename); if(!f) return nullptr;
++    auto& s=state[slot(f)];
++#ifdef P710_RUST_PLATFORM
++    const auto height = (flags & BINK_FLIC_CENTER_VERTICAL) ? s.decoder->Height() : 0u;
++    const auto start = ja2_platform_bink_start(flags, top, screenHeight, height);
++    BinkSetBlitPosition(f, left, start.top);
++    f->uiFlags |= start.add_flags;
++#else
++    if(flags&BINK_FLIC_CENTER_VERTICAL) top=s.decoder->Height()<screenHeight?(screenHeight-s.decoder->Height())/2:0;
++    BinkSetBlitPosition(f,left,top);
++    f->uiFlags|=BINK_FLIC_PLAYING|((flags&BINK_FLIC_AUTOCLOSE)?BINK_FLIC_AUTOCLOSE:BINK_FLIC_LOOP);
++#endif
++    if(!startSound(s)) { BinkCloseFlic(f); return nullptr; }
++    return f;
++}
++#ifdef P710_RUST_PLATFORM
++namespace {
++static_assert(sizeof(BinkState) == 56 && sizeof(BinkStep) == 16 &&
++              sizeof(BinkStart) == 8 && sizeof(BinkRead) == 1 && sizeof(BinkAction) == 1);
++static_assert(BINK_FLIC_OPEN == 1 && BINK_FLIC_PLAYING == 2 && BINK_FLIC_LOOP == 4 &&
++              BINK_FLIC_AUTOCLOSE == 8 && BINK_FLIC_CENTER_VERTICAL == 16);
++static_assert(static_cast<int>(NativeSoundStreamOutcome::Unknown) == 0 &&
++              static_cast<int>(NativeSoundStreamOutcome::Playing) == 1 &&
++              static_cast<int>(NativeSoundStreamOutcome::Finished) == 2 &&
++              static_cast<int>(NativeSoundStreamOutcome::Stopped) == 3 &&
++              static_cast<int>(NativeSoundStreamOutcome::Failed) == 4);
++
++void pollBinkSlot(BINKFLIC& f, Playback& s, UINT32 now, BOOLEAN& playing)
++{
++    auto action = BinkAction_Begin;
++    std::uint8_t result = 0;
++    for (;;) {
++        const BinkState input{
++            s.elapsed, s.endTime, s.pending.timeMs, s.pending.durationMs, now,
++            s.previous, f.uiFrame, f.uiFlags, s.anchored, s.hasFrame, s.eof,
++            s.sound != NO_SAMPLE, {}
++        };
++        const auto step = ja2_platform_bink_poll(action, result, input);
++        action = step.action;
++        result = 0;
++        switch (action) {
++        case BinkAction_Begin:
++        case BinkAction_Idle:
++        case BinkAction_Wait:
++            return;
++        case BinkAction_Active:
++            playing = TRUE;
++            break;
++        case BinkAction_Inspect:
++            result = static_cast<std::uint8_t>(NativeSoundGetStreamOutcome(s.sound));
++            break;
++        case BinkAction_Forget:
++            s.sound = NO_SAMPLE;
++            break;
++        case BinkAction_AudioError:
++            lastError = "Movie streamed audio failed or lost its terminal outcome";
++            break;
++        case BinkAction_Tick:
++            s.previous = now;
++            s.anchored = true;
++            s.elapsed = step.value;
++            break;
++        case BinkAction_Close:
++            BinkCloseFlic(&f);
++            return;
++        case BinkAction_Stop:
++            SoundStop(s.sound);
++            s.sound = NO_SAMPLE;
++            break;
++        case BinkAction_Rewind:
++            result = s.decoder->Rewind();
++            break;
++        case BinkAction_RewindError:
++            lastError = s.decoder->Error();
++            break;
++        case BinkAction_Reset:
++            s.elapsed = 0;
++            s.endTime = 0;
++            f.uiFrame = 0;
++            break;
++        case BinkAction_ReadLoop:
++        case BinkAction_ReadNext:
++            result = readNext(s);
++            break;
++        case BinkAction_StartSound:
++            result = startSound(s);
++            break;
++        case BinkAction_Draw:
++            result = draw(f, s.pending);
++            break;
++        case BinkAction_Advance:
++            s.endTime = step.value;
++            f.uiFrame = step.frame;
++            break;
++        }
++    }
++}
++}
++
++BOOLEAN NativeBinkPollAt(UINT32 now)
++{
++    BOOLEAN playing = FALSE;
++    SoundServiceStreams();
++    for (unsigned i = 0; i < Slots; ++i)
++        pollBinkSlot(list[i], state[i], now, playing);
++    return playing;
++}
++#else
++BOOLEAN NativeBinkPollAt(UINT32 now) {
++    BOOLEAN playing=FALSE;
++    SoundServiceStreams();
++    for(unsigned i=0;i<Slots;++i) {
++        auto& f=list[i]; auto& s=state[i];
++        if(!(f.uiFlags&BINK_FLIC_PLAYING)) continue;
++
++
++        playing=TRUE;
++        if(s.sound!=NO_SAMPLE) {
++            const auto outcome=NativeSoundGetStreamOutcome(s.sound);
++            if(outcome==NativeSoundStreamOutcome::Failed || outcome==NativeSoundStreamOutcome::Unknown) {
++                lastError="Movie streamed audio failed or lost its terminal outcome"; BinkCloseFlic(&f); continue;
++            }
++            if(outcome==NativeSoundStreamOutcome::Finished || outcome==NativeSoundStreamOutcome::Stopped) s.sound=NO_SAMPLE;
++        }
++        if(!s.anchored) { s.previous=now; s.anchored=true; }
++        else { s.elapsed+=static_cast<UINT32>(now-s.previous); s.previous=now; }
++        if(s.eof && s.elapsed>=s.endTime) {
++            if(f.uiFlags&BINK_FLIC_LOOP) {
++                if(s.sound!=NO_SAMPLE) { SoundStop(s.sound); s.sound=NO_SAMPLE; }
++                if(!s.decoder->Rewind()) { lastError=s.decoder->Error(); BinkCloseFlic(&f); continue; }
++                s.elapsed=0; s.endTime=0; f.uiFrame=0;
++                if(!readNext(s) || !s.hasFrame || !startSound(s)) { BinkCloseFlic(&f); continue; }
++            } else { BinkCloseFlic(&f); continue; }
++        }
++        if(s.hasFrame && s.elapsed>=s.pending.timeMs) {
++            if(!draw(f,s.pending)) { BinkCloseFlic(&f); continue; }
++            s.endTime=s.pending.timeMs+s.pending.durationMs; ++f.uiFrame;
++            if(!readNext(s)) BinkCloseFlic(&f);
++        }
++    }
++    return playing;
++}
++#endif
++BOOLEAN BinkPollFlics() { return NativeBinkPollAt(GetClock()); }
+diff --git a/Utils/NativeCinematicsBink.cpp b/Utils/NativeCinematicsBink.cpp
+index fb67202..5dfc5d2 100644
+--- a/Utils/NativeCinematicsBink.cpp
++++ b/Utils/NativeCinematicsBink.cpp
+@@ -12,38 +12,12 @@
+ #include <memory>
+ #include <string>
+ namespace {
+-constexpr unsigned Slots=4;
+-std::array<BINKFLIC,Slots> list{};
+-struct Playback {
+-    std::unique_ptr<NativeVideoDecoder> decoder;
+-    NativeVideoDecoder::Frame pending{};
+-    std::string filename;
+-    UINT32 sound=NO_SAMPLE,previous=0;
+-    std::uint64_t elapsed=0,endTime=0;
+-    bool anchored=false,hasFrame=false,eof=false;
+-};
+-std::array<Playback,Slots> state{};
+-UINT32 screenHeight=0;
+-std::string lastError;
+-int slot(BINKFLIC* p) { for(unsigned i=0;i<Slots;++i) if(p==&list[i]) return static_cast<int>(i); return -1; }
+-bool readNext(Playback& s) {
+-    const auto result=s.decoder->ReadFrame(s.pending);
+-    s.hasFrame=result.frame; s.eof=result.eof;
+-    if(result.error) { lastError=s.decoder->Error(); return false; }
+-    if(!result.frame && !result.eof) { lastError="Movie decoder made no progress"; return false; }
+-    return true;
++bool draw(const BINKFLIC&, const NativeVideoDecoder::Frame&);
+ }
+-bool startSound(Playback& s) {
+ 
++#include "NativeBinkPlay.inc"
+ 
+-    if(!s.decoder->HasAudio() || !NativeSoundPlaybackEnabled()) return true;
+-    SOUNDPARMS params; std::memset(&params,0xff,sizeof(params));
+-    params.uiVolume=SoundGetDefaultVolume(); params.uiLoop=1;
+-    params.EOSCallback=nullptr; params.pCallbackData=nullptr;
+-    s.sound=SoundPlayStreamedFile(const_cast<char*>(s.filename.c_str()),&params);
+-    if(s.sound==SOUND_ERROR) { lastError=std::string("Movie audio: ")+NativeSoundLastError(); return false; }
+-    return true;
+-}
++namespace {
+ bool draw(const BINKFLIC& f,const NativeVideoDecoder::Frame& frame) {
+     UINT32 pitch=0; auto* pixels=LockVideoSurface(FRAME_BUFFER,&pitch);
+     if(!pixels) { lastError="Movie framebuffer is unavailable or already locked"; return false; }
+@@ -65,71 +39,3 @@ bool draw(const BINKFLIC& f,const NativeVideoDecoder::Frame& frame) {
+     return true;
+ }
+ }
+-void BinkInitialize(void*,UINT32 width,UINT32 height) { BinkShutdown(); (void)width; screenHeight=height; lastError.clear(); }
+-void BinkShutdown() { for(auto& f:list) BinkCloseFlic(&f); }
+-void BinkShutdownVideo() { BinkShutdown(); screenHeight=0; }
+-void BinkSetupVideo() {   }
+-const char* NativeBinkLastError() { return lastError.c_str(); }
+-BINKFLIC* BinkGetFreeFlic() { for(auto& f:list) if(!(f.uiFlags&BINK_FLIC_OPEN)) return &f; return nullptr; }
+-BINKFLIC* BinkOpenFlic(const CHAR8* filename) {
+-    lastError.clear(); auto* f=BinkGetFreeFlic();
+-    if(!f) { lastError="Bink movie slot limit reached (four)"; return nullptr; }
+-    const int i=slot(f); auto decoder=NativeVideoDecoder::OpenFile(filename,lastError);
+-    if(!decoder) return nullptr;
+-    Playback candidate; candidate.decoder=std::move(decoder); candidate.filename=filename;
+-    if(!readNext(candidate) || !candidate.hasFrame) { if(lastError.empty()) lastError="Movie has no decodable frames"; return nullptr; }
+-    state[i]=std::move(candidate); *f={}; f->cFilename=state[i].filename.c_str(); f->uiFlags=BINK_FLIC_OPEN;
+-    return f;
+-}
+-void BinkSetBlitPosition(BINKFLIC* f,UINT32 left,UINT32 top) { if(slot(f)>=0 && (f->uiFlags&BINK_FLIC_OPEN)) { f->uiLeft=left; f->uiTop=top; } }
+-void BinkCloseFlic(BINKFLIC* f) {
+-    const int i=slot(f); if(i<0) return;
+-    if(state[i].sound!=NO_SAMPLE) SoundStop(state[i].sound);
+-    state[i]=Playback{}; *f={};
+-}
+-BINKFLIC* BinkPlayFlic(const CHAR8* filename,UINT32 left,UINT32 top,UINT32 flags) {
+-    auto* f=BinkOpenFlic(filename); if(!f) return nullptr;
+-    auto& s=state[slot(f)];
+-
+-
+-    if(flags&BINK_FLIC_CENTER_VERTICAL) top=s.decoder->Height()<screenHeight?(screenHeight-s.decoder->Height())/2:0;
+-    BinkSetBlitPosition(f,left,top);
+-    f->uiFlags|=BINK_FLIC_PLAYING|((flags&BINK_FLIC_AUTOCLOSE)?BINK_FLIC_AUTOCLOSE:BINK_FLIC_LOOP);
+-    if(!startSound(s)) { BinkCloseFlic(f); return nullptr; }
+-    return f;
+-}
+-BOOLEAN NativeBinkPollAt(UINT32 now) {
+-    BOOLEAN playing=FALSE;
+-    SoundServiceStreams();
+-    for(unsigned i=0;i<Slots;++i) {
+-        auto& f=list[i]; auto& s=state[i];
+-        if(!(f.uiFlags&BINK_FLIC_PLAYING)) continue;
+-
+-
+-        playing=TRUE;
+-        if(s.sound!=NO_SAMPLE) {
+-            const auto outcome=NativeSoundGetStreamOutcome(s.sound);
+-            if(outcome==NativeSoundStreamOutcome::Failed || outcome==NativeSoundStreamOutcome::Unknown) {
+-                lastError="Movie streamed audio failed or lost its terminal outcome"; BinkCloseFlic(&f); continue;
+-            }
+-            if(outcome==NativeSoundStreamOutcome::Finished || outcome==NativeSoundStreamOutcome::Stopped) s.sound=NO_SAMPLE;
+-        }
+-        if(!s.anchored) { s.previous=now; s.anchored=true; }
+-        else { s.elapsed+=static_cast<UINT32>(now-s.previous); s.previous=now; }
+-        if(s.eof && s.elapsed>=s.endTime) {
+-            if(f.uiFlags&BINK_FLIC_LOOP) {
+-                if(s.sound!=NO_SAMPLE) { SoundStop(s.sound); s.sound=NO_SAMPLE; }
+-                if(!s.decoder->Rewind()) { lastError=s.decoder->Error(); BinkCloseFlic(&f); continue; }
+-                s.elapsed=0; s.endTime=0; f.uiFrame=0;
+-                if(!readNext(s) || !s.hasFrame || !startSound(s)) { BinkCloseFlic(&f); continue; }
+-            } else { BinkCloseFlic(&f); continue; }
+-        }
+-        if(s.hasFrame && s.elapsed>=s.pending.timeMs) {
+-            if(!draw(f,s.pending)) { BinkCloseFlic(&f); continue; }
+-            s.endTime=s.pending.timeMs+s.pending.durationMs; ++f.uiFrame;
+-            if(!readNext(s)) BinkCloseFlic(&f);
+-        }
+-    }
+-    return playing;
+-}
+-BOOLEAN BinkPollFlics() { return NativeBinkPollAt(GetClock()); }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 2b89d75..12c7364 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -151,6 +151,9 @@ endif()
+ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
++  add_dependencies(p710_movies p710_rust_platform_header)
++  target_compile_definitions(p710_movies PRIVATE P710_RUST_PLATFORM)
++  target_link_libraries(p710_movies PRIVATE ja2_platform_ffi)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" "${P710_ENGINE_ROOT}/Utils/Cinematics.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+@@ -2366,6 +2369,13 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_widgets_tests PRIVATE "LINKER:--wrap=ja2_platform_menu_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_bink_tests native_bink_tests.cpp bink ja2_platform_bink_poll)
++if(P710_RUST_PLATFORM)
++  target_include_directories(p710_native_bink_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-platform-ffi/tests")
++  foreach(op slot read start)
++    target_link_options(p710_native_bink_tests PRIVATE "LINKER:--wrap=ja2_platform_bink_${op}")
++  endforeach()
++endif()
+ p710_platform_matrix(p710_native_smkplay_tests native_smkplay_tests.cpp smkplay ja2_platform_smk_open)
+ if(P710_RUST_PLATFORM)
+   target_include_directories(p710_native_smkplay_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-platform-ffi/tests")
+diff --git b/tests/native-core/native_bink_tests.cpp b/tests/native-core/native_bink_tests.cpp
+new file mode 100644
+index 0000000..1207d8b
+--- /dev/null
++++ b/tests/native-core/native_bink_tests.cpp
+@@ -0,0 +1,437 @@
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <initializer_list>
++#include <limits>
++#include <map>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++using CHAR8 = char;
++using UINT32 = std::uint32_t;
++using BOOLEAN = std::uint8_t;
++constexpr BOOLEAN TRUE = 1, FALSE = 0;
++constexpr UINT32 NO_SAMPLE = 0xffffffffu, SOUND_ERROR = NO_SAMPLE;
++#define BINK_FLIC_OPEN            0x00000001u
++#define BINK_FLIC_PLAYING         0x00000002u
++#define BINK_FLIC_LOOP            0x00000004u
++#define BINK_FLIC_AUTOCLOSE       0x00000008u
++#define BINK_FLIC_CENTER_VERTICAL 0x00000010u
++
++struct BINKFLIC {
++    const CHAR8* cFilename = nullptr;
++    UINT32 uiFlags = 0, uiFrame = 0, uiLeft = 0, uiTop = 0;
++};
++void BinkInitialize(void*, UINT32, UINT32);
++void BinkShutdown();
++void BinkShutdownVideo();
++void BinkSetupVideo();
++BINKFLIC* BinkOpenFlic(const CHAR8*);
++BINKFLIC* BinkGetFreeFlic();
++BINKFLIC* BinkPlayFlic(const CHAR8*, UINT32, UINT32, UINT32);
++void BinkSetBlitPosition(BINKFLIC*, UINT32, UINT32);
++void BinkCloseFlic(BINKFLIC*);
++BOOLEAN BinkPollFlics();
++BOOLEAN NativeBinkPollAt(UINT32);
++const char* NativeBinkLastError();
++
++struct SOUNDPARMS {
++    UINT32 uiVolume, uiLoop;
++    void (*EOSCallback)(void*);
++    void* pCallbackData;
++};
++enum class NativeSoundStreamOutcome { Unknown=0, Playing=1, Finished=2, Stopped=3, Failed=4 };
++void SoundServiceStreams();
++NativeSoundStreamOutcome NativeSoundGetStreamOutcome(UINT32);
++BOOLEAN SoundStop(UINT32);
++UINT32 SoundPlayStreamedFile(char*, SOUNDPARMS*);
++bool NativeSoundPlaybackEnabled();
++UINT32 SoundGetDefaultVolume();
++const char* NativeSoundLastError();
++UINT32 GetClock();
++
++namespace {
++using U64 = std::uint64_t;
++using Bytes = std::vector<std::uint8_t>;
++using Outcome = NativeSoundStreamOutcome;
++unsigned checks = 0;
++std::string label;
++Bytes record;
++std::vector<Bytes> effects;
++
++void check(bool ok, const std::string& message) {
++    if (!ok) throw std::runtime_error(label + ": " + message);
++    ++checks;
++}
++void put(Bytes& b, U64 n) {
++    for (unsigned i=0; i<8; ++i) { b.push_back(static_cast<std::uint8_t>(n)); n >>= 8; }
++}
++void put(Bytes& b, std::string_view s) {
++    put(b, s.size());
++    for (unsigned char c : s) b.push_back(c);
++}
++template<class... T> Bytes packet(const T&... args) {
++    Bytes b; (put(b, args), ...); return b;
++}
++void save(const Bytes& b) {
++    put(record, b.size());
++    record.insert(record.end(), b.begin(), b.end());
++}
++struct Read { bool frame, eof, error; U64 t, d; };
++Read F(U64 t, U64 d) { return {true,false,false,t,d}; }
++constexpr Read E{false,true,false,0,0}, X{false,false,true,0,0}, Z{};
++struct Script {
++    std::vector<std::vector<Read>> passes{{F(0,1), E}};
++    UINT32 height = 4;
++    bool audio = false, opens = true, rewinds = true;
++};
++std::map<std::string, Script> scripts;
++UINT32 clockValue = 0, soundResult = 41;
++constexpr UINT32 Volume=63;
++bool soundEnabled = true, drawOK = true;
++Outcome soundOutcome = Outcome::Playing;
++
++Bytes R(const char* n, Read r) { return packet("read",n,r.frame,r.eof,r.error,r.t,r.d); }
++Bytes A(bool b) { return packet("audio", "m", b); }
++Bytes W(bool b) { return packet("rewind", "m", b); }
++Bytes Q(Outcome o) { return packet("outcome",41,static_cast<unsigned>(o)); }
++Bytes S() { return packet("stop",41); }
++Bytes V(bool b) { return packet("enabled",b); }
++Bytes M() { return packet("volume",Volume); }
++Bytes T(UINT32 id) { return packet("sound-play","m",Volume,1,true,true,id); }
++Bytes Ope(const char* n="m", bool ok=true) { return packet("open",n,ok); }
++Bytes Err() { return packet("decoder-error","m","decoder error"); }
++Bytes SErr() { return packet("sound-error","sound error"); }
++
++class NativeVideoDecoder {
++    std::string name;
++    Script script;
++    std::size_t pass = 0, cursor = 0;
++    NativeVideoDecoder(const char* n, const Script& s) : name(n), script(s) {}
++public:
++    struct Frame { U64 timeMs, durationMs; };
++    struct ReadResult { bool frame, eof, error; };
++    static std::unique_ptr<NativeVideoDecoder> OpenFile(const char* n, std::string& error) {
++        const auto& s = scripts.at(n);
++        effects.push_back(Ope(n,s.opens));
++        if (!s.opens) { error = "open error"; return nullptr; }
++        return std::unique_ptr<NativeVideoDecoder>(new NativeVideoDecoder(n,s));
++    }
++    ReadResult ReadFrame(Frame& f) {
++        const auto r = script.passes.at(pass).at(cursor++);
++        effects.push_back(R(name.c_str(),r));
++        if (r.frame) f = {r.t,r.d};
++        return {r.frame,r.eof,r.error};
++    }
++    bool Rewind() {
++        effects.push_back(packet("rewind",name,script.rewinds));
++        if (!script.rewinds) return false;
++        pass = pass+1 < script.passes.size() ? pass+1 : 0;
++        cursor = 0;
++        return true;
++    }
++    bool HasAudio() const { effects.push_back(packet("audio",name,script.audio)); return script.audio; }
++    const char* Error() const {
++        effects.push_back(packet("decoder-error",name,"decoder error")); return "decoder error";
++    }
++    UINT32 Height() const { return script.height; }
++};
++bool draw(const BINKFLIC&, const NativeVideoDecoder::Frame&);
++}
++
++void SoundServiceStreams() { effects.push_back(packet("service")); }
++NativeSoundStreamOutcome NativeSoundGetStreamOutcome(UINT32 id) {
++    effects.push_back(packet("outcome",id,static_cast<unsigned>(soundOutcome)));
++    return soundOutcome;
++}
++BOOLEAN SoundStop(UINT32 id) { effects.push_back(packet("stop",id)); return TRUE; }
++UINT32 SoundPlayStreamedFile(char* n, SOUNDPARMS* p) {
++    effects.push_back(packet("sound-play",n,p->uiVolume,p->uiLoop,
++                             p->EOSCallback==nullptr,p->pCallbackData==nullptr,soundResult));
++    return soundResult;
++}
++bool NativeSoundPlaybackEnabled() { effects.push_back(V(soundEnabled)); return soundEnabled; }
++UINT32 SoundGetDefaultVolume() { effects.push_back(M()); return Volume; }
++const char* NativeSoundLastError() { effects.push_back(SErr()); return "sound error"; }
++UINT32 GetClock() { effects.push_back(packet("clock",clockValue)); return clockValue; }
++
++#include "../../Utils/NativeBinkPlay.inc"
++
++namespace {
++constexpr UINT32 O=BINK_FLIC_OPEN, C=BINK_FLIC_AUTOCLOSE, H=BINK_FLIC_CENTER_VERTICAL;
++constexpr UINT32 P=O|BINK_FLIC_PLAYING|C, L=O|BINK_FLIC_PLAYING|BINK_FLIC_LOOP;
++constexpr char lost[] = "Movie streamed audio failed or lost its terminal outcome";
++Bytes D(Read r, UINT32 flags, UINT32 frame=0, bool ok=true,
++        const char* n="m", UINT32 left=7, UINT32 top=9) {
++    return packet("draw",n,flags,frame,left,top,r.t,r.d,ok);
++}
++bool draw(const BINKFLIC& f, const NativeVideoDecoder::Frame& r) {
++    effects.push_back(D(F(r.timeMs,r.durationMs),f.uiFlags,f.uiFrame,drawOK,
++                        f.cFilename,f.uiLeft,f.uiTop));
++    return drawOK;
++}
++// Resolve returned pointers independently of the production slot helper.
++int index(const BINKFLIC* p) {
++    if (!p) return -1;
++    for (unsigned i=0; i<list.size(); ++i) if (p==&list[i]) return static_cast<int>(i);
++    return -2;
++}
++void step(const char* op, const std::vector<Bytes>& want={}, const char* error="") {
++    check(effects.size()==want.size(), std::string(op)+" effect count");
++    for (std::size_t i=0; i<want.size(); ++i)
++        check(effects[i]==want[i], std::string(op)+" effect "+std::to_string(i));
++    const std::string_view actual=NativeBinkLastError();
++    check(actual==error, std::string(op)+" error: "+std::string(actual));
++    save(packet("step",label,op,actual,effects.size()));
++    for (const auto& e : effects) save(e);
++    effects.clear();
++    for (unsigned i=0; i<list.size(); ++i) {
++        const auto& f=list[i]; const auto& s=state[i];
++        save(packet("slot",i,f.cFilename!=nullptr,f.cFilename ? f.cFilename : "",
++                    f.uiFlags,f.uiFrame,f.uiLeft,f.uiTop,static_cast<bool>(s.decoder),
++                    s.filename,s.pending.timeMs,s.pending.durationMs,s.sound,
++                    s.previous,s.elapsed,s.endTime,s.anchored,s.hasFrame,s.eof));
++    }
++}
++void empty(unsigned i=0) {
++    const auto& f=list[i]; const auto& s=state[i];
++    check(!f.cFilename && !f.uiFlags && !f.uiFrame && !f.uiLeft && !f.uiTop &&
++          !s.decoder && s.filename.empty() && !s.pending.timeMs && !s.pending.durationMs &&
++          s.sound==NO_SAMPLE && !s.previous && !s.elapsed && !s.endTime &&
++          !s.anchored && !s.hasFrame && !s.eof, "slot not reset");
++}
++void view(unsigned i, UINT32 flags, UINT32 frame=0, UINT32 left=7, UINT32 top=9,
++          const char* n="m") {
++    const auto& f=list[i]; const auto& s=state[i];
++    check(f.cFilename && std::string_view(f.cFilename)==n && s.filename==n && s.decoder &&
++          f.uiFlags==flags && f.uiFrame==frame && f.uiLeft==left && f.uiTop==top,
++          "unexpected flic");
++}
++void timing(unsigned i, UINT32 now, U64 elapsed, U64 end, Read pending,
++            bool eof=false, UINT32 sound=NO_SAMPLE) {
++    const auto& s=state[i];
++    check(s.anchored && s.previous==now && s.elapsed==elapsed && s.endTime==end &&
++          s.pending.timeMs==pending.t && s.pending.durationMs==pending.d &&
++          s.hasFrame==!eof && s.eof==eof && s.sound==sound, "unexpected playback state");
++}
++void begin(const char* name) {
++    label=name; scripts.clear(); scripts.emplace("m",Script{});
++    drawOK=soundEnabled=true; soundResult=41; soundOutcome=Outcome::Playing; clockValue=0;
++    BinkInitialize(nullptr,23,10); step("init");
++    for (unsigned i=0; i<list.size(); ++i) empty(i);
++}
++void target(const char* op, const BINKFLIC* f, int want) {
++    const int got=index(f);
++    check(got==want,std::string(op)+" slot");
++    save(packet(op,got+2));
++}
++void play(UINT32 flags, int i, const std::vector<Bytes>& want, const char* error="") {
++    target("play-result",BinkPlayFlic("m",7,9,flags),i);
++    save(packet("play-input","m",7,9,flags));
++    step("play",want,error);
++}
++void poll(UINT32 now, BOOLEAN want, std::initializer_list<Bytes> tail={},
++          const char* error="", bool viaClock=false) {
++    clockValue=now;
++    const BOOLEAN got=viaClock ? BinkPollFlics() : NativeBinkPollAt(now);
++    check(got==want,"poll result");
++    save(packet("poll-result",now,got));
++    std::vector<Bytes> trace;
++    if (viaClock) trace.push_back(packet("clock",now));
++    trace.push_back(packet("service")); trace.insert(trace.end(),tail.begin(),tail.end());
++    step("poll",trace,error);
++}
++
++void slots() {
++    begin("slots");
++    BinkSetupVideo(); step("setup");
++    poll(31,FALSE,{},"",true);
++    for (int i=0; i<4; ++i) {
++        target("free",BinkGetFreeFlic(),i);
++        target("open-result",BinkOpenFlic("m"),i);
++        step("open",{Ope(),R("m",F(0,1))}); view(i,O,0,0,0);
++    }
++    target("free",BinkGetFreeFlic(),-1);
++    target("open-result",BinkOpenFlic("unconfigured"),-1);
++    step("full",{},"Bink movie slot limit reached (four)");
++    BINKFLIC foreign{};
++    BinkSetBlitPosition(&foreign,3,5); BinkCloseFlic(&foreign); BinkCloseFlic(nullptr);
++    check(!foreign.uiLeft && !foreign.uiTop && !foreign.uiFlags,"foreign flic mutated");
++    BinkCloseFlic(&list[1]); BinkSetBlitPosition(&list[1],3,5); empty(1);
++    BinkSetBlitPosition(&list[2],3,5); view(2,O,0,3,5);
++    poll(42,FALSE,{},"Bink movie slot limit reached (four)");
++    check(!state[2].anchored && state[2].hasFrame && !state[2].elapsed,"inactive timeline");
++    target("free",BinkGetFreeFlic(),1);
++    play(C,1,{Ope(),R("m",F(0,1)),A(false)}); view(1,P);
++    BinkShutdown(); step("shutdown");
++    for (unsigned i=0; i<list.size(); ++i) empty(i);
++}
++void opening() {
++    begin("open failures");
++    auto& m=scripts.at("m");
++    m.opens=false;
++    target("open-result",BinkOpenFlic("m"),-1); step("open",{Ope("m",false)},"open error"); empty();
++    m.opens=true;
++    for (Read r : {X,Z,E}) {
++        m.passes={{r}};
++        std::vector<Bytes> trace{Ope(),R("m",r)};
++        if (r.error) trace.push_back(Err());
++        play(C,-1,trace,r.error ? "decoder error" :
++                         r.eof ? "Movie has no decodable frames" : "Movie decoder made no progress");
++        empty();
++    }
++
++    begin("position and flags");
++    for (UINT32 h : {4u,5u,10u,11u}) {
++        scripts.at("m").height=h;
++        play(C|H|L|0x80000000u,0,{Ope(),R("m",F(0,1)),A(false)});
++        view(0,P,0,7,h==4 ? 3 : h==5 ? 2 : 0);
++        BinkCloseFlic(&list[0]); step("close"); empty();
++    }
++    BinkShutdownVideo(); step("shutdown-video");
++    scripts.at("m").height=4;
++    play(H|0x40000000u,0,{Ope(),R("m",F(0,1)),A(false)}); view(0,L,0,7,0);
++    BinkShutdown(); step("shutdown"); empty();
++}
++void clocks() {
++    begin("anchor, wrap32, and no skip");
++    const auto a=F(5,3), b=F(9,8), c=F(10,12);
++    scripts.at("m").passes={{a,b,c,E}};
++    play(C,0,{Ope(),R("m",a),A(false)});
++    poll(0xfffffffcu,TRUE,{},"",true); timing(0,0xfffffffcu,0,0,a);
++    poll(0,TRUE); timing(0,0,4,0,a);
++    poll(1,TRUE,{D(a,P),R("m",b)}); timing(0,1,5,8,b);
++    poll(101,TRUE,{D(b,P,1),R("m",c)}); timing(0,101,105,17,c);
++    poll(101,TRUE,{D(c,P,2),R("m",E)}); timing(0,101,105,22,c,true); view(0,P,3);
++    poll(101,TRUE); empty(); poll(101,FALSE);
++
++    begin("duration, equality, and concurrent slots");
++    const auto x=F(0,7), y=F(2,2);
++    scripts.at("m").passes={{x,E}}; scripts["other"].passes={{y,E}};
++    play(C,0,{Ope(),R("m",x),A(false)});
++    poll(39,TRUE,{D(x,P),R("m",E)});
++    target("play-result",BinkPlayFlic("other",1,2,C),1);
++    step("play-other",{Ope("other"),R("other",y),packet("audio","other",false)});
++    poll(40,TRUE); timing(0,40,1,7,x,true); timing(1,40,0,0,y);
++    poll(42,TRUE,{D(y,P,0,true,"other",1,2),R("other",E)});
++    view(1,P,1,1,2,"other"); timing(1,42,2,4,y,true);
++    poll(44,TRUE); empty(1); timing(0,44,5,7,x,true);
++    poll(45,TRUE); view(0,P,1);
++    poll(46,TRUE); empty(); poll(46,FALSE);
++
++    begin("wrap64");
++    constexpr auto max=std::numeric_limits<U64>::max();
++    const auto huge=F(2,max);
++    scripts.at("m").passes={{huge,E}};
++    play(C,0,{Ope(),R("m",huge),A(false)});
++    poll(10,TRUE);
++    // Seed only elapsed so the next real poll crosses the 64-bit boundary.
++    state[0].elapsed=max-1; step("seed-elapsed");
++    poll(13,TRUE); timing(0,13,1,0,huge);
++    poll(14,TRUE,{D(huge,P),R("m",E)}); timing(0,14,2,1,huge,true);
++    poll(14,TRUE); empty();
++}
++void loops() {
++    const auto a=F(0,1);
++    begin("silent loop with audio disabled");
++    scripts.at("m").audio=true; soundEnabled=false;
++    play(0,0,{Ope(),R("m",a),A(true),V(false)});
++    poll(90,TRUE,{D(a,L),R("m",E)});
++    poll(91,TRUE,{W(true),R("m",a),A(true),V(false),D(a,L),R("m",E)});
++    timing(0,91,0,1,a,true); view(0,L,1);
++    BinkShutdown(); step("shutdown"); empty();
++
++    begin("audio loop and restart failure");
++    scripts.at("m").audio=true;
++    play(0,0,{Ope(),R("m",a),A(true),V(true),M(),T(41)});
++    poll(10,TRUE,{Q(Outcome::Playing),D(a,L),R("m",E)});
++    poll(11,TRUE,{Q(Outcome::Playing),S(),W(true),R("m",a),A(true),V(true),M(),T(41),
++                  D(a,L),R("m",E)});
++    timing(0,11,0,1,a,true,41); view(0,L,1);
++    soundResult=SOUND_ERROR;
++    poll(12,TRUE,{Q(Outcome::Playing),S(),W(true),R("m",a),A(true),V(true),M(),T(SOUND_ERROR),
++                  SErr()},"Movie audio: sound error");
++    empty();
++
++    for (Read r : {Z,X,E}) {
++        begin(!r.error && !r.eof ? "rewind error" : r.error ? "loop read error" : "loop EOF");
++        auto& m=scripts.at("m"); m.rewinds=r.error||r.eof; m.passes={{a,E},{r}};
++        play(0,0,{Ope(),R("m",a),A(false)});
++        poll(0,TRUE,{D(a,L),R("m",E)});
++        if (!m.rewinds) poll(1,TRUE,{W(false),Err()},"decoder error");
++        else if (r.error) poll(1,TRUE,{W(true),R("m",X),Err()},"decoder error");
++        else poll(1,TRUE,{W(true),R("m",E)});
++        empty();
++    }
++}
++void audio() {
++    const auto a=F(0,4);
++    begin("initial audio failure");
++    scripts.at("m").audio=true; soundResult=SOUND_ERROR;
++    play(C,-1,{Ope(),R("m",F(0,1)),A(true),V(true),M(),T(SOUND_ERROR),SErr()},
++         "Movie audio: sound error"); empty();
++    poll(0,FALSE,{},"Movie audio: sound error");
++
++    for (auto o : {Outcome::Unknown,Outcome::Playing,Outcome::Finished,Outcome::Stopped,Outcome::Failed}) {
++        begin("sound outcome");
++        scripts.at("m").audio=true; scripts.at("m").passes={{a,E}};
++        play(C,0,{Ope(),R("m",a),A(true),V(true),M(),T(41)});
++        poll(50,TRUE,{Q(Outcome::Playing),D(a,P),R("m",E)});
++        soundOutcome=o;
++        if (o==Outcome::Failed || o==Outcome::Unknown) {
++            poll(51,TRUE,{Q(o),S()},lost); empty(); poll(52,FALSE,{},lost);
++        } else {
++            const bool live=o==Outcome::Playing;
++            poll(51,TRUE,{Q(o)}); view(0,P,1);
++            timing(0,51,1,4,a,true,live ? 41 : NO_SAMPLE);
++            if (live) poll(54,TRUE,{Q(o),S()}); else poll(54,TRUE);
++            empty(); poll(54,FALSE);
++        }
++    }
++    for (bool ok : {true,false}) {
++        begin(ok ? "read error after draw" : "draw failure");
++        scripts.at("m").audio=true; scripts.at("m").passes={{a,X}}; drawOK=ok;
++        play(C,0,{Ope(),R("m",a),A(true),V(true),M(),T(41)});
++        if (ok) poll(8,TRUE,{Q(Outcome::Playing),D(a,P),R("m",X),Err(),S()},"decoder error");
++        else poll(8,TRUE,{Q(Outcome::Playing),D(a,P,0,false),S()});
++        empty(); poll(9,FALSE,{},ok ? "decoder error" : "");
++    }
++}
++void matrix() {
++    save(packet("native-bink-matrix",1));
++    slots(); opening(); clocks(); loops(); audio();
++    save(packet("passed",checks));
++}
++}
++
++#ifdef P710_RUST_PLATFORM
++#include "bink_check.h"
++#endif
++
++int main(int argc, char** argv) {
++    try {
++        const std::string_view mode=argc==1 ? "--matrix" : argv[1];
++        if (argc>2) throw std::runtime_error("expected one mode");
++        if (mode=="--matrix" || mode=="--record") matrix();
++#ifdef P710_RUST_PLATFORM
++        else if (mode=="--abi") bink_check::abi();
++        else if (mode=="--dispatch") bink_check::dispatch();
++#endif
++        else throw std::runtime_error("unknown mode");
++        if (mode=="--record") {
++            if (std::fwrite(record.data(),1,record.size(),stdout)!=record.size() ||
++                std::fflush(stdout)!=0) throw std::runtime_error("record write failed");
++        } else {
++            std::printf("%u native bink checks passed\n",checks);
++        }
++        return 0;
++    } catch (const std::exception& e) {
++        std::fprintf(stderr,"%s\n",e.what());
++        return 1;
++    }
++}

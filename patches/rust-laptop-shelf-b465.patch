@@ -1,0 +1,469 @@
+diff --git a/Laptop/NativeAdditionalFiles.h b/Laptop/NativeAdditionalFiles.h
+index fc6ab6e..b62f632 100644
+--- a/Laptop/NativeAdditionalFiles.h
++++ b/Laptop/NativeAdditionalFiles.h
+@@ -2,7 +2,8 @@
+ 
+ #include "types.h"
+ #include "expat.h"
+-#include <list>
++#include <functional>
++#include <optional>
+ 
+ #define ADDFILES_NAME_MAX_LENGTH    (16)
+ #define ADDFILES_PATH_MAX_LENGTH    (128)
+@@ -18,5 +19,15 @@ typedef struct
+ 	UINT8       fileCode;   // file code to integrate with vanilla files (starts with ADDITIONAL_FILE_0)
+ } AdditionalFiles_Descriptor;
+ 
++using AdditionalFilesSink = std::function<void(const AdditionalFiles_Descriptor&)>;
++
+ XML_Status ParseAdditionalFiles(XML_Parser parser, const char* data, int size,
+-                                std::list<AdditionalFiles_Descriptor>& destination);
++                                const AdditionalFilesSink& destination);
++
++namespace additional_files
++{
++void clear();
++void append(const AdditionalFiles_Descriptor& item);
++std::optional<AdditionalFiles_Descriptor> find(UINT8 code);
++void initial(void (*consume)(UINT8));
++}
+diff --git a/Laptop/files.cpp b/Laptop/files.cpp
+index 361d53b..09acbd3 100644
+--- a/Laptop/files.cpp
++++ b/Laptop/files.cpp
+@@ -22,6 +22,8 @@
+ #ifdef P710_RUST_LAPTOP
+ #include "ja2_laptop.h"
+ #include <algorithm>
++#include <cstring>
++#include <new>
+ #include <cwchar>
+ #include <stdexcept>
+ #include <string>
+@@ -325,31 +327,101 @@ typedef struct
+ 	UINT8		fileCode;
+ #endif
+ 	CHAR8		szCharData[MAX_CHAR_DATA_LENGTH + 1];
+-	std::list<AdditionalFiles_Descriptor>* destination;
++	const AdditionalFilesSink* destination;
+ 
+ 	AdditionalFiles_Descriptor parsedData;
+ } AdditionalFiles_ParseData;
+ 
+ static BOOLEAN HandleAdditionalTextFile( FilesUnitPtr file );
+ 
++namespace additional_files
++{
++#ifdef P710_RUST_LAPTOP
++static_assert(sizeof(CHAR16) == sizeof(int32_t) && ADDFILES_NAME_MAX_LENGTH == 16 && ADDFILES_PATH_MAX_LENGTH == 128);
++
++void clear()
++{
++	ja2_laptop_shelf_clear();
++}
++
++void append(const AdditionalFiles_Descriptor& item)
++{
++	Ja2ShelfItem record{};
++	std::copy_n(item.name, 17, record.name);
++	std::memcpy(record.path, item.path, sizeof(record.path));
++	record.at_init = item.atInit;
++	record.font = item.font;
++	record.color = item.textColor;
++	record.background = item.bkgdColor;
++	record.code = item.fileCode;
++	if (!ja2_laptop_shelf_push(record)) throw std::bad_alloc();
++}
++
++std::optional<AdditionalFiles_Descriptor> find(UINT8 code)
++{
++	const auto record = ja2_laptop_shelf_find(code);
++	if (!record.code) return std::nullopt;
++	AdditionalFiles_Descriptor item{};
++	std::copy_n(record.name, 17, item.name);
++	std::memcpy(item.path, record.path, sizeof(item.path));
++	item.atInit = record.at_init;
++	item.font = record.font;
++	item.textColor = record.color;
++	item.bkgdColor = record.background;
++	item.fileCode = record.code;
++	return item;
++}
++
++void initial(void (*consume)(UINT8))
++{
++	uint64_t cursor = 0;
++	for (;;)
++	{
++		const auto item = ja2_laptop_shelf_initial(cursor);
++		if (item.next <= cursor) return;
++		cursor = item.next;
++		consume(item.code);
++	}
++}
++#else
+ static std::list<AdditionalFiles_Descriptor> g_AdditionalFilesList;
+ 
++void clear()
++{
++	g_AdditionalFilesList.clear();
++}
++
++void append(const AdditionalFiles_Descriptor& item)
++{
++	g_AdditionalFilesList.push_back(item);
++}
+ 
+-static AdditionalFiles_Descriptor* AdditionalFiles_GetDescriptor( UINT8 ubCode )
++std::optional<AdditionalFiles_Descriptor> find(UINT8 ubCode)
+ {
+ 	for ( AdditionalFiles_Descriptor &item : g_AdditionalFilesList )
+ 	{
+ 		if ( item.fileCode == ubCode )
+ 		{
+-			return &item;
++			return item;
+ 		}
+ 	}
+-	return NULL;
++	return std::nullopt;
+ }
+ 
+-static AdditionalFiles_Descriptor* AdditionalFiles_LoadTextFile( FilesUnitPtr file )
++void initial(void (*consume)(UINT8))
+ {
+-	AdditionalFiles_Descriptor *descr = AdditionalFiles_GetDescriptor( file->ubCode );
++	for ( AdditionalFiles_Descriptor item : g_AdditionalFilesList )
++	{
++		if ( item.atInit )
++			consume(item.fileCode);
++	}
++}
++#endif
++}
++
++static std::optional<AdditionalFiles_Descriptor> AdditionalFiles_LoadTextFile( FilesUnitPtr file )
++{
++	auto descr = additional_files::find(file->ubCode);
+ 
+ 	if ( descr )
+ 	{
+@@ -499,7 +571,7 @@ static void XMLCALL AdditionalFiles_EndElementHandler( void *userData, const XML
+ 	{
+ 		pData->parsedData.fileCode = step.code;
+ 		if (AdditionalFiles_IsValid(&pData->parsedData))
+-			pData->destination->push_back(pData->parsedData);
++			(*pData->destination)(pData->parsedData);
+ 	}
+ 	else if (step.action >= 3 && step.action <= 8)
+ 		SetAdditionalFileField(pData, additionalTags[step.action]);
+@@ -515,7 +587,7 @@ static void XMLCALL AdditionalFiles_EndElementHandler( void *userData, const XML
+ 			pData->parsedData.fileCode = pData->fileCode++;
+ 			if ( AdditionalFiles_IsValid( &pData->parsedData ) == TRUE )
+ 			{
+-				pData->destination->push_back( pData->parsedData );
++				(*pData->destination)(pData->parsedData);
+ 			}
+ 
+ 			pData->curElement = ADDFILES_ELEMENT_ADDITIONALFILES;
+@@ -534,7 +606,7 @@ static void XMLCALL AdditionalFiles_EndElementHandler( void *userData, const XML
+ 
+ // Parse AdditionalFiles.xml and build list of file descriptors
+ XML_Status ParseAdditionalFiles(XML_Parser parser, const char* data, int size,
+-                                std::list<AdditionalFiles_Descriptor>& destination)
++                                const AdditionalFilesSink& destination)
+ {
+ 	AdditionalFiles_ParseData state{};
+ 	state.destination = &destination;
+@@ -548,7 +620,7 @@ XML_Status ParseAdditionalFiles(XML_Parser parser, const char* data, int size,
+ 
+ static void LocateAdditionalFiles( )
+ {
+-	g_AdditionalFilesList.clear();
++	additional_files::clear();
+ 
+ 	CHAR8 fileName[] = TABLEDATA_DIRECTORY TABLEDATA_LAPTOP_DIRECTORY LAPTOPADDITIONALFILESFILENAME;
+ 
+@@ -565,7 +637,7 @@ static void LocateAdditionalFiles( )
+ 			{
+ 				XML_Parser parser = XML_ParserCreate( NULL );
+ 				fileBuffer[uiFileSize] = 0;  // put a safe-guard null terminator
+-				if (ParseAdditionalFiles(parser, fileBuffer, uiFileSize, g_AdditionalFilesList) != XML_STATUS_OK)
++				if (ParseAdditionalFiles(parser, fileBuffer, uiFileSize, additional_files::append) != XML_STATUS_OK)
+ 				{
+ 					CHAR8 errorBuf[MAX_CHAR_DATA_LENGTH];
+ 					sprintf( errorBuf, "XML Parser Error in %s: %s at line %d", LAPTOPADDITIONALFILESFILENAME, XML_ErrorString( XML_GetErrorCode( parser ) ), XML_GetCurrentLineNumber( parser ) );
+@@ -620,11 +692,9 @@ void GameInitFiles( )
+ 
+ 	// additional files: add all available from game beginning files
+ 	LocateAdditionalFiles();
+-	for ( AdditionalFiles_Descriptor item : g_AdditionalFilesList )
+-	{
+-		if ( item.atInit )
+-			AddFilesToPlayersLog( item.fileCode, 0, FFORMAT_ADDITIONAL_TEXT, NULL, NULL );
+-	}
++	additional_files::initial([](UINT8 code) {
++		AddFilesToPlayersLog(code, 0, FFORMAT_ADDITIONAL_TEXT, NULL, NULL);
++	});
+ 
+ 	//mission briefing by Jazz
+ 	//AddFilesToPlayersLog( MISSION_BRIEFING, 0,4, NULL, NULL );
+@@ -688,7 +758,7 @@ void ExitFiles()
+ 	RemoveFiles( );
+ 
+ 	// clear and allow to re-load all the stuff at next Laptop opening
+-	g_AdditionalFilesList.clear();
++	additional_files::clear();
+ }
+ 
+ void HandleFiles()
+@@ -1175,7 +1245,7 @@ void DisplayFilesList( void )
+ #ifdef P710_RUST_LAPTOP
+ 		if (row.vanilla)
+ 			mprintf(row.left, row.baseline, pFilesSenderList[pFilesList->ubCode]);
+-		else if (const auto* descr = AdditionalFiles_GetDescriptor(pFilesList->ubCode))
++		else if (const auto descr = additional_files::find(pFilesList->ubCode))
+ 			mprintf(row.left, row.baseline, descr->name);
+ #else
+ 		if ( pFilesList->ubCode <= LAST_JA2_VANILLA_FILE )
+@@ -1184,7 +1254,7 @@ void DisplayFilesList( void )
+ 		}
+ 		else  // additional file case
+ 		{
+-			AdditionalFiles_Descriptor *descr = AdditionalFiles_GetDescriptor( pFilesList->ubCode );
++			const auto descr = additional_files::find(pFilesList->ubCode);
+ 			if ( descr )
+ 				mprintf( FILES_SENDER_TEXT_X, iScreenHeightOffset + ((iCounter + 9) * BLOCK_HEIGHT) + (iCounter * 2) - 2, descr->name );
+ 		}
+@@ -1767,9 +1837,8 @@ BOOLEAN HandleMissionBriefingFiles( UINT8 ubFormat )
+ 
+ static BOOLEAN HandleAdditionalTextFile( FilesUnitPtr file )
+ {
+-	AdditionalFiles_Descriptor *descr = AdditionalFiles_LoadTextFile( file );
+-
+-	if ( descr == NULL )
++	const auto descr = AdditionalFiles_LoadTextFile(file);
++	if (!descr)
+ 		return FALSE;
+ 
+ 	// set up font
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ddc7493..c2382c9 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -871,6 +871,7 @@ add_test(NAME laptop.paper COMMAND p710_native_laptop_state_tests --paper)
+ add_test(NAME laptop.document COMMAND p710_native_laptop_state_tests --document)
+ add_test(NAME laptop.catalog COMMAND p710_native_laptop_state_tests --catalog)
+ add_test(NAME laptop.archive COMMAND p710_native_laptop_state_tests --archive)
++add_test(NAME laptop.shelf COMMAND p710_native_laptop_state_tests --shelf)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -883,7 +884,8 @@ if(P710_RUST_LAPTOP)
+       paper_adjust paper_measure paper_height
+       document_add document_read document_clear document_head document_next
+       catalog_event catalog_valid
+-      archive_insert archive_row archive_region)
++      archive_insert archive_row archive_region
++      shelf_push shelf_find shelf_initial shelf_clear)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -908,6 +910,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.document_dispatch COMMAND p710_native_laptop_state_tests --document-dispatch)
+   add_test(NAME laptop.catalog_dispatch COMMAND p710_native_laptop_state_tests --catalog-dispatch)
+   add_test(NAME laptop.archive_dispatch COMMAND p710_native_laptop_state_tests --archive-dispatch)
++  add_test(NAME laptop.shelf_dispatch COMMAND p710_native_laptop_state_tests --shelf-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 24d1d85..d2babc2 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -7,6 +7,7 @@
+ #include "email.h"
+ #include "files.h"
+ #include "NativeAdditionalFiles.h"
++#include <list>
+ #include <cstring>
+ #include "WordWrap.h"
+ #include "MemMan.h"
+@@ -5356,7 +5357,8 @@ static XML_Status catalogParse(const std::string& xml, CatalogList& out) {
+     const auto parser = XML_ParserCreate(nullptr);
+     if (!parser) return XML_STATUS_ERROR;
+     const auto status = ParseAdditionalFiles(
+-        parser, xml.data(), static_cast<int>(xml.size()), out);
++        parser, xml.data(), static_cast<int>(xml.size()),
++        [&](const AdditionalFiles_Descriptor& entry) { out.push_back(entry); });
+     XML_ParserFree(parser);
+     return status;
+ }
+@@ -5712,8 +5714,165 @@ void archiveDispatch() {
+ }
+ #endif
+ 
++static std::vector<UINT8> shelfCodes;
++static void shelfConsume(UINT8 code) {
++    shelfCodes.push_back(code);
++    record32(code);
++}
++static void shelfInitial(const std::vector<UINT8>& expected) {
++    shelfCodes.clear();
++    additional_files::initial(shelfConsume);
++    check(shelfCodes == expected, "initial order and multiplicity");
++}
++static AdditionalFiles_Descriptor shelfRow(unsigned i, UINT8 code) {
++    AdditionalFiles_Descriptor d{};
++    for (unsigned j = 0; j < 16; ++j) d.name[j] = 1 + (i * 97 + j * 31) % 30000;
++    for (unsigned j = 0; j < 128; ++j)
++        reinterpret_cast<unsigned char*>(d.path)[j] = (i * 13 + j * 29) & 255;
++    d.name[1] = 0;
++    d.path[2] = 0;
++    d.atInit = i % 4 ? static_cast<UINT8>(i | 128) : 0;
++    d.font = i % 26;
++    d.textColor = static_cast<UINT8>(i * 7);
++    d.bkgdColor = static_cast<UINT8>(255 - (i & 255));
++    d.fileCode = code;
++    return d;
++}
++static void shelfRecord(const AdditionalFiles_Descriptor& d) {
++    for (wchar_t c : d.name) record32(static_cast<UINT32>(c));
++    for (char c : d.path) record32(static_cast<unsigned char>(c));
++    record32(d.atInit); record32(d.font); record32(d.textColor);
++    record32(d.bkgdColor); record32(d.fileCode);
++}
++static void shelfExpect(const std::optional<AdditionalFiles_Descriptor>& got,
++                        const AdditionalFiles_Descriptor* want) {
++    check(got.has_value() == (want != nullptr), "find presence");
++    if (!got) return;
++    shelfRecord(*got);
++    if (!want) return;
++    check(std::equal(got->name, got->name + 17, want->name), "name including tail");
++    check(std::equal(got->path, got->path + 129, want->path), "path including tail");
++    check(got->atInit == want->atInit && got->font == want->font &&
++          got->textColor == want->textColor && got->bkgdColor == want->bkgdColor &&
++          got->fileCode == want->fileCode, "descriptor metadata");
++}
++static void shelfSweep(const std::vector<AdditionalFiles_Descriptor>& rows) {
++    for (unsigned code = 100; code < 200; ++code) {
++        auto first = std::find_if(rows.begin(), rows.end(),
++                                  [code](const auto& d) { return d.fileCode == code; });
++        shelfExpect(additional_files::find(code), first == rows.end() ? nullptr : &*first);
++    }
++    std::vector<UINT8> expected;
++    for (const auto& d : rows) if (d.atInit) expected.push_back(d.fileCode);
++    shelfInitial(expected);
++}
++void shelfMatrix() {
++    additional_files::clear();
++    shelfSweep({});
++    std::vector<AdditionalFiles_Descriptor> rows;
++    AdditionalFiles_Descriptor source{};
++    for (unsigned i = 0; i < 301; ++i) {
++        source = shelfRow(i, 100 + i * 37 % 83);
++        rows.push_back(source);
++        additional_files::append(source);
++    }
++    source = shelfRow(700, 199);
++    shelfSweep(rows);
++    auto copy = additional_files::find(100);
++    shelfExpect(copy, &rows.front());
++    if (copy) *copy = shelfRow(901, 100);
++    shelfExpect(additional_files::find(100), &rows.front());
++    additional_files::clear();
++    shelfSweep({});
++    rows = {shelfRow(401, 100), shelfRow(402, 100), shelfRow(404, 199)};
++    for (const auto& d : rows) additional_files::append(d);
++    shelfSweep(rows);
++    additional_files::clear();
++    const char xml[] = "<AdditionalFiles><File><Name>M</Name><Path>missing.txt</Path></File>"
++                       "<File><Name>X</Name><Path>ok.txt</Path><AtInit>-1</AtInit></File></Wrong>";
++    auto parser = XML_ParserCreate(nullptr);
++    check(parser != nullptr, "create XML parser");
++    if (!parser) return;
++    const auto status = ParseAdditionalFiles(parser, xml, static_cast<int>(sizeof xml - 1),
++                                             additional_files::append);
++    XML_ParserFree(parser);
++    check(status == XML_STATUS_ERROR, "malformed XML suffix");
++    for (unsigned code = 100; code < 200; ++code) {
++        auto got = additional_files::find(code);
++        if (code != 101) { shelfExpect(got, nullptr); continue; }
++        check(got.has_value(), "accepted XML prefix retains ID 101");
++        if (!got) continue;
++        shelfRecord(*got);
++        check(got->fileCode == 101 && got->name[0] == L'X' && got->name[1] == 0 &&
++              std::equal(got->path, got->path + 7, "ok.txt") &&
++              got->atInit == static_cast<UINT8>(-1), "accepted XML descriptor");
++    }
++    shelfInitial({101});
++    additional_files::clear();
++}
++#ifdef P710_RUST_LAPTOP
++static bool shelfTracing;
++static uint64_t shelfPushes, shelfClears, shelfFinds, shelfInitials, shelfCount;
++extern "C" uint64_t __real_ja2_laptop_shelf_push(Ja2ShelfItem);
++extern "C" uint64_t __real_ja2_laptop_shelf_clear();
++extern "C" Ja2ShelfItem __real_ja2_laptop_shelf_find(UINT8);
++extern "C" Ja2ShelfInitial __real_ja2_laptop_shelf_initial(uint64_t);
++extern "C" uint64_t __wrap_ja2_laptop_shelf_push(Ja2ShelfItem item) {
++    auto n = __real_ja2_laptop_shelf_push(item);
++    if (shelfTracing) { ++shelfPushes; check(n == ++shelfCount, "Rust push total"); }
++    return n;
++}
++extern "C" uint64_t __wrap_ja2_laptop_shelf_clear() {
++    auto n = __real_ja2_laptop_shelf_clear();
++    if (shelfTracing) { ++shelfClears; check(n == shelfCount, "Rust clear old count"); shelfCount = 0; }
++    return n;
++}
++extern "C" Ja2ShelfItem __wrap_ja2_laptop_shelf_find(UINT8 code) {
++    auto item = __real_ja2_laptop_shelf_find(code);
++    if (shelfTracing) { ++shelfFinds; if (code == 100 && item.code == 100) item.name[0] = L'Z'; }
++    return item;
++}
++extern "C" Ja2ShelfInitial __wrap_ja2_laptop_shelf_initial(uint64_t start) {
++    auto item = __real_ja2_laptop_shelf_initial(start);
++    if (shelfTracing) { ++shelfInitials; if (item.code == 102) item.code = 199; }
++    return item;
++}
++void shelfDispatch() {
++    shelfTracing = true;
++    shelfPushes = shelfClears = shelfFinds = shelfInitials = shelfCount = 0;
++    additional_files::clear();
++    auto first = shelfRow(1, 100);
++    additional_files::append(first);
++    additional_files::append(shelfRow(2, 100));
++    additional_files::append(shelfRow(4, 101));
++    additional_files::append(shelfRow(3, 102));
++    first.name[0] = L'Z';
++    shelfExpect(additional_files::find(100), &first);
++    shelfInitial({100, 100, 199});
++    additional_files::clear();
++    shelfExpect(additional_files::find(100), nullptr);
++    shelfInitial({});
++    shelfTracing = false;
++    check(shelfPushes == 4 && shelfClears == 2 && shelfFinds == 2 &&
++          shelfInitials == 5, "Rust dispatch call counts");
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--shelf-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--shelf"))) {
++            shelfMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " shelf checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--shelf-dispatch")) {
++            shelfDispatch();
++            std::cout << "PASS: " << checks << " shelf dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--archive-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--archive"))) {
+             archiveMatrix();

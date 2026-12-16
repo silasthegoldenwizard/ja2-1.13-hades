@@ -1,0 +1,309 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5687552..7b06016 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1478,7 +1478,8 @@ if(P710_RUST_ETRLE_BLIT)
+   target_link_libraries(p710_native_rust_etrle_dispatch_tests PRIVATE ${P710_NATIVE_LINK_PROVIDERS})
+   target_link_options(p710_native_rust_etrle_dispatch_tests PRIVATE
+     "LINKER:--wrap=ja2_blt_etrle_to_16"
+-    "LINKER:--wrap=ja2_blt_etrle_outline_to_16")
++    "LINKER:--wrap=ja2_blt_etrle_outline_to_16"
++    "LINKER:--wrap=ja2_blt_etrle_outline_shadow_to_16")
+   add_test(NAME rendering.etrle_rust_dispatch COMMAND p710_native_rust_etrle_dispatch_tests)
+   add_executable(p710_native_etrle_shade_table_tests
+     "${P710_RUST_WORKSPACE}/ja2-blit-ffi/tests/shade_table.cpp")
+diff --git a/sgp/NativeVideoObjectBridge.cpp b/sgp/NativeVideoObjectBridge.cpp
+index 11fc613..67bee59 100644
+--- a/sgp/NativeVideoObjectBridge.cpp
++++ b/sgp/NativeVideoObjectBridge.cpp
+@@ -96,6 +96,7 @@ BOOLEAN raw(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y,
+         return Blt16BPPTo16BPPTrans(d.pixels(),d.pitch,frame.p16BPPData,sp,dx,dy,sx,sy,cw,ch,0x1f);
+     return Blt16BPPTo16BPP(d.pixels(),d.pitch,frame.p16BPPData,sp,dx,dy,sx,sy,cw,ch);
+ }
++#ifndef P710_RUST_ETRLE_BLIT
+ struct BoundedShadow { Destination* destination; const sgp::etrle::Sprite* source; SGPRect clip; };
+ void shadowRun(void* context,UINT32 row,UINT32 column,const UINT8* pixels,UINT32 count)
+ {
+@@ -109,13 +110,26 @@ void shadowRun(void* context,UINT32 row,UINT32 column,const UINT8* pixels,UINT32
+         UINT16 value;std::memcpy(&value,pixel,2);value=ShadeTable[value];std::memcpy(pixel,&value,2);
+     }
+ }
++#endif
+ BOOLEAN outline(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y)
+ {
+     if(!clipValid(ClippingRect)) return FALSE;
+     sgp::etrle::Sprite s;
++#ifdef P710_RUST_ETRLE_BLIT
++    if(!sprite(d,source,index,x,y,false,false,s)) return FALSE;
++#else
+     if(!sprite(d,source,index,x,y,false,true,s)) return FALSE;
++#endif
+     auto clip=bounded(ClippingRect,d);
+-    if(clipped(s,s.object->usWidth,s.object->usHeight,ClippingRect))
++    const bool globallyClipped=clipped(s,s.object->usWidth,s.object->usHeight,ClippingRect);
++#ifdef P710_RUST_ETRLE_BLIT
++    return ja2_blt_etrle_outline_shadow_to_16(d.data,
++        {d.view.bytes,d.pitch,d.view.width,d.view.height},s.data,s.length,
++        ShadeTable,sizeof(ShadeTable)/sizeof(ShadeTable[0]),
++        {s.x,s.y,s.object->usWidth,s.object->usHeight},
++        {clip.iLeft,clip.iTop,clip.iRight,clip.iBottom},globallyClipped?1:0);
++#else
++    if(globallyClipped)
+         return Blt8BPPDataTo16BPPBufferOutlineShadowClip(d.pixels(),d.pitch,source,x,y,index,&clip);
+     if(!clipped(s,s.object->usWidth,s.object->usHeight,clip))
+         return Blt8BPPDataTo16BPPBufferOutlineShadow(d.pixels(),d.pitch,source,x,y,index);
+@@ -125,6 +139,7 @@ BOOLEAN outline(Destination& d,HVOBJECT source,UINT16 index,INT32 x,INT32 y)
+     BoundedShadow draw{&d,&s,clip};
+     sgp::etrle::ForEachLiteralRun(s,shadowRun,&draw);
+     return TRUE;
++#endif
+ }
+ }
+ 
+diff --git a/tests/native-core/native_vobject_bridge_tests.cpp b/tests/native-core/native_vobject_bridge_tests.cpp
+index b579b90..26b1c03 100644
+--- a/tests/native-core/native_vobject_bridge_tests.cpp
++++ b/tests/native-core/native_vobject_bridge_tests.cpp
+@@ -1,4 +1,5 @@
+ #include "NativeVideoObjectBridge.h"
++#include "NativeEffectBlitters.h"
+ #include "clip_state.h"
+ #include "shading.h"
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+@@ -18,6 +19,8 @@ unsigned checks=0;
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+ unsigned rustCalls=0;
+ unsigned rustOutlineCalls=0;
++unsigned rustOutlineShadowCalls=0;
++bool rejectOutlineShadow=false;
+ extern "C" UINT8 __real_ja2_blt_etrle_to_16(UINT8*,Ja2Rgb565Surface,const UINT8*,
+     std::size_t,const UINT16*,Ja2EtrleFrame,Ja2ClipRect);
+ extern "C" UINT8 __wrap_ja2_blt_etrle_to_16(UINT8* destination,Ja2Rgb565Surface surface,
+@@ -37,6 +40,19 @@ extern "C" UINT8 __wrap_ja2_blt_etrle_outline_to_16(UINT8* destination,
+     return __real_ja2_blt_etrle_outline_to_16(destination,surface,encoded,length,
+         palette,frame,clip,color,draw);
+ }
++extern "C" UINT8 __real_ja2_blt_etrle_outline_shadow_to_16(UINT8*,
++    Ja2Rgb565Surface,const UINT8*,std::size_t,const UINT16*,std::size_t,
++    Ja2EtrleFrame,Ja2ClipRect,UINT8);
++extern "C" UINT8 __wrap_ja2_blt_etrle_outline_shadow_to_16(UINT8* destination,
++    Ja2Rgb565Surface surface,const UINT8* encoded,std::size_t length,
++    const UINT16* table,std::size_t entries,Ja2EtrleFrame frame,
++    Ja2ClipRect clip,UINT8 shadeMarker)
++{
++    ++rustOutlineShadowCalls;
++    if(rejectOutlineShadow) return 0;
++    return __real_ja2_blt_etrle_outline_shadow_to_16(destination,surface,
++        encoded,length,table,entries,frame,clip,shadeMarker);
++}
+ #endif
+ void check(bool condition,const char* message)
+ { ++checks;if(!condition)throw std::runtime_error(std::to_string(checks)+": "+message); }
+@@ -66,6 +82,88 @@ struct Canvas {
+         UnLockVideoSurface(id);
+     }
+ };
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++struct ShadeCanvas {
++    UINT32 id=0,pitch=0;
++    static constexpr unsigned width=256,height=256;
++    ShadeCanvas() {
++        VSURFACE_DESC description{};description.fCreateFlags=VSURFACE_CREATE_DEFAULT;
++        description.usWidth=width;description.usHeight=height;description.ubBitDepth=16;
++        check(AddVideoSurface(&description,&id),"exhaustive shade surface creation");
++        BYTE* data=LockVideoSurface(id,&pitch);
++        check(data&&pitch>=width*2,"exhaustive shade surface lock and pitch");
++        UnLockVideoSurface(id);
++    }
++    ~ShadeCanvas() {DeleteVideoSurfaceFromIndex(id);}
++    std::vector<BYTE> reset() {
++        UINT32 actual=0;BYTE* data=LockVideoSurface(id,&actual);
++        check(data&&actual==pitch,"exhaustive shade reset lock");
++        std::memset(data,0xa5,pitch*height);
++        for(unsigned value=0;value<=UINT16_MAX;++value) {
++            const UINT16 pixel=static_cast<UINT16>(value);
++            const unsigned y=value/width,x=value%width;
++            std::memcpy(data+std::size_t(y)*pitch+std::size_t(x)*2,&pixel,2);
++        }
++        std::vector<BYTE> result(data,data+pitch*height);UnLockVideoSurface(id);
++        return result;
++    }
++    std::vector<BYTE> snapshot() {
++        UINT32 actual=0;BYTE* data=LockVideoSurface(id,&actual);
++        check(data&&actual==pitch,"exhaustive shade readback lock");
++        std::vector<BYTE> result(data,data+pitch*height);UnLockVideoSurface(id);
++        return result;
++    }
++};
++struct ShadeState {
++    std::array<UINT16,65536> table{};
++    SGPRect clip{};
++    ShadeState() {std::memcpy(table.data(),ShadeTable,sizeof(ShadeTable));GetClippingRect(&clip);}
++    ~ShadeState() {std::memcpy(ShadeTable,table.data(),sizeof(ShadeTable));SetClippingRect(&clip);}
++};
++void exhaustiveOutlineShadowParity()
++{
++    ShadeState restore;
++    for(unsigned value=0;value<=UINT16_MAX;++value)
++        ShadeTable[value]=static_cast<UINT16>((UINT16(value)<<5)|(UINT16(value)>>11))^0x5a5a;
++    SGPRect full{0,0,ShadeCanvas::width,ShadeCanvas::height};SetClippingRect(&full);
++
++    std::vector<UINT8> encoded;
++    encoded.reserve(ShadeCanvas::height*(ShadeCanvas::width+4));
++    for(unsigned y=0;y<ShadeCanvas::height;++y) {
++        unsigned remaining=ShadeCanvas::width;
++        while(remaining) {
++            const UINT8 count=static_cast<UINT8>(std::min(remaining,127u));
++            encoded.push_back(count);encoded.insert(encoded.end(),count,UINT8(1));remaining-=count;
++        }
++        encoded.push_back(0);
++    }
++    const auto encodedBefore=encoded;
++    ETRLEObject frame{0,static_cast<UINT32>(encoded.size()),0,0,
++                      ShadeCanvas::height,ShadeCanvas::width};
++    SGPVObject source{};source.ubBitDepth=8;source.usNumberOfObjects=1;
++    source.pETRLEObject=&frame;source.pPixData=encoded.data();
++    source.uiSizePixData=static_cast<UINT32>(encoded.size());source.pShadeCurrent=nullptr;
++    ShadeCanvas cpp,rust;auto expected=cpp.reset();rust.reset();
++    check(cpp.pitch==rust.pitch,"C++ and Rust exhaustive shade surfaces share pitch");
++    for(unsigned value=0;value<=UINT16_MAX;++value) {
++        const unsigned y=value/ShadeCanvas::width,x=value%ShadeCanvas::width;
++        const UINT16 pixel=ShadeTable[value];
++        std::memcpy(expected.data()+std::size_t(y)*cpp.pitch+std::size_t(x)*2,&pixel,2);
++    }
++    UINT32 pitch=0;BYTE* data=LockVideoSurface(cpp.id,&pitch);
++    check(data&&pitch==cpp.pitch,"lock C++ exhaustive shade destination");
++    const auto cppResult=Blt8BPPDataTo16BPPBufferOutlineShadow(
++        reinterpret_cast<UINT16*>(data),pitch,&source,0,0,0);
++    UnLockVideoSurface(cpp.id);check(cppResult,"C++ exhaustive outline shadow succeeds");
++    const auto callsBefore=rustOutlineShadowCalls;
++    check(BltVideoObjectOutlineShadow(rust.id,&source,0,0,0),
++          "Rust production exhaustive outline shadow succeeds");
++    check(rustOutlineShadowCalls==callsBefore+1,"exhaustive outline shadow reaches Rust once");
++    check(cpp.snapshot()==expected,"C++ shades every RGB565 value and preserves row padding");
++    check(rust.snapshot()==expected,"Rust matches every C++ RGB565 result and row padding");
++    check(encoded==encodedBefore,"both outline shadow paths preserve the ETRLE source");
++}
++#endif
+ struct ManagedObject {
+     UINT32 id=0;HVOBJECT object=nullptr;
+     explicit ManagedObject(image_type& image) {
+@@ -239,6 +337,9 @@ void test() {
+         sprite.object->pETRLEObject[0].sOffsetX=0;
+         ShadeTable[0x2222]=0x1111;
+         before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto shadowCallsBefore=rustOutlineShadowCalls;
++#endif
+         check(BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),"unclipped direct outline shadow");
+         c.expect(before,{{0,0,0x1111},{1,0,0x1111},{2,0,0x1111},{5,0,0x1111},
+                          {0,1,0x1111},{1,1,0x1111},{2,1,0x1111}});
+@@ -250,6 +351,19 @@ void test() {
+         SGPRect wider{0,0,100,100};SetClippingRect(&wider);before=c.reset();
+         check(BltVideoObjectOutlineShadow(c.id,sprite.object,0,3,3),"actual surface bounds preserve unclipped marker semantics");
+         c.expect(before,{{3,3,0x1111},{4,3,0x1111},{5,3,0x1111}});
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineShadowCalls==shadowCallsBefore+3,
++              "all three 8-bit outline-shadow branches reach Rust");
++        before=c.reset();const auto callsBeforeRejection=rustOutlineShadowCalls;
++        rejectOutlineShadow=true;
++        const auto rejectedShadow=BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0);
++        rejectOutlineShadow=false;
++        check(!rejectedShadow,"Rust outline-shadow rejection is final");
++        c.expect(before,{},"a rejected Rust outline shadow has no C++ retry");
++        check(rustOutlineShadowCalls==callsBeforeRejection+1,
++              "forced outline-shadow rejection reaches Rust exactly once");
++        exhaustiveOutlineShadowParity();
++#endif
+         SetClippingRect(&full);before=c.reset();
+         check(BltVideoObjectFromIndexWithOverride(c.id,sprite.id,0,0,0,VO_BLT_SHADOW,nullptr,4,1),"shadow override production dispatch");
+         c.expect(before,{{0,0,0x1111},{1,0,0x1111},{2,0,0x1111},{3,0,0x1111}});
+@@ -264,6 +378,7 @@ void test() {
+         sprite.object->pShadeCurrent=nullptr;
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         const auto callsBeforeEmpty=rustCalls;
++        const auto shadowCallsBeforeEmpty=rustOutlineShadowCalls;
+ #endif
+         check(BltVideoObject(c.id,sprite.object,0,0,0,VO_BLT_SRCTRANSPARENCY,nullptr),"clipped empty frame succeeds before palette access");
+         c.expect(before,{},"empty frame leaves destination unchanged");
+@@ -274,9 +389,14 @@ void test() {
+         check(BltVideoObjectOutline(c.id,sprite.object,0,0,0,INT16(0xbeef),TRUE),
+               "clipped empty outline frame succeeds before palette access");
+         c.expect(before,{},"empty outline frame leaves destination unchanged");
++        check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),
++              "empty outline-shadow frame remains a bridge rejection");
++        c.expect(before,{},"empty outline-shadow frame leaves destination unchanged");
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustOutlineCalls==outlineCallsBeforeEmpty,
+               "clipped empty outline frame remains before the Rust ABI");
++        check(rustOutlineShadowCalls==shadowCallsBeforeEmpty,
++              "empty outline-shadow frame remains before Rust");
+ #endif
+         sprite.object->pETRLEObject[0]=savedEmptyFrame;
+         sprite.object->pShadeCurrent=savedShade;
+@@ -308,7 +428,14 @@ void test() {
+         shortManaged.object->pShadeCurrent=savedManagedShade;
+ 
+         before=c.reset();auto* owned=static_cast<UINT8*>(sprite.object->pPixData);owned[15]=7;
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto shadowCallsBeforeMalformed=rustOutlineShadowCalls;
++#endif
+         check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,0,0),"malformed later row rejected before writes");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineShadowCalls==shadowCallsBeforeMalformed+1,
++              "visible malformed outline shadow is rejected by Rust");
++#endif
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         const auto outlineCallsBeforeMalformed=rustOutlineCalls;
+ #endif
+@@ -327,6 +454,10 @@ void test() {
+         check(rustCalls==callsBeforeMalformedClip+1,"fully clipped malformed override is rejected by Rust");
+ #endif
+         check(!BltVideoObjectOutlineShadow(c.id,sprite.object,0,100,100),"fully clipped malformed encoding still rejected");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineShadowCalls==shadowCallsBeforeMalformed+2,
++              "fully clipped malformed outline shadow is rejected by Rust");
++#endif
+         check(BltVideoObjectOutline(c.id,sprite.object,0,100,100,INT16(0xbeef),TRUE),
+               "fully clipped malformed color outline remains an early no-op");c.expect(before);
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+@@ -350,7 +481,14 @@ void test() {
+         before=c.reset();
+         const UINT32 originalLength=sprite.object->pETRLEObject[0].uiDataLength;
+         sprite.object->pETRLEObject[0].uiDataLength=1;
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto shadowCallsBeforeTruncation=rustOutlineShadowCalls;
++#endif
+         check(!BltVideoObjectOutlineShadowFromIndex(c.id,sprite.id,0,0,0),"truncated encoded metadata fails atomically");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineShadowCalls==shadowCallsBeforeTruncation+1,
++              "truncated outline-shadow stream is rejected by Rust");
++#endif
+         sprite.object->pETRLEObject[0].uiDataLength=originalLength;
+         locked=LockVideoSurface(c.id,&pitch);check(locked,"obtain real alias storage");UnLockVideoSurface(c.id);
+         SGPVObject outlineAlias=*sprite.object;
+@@ -523,7 +661,14 @@ void test() {
+         check(rustCalls==callsBeforeMetadataAlias,"frame metadata overlap is rejected before Rust or the legacy fallback");
+ #endif
+         before=c.reset();
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        const auto shadowCallsBeforeExtreme=rustOutlineShadowCalls;
++#endif
+         check(BltVideoObjectOutlineShadow(c.id,sprite.object,0,INT32_MAX,INT32_MIN),"extreme fully clipped positions are safe");c.expect(before);
++#ifdef P710_TEST_RUST_ETRLE_DISPATCH
++        check(rustOutlineShadowCalls==shadowCallsBeforeExtreme+1,
++              "extreme fully clipped outline shadow is validated by Rust");
++#endif
+         check(!BltVideoObjectOutlineShadow(0xffffffe0u,sprite.object,0,0,0),"unknown destination rejected");
+         VSURFACE_DESC indexedDescription{};indexedDescription.fCreateFlags=VSURFACE_CREATE_DEFAULT;
+         indexedDescription.usWidth=7;indexedDescription.usHeight=4;indexedDescription.ubBitDepth=8;
+@@ -581,6 +726,8 @@ int main()
+ #ifdef P710_TEST_RUST_ETRLE_DISPATCH
+         check(rustCalls==14,"twelve valid and two malformed transparent bridge draws reached Rust");
+         check(rustOutlineCalls==7,"six valid and one malformed color-outline bridge draws reached Rust");
++        check(rustOutlineShadowCalls==9,
++              "five valid, three malformed and one forced-rejection outline shadows reached Rust");
+ #endif
+         std::cout<<checks<<" native video-object bridge checks passed\n";return 0;}
+     catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
+

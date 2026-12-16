@@ -1,0 +1,996 @@
+diff --git a/Utils/Animated ProgressBar.cpp b/Utils/Animated ProgressBar.cpp
+index ab46500..5acfcab 100644
+--- a/Utils/Animated ProgressBar.cpp	
++++ b/Utils/Animated ProgressBar.cpp	
+@@ -19,6 +19,17 @@
+ 	#include "message.h"
+ 	#include "Text.h"
+ 	#include "Loading Screen.h"
++#ifdef P710_RUST_PLATFORM
++#include <cfenv>
++#include "ja2_platform.h"
++
++static UINT8 ProgressTextOffset()
++{
++    if (std::fegetround() == FE_TONEAREST)
++        return ja2_platform_progress_offset(SCREEN_HEIGHT);
++    return (UINT8)(3.0f * SCREEN_HEIGHT / 480.0f + 0.5f);
++}
++#endif
+ 
+ double rStart, rEnd;
+ double rActual;
+@@ -69,6 +80,16 @@ void CreateLoadingScreenProgressBar(BOOLEAN resetLoadScreenHint)
+ 	//	}
+ 	//}
+ 
++#ifdef P710_RUST_PLATFORM
++    const auto rect = std::fegetround() == FE_TONEAREST
++        ? ja2_platform_progress_rect(SCREEN_WIDTH, SCREEN_HEIGHT, fLoadingScreenAspectRatio,
++                                     gGameExternalOptions.ubLoadscreenStretchMode)
++        : Ja2ProgressRect{};
++    if (rect.valid)
++        CreateProgressBar(0, rect.left, rect.top, rect.right, rect.bottom);
++    else
++    {
++#endif
+ 	FLOAT fScreenAspectRatio = (FLOAT)SCREEN_WIDTH / (FLOAT)SCREEN_HEIGHT;
+ 
+ 	if (gGameExternalOptions.ubLoadscreenStretchMode == 1 ||
+@@ -93,6 +114,9 @@ void CreateLoadingScreenProgressBar(BOOLEAN resetLoadScreenHint)
+ 
+ 		CreateProgressBar(0, usLeft, usTop, usRight, usBottom);
+ 	}
++#ifdef P710_RUST_PLATFORM
++    }
++#endif
+ 
+ 	SetProgressBarUseBorder(0, FALSE );
+ }
+@@ -100,6 +124,12 @@ void CreateLoadingScreenProgressBar(BOOLEAN resetLoadScreenHint)
+ void RemoveLoadingScreenProgressBar()
+ {
+ 	// WANNE: Sleep for a while, so we have time to read the load screen hint
++#ifdef P710_RUST_PLATFORM
++    const auto delay = ja2_platform_progress_delay(gGameExternalOptions.gfUseLoadScreenHints,
++        gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal, usCurrentLoadScreenHint);
++    if (delay.wait)
++        SDL_Delay(delay.millis);
++#else
+ 	if (gGameExternalOptions.gfUseLoadScreenHints && gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal > 0 && usCurrentLoadScreenHint )
+ 	{
+ #if defined(_WIN32)
+@@ -108,6 +138,7 @@ void RemoveLoadingScreenProgressBar()
+ 		SDL_Delay(static_cast<UINT32>(gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal) * 1000u);
+ #endif
+ 	}
++#endif
+ 
+ 	RemoveProgressBar( 0 );
+ 	SetFontShadow(DEFAULT_SHADOW);
+@@ -361,10 +392,27 @@ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16
+ 	if( !pCurr )
+ 		return;
+ 
++#ifdef P710_RUST_PLATFORM
++    if (std::fegetround() == FE_TONEAREST)
++    {
++        const auto range = ja2_platform_progress_range(uiRelStartPerc, uiRelEndPerc);
++        pCurr->rStart = range.start;
++        pCurr->rEnd = range.end;
++    }
++    else
++    {
++#endif
+ 	pCurr->rStart = (double)uiRelStartPerc*0.01f;
+ 	pCurr->rEnd = (double)uiRelEndPerc*0.01f;
++#ifdef P710_RUST_PLATFORM
++    }
++#endif
+ 
++#ifdef P710_RUST_PLATFORM
++    UINT8 yTextOffset = ProgressTextOffset();
++#else
+ 	UINT8 yTextOffset = (UINT8)(3.0f * SCREEN_HEIGHT / 480.0f + 0.5f);
++#endif
+ 
+ 	//Render the entire panel now, as it doesn't need update during the normal rendering
+ 	if( pCurr->fPanel )
+@@ -381,9 +429,14 @@ void SetRelativeStartAndEndPercentage( UINT8 ubID, UINT16 uiRelStartPerc, UINT16
+ 
+ 		if( pCurr->swzTitle )
+ 		{
++#ifdef P710_RUST_PLATFORM
++            usStartX = ja2_platform_progress_title(pCurr->usPanelLeft, pCurr->usPanelRight,
++                StringPixLength(pCurr->swzTitle, pCurr->usTitleFont));
++#else
+ 			usStartX = pCurr->usPanelLeft +																					// left position
+ 								(pCurr->usPanelRight - pCurr->usPanelLeft)/2 -								// + half width
+ 								StringPixLength( pCurr->swzTitle, pCurr->usTitleFont ) / 2;	// - half string width
++#endif
+ 			usStartY = pCurr->usPanelTop + yTextOffset;
+ 			SetFont( pCurr->usTitleFont );
+ 			SetFontForeground( pCurr->ubTitleFontForeColor );
+@@ -440,6 +493,19 @@ void RenderProgressBar( UINT8 ubID, UINT32 uiPercentage )
+ 
+ 	if( pCurr )
+ 	{
++#ifdef P710_RUST_PLATFORM
++        const auto fill = std::fegetround() == FE_TONEAREST
++            ? ja2_platform_progress_fill(pCurr->rStart, pCurr->rEnd, uiPercentage,
++                                         pCurr->usBarLeft, pCurr->usBarRight)
++            : Ja2ProgressFill{};
++        if (fill.valid)
++        {
++            pCurr->rLastActual = fill.last;
++            end = fill.end;
++        }
++        else
++        {
++#endif
+ 		rActual = pCurr->rStart + (pCurr->rEnd - pCurr->rStart) * uiPercentage * 0.01;
+ 
+ 		pCurr->rLastActual = (DOUBLE)((INT32)(std::round(rActual * 100)) * 0.01);
+@@ -453,6 +519,9 @@ void RenderProgressBar( UINT8 ubID, UINT32 uiPercentage )
+ 		{
+ 			end = pCurr->usBarRight;
+ 		}
++#ifdef P710_RUST_PLATFORM
++        }
++#endif
+ 		if( !pCurr->fDrawBorder )
+ 		{
+ 			ColorFillVideoSurfaceArea( pCurr->uiFrameBuffer, //FRAME_BUFFER,
+@@ -483,7 +552,11 @@ void RenderProgressBar( UINT8 ubID, UINT32 uiPercentage )
+ 	}
+ 
+ 	// update music here
++#ifdef P710_RUST_PLATFORM
++    if (ja2_platform_progress_poll(uiCurTime, uiLastTime))
++#else
+ 	if( uiCurTime > ( uiLastTime + 200 ) )
++#endif
+ 	{
+ 		MusicPoll( TRUE );
+ 		uiLastTime = GetJA2Clock();
+@@ -524,7 +597,11 @@ void SetProgressBarTextDisplayFlag( UINT8 ubID, BOOLEAN fDisplayText, BOOLEAN fU
+ 	//if we are to use the save buffer, blit the portion of the screen to the save buffer
+ 	if( fSaveScreenToFrameBuffer )
+ 	{
++#ifdef P710_RUST_PLATFORM
++        UINT16 usFontHeight = GetFontHeight(pCurr->usMsgFont) + ProgressTextOffset();
++#else
+ 		UINT16 usFontHeight = GetFontHeight(pCurr->usMsgFont) + (UINT8)(3.0f * SCREEN_HEIGHT / 480.f + 0.5f);
++#endif
+ 
+ 		//blit everything to the save buffer ( cause the save buffer can bleed through )
+ 		BlitBufferToBuffer(guiRENDERBUFFER, guiSAVEBUFFER, pCurr->usBarLeft, pCurr->usBarBottom, (UINT16)(pCurr->usBarRight-pCurr->usBarLeft), usFontHeight );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3a6bc6c..b1e78b1 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -149,8 +149,8 @@ if(P710_RUST_PLATFORM)
+   include("${P710_RUST_WORKSPACE}/cmake/Platform.cmake")
+   add_dependencies(p710_native_runtime p710_rust_platform_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/platform/linux/NativeRuntime.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PLATFORM)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Ja2/gameloop.cpp" "${P710_ENGINE_ROOT}/Ja2/Fade Screen.cpp" "${P710_ENGINE_ROOT}/Ja2/Loading Screen.cpp" "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_platform_include}")
+   target_link_libraries(p710_native_runtime PRIVATE ja2_platform_ffi)
+ endif()
+ if(P710_RUST_INI)
+@@ -393,6 +393,7 @@ if(P710_RUST_RECOIL)
+ endif()
+ if(P710_RUST_PLATFORM)
+   add_dependencies(p710_engine_Ja2 p710_rust_platform_header)
++  add_dependencies(p710_engine_Utils p710_rust_platform_header)
+ endif()
+ if(P710_RUST_XML_TEXT)
+   get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
+@@ -2383,6 +2384,14 @@ if(P710_RUST_PLATFORM)
+     target_link_options(p710_native_loading_tests PRIVATE "LINKER:--wrap=ja2_platform_loading_${op}")
+   endforeach()
+ endif()
++p710_platform_matrix(p710_native_progress_tests native_progress_tests.cpp progress ja2_platform_progress_rect)
++target_sources(p710_native_progress_tests PRIVATE "${P710_ENGINE_ROOT}/Utils/Animated ProgressBar.cpp")
++target_link_libraries(p710_native_progress_tests PRIVATE p710_engine_contract)
++if(P710_RUST_PLATFORM)
++  foreach(op range offset title fill poll delay)
++    target_link_options(p710_native_progress_tests PRIVATE "LINKER:--wrap=ja2_platform_progress_${op}")
++  endforeach()
++endif()
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+@@ -2612,6 +2621,9 @@ add_library(p710_engine_world_platform_compile OBJECT EXCLUDE_FROM_ALL
+   "${P710_ENGINE_ROOT}/Utils/Quantize.cpp"
+   "${P710_ENGINE_ROOT}/Utils/Quantize Wrap.cpp")
+ target_link_libraries(p710_engine_world_platform_compile PRIVATE p710_engine_contract)
++if(P710_RUST_PLATFORM)
++  add_dependencies(p710_engine_world_platform_compile p710_rust_platform_header)
++endif()
+ 
+ 
+ 
+diff --git b/tests/native-core/native_progress_tests.cpp b/tests/native-core/native_progress_tests.cpp
+new file mode 100644
+index 0000000..c12da6f
+--- /dev/null
++++ b/tests/native-core/native_progress_tests.cpp
+@@ -0,0 +1,775 @@
++#include <algorithm>
++#include <cstdint>
++#include <cstddef>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cmath>
++#include <cfenv>
++#include <cwchar>
++#include <cstdarg>
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include <limits>
++
++#include "native_text_output.h"
++#include "types.h"
++#if !defined(_WIN32)
++#include <SDL3/SDL_timer.h>
++#endif
++#include "Animated ProgressBar.h"
++#include "MemMan.h"
++#include "DEBUG.H"
++#include "Font Control.h"
++#include "vsurface.h"
++#include "video.h"
++#include "Render Dirty.h"
++#include "Music Control.h"
++#include "Timer Control.h"
++#include "sysutil.h"
++#include "random.h"
++#include "math.h"
++#include "WordWrap.h"
++#include "message.h"
++#include "Text.h"
++#include "Loading Screen.h"
++#include "GameSettings.h"
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++
++extern UINT16 gusLeftmostShaded;
++STR16* New113Message = nullptr;
++UINT16 SCREEN_WIDTH = 1280, SCREEN_HEIGHT = 720;
++UINT32 guiBaseJA2Clock = 0, guiRENDERBUFFER = 11, guiSAVEBUFFER = 12;
++INT32 gp12PointFont1 = 12, gp14PointArial = 14;
++GAME_EXTERNAL_OPTIONS gGameExternalOptions{};
++GAME_SETTINGS gGameSettings{};
++GAME_OPTIONS gGameOptions{};
++FLOAT fLoadingScreenAspectRatio = 0.0f;
++UINT16 num_found_loadscreenhints = 0;
++LOADSCREENHINT_STRUCT zLoadScreenHint[LOADSCREENHINT_MAX]{};
++
++struct Rect { UINT32 surface; INT32 x1, y1, x2, y2; UINT16 color; };
++struct Point { INT32 x, y; };
++struct Copy { UINT32 src, dst; UINT16 x, y, w, h; };
++struct Background { INT16 x, y, w, h; };
++struct Trace {
++    std::string events;
++    unsigned polls{}, delayed{};
++    UINT32 nextClock{}, delayMs{};
++    INT16 width{};
++    UINT16 height{};
++    std::vector<Rect> fills;
++    std::vector<Point> prints;
++    Copy lastCopy{};
++    Background lastBackground{};
++    std::vector<UINT8> args;
++};
++static Trace trace{};
++static unsigned checks{};
++static std::vector<UINT8> record;
++
++static void check(bool ok) {
++    ++checks;
++    if (!ok) throw std::runtime_error("Prüfung " + std::to_string(checks) + " fehlgeschlagen");
++}
++static void byte(unsigned v) { record.push_back(static_cast<UINT8>(v)); }
++static void le4(std::vector<UINT8>& out, UINT32 v) {
++    for (unsigned s = 0; s < 32; s += 8) out.push_back(static_cast<UINT8>(v >> s));
++}
++static void word(UINT32 v) { le4(record, v); }
++static void real(double v) {
++    static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
++    std::uint64_t bits{};
++    std::memcpy(&bits, &v, sizeof bits);
++    for (unsigned s = 0; s < 64; s += 8) byte(static_cast<unsigned>(bits >> s));
++}
++template<class... T> static void args(T... values) {
++    (le4(trace.args, static_cast<UINT32>(values)), ...);
++}
++static void recordTrace() {
++    word(static_cast<UINT32>(trace.events.size()));
++    for (unsigned char e : trace.events) byte(e);
++    word(trace.polls);
++    word(trace.delayed);
++    word(static_cast<UINT32>(trace.fills.size()));
++    for (const auto& r : trace.fills) {
++        word(r.surface); word(r.x1); word(r.y1); word(r.x2); word(r.y2); word(r.color);
++    }
++    word(static_cast<UINT32>(trace.prints.size()));
++    for (const auto& p : trace.prints) { word(p.x); word(p.y); }
++    word(static_cast<UINT32>(trace.args.size()));
++    record.insert(record.end(), trace.args.begin(), trace.args.end());
++}
++
++extern "C" UINT16 Get16BPPColor(UINT32 rgb) {
++    const auto color = static_cast<UINT16>(((rgb & 0xf8u) << 8) |
++        ((rgb & 0xfc00u) >> 5) | ((rgb & 0xf80000u) >> 19));
++    trace.events += 'R'; args(rgb, color); return color;
++}
++extern "C" void SDLCALL SDL_Delay(Uint32 ms) {
++    trace.events += 'D'; ++trace.delayed; trace.delayMs = ms; args(ms);
++}
++[[noreturn]] void _FailMessage(const char* message, unsigned line, const char*, const char*) {
++    trace.events += 'X'; args(line);
++    throw std::runtime_error(message ? message : "Assertion fehlgeschlagen");
++}
++UINT16 GetFontHeight(INT32 font) {
++    trace.events += 'H'; args(font, trace.height); return trace.height;
++}
++INT16 StringPixLength(const CHAR16*, INT32 font) {
++    trace.events += 'W'; args(font, trace.width); return trace.width;
++}
++void SetFontForeground(UINT8 color) { trace.events += 'F'; args(color); }
++void SetFontShadow(UINT8 color) { trace.events += 'S'; args(color); }
++void SetFontBackground(UINT8 color) { trace.events += 'B'; args(color); }
++BOOLEAN SetFont(INT32 font) { trace.events += 'f'; args(font); return TRUE; }
++UINT32 mprintf(INT32 x, INT32 y, const CHAR16*, ...) {
++    trace.events += 'P'; trace.prints.push_back({x, y}); return 0;
++}
++BOOLEAN MusicPoll(BOOLEAN force) {
++    trace.events += 'M'; ++trace.polls; args(force);
++    guiBaseJA2Clock = trace.nextClock;
++    return TRUE;
++}
++void InvalidateRegion(INT32 x1, INT32 y1, INT32 x2, INT32 y2) {
++    trace.events += 'I'; args(x1, y1, x2, y2);
++}
++BOOLEAN ColorFillVideoSurfaceArea(UINT32 surface, INT32 x1, INT32 y1,
++                                  INT32 x2, INT32 y2, UINT16 color) {
++    trace.events += 'C'; trace.fills.push_back({surface, x1, y1, x2, y2, color});
++    return TRUE;
++}
++BOOLEAN ExecuteBaseDirtyRectQueue() { trace.events += 'Q'; return TRUE; }
++void EndFrameBufferRender() { trace.events += 'E'; }
++void RefreshScreen(void*) { trace.events += 'U'; }
++BOOLEAN RestoreExternBackgroundRect(INT16 x, INT16 y, INT16 w, INT16 h) {
++    trace.events += 'G'; trace.lastBackground = {x, y, w, h}; args(x, y, w, h);
++    return TRUE;
++}
++BOOLEAN BlitBufferToBuffer(UINT32 src, UINT32 dst, UINT16 x, UINT16 y, UINT16 w, UINT16 h) {
++    trace.events += 'L'; trace.lastCopy = {src, dst, x, y, w, h}; args(src, dst, x, y, w, h);
++    return TRUE;
++}
++
++[[noreturn]] static void unexpected(char event, const char* name) {
++    trace.events += event;
++    throw std::runtime_error(name);
++}
++void ScreenMsg(UINT16, UINT8, const CHAR16*, ...) { unexpected('s', "ScreenMsg"); }
++BOOLEAN UsingFoodSystem() { unexpected('o', "UsingFoodSystem"); }
++bool UsingNewCTHSystem() { unexpected('n', "UsingNewCTHSystem"); }
++UINT16 DisplayWrappedString(UINT16, UINT16, UINT16, UINT8, INT32, UINT8,
++                           STR16, UINT8, BOOLEAN, UINT32) {
++    unexpected('w', "DisplayWrappedString");
++}
++UINT32 NewRandom(UINT32 n) { check(n == 1); trace.events += 'r'; return 0; }
++UINT32 GetRndNum(UINT32 n) { check(n == 1); trace.events += 'g'; return 0; }
++
++namespace ja2::native {
++int FormatWide(wchar_t* dst, std::size_t capacity, const wchar_t* format, ...) noexcept {
++    if (!dst || !format || std::wcscmp(format, L"%s")) std::abort();
++    va_list list;
++    va_start(list, format);
++    const auto* src = va_arg(list, STR16);
++    va_end(list);
++    const auto length = std::wcslen(src);
++    if (length >= capacity) std::abort();
++    std::wmemcpy(dst, src, length + 1);
++    return static_cast<int>(length);
++}
++}
++
++
++static void matrixBar(UINT8 id) {
++    const auto* p = pBar[id];
++    byte(p != nullptr);
++    if (!p) return;
++    byte(p->ubProgressBarID);
++    word(p->usBarLeft); word(p->usBarTop); word(p->usBarRight); word(p->usBarBottom);
++    byte(p->fPanel);
++    if (p->fPanel) {
++        word(p->usPanelLeft); word(p->usPanelTop);
++        word(p->usPanelRight); word(p->usPanelBottom);
++        word(p->usColor); word(p->usLtColor); word(p->usDkColor);
++    }
++    byte(p->swzTitle != nullptr);
++    if (p->swzTitle) {
++        const auto n = std::wcslen(p->swzTitle);
++        word(static_cast<UINT32>(n));
++        for (std::size_t i = 0; i < n; ++i) word(p->swzTitle[i]);
++        word(p->usTitleFont); byte(p->ubTitleFontForeColor); byte(p->ubTitleFontShadowColor);
++    }
++    word(p->usMsgFont); byte(p->ubMsgFontForeColor); byte(p->ubMsgFontShadowColor);
++    byte(p->ubRelativeStartPercentage); byte(p->ubRelativeEndPercentage);
++    byte(p->ubColorFillRed); byte(p->ubColorFillGreen); byte(p->ubColorFillBlue);
++    real(p->rStart); real(p->rEnd); real(p->rLastActual);
++    byte(p->fDisplayText); byte(p->fUseSaveBuffer); word(p->uiFrameBuffer); byte(p->fDrawBorder);
++}
++
++static void matrixOutput() {
++    recordTrace();
++    const auto& c = trace.lastCopy;
++    word(c.src); word(c.dst); word(c.x); word(c.y); word(c.w); word(c.h);
++    const auto& b = trace.lastBackground;
++    word(b.x); word(b.y); word(b.w); word(b.h);
++    word(trace.delayMs);
++}
++
++static void matrixRemove(UINT8 id) {
++    trace = {};
++    RemoveProgressBar(id);
++    check(pBar[id] == nullptr);
++    matrixBar(id); matrixOutput();
++}
++
++static void matrixText(UINT16 height, UINT16 start, UINT16 end, STR16 msg,
++                       unsigned prints, INT32 msgY, INT16 backgroundHeight) {
++    SCREEN_HEIGHT = height;
++    trace = {}; trace.height = 17;
++    trace.width = height == 480 ? 81 : -81;
++    SetRelativeStartAndEndPercentage(1, start, end, msg);
++    check(trace.prints.size() == prints);
++    if (msg) {
++        check(trace.prints.back().x == 31 && trace.prints.back().y == msgY);
++        const auto& b = trace.lastBackground;
++        check(b.x == 31 && b.y == 61 && b.w == 70 && b.h == backgroundHeight);
++    } else {
++        check(trace.events.find('G') == std::string::npos);
++    }
++    matrixBar(1); matrixOutput();
++}
++
++static void matrixRender(UINT32 n, bool border) {
++    trace = {}; trace.height = 17;
++    RenderProgressBar(2, n);
++    check(trace.polls == 0 && trace.fills.size() == (border ? 3u : 1u));
++    matrixBar(2); matrixOutput();
++}
++
++static void matrix() {
++    for (unsigned i = 0; i < 4; ++i) check(pBar[i] == nullptr);
++    check(guiBaseJA2Clock == 0 && std::fegetround() == FE_TONEAREST);
++    const auto initialClock = GetJA2Clock();
++    word(initialClock); check(initialClock == 0);
++    gGameExternalOptions.gfUseLoadScreenHints = FALSE;
++
++    const float a = 4.0f / 3.0f, b = 16.0f / 9.0f;
++    const struct { UINT16 w, h; UINT8 mode; float aspect; } screens[] = {
++        {640,480,0,0}, {800,600,1,0}, {1024,768,2,a},
++        {1280,720,2,std::nextafter(b,2.0f)}, {1600,900,2,std::nextafter(b,1.0f)},
++        {1920,1080,2,b}, {2048,2048,2,std::nextafter(1.0f,2.0f)},
++        {4096,4096,2,std::nextafter(1.0f,0.0f)}, {32768,32768,1,b},
++        {2560,1440,7,1}, {1600,1200,2,std::nextafter(a,2.0f)},
++        {1440,1080,2,std::nextafter(a,1.0f)}
++    };
++    for (const auto& s : screens) {
++        SCREEN_WIDTH = s.w; SCREEN_HEIGHT = s.h;
++        gGameExternalOptions.ubLoadscreenStretchMode = s.mode;
++        fLoadingScreenAspectRatio = s.aspect;
++        trace = {};
++        CreateLoadingScreenProgressBar(TRUE);
++        check(pBar[0] && !pBar[0]->fDrawBorder && gusLeftmostShaded == 162);
++        word(gusLeftmostShaded); matrixBar(0); matrixOutput();
++        matrixRemove(0);
++    }
++
++    SCREEN_WIDTH = 1280; SCREEN_HEIGHT = 720;
++    trace = {};
++    CreateProgressBar(1, 31, 40, 101, 61);
++    check(pBar[1] && !pBar[1]->fPanel && pBar[1]->fDrawBorder && !pBar[1]->swzTitle);
++    matrixBar(1); matrixOutput();
++    trace = {};
++    DefineProgressBarPanel(1, 81, 123, 37, 20, 90, 271, 201);
++    wchar_t title[] = L"P710", msg[] = L"Laden";
++    SetProgressBarTitle(1, title, gp14PointArial, 73, 29);
++    title[0] = L'X';
++    check(pBar[1]->fPanel && pBar[1]->swzTitle &&
++          std::wcscmp(pBar[1]->swzTitle, L"P710") == 0);
++    matrixBar(1); matrixOutput();
++    trace = {}; trace.height = 17;
++    SetProgressBarTextDisplayFlag(1, TRUE, TRUE, TRUE);
++    check(trace.events.find('L') != std::string::npos && trace.lastCopy.h == 22);
++    matrixBar(1); matrixOutput();
++    matrixText(480, 0, 100, msg, 2, 64, 20);
++    trace = {};
++    DefineProgressBarPanel(1, 12, 90, 231, 450, 321, 201, 128);
++    matrixBar(1); matrixOutput();
++    matrixText(720, 101, 3, msg, 2, 66, 22);
++    matrixText(32768, 65535, 0, nullptr, 1, 0, 0);
++    matrixRemove(1);
++    SCREEN_HEIGHT = 720;
++    trace = {}; trace.height = 17;
++    CreateProgressBar(1, 31, 40, 101, 61);
++    SetProgressBarTextDisplayFlag(1, TRUE, TRUE, TRUE);
++    check(!pBar[1]->fPanel);
++    matrixBar(1); matrixOutput();
++    matrixText(720, 7, 93, msg, 1, 66, 22);
++    matrixText(720, 0, 100, nullptr, 0, 0, 0);
++    matrixRemove(1);
++
++    trace = {};
++    SetRelativeStartAndEndPercentage(3, 1, 99, nullptr);
++    RenderProgressBar(3, 50);
++    check(!pBar[3] && trace.events.empty());
++    matrixBar(3); matrixOutput();
++    const struct { UINT16 left, right, start, end; } bars[] = {
++        {20,121,0,100}, {40,43,65535,0}, {40,43,0,65535},
++        {121,20,0,100}, {70,70,85,15}
++    };
++    for (bool border : {false, true}) {
++        for (const auto& s : bars) {
++            trace = {};
++            CreateProgressBar(2, s.left, 20, s.right, 29);
++            SetProgressBarUseBorder(2, border ? TRUE : FALSE);
++            SetRelativeStartAndEndPercentage(2, s.start, s.end, nullptr);
++            matrixBar(2); matrixOutput();
++            for (UINT32 n : {0u,1u,25u,49u,50u,51u,99u,100u,101u,250u,1000u})
++                matrixRender(n, border);
++            if (s.right == 121) {
++                for (double half : {0.5, -0.5}) {
++                    pBar[2]->rStart = pBar[2]->rEnd = half;
++                    matrixRender(0, border); // Pixelende vor der Begrenzung: ±50,5.
++                    pBar[2]->rStart = 0.0;
++                    matrixRender(25, border); // rActual * 100: ±12,5.
++                }
++            }
++            if (s.start == 0 && s.end == 65535) {
++                trace = {};
++                SetRelativeStartAndEndPercentage(2, 0, 1, nullptr);
++                matrixBar(2); matrixOutput();
++                matrixRender(std::numeric_limits<UINT32>::max(), border);
++            }
++            matrixRemove(2);
++        }
++    }
++
++    const struct { UINT32 seconds, ms; bool select, enabled, delay; } delays[] = {
++        {2,0,false,true,false}, {0,0,true,true,false}, {2,2000,true,true,true},
++        {2,0,true,false,false}, {0x20000000u,0,true,true,true},
++        {0x20000001u,1000,true,true,true}
++    };
++    for (const auto& d : delays) {
++        trace = {};
++        gGameExternalOptions.gfUseLoadScreenHints = TRUE;
++        gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal = d.seconds;
++        num_found_loadscreenhints = 1;
++        zLoadScreenHint[1].usFlags = LOADSCREEN_LORE;
++        zLoadScreenHint[1].fAlreadyShown = FALSE;
++        CreateLoadingScreenProgressBar(TRUE);
++        if (d.select) SetNewLoadScreenHint();
++        byte(zLoadScreenHint[1].fAlreadyShown); matrixBar(0); matrixOutput();
++        gGameExternalOptions.gfUseLoadScreenHints = d.enabled ? TRUE : FALSE;
++        trace = {};
++        RemoveLoadingScreenProgressBar();
++        check(!pBar[0] && trace.delayed == unsigned(d.delay) && trace.delayMs == d.ms);
++        check(trace.events == (d.delay ? "DS" : "S"));
++        byte(zLoadScreenHint[1].fAlreadyShown); matrixBar(0); matrixOutput();
++    }
++
++    gGameExternalOptions.gfUseLoadScreenHints = FALSE;
++    ResetLoadScreenHint();
++    check(guiBaseJA2Clock == 0);
++    trace = {};
++    CreateProgressBar(2, 10, 20, 31, 30);
++    matrixBar(2); matrixOutput();
++    constexpr UINT32 maxClock = std::numeric_limits<UINT32>::max();
++    const struct { UINT32 now, afterPoll; bool poll; } ticks[] = {
++        {200,0,false}, {201,1000,true}, {1200,0,false}, {1201,maxClock-100u,true},
++        {maxClock-80u,maxClock-100u,true}, {99,0,false}, {100,7,true}, {207,0,false}, {208,0,true}
++    };
++    for (const auto& t : ticks) {
++        trace = {}; trace.height = 17; trace.nextClock = t.afterPoll;
++        guiBaseJA2Clock = t.now;
++        const auto before = GetJA2Clock();
++        RenderProgressBar(2, 50);
++        const auto after = GetJA2Clock();
++        check(before == t.now && trace.polls == unsigned(t.poll));
++        check(after == guiBaseJA2Clock && after == (t.poll ? t.afterPoll : t.now));
++        word(before); word(after); matrixBar(2); matrixOutput();
++    }
++    matrixRemove(2);
++}
++
++#ifdef P710_RUST_PLATFORM
++static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
++static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
++static_assert(sizeof(Ja2ProgressRect) == 10 && alignof(Ja2ProgressRect) == alignof(std::uint16_t));
++static_assert(offsetof(Ja2ProgressRect, left) == 0 && offsetof(Ja2ProgressRect, top) == 2 &&
++              offsetof(Ja2ProgressRect, right) == 4 && offsetof(Ja2ProgressRect, bottom) == 6 &&
++              offsetof(Ja2ProgressRect, valid) == 8);
++static_assert(sizeof(Ja2ProgressRange) == 16 && alignof(Ja2ProgressRange) == alignof(double));
++static_assert(offsetof(Ja2ProgressRange, start) == 0 && offsetof(Ja2ProgressRange, end) == 8);
++static_assert(sizeof(Ja2ProgressFill) == 16 && alignof(Ja2ProgressFill) == alignof(double));
++static_assert(offsetof(Ja2ProgressFill, last) == 0 && offsetof(Ja2ProgressFill, end) == 8 &&
++              offsetof(Ja2ProgressFill, valid) == 12);
++static_assert(sizeof(Ja2ProgressDelay) == 8 && alignof(Ja2ProgressDelay) == alignof(std::uint32_t));
++static_assert(offsetof(Ja2ProgressDelay, wait) == 0 && offsetof(Ja2ProgressDelay, millis) == 4);
++
++template<class T> static T abi_step(T x) {
++    volatile T rounded = x;
++    return rounded;
++}
++static bool abi_bits(double a, double b) {
++    std::uint64_t x, y;
++    std::memcpy(&x, &a, sizeof x);
++    std::memcpy(&y, &b, sizeof y);
++    return x == y;
++}
++static bool abi_i32(double x, std::int32_t& out) {
++    const double t = std::trunc(x);
++    if (!(t >= -2147483648.0 && t <= 2147483647.0)) return false;
++    out = static_cast<std::int32_t>(t);
++    return true;
++}
++static double abi_coord(float span, float mark, float base, float origin) {
++    const float scaled = abi_step(abi_step(span * mark) / base);
++    return std::trunc(abi_step(abi_step(origin + scaled) + 0.5f));
++}
++static void abi_rect(std::uint16_t w, std::uint16_t h, float a, std::uint32_t mode) {
++    const auto got = ja2_platform_progress_rect(w, h, a, mode);
++    bool valid = w && h && w <= 32768 && h <= 32768;
++    std::int32_t span = w;
++    std::int64_t origin = 0;
++    if (valid && (mode == 1 || mode == 2)) {
++        valid = std::isfinite(a) && a >= 0.0f;
++        if (valid && (mode == 1 || a > abi_step(static_cast<float>(w) / h))) {
++            valid = abi_i32(abi_step(abi_step(h * a) + 0.5f), span);
++            if (valid) origin = (std::int64_t(w) - span) / 2;
++        }
++    }
++    double l = 0, t = 0, r = 0, b = 0;
++    if (valid) {
++        const float x = abi_step(static_cast<float>(origin));
++        const float s = abi_step(static_cast<float>(span));
++        l = abi_coord(s, 162.0f, 640.0f, x);
++        r = abi_coord(s, 478.0f, 640.0f, x);
++        t = abi_coord(h, 427.0f, 480.0f, 0.0f);
++        b = abi_coord(h, 443.0f, 480.0f, 0.0f);
++        const auto fits = [](double v) { return v >= 0 && v <= 65535; };
++        valid = fits(l) && fits(t) && fits(r) && fits(b);
++    }
++    check(got.valid == (valid ? 1 : 0) && got.left == (valid ? l : 0) &&
++          got.top == (valid ? t : 0) && got.right == (valid ? r : 0) &&
++          got.bottom == (valid ? b : 0));
++}
++static void abi_fill(double s, double e, std::uint32_t p, std::uint16_t l, std::uint16_t r) {
++    const auto got = ja2_platform_progress_fill(s, e, p, l, r);
++    std::int32_t last = 0, end = 0;
++    bool valid = false;
++    if (std::isfinite(s) && std::isfinite(e)) {
++        const double delta = abi_step(e - s);
++        const double actual = abi_step(s + abi_step(abi_step(delta * p) * 0.01));
++        const double ticks = std::round(abi_step(actual * 100.0));
++        const double dx = std::round(abi_step(actual * (double(r) - double(l))));
++        valid = abi_i32(ticks, last) && abi_i32(abi_step(l + dx), end);
++    }
++    const auto edge = end < l ? std::int32_t(l) : end > r ? std::int32_t(r) : end;
++    check(got.valid == (valid ? 1u : 0u) && got.end == (valid ? edge : 0) &&
++          abi_bits(got.last, valid ? abi_step(last * 0.01) : 0.0));
++}
++static void abi_title(std::uint16_t l, std::uint16_t r, std::int16_t px) {
++    const std::int64_t x = l + (std::int64_t(r) - l) / 2 - px / 2;
++    check(ja2_platform_progress_title(l, r, px) == (x % 65536 + 65536) % 65536);
++}
++static void abi() {
++    for (std::uint32_t i = 0; i < 65536; ++i) {
++        const auto u = static_cast<std::uint16_t>(i);
++        const auto v = static_cast<std::uint16_t>(65535u - i);
++        const auto px = static_cast<std::int16_t>(std::int32_t(i) - 32768);
++        const auto range = ja2_platform_progress_range(u, v);
++        constexpr double k = static_cast<double>(0.01f);
++        check(abi_bits(range.start, u * k) && abi_bits(range.end, v * k));
++        const float y = abi_step(abi_step(abi_step(3.0f * u) / 480.0f) + 0.5f);
++        check(ja2_platform_progress_offset(u) == (u <= 32768 ? std::trunc(y) : 0.0f));
++        abi_title(u, v, px);
++        abi_title(v, u, 32767);
++        abi_title(u, u, -32768);
++        abi_rect(u, 480, 4.0f / 3.0f, 1);
++        abi_rect(640, u, 16.0f / 9.0f, 2);
++    }
++
++    constexpr auto inf = std::numeric_limits<double>::infinity();
++    constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
++    constexpr auto max = std::numeric_limits<double>::max();
++    constexpr float fi = std::numeric_limits<float>::infinity();
++    constexpr std::uint16_t dims[] = {0,1,2,3,159,320,479,480,481,639,640,641,
++                                      1024,1920,32767,32768,32769,65535};
++    const float aspects[] = {-fi,-1.0f,-0.0f,0.0f,std::numeric_limits<float>::denorm_min(),
++        0.49999997f,0.5f,1.0f,4.0f/3.0f,16.0f/9.0f,2.0f,3.0f,6.0f,640.0f,
++        65535.0f,65536.0f,0x1.fffffep30f,0x1p31f,std::numeric_limits<float>::max(),
++        fi,std::numeric_limits<float>::quiet_NaN()};
++    for (auto w : dims) for (auto h : dims) for (auto a : aspects)
++        for (auto m : {0u,1u,2u,3u,255u,0xffffffffu}) abi_rect(w,h,a,m);
++
++    const double values[] = {-inf,-max,-21474836.49,-21474836.485,-21474836.48,-32769,
++        -32768,-2,-1,-0.5,-0.125,-0.005,-0.0,0.0,0.005,0.125,0.5,0.995,1,1.005,2,
++        32767,32768,32769,21474836.47,21474836.475,21474836.48,max,inf,nan};
++    constexpr std::uint16_t bars[][2] = {{0,0},{0,1},{1,0},{3,6},{6,3},{7,7},{162,478},
++        {478,162},{0,65535},{1,65535},{65535,0},{65535,65535}};
++    constexpr std::uint32_t perc[] = {0,1,2,3,25,33,49,50,51,67,75,98,99,100,101,
++        125,199,200,201,10000,0x7fffffffu,0x80000000u,0xffffffffu};
++    for (auto s : values) for (auto e : values) for (auto p : perc)
++        for (const auto& b : bars) abi_fill(s,e,p,b[0],b[1]);
++    for (std::uint32_t p = 0; p <= 200; ++p) for (const auto& b : bars) {
++        abi_fill(0.17,0.83,p,b[0],b[1]);
++        abi_fill(0.83,-0.17,p,b[0],b[1]);
++    }
++
++    constexpr std::uint64_t mod = std::uint64_t{1} << 32;
++    constexpr std::uint32_t times[] = {0,1,199,200,201,0x7fffffffu,0x80000000u,
++        0xffffff36u,0xffffff37u,0xffffff38u,0xfffffffeu,0xffffffffu};
++    for (auto prev : times) {
++        const auto limit = (std::uint64_t(prev) + 200) % mod;
++        for (auto now : times) check(ja2_platform_progress_poll(now,prev) == (now > limit));
++        for (std::uint64_t d = mod - 2; d <= mod + 2; ++d) {
++            const auto now = static_cast<std::uint32_t>((limit + d) % mod);
++            check(ja2_platform_progress_poll(now,prev) == (now > limit));
++        }
++    }
++    constexpr std::uint8_t flags[] = {0,1,2,128,255};
++    constexpr std::uint32_t seconds[] = {0,1,2,4294967u,4294968u,536870911u,
++        536870912u,536870913u,0x80000000u,0xffffffffu};
++    for (auto f : flags) for (auto s : seconds) for (auto h : dims) {
++        const auto got = ja2_platform_progress_delay(f,s,h);
++        const bool active = f != 0 && s != 0 && h != 0;
++        check(got.wait == (active ? 1u : 0u) &&
++              got.millis == (active ? (std::uint64_t(s) * 1000) % mod : 0));
++    }
++}
++#endif
++
++#ifdef P710_RUST_PLATFORM
++extern "C" decltype(ja2_platform_progress_rect)   __real_ja2_platform_progress_rect;
++extern "C" decltype(ja2_platform_progress_range)  __real_ja2_platform_progress_range;
++extern "C" decltype(ja2_platform_progress_offset) __real_ja2_platform_progress_offset;
++extern "C" decltype(ja2_platform_progress_title)  __real_ja2_platform_progress_title;
++extern "C" decltype(ja2_platform_progress_fill)   __real_ja2_platform_progress_fill;
++extern "C" decltype(ja2_platform_progress_poll)   __real_ja2_platform_progress_poll;
++extern "C" decltype(ja2_platform_progress_delay)  __real_ja2_platform_progress_delay;
++
++namespace {
++enum class Phase { off, loading, create, copy, relative, render, dispose };
++enum class Edit { none, rect, range, offset, title, fill, poll, delay };
++Phase phase = Phase::off;
++Edit edit = Edit::none;
++std::string calls;
++Ja2ProgressRange usedRange{};
++uint16_t barLeft, barRight, titleX;
++uint8_t textOffset;
++int rectShift, fillEnd;
++uint32_t previousClock;
++
++void begin(Phase p) { calls.clear(); phase = p; }
++bool once(char c) { return std::count(calls.begin(), calls.end(), c) == 1; }
++
++bool shiftedFill(const std::vector<Rect>& base, int dx1, int dx2) {
++    if (base.size() != trace.fills.size()) return false;
++    for (std::size_t i = 0; i < base.size(); ++i) {
++        const auto& a = base[i];
++        const auto& b = trace.fills[i];
++        if (a.surface == b.surface && a.color == b.color &&
++            a.y1 == b.y1 && a.y2 == b.y2 &&
++            b.x1 - a.x1 == dx1 && b.x2 - a.x2 == dx2) return true;
++    }
++    return false;
++}
++}
++
++extern "C" Ja2ProgressRect __wrap_ja2_platform_progress_rect(
++    uint16_t w, uint16_t h, float aspect, uint32_t mode) {
++    auto r = __real_ja2_platform_progress_rect(w, h, aspect, mode);
++    if (phase == Phase::off) return r;
++    check(phase == Phase::loading && calls.empty() && r.valid == 1);
++    check(w == SCREEN_WIDTH && h == SCREEN_HEIGHT &&
++          aspect == fLoadingScreenAspectRatio && mode == gGameExternalOptions.ubLoadscreenStretchMode);
++    calls += 'R';
++    rectShift = edit == Edit::rect ? (r.left >= 17 ? -17 : 17) : 0;
++    r.left = static_cast<uint16_t>(r.left + rectShift);
++    r.right = static_cast<uint16_t>(r.right + rectShift);
++    barLeft = r.left; barRight = r.right;
++    return r;
++}
++
++extern "C" Ja2ProgressRange __wrap_ja2_platform_progress_range(uint16_t s, uint16_t e) {
++    auto r = __real_ja2_platform_progress_range(s, e);
++    if (phase == Phase::off) return r;
++    check(phase == Phase::relative ? s == 20 && e == 80 :
++          (phase == Phase::create || phase == Phase::loading) && s == 0 && e == 100);
++    if (phase == Phase::loading) check(calls == "R");
++    calls += 'G';
++    if (edit == Edit::range && phase == Phase::relative) r = {.4, .9};
++    usedRange = r;
++    return r;
++}
++
++extern "C" uint8_t __wrap_ja2_platform_progress_offset(uint16_t h) {
++    auto r = __real_ja2_platform_progress_offset(h);
++    if (phase == Phase::off) return r;
++    check(h == SCREEN_HEIGHT);
++    calls += 'O';
++    if (phase == Phase::copy) {
++        check(trace.lastCopy.h == 0);
++        if (edit == Edit::offset) r = 19;
++        textOffset = r;
++    }
++    return r;
++}
++
++extern "C" uint16_t __wrap_ja2_platform_progress_title(uint16_t l, uint16_t r, int16_t px) {
++    auto x = __real_ja2_platform_progress_title(l, r, px);
++    if (phase == Phase::off) return x;
++    check(phase == Phase::relative && l == 80 && r == 330 && px == trace.width);
++    check(trace.prints.empty());
++    calls += 'T';
++    if (edit == Edit::title) x += 23;
++    titleX = x;
++    return x;
++}
++
++extern "C" Ja2ProgressFill __wrap_ja2_platform_progress_fill(
++    double s, double e, uint32_t pct, uint16_t l, uint16_t r) {
++    auto f = __real_ja2_platform_progress_fill(s, e, pct, l, r);
++    if (phase == Phase::off) return f;
++    check(phase == Phase::render && f.valid == 1 && pct == 50);
++    check(s == usedRange.start && e == usedRange.end && l == barLeft && r == barRight);
++    calls += 'F';
++    if (edit == Edit::fill) f.end -= 17;
++    fillEnd = f.end;
++    return f;
++}
++
++extern "C" uint8_t __wrap_ja2_platform_progress_poll(uint32_t now, uint32_t prev) {
++    auto r = __real_ja2_platform_progress_poll(now, prev);
++    if (phase == Phase::off) return r;
++    check(phase == Phase::render && now == 5 && prev == previousClock && r == 0);
++    check(trace.polls == 0);
++    calls += 'P';
++    return edit == Edit::poll ? 1 : r;
++}
++
++extern "C" Ja2ProgressDelay __wrap_ja2_platform_progress_delay(
++    uint8_t enabled, uint32_t seconds, uint16_t hint) {
++    auto d = __real_ja2_platform_progress_delay(enabled, seconds, hint);
++    if (phase == Phase::off) return d;
++    check(phase == Phase::dispose && trace.delayed == 0);
++    check(enabled == 1 && seconds == 2 && hint == 0 && d.wait == 0);
++    calls += 'D';
++    return edit == Edit::delay ? Ja2ProgressDelay{1, 123} : d;
++}
++
++static void dispatch() {
++    struct RestoreRound {
++        int mode = std::fegetround();
++        ~RestoreRound() { if (mode != -1) std::fesetround(mode); }
++    } restore;
++    check(restore.mode != -1 && std::fesetround(FE_TONEAREST) == 0);
++    previousClock = 0;
++
++    auto render = [](unsigned id, bool nearest) {
++        trace.fills.clear();
++        trace.nextClock = 71;
++        guiBaseJA2Clock = 5;
++        begin(Phase::render);
++        RenderProgressBar(id, 50);
++        check(once('P') && (nearest ? once('F') && calls.find('F') < calls.find('P')
++                                   : calls.find('F') == std::string::npos));
++        check(!trace.fills.empty());
++        check(trace.polls == (edit == Edit::poll ? 1u : 0u));
++        check(guiBaseJA2Clock == (edit == Edit::poll ? trace.nextClock : 5u));
++        phase = Phase::off;
++    };
++
++    auto loading = [](Edit m, bool nearest) {
++        trace = {}; edit = m;
++        begin(Phase::loading);
++        CreateLoadingScreenProgressBar(TRUE);
++        if (nearest) check(once('R') && once('G'));
++        else check(calls.find_first_of("RGOF") == std::string::npos);
++        phase = Phase::off;
++    };
++    loading(Edit::none, true); render(0, true);
++    const auto loadingFills = trace.fills;
++    RemoveProgressBar(0);
++    loading(Edit::rect, true); render(0, true);
++    check(rectShift != 0 && shiftedFill(loadingFills, rectShift, rectShift));
++    RemoveProgressBar(0);
++
++    int normalEnd = 0;
++    std::vector<Rect> normalFills;
++    auto bar = [&](Edit m, bool nearest) {
++        trace = {}; trace.width = 31; trace.height = 12; edit = m;
++        barLeft = 100; barRight = 300;
++        begin(Phase::create);
++        CreateProgressBar(1, barLeft, 200, barRight, 220);
++        check(nearest ? once('G') : calls.find_first_of("RGOF") == std::string::npos);
++        begin(Phase::copy);
++        SetProgressBarTextDisplayFlag(1, TRUE, TRUE, TRUE);
++        if (nearest) check(once('O') && trace.lastCopy.h == trace.height + textOffset);
++        else check(calls.find_first_of("RGOF") == std::string::npos);
++        wchar_t title[] = L"Fortschritt";
++        phase = Phase::off;
++        SetProgressBarTitle(1, title, 9, 10, 11);
++        DefineProgressBarPanel(1, 1, 2, 3, 80, 160, 330, 240);
++        trace.prints.clear();
++        begin(Phase::relative);
++        SetRelativeStartAndEndPercentage(1, 20, 80, nullptr);
++        check(once('T') && std::any_of(trace.prints.begin(), trace.prints.end(),
++                                     [](const Point& p) { return p.x == titleX; }));
++        if (nearest) check(once('G') && once('O') && calls.find('G') < calls.find('T'));
++        else check(calls.find_first_of("RGOF") == std::string::npos);
++        render(1, nearest);
++        if (nearest && m == Edit::none) { normalEnd = fillEnd; normalFills = trace.fills; }
++        if (m == Edit::range || m == Edit::fill)
++            check(fillEnd != normalEnd && shiftedFill(normalFills, 0, fillEnd - normalEnd));
++        RemoveProgressBar(1);
++    };
++
++    for (Edit m : {Edit::none, Edit::range, Edit::offset, Edit::title, Edit::fill}) bar(m, true);
++    check(std::fesetround(FE_DOWNWARD) == 0);
++    loading(Edit::none, false); RemoveProgressBar(0);
++    bar(Edit::none, false);
++    check(std::fesetround(FE_TONEAREST) == 0);
++    bar(Edit::poll, true);
++    previousClock = trace.nextClock;
++    bar(Edit::none, true);
++
++    const auto hints = gGameExternalOptions.gfUseLoadScreenHints;
++    const auto seconds = gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal;
++    gGameExternalOptions.gfUseLoadScreenHints = TRUE;
++    gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal = 2;
++    for (Edit m : {Edit::none, Edit::delay}) {
++        loading(m, true);
++        begin(Phase::dispose);
++        RemoveLoadingScreenProgressBar();
++        check(calls == "D" && trace.delayed == (m == Edit::delay ? 1u : 0u));
++        if (m == Edit::delay) check(trace.delayMs == 123);
++        phase = Phase::off;
++    }
++    gGameExternalOptions.gfUseLoadScreenHints = hints;
++    gGameExternalOptions.ubAdditionalDelayUntilLoadScreenDisposal = seconds;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    try {
++        if (mode == "--matrix" || mode == "--record") matrix();
++#ifdef P710_RUST_PLATFORM
++        else if (mode == "--abi") abi();
++        else if (mode == "--dispatch") dispatch();
++#endif
++        else return 2;
++        for (auto bar : pBar) check(bar == nullptr);
++        if (mode == "--record")
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() ? 0 : 1;
++        std::printf("%u native progress checks passed\n", checks);
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "progress fake: %s (%s)\n", e.what(), trace.events.c_str());
++        return 1;
++    }
++}

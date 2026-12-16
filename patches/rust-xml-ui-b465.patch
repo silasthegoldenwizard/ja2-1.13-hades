@@ -1,0 +1,1750 @@
+diff --git a/Laptop/XML_CampaignStatsEvents.cpp b/Laptop/XML_CampaignStatsEvents.cpp
+index 670093a..f9337d5 100644
+--- a/Laptop/XML_CampaignStatsEvents.cpp
++++ b/Laptop/XML_CampaignStatsEvents.cpp
+@@ -3,6 +3,9 @@
+ 	#include "expat.h"
+ 	#include "XML.h"
+ 	#include "CampaignStats.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -17,16 +20,44 @@ struct
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
+ 	CHAR16 gzBackground[MAX_ENEMY_NAMES_CHARS];
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef CSEParseData;
+ 
+ BOOLEAN localizedTextOnly_CSE;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 campaignStatsEventTag(const XML_Char *name)
++{
++	if(strcmp(name, "CAMPAIGNSTATSEVENTS") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "EVENT") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "usCityTaken") == 0) return JA2_XML_TEXT_TAG_TEXT;
++	for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
++	{
++		char textName[10];
++		sprintf(textName, "szText%d", i);
++		if(strcmp(name, textName) == 0) return JA2_XML_TEXT_TAG_TEXT;
++	}
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ CSEStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 tag = campaignStatsEventTag(name);
++	const bool accepted = p710::xml_text::start(pData->rustState, tag, pData->szCharData);
++	if(accepted && !localizedTextOnly_CSE && tag == JA2_XML_TEXT_TAG_ROOT)
++		memset(pData->curArray, 0, sizeof(CAMPAIGNSTATSEVENT) * pData->maxArraySize);
++	else if(accepted && !localizedTextOnly_CSE && tag == JA2_XML_TEXT_TAG_ENTRY)
++		memset(&pData->curItem, 0, sizeof(CAMPAIGNSTATSEVENT));
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "CAMPAIGNSTATSEVENTS") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -70,6 +101,7 @@ CSEStartElementHandle(void *userData, const XML_Char *name, const XML_Char **att
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -77,11 +109,16 @@ CSECharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -89,6 +126,50 @@ CSEEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	CSEParseData * pData = (CSEParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(
++		pData->rustState, campaignStatsEventTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		if(pData->curItem.uiIndex < pData->maxArraySize)
++		{
++			if(localizedTextOnly_CSE)
++			{
++				for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
++					wcscpy(zCampaignStatsEvent[pData->curItem.uiIndex].szText[i],
++						pData->curItem.szText[i]);
++			}
++			else
++			{
++				pData->curArray[pData->curItem.uiIndex] = pData->curItem;
++			}
++		}
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curItem.uiIndex = (UINT16) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "usCityTaken") == 0)
++	{
++		pData->curItem.usCityTaken = (UINT8) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT)
++	{
++		for(int i = 0; i < MAX_CAMPAIGNSTATSEVENTS_TEXTS; ++i)
++		{
++			char textName[10];
++			sprintf(textName, "szText%d", i);
++			if(strcmp(name, textName) != 0) continue;
++#if defined(_WIN32)
++			MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curItem.szText[i], sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]) );
++#else
++			sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curItem.szText[i], sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]));
++#endif
++			pData->curItem.szText[i][sizeof(pData->curItem.szText[i])/sizeof(pData->curItem.szText[i][0]) - 1] = '\0';
++			break;
++		}
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "CAMPAIGNSTATSEVENTS") == 0)
+@@ -152,6 +233,7 @@ CSEEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInCampaignStatsEvents(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Laptop/XML_Email.cpp b/Laptop/XML_Email.cpp
+index f862a7f..7fdcba2 100644
+--- a/Laptop/XML_Email.cpp
++++ b/Laptop/XML_Email.cpp
+@@ -5,6 +5,9 @@
+ #include "Interface.h"
+ #include "LuaInitNPCs.h"
+ #include "email.h"
++#ifdef P710_RUST_XML_TEXT
++#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -19,15 +22,39 @@ struct
+     UINT32		curIndex;
+     UINT32		currentDepth;
+     UINT32		maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++    Ja2XmlTextState rustState;
++#endif
+ } typedef EmailXMLParseData;
+ 
+ BOOLEAN Emails_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 emailOtherTag(const XML_Char* name)
++{
++    if (strcmp(name, "EMAILS") == 0) return JA2_XML_TEXT_TAG_ROOT;
++    if (strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++    if (strcmp(name, "Index") == 0) return JA2_XML_TEXT_TAG_INDEX;
++    if (strcmp(name, "Sender") == 0 || strcmp(name, "Subject") == 0 ||
++        strcmp(name, "Message") == 0) return JA2_XML_TEXT_TAG_TEXT;
++    return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++
++static UINT32 emailOtherEndTag(const XML_Char* name)
++{
++    if (strcmp(name, "Index") == 0) return JA2_XML_TEXT_TAG_UNKNOWN;
++    return emailOtherTag(name);
++}
++#endif
++
+ static void XMLCALL
+ EmailOtherStartElementHandle(void* userData, const XML_Char* name, const XML_Char** atts)
+ {
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++    p710::xml_text::start(pData->rustState, emailOtherTag(name), pData->szCharData);
++#else
+     if (pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+     {
+         if (strcmp(name, "EMAILS") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -57,6 +84,7 @@ EmailOtherStartElementHandle(void* userData, const XML_Char* name, const XML_Cha
+     }
+ 
+     pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -65,11 +93,16 @@ EmailOtherCharacterDataHandle(void* userData, const XML_Char* str, int len)
+ {
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++    p710::xml_text::data(
++        pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+     if ((pData->currentDepth <= pData->maxReadDepth) &&
+         (strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+         ) {
+         strncat(pData->szCharData, str, __min((unsigned int)len, MAX_CHAR_DATA_LENGTH - strlen(pData->szCharData)));
+     }
++#endif
+ }
+ 
+ 
+@@ -78,6 +111,64 @@ EmailOtherEndElementHandle(void* userData, const XML_Char* name)
+ {
+     EmailXMLParseData* pData = (EmailXMLParseData*)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++    const UINT32 action = p710::xml_text::end(pData->rustState, emailOtherEndTag(name));
++    if (action == JA2_XML_TEXT_ACTION_COMMIT)
++    {
++        if (Emails_TextOnly)
++        {
++            pData->currentEmailIndex += 1;
++            pData->currentMessageIndex = 0;
++        }
++    }
++    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Sender") == 0)
++    {
++        if (!Emails_TextOnly)
++        {
++            gEmails.push_back(EMAIL_XML {});
++            gEmails.back().Sender = atol(pData->szCharData);
++        }
++    }
++    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
++    {
++        if (!Emails_TextOnly)
++        {
++#if defined(_WIN32)
++            MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, gEmails.back().Subject, sizeof(gEmails.back().Subject) / sizeof(gEmails.back().Subject[0]));
++#else
++            sgp::Utf8ToNativeWide(pData->szCharData, -1, gEmails.back().Subject, sizeof(gEmails.back().Subject) / sizeof(gEmails.back().Subject[0]));
++#endif
++        }
++        else
++        {
++            const auto i = pData->currentEmailIndex;
++#if defined(_WIN32)
++            MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, gEmails[i].Subject, sizeof(gEmails[i].Subject) / sizeof(gEmails[i].Subject[0]));
++#else
++            sgp::Utf8ToNativeWide(pData->szCharData, -1, gEmails[i].Subject, sizeof(gEmails[i].Subject) / sizeof(gEmails[i].Subject[0]));
++#endif
++        }
++    }
++    else if (action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
++    {
++#if defined(_WIN32)
++        MultiByteToWideChar(CP_UTF8, 0, pData->szCharData, -1, pData->currentMessage, sizeof(pData->currentMessage) / sizeof(pData->currentMessage[0]));
++#else
++        sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->currentMessage, sizeof(pData->currentMessage) / sizeof(pData->currentMessage[0]));
++#endif
++        if (!Emails_TextOnly)
++        {
++            gEmails.back().Messages.emplace_back(pData->currentMessage);
++        }
++        else
++        {
++            const auto i = pData->currentEmailIndex;
++            const auto j = pData->currentMessageIndex;
++            gEmails[i].Messages[j] = pData->currentMessage;
++            pData->currentMessageIndex++;
++        }
++    }
++#else
+     if (pData->currentDepth <= pData->maxReadDepth)
+     {
+         if (strcmp(name, "EMAILS") == 0)
+@@ -151,6 +242,7 @@ EmailOtherEndElementHandle(void* userData, const XML_Char* name)
+         pData->maxReadDepth--;
+     }
+     pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInExternalizedEmails(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Laptop/XML_EmailMercAvailable.cpp b/Laptop/XML_EmailMercAvailable.cpp
+index f9e8244..28e6274 100644
+--- a/Laptop/XML_EmailMercAvailable.cpp
++++ b/Laptop/XML_EmailMercAvailable.cpp
+@@ -5,6 +5,9 @@
+ 	#include "Interface.h"
+ 	#include "LuaInitNPCs.h"
+ 	#include "email.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -17,17 +20,35 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ 
+ typedef emailMercAvailableParseData;
+ 
+ BOOLEAN EmailMercAvailable_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 emailMercAvailableTag(const XML_Char *name)
++{
++	if(strcmp(name, "EMAIL_MERC_AVAILABLE") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "Subject") == 0 || strcmp(name, "Message") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ emailMercAvailableStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, emailMercAvailableTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "EMAIL_MERC_AVAILABLE") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -56,6 +77,7 @@ emailMercAvailableStartElementHandle(void *userData, const XML_Char *name, const
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -64,11 +86,16 @@ emailMercAvailableCharacterDataHandle(void *userData, const XML_Char *str, int l
+ {
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -77,6 +104,39 @@ emailMercAvailableEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	emailMercAvailableParseData * pData = (emailMercAvailableParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(
++		pData->rustState, emailMercAvailableTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		wcscpy(EmailMercAvailableText[pData->curEmailMercAvailable.uiIndex].szSubject,
++			pData->curEmailMercAvailable.szSubject);
++		wcscpy(EmailMercAvailableText[pData->curEmailMercAvailable.uiIndex].szMessage,
++			pData->curEmailMercAvailable.szMessage);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curEmailMercAvailable.uiIndex = (UINT8) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercAvailable.szSubject, sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercAvailable.szSubject, sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]));
++#endif
++		pData->curEmailMercAvailable.szSubject[sizeof(pData->curEmailMercAvailable.szSubject)/sizeof(pData->curEmailMercAvailable.szSubject[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercAvailable.szMessage, sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercAvailable.szMessage, sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]));
++#endif
++		pData->curEmailMercAvailable.szMessage[sizeof(pData->curEmailMercAvailable.szMessage)/sizeof(pData->curEmailMercAvailable.szMessage[0]) - 1] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "EMAIL_MERC_AVAILABLE") == 0)
+@@ -128,6 +188,7 @@ emailMercAvailableEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInEmailMercAvailable(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Laptop/XML_EmailMercLevelUp.cpp b/Laptop/XML_EmailMercLevelUp.cpp
+index 81f3a4f..8ffb33a 100644
+--- a/Laptop/XML_EmailMercLevelUp.cpp
++++ b/Laptop/XML_EmailMercLevelUp.cpp
+@@ -5,6 +5,9 @@
+ 	#include "Interface.h"
+ 	#include "LuaInitNPCs.h"
+ 	#include "email.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -17,17 +20,35 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ 
+ typedef emailMercLevelUpParseData;
+ 
+ BOOLEAN EmailMercLevelUp_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 emailMercLevelUpTag(const XML_Char *name)
++{
++	if(strcmp(name, "EMAIL_MERC_LEVEL_UP") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "EMAIL") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "Subject") == 0 || strcmp(name, "Message") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ emailMercLevelUpStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, emailMercLevelUpTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "EMAIL_MERC_LEVEL_UP") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -56,6 +77,7 @@ emailMercLevelUpStartElementHandle(void *userData, const XML_Char *name, const X
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -64,11 +86,16 @@ emailMercLevelUpCharacterDataHandle(void *userData, const XML_Char *str, int len
+ {
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -77,6 +104,39 @@ emailMercLevelUpEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	emailMercLevelUpParseData * pData = (emailMercLevelUpParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(
++		pData->rustState, emailMercLevelUpTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		wcscpy(EmailMercLevelUpText[pData->curEmailMercLevelUp.uiIndex].szSubject,
++			pData->curEmailMercLevelUp.szSubject);
++		wcscpy(EmailMercLevelUpText[pData->curEmailMercLevelUp.uiIndex].szMessage,
++			pData->curEmailMercLevelUp.szMessage);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curEmailMercLevelUp.uiIndex = (UINT8) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Subject") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercLevelUp.szSubject, sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercLevelUp.szSubject, sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]));
++#endif
++		pData->curEmailMercLevelUp.szSubject[sizeof(pData->curEmailMercLevelUp.szSubject)/sizeof(pData->curEmailMercLevelUp.szSubject[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Message") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curEmailMercLevelUp.szMessage, sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curEmailMercLevelUp.szMessage, sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]));
++#endif
++		pData->curEmailMercLevelUp.szMessage[sizeof(pData->curEmailMercLevelUp.szMessage)/sizeof(pData->curEmailMercLevelUp.szMessage[0]) - 1] = '\0';
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "EMAIL_MERC_LEVEL_UP") == 0)
+@@ -128,6 +188,7 @@ emailMercLevelUpEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInEmailMercLevelUp(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Laptop/XML_History.cpp b/Laptop/XML_History.cpp
+index 0ea03fa..3f8c8de 100644
+--- a/Laptop/XML_History.cpp
++++ b/Laptop/XML_History.cpp
+@@ -7,7 +7,7 @@
+ 	#include "Text.h"
+ 	#include "history.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "ja2_text.h"
++	#include "NativeXmlTextTransitions.h"
+ #endif
+ 
+ struct
+@@ -48,12 +48,7 @@ mercHistoryStartElementHandle(void *userData, const XML_Char *name, const XML_Ch
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextResult result = ja2_text_xml_start(pData->rustState, mercHistoryTag(name));
+-	if(result.status == JA2_XML_TEXT_OK)
+-	{
+-		pData->rustState = result.state;
+-		if(result.value) pData->szCharData[0] = '\0';
+-	}
++	p710::xml_text::start(pData->rustState, mercHistoryTag(name), pData->szCharData);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -93,21 +88,8 @@ mercHistoryCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	if(len > 0)
+-	{
+-		const UINT32 offset = pData->rustState.text_length;
+-		Ja2XmlTextResult result = ja2_text_xml_data(
+-			pData->rustState, static_cast<UINT32>(len), MAX_CHAR_DATA_LENGTH);
+-		if(result.status == JA2_XML_TEXT_OK)
+-		{
+-			pData->rustState = result.state;
+-			if(result.value)
+-			{
+-				memcpy(pData->szCharData + offset, str, result.value);
+-				pData->szCharData[offset + result.value] = '\0';
+-			}
+-		}
+-	}
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -124,18 +106,16 @@ mercHistoryEndElementHandle(void *userData, const XML_Char *name)
+ 	mercHistoryParseData * pData = (mercHistoryParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextResult result = ja2_text_xml_end(pData->rustState, mercHistoryTag(name));
+-	if(result.status != JA2_XML_TEXT_OK) return;
+-	pData->rustState = result.state;
+-	if(result.value == JA2_XML_TEXT_ACTION_COMMIT)
++	const UINT32 action = p710::xml_text::end(pData->rustState, mercHistoryTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+ 	{
+ 		wcscpy(HistoryName[pData->curMercHistorys.uiIndex].sHistory, pData->curMercHistorys.sHistory);
+ 	}
+-	else if(result.value == JA2_XML_TEXT_ACTION_INDEX)
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+ 	{
+ 		pData->curMercHistorys.uiIndex = (UINT16) atol(pData->szCharData);
+ 	}
+-	else if(result.value == JA2_XML_TEXT_ACTION_TEXT)
++	else if(action == JA2_XML_TEXT_ACTION_TEXT)
+ 	{
+ #if defined(_WIN32)
+ 		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curMercHistorys.sHistory, sizeof(pData->curMercHistorys.sHistory)/sizeof(pData->curMercHistorys.sHistory[0]) );
+diff --git a/Laptop/XML_IMPVoices.cpp b/Laptop/XML_IMPVoices.cpp
+index 43436b1..4c2a4bd 100644
+--- a/Laptop/XML_IMPVoices.cpp
++++ b/Laptop/XML_IMPVoices.cpp
+@@ -3,6 +3,9 @@
+ #include "expat.h"
+ #include "XML.h"
+ #include "IMP Confirm.h"
++#ifdef P710_RUST_XML_TEXT
++#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -16,16 +19,33 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef impVoiceParseData;
+ 
+ std::vector<IMP_VOICESET> gIMPVoice;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 impVoicesTag(const XML_Char *name)
++{
++	if(strcmp(name, "IMPVOICELIST") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "VOICE") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "szVoiceSetName") == 0 || strcmp(name, "voiceset") == 0 ||
++		strcmp(name, "bSex") == 0) return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ impVoicesStartElementHandle( void *userData, const XML_Char *name, const XML_Char **atts )
+ {
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, impVoicesTag(name), pData->szCharData);
++#else
+ 	if ( pData->currentDepth <= pData->maxReadDepth ) //are we reading this element?
+ 	{
+ 		if ( strcmp( name, "IMPVOICELIST" ) == 0 && pData->curElement == ELEMENT_NONE )
+@@ -54,6 +74,7 @@ impVoicesStartElementHandle( void *userData, const XML_Char *name, const XML_Cha
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -61,11 +82,16 @@ impVoicesCharacterDataHandle( void *userData, const XML_Char *str, int len )
+ {
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if ( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		 (strlen( pData->szCharData ) < MAX_CHAR_DATA_LENGTH) )
+ 	{
+ 		strncat( pData->szCharData, str, __min( (unsigned int)len, MAX_CHAR_DATA_LENGTH - strlen( pData->szCharData ) ) );
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -73,6 +99,32 @@ impVoicesEndElementHandle( void *userData, const XML_Char *name )
+ {
+ 	impVoiceParseData * pData = (impVoiceParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, impVoicesTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		pData->curIMPVoice.exists = TRUE;
++		gIMPVoice.push_back(pData->curIMPVoice);
++		++pData->curIndex;
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "szVoiceSetName") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curIMPVoice.szVoiceSetName, sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curIMPVoice.szVoiceSetName, sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]));
++#endif
++		pData->curIMPVoice.szVoiceSetName[sizeof(pData->curIMPVoice.szVoiceSetName) / sizeof(pData->curIMPVoice.szVoiceSetName[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "voiceset") == 0)
++	{
++		pData->curIMPVoice.voiceset = (UINT16) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "bSex") == 0)
++	{
++		pData->curIMPVoice.bSex = (BOOLEAN) atol(pData->szCharData);
++	}
++#else
+ 	if ( pData->currentDepth <= pData->maxReadDepth )
+ 	{
+ 		if ( strcmp( name, "IMPVOICELIST" ) == 0 )
+@@ -114,6 +166,7 @@ impVoicesEndElementHandle( void *userData, const XML_Char *name )
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInIMPVoices( STR fileName )
+diff --git a/Laptop/XML_OldAIMArchive.cpp b/Laptop/XML_OldAIMArchive.cpp
+index 12f6176..5de8df7 100644
+--- a/Laptop/XML_OldAIMArchive.cpp
++++ b/Laptop/XML_OldAIMArchive.cpp
+@@ -4,6 +4,9 @@
+ 	#include "XML.h"
+ 	#include "Interface.h"
+ 	#include "AimArchives.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -17,16 +20,35 @@ struct
+ 	UINT32			curIndex;
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef aimOldArchivesParseData;
+ 
+ BOOLEAN AimOldArchives_TextOnly;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 aimOldArchivesTag(const XML_Char *name)
++{
++	if(strcmp(name, "OLD_MERC") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "MERC") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "NickName") == 0 || strcmp(name, "Name") == 0 ||
++		strcmp(name, "Bio") == 0 || strcmp(name, "FaceID") == 0)
++		return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ aimOldArchivesStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, aimOldArchivesTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "OLD_MERC") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -57,6 +79,7 @@ aimOldArchivesStartElementHandle(void *userData, const XML_Char *name, const XML
+ 	}
+ 
+ 	pData->currentDepth++;
++#endif
+ 
+ }
+ 
+@@ -65,11 +88,16 @@ aimOldArchivesCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_1000_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_1000_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_1000_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ 
+@@ -78,6 +106,55 @@ aimOldArchivesEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	aimOldArchivesParseData * pData = (aimOldArchivesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, aimOldArchivesTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
++	{
++		if(!AimOldArchives_TextOnly)
++		{
++			gAimOldArchives[pData->curAimOldArchives.uiIndex].uiIndex = pData->curAimOldArchives.uiIndex;
++			gAimOldArchives[pData->curAimOldArchives.uiIndex].FaceID = pData->curAimOldArchives.FaceID;
++		}
++		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szBio, pData->curAimOldArchives.szBio);
++		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szName, pData->curAimOldArchives.szName);
++		wcscpy(gAimOldArchives[pData->curAimOldArchives.uiIndex].szNickName, pData->curAimOldArchives.szNickName);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
++	{
++		pData->curAimOldArchives.uiIndex = (UINT8) atol(pData->szCharData);
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "NickName") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szNickName, sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szNickName, sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]));
++#endif
++		pData->curAimOldArchives.szNickName[sizeof(pData->curAimOldArchives.szNickName)/sizeof(pData->curAimOldArchives.szNickName[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Name") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szName, sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szName, sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]));
++#endif
++		pData->curAimOldArchives.szName[sizeof(pData->curAimOldArchives.szName)/sizeof(pData->curAimOldArchives.szName[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Bio") == 0)
++	{
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curAimOldArchives.szBio, sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, pData->curAimOldArchives.szBio, sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]));
++#endif
++		pData->curAimOldArchives.szBio[sizeof(pData->curAimOldArchives.szBio)/sizeof(pData->curAimOldArchives.szBio[0]) - 1] = '\0';
++	}
++	else if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "FaceID") == 0)
++	{
++		pData->curAimOldArchives.FaceID = (INT16) atol(pData->szCharData);
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) 
+ 	{
+ 		if(strcmp(name, "OLD_MERC") == 0)
+@@ -159,6 +236,7 @@ aimOldArchivesEndElementHandle(void *userData, const XML_Char *name)
+ 		pData->maxReadDepth--;
+ 	}
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInAimOldArchive(STR fileName, BOOLEAN localizedVersion)
+diff --git a/Strategic/XML_SquadNames.cpp b/Strategic/XML_SquadNames.cpp
+index cb8e840..b8e314a 100644
+--- a/Strategic/XML_SquadNames.cpp
++++ b/Strategic/XML_SquadNames.cpp
+@@ -3,6 +3,9 @@
+ 	#include "Debug Control.h"
+ 	#include "expat.h"
+ 	#include "XML.h"
++#ifdef P710_RUST_XML_TEXT
++	#include "NativeXmlTextTransitions.h"
++#endif
+ 
+ struct
+ {
+@@ -12,16 +15,33 @@ struct
+ 
+ 	UINT32			currentDepth;
+ 	UINT32			maxReadDepth;
++#ifdef P710_RUST_XML_TEXT
++	Ja2XmlTextState	rustState;
++#endif
+ }
+ typedef squadnamesParseData;
+ 
+ std::vector<std::wstring> gSquadNameVector;
+ 
++#ifdef P710_RUST_XML_TEXT
++static UINT32 squadNamesTag(const XML_Char *name)
++{
++	if(strcmp(name, "SQUAD_NAMES") == 0) return JA2_XML_TEXT_TAG_ROOT;
++	if(strcmp(name, "SQUADNAME") == 0) return JA2_XML_TEXT_TAG_ENTRY;
++	if(strcmp(name, "uiIndex") == 0) return JA2_XML_TEXT_TAG_INDEX;
++	if(strcmp(name, "Squad") == 0) return JA2_XML_TEXT_TAG_TEXT;
++	return JA2_XML_TEXT_TAG_UNKNOWN;
++}
++#endif
++
+ static void XMLCALL
+ squadnamesStartElementHandle(void *userData, const XML_Char *name, const XML_Char **atts)
+ {
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::start(pData->rustState, squadNamesTag(name), pData->szCharData);
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+ 		if(strcmp(name, "SQUAD_NAMES") == 0 && pData->curElement == ELEMENT_NONE)
+@@ -49,6 +69,7 @@ squadnamesStartElementHandle(void *userData, const XML_Char *name, const XML_Cha
+ 	}
+ 	
+ 	pData->currentDepth++;
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -56,11 +77,16 @@ squadnamesCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ {
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
++#else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+ 	){
+ 		strncat(pData->szCharData,str,__min((unsigned int)len,MAX_CHAR_DATA_LENGTH-strlen(pData->szCharData)));
+ 	}
++#endif
+ }
+ 
+ static void XMLCALL
+@@ -68,6 +94,20 @@ squadnamesEndElementHandle(void *userData, const XML_Char *name)
+ {
+ 	squadnamesParseData * pData = (squadnamesParseData *)userData;
+ 
++#ifdef P710_RUST_XML_TEXT
++	const UINT32 action = p710::xml_text::end(pData->rustState, squadNamesTag(name));
++	if(action == JA2_XML_TEXT_ACTION_TEXT && strcmp(name, "Squad") == 0)
++	{
++		CHAR16 text[30];
++#if defined(_WIN32)
++		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, text, sizeof(text) / sizeof(text[0]) );
++#else
++		sgp::Utf8ToNativeWide(pData->szCharData, -1, text, sizeof(text) / sizeof(text[0]));
++#endif
++		text[sizeof(text) / sizeof(text[0]) - 1] = '\0';
++		gSquadNameVector.push_back(text);
++	}
++#else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //we're at the end of an element that we've been reading
+ 	{
+ 		if(strcmp(name, "SQUAD_NAMES") == 0)
+@@ -102,6 +142,7 @@ squadnamesEndElementHandle(void *userData, const XML_Char *name)
+ 	}
+ 
+ 	pData->currentDepth--;
++#endif
+ }
+ 
+ BOOLEAN ReadInSquadNamesStats(STR fileName)
+diff --git a/Utils/XML_SenderNameList.cpp b/Utils/XML_SenderNameList.cpp
+index 8de432e..54981f6 100644
+--- a/Utils/XML_SenderNameList.cpp
++++ b/Utils/XML_SenderNameList.cpp
+@@ -5,7 +5,7 @@
+ 	#include "Interface.h"
+ 	#include "Text.h"
+ #ifdef P710_RUST_XML_TEXT
+-	#include "ja2_text.h"
++	#include "NativeXmlTextTransitions.h"
+ #endif
+ 
+ struct
+@@ -45,12 +45,7 @@ senderNameListStartElementHandle(void *userData, const XML_Char *name, const XML
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextResult result = ja2_text_xml_start(pData->rustState, senderNameListTag(name));
+-	if(result.status == JA2_XML_TEXT_OK)
+-	{
+-		pData->rustState = result.state;
+-		if(result.value) pData->szCharData[0] = '\0';
+-	}
++	p710::xml_text::start(pData->rustState, senderNameListTag(name), pData->szCharData);
+ #else
+ 	if(pData->currentDepth <= pData->maxReadDepth) //are we reading this element?
+ 	{
+@@ -87,21 +82,8 @@ senderNameListCharacterDataHandle(void *userData, const XML_Char *str, int len)
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	if(len > 0)
+-	{
+-		const UINT32 offset = pData->rustState.text_length;
+-		Ja2XmlTextResult result = ja2_text_xml_data(
+-			pData->rustState, static_cast<UINT32>(len), MAX_CHAR_DATA_LENGTH);
+-		if(result.status == JA2_XML_TEXT_OK)
+-		{
+-			pData->rustState = result.state;
+-			if(result.value)
+-			{
+-				memcpy(pData->szCharData + offset, str, result.value);
+-				pData->szCharData[offset + result.value] = '\0';
+-			}
+-		}
+-	}
++	p710::xml_text::data(
++		pData->rustState, str, len, pData->szCharData, MAX_CHAR_DATA_LENGTH);
+ #else
+ 	if( (pData->currentDepth <= pData->maxReadDepth) &&
+ 		(strlen(pData->szCharData) < MAX_CHAR_DATA_LENGTH)
+@@ -118,18 +100,16 @@ senderNameListEndElementHandle(void *userData, const XML_Char *name)
+ 	senderNameListParseData * pData = (senderNameListParseData *)userData;
+ 
+ #ifdef P710_RUST_XML_TEXT
+-	Ja2XmlTextResult result = ja2_text_xml_end(pData->rustState, senderNameListTag(name));
+-	if(result.status != JA2_XML_TEXT_OK) return;
+-	pData->rustState = result.state;
+-	if(result.value == JA2_XML_TEXT_ACTION_COMMIT)
++	const UINT32 action = p710::xml_text::end(pData->rustState, senderNameListTag(name));
++	if(action == JA2_XML_TEXT_ACTION_COMMIT)
+ 	{
+ 		wcscpy(pSenderNameList[pData->curSenderNameList.uiIndex], pData->curSenderNameList.Name);
+ 	}
+-	else if(result.value == JA2_XML_TEXT_ACTION_INDEX)
++	else if(action == JA2_XML_TEXT_ACTION_INDEX)
+ 	{
+ 		pData->curSenderNameList.uiIndex = (UINT16) atol(pData->szCharData);
+ 	}
+-	else if(result.value == JA2_XML_TEXT_ACTION_TEXT)
++	else if(action == JA2_XML_TEXT_ACTION_TEXT)
+ 	{
+ #if defined(_WIN32)
+ 		MultiByteToWideChar( CP_UTF8, 0, pData->szCharData, -1, pData->curSenderNameList.Name, sizeof(pData->curSenderNameList.Name)/sizeof(pData->curSenderNameList.Name[0]) );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 695b99f..caac259 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -232,12 +232,20 @@ if(P710_RUST_XML_TEXT)
+   get_target_property(_p710_xml_text_include ja2_text_ffi INTERFACE_INCLUDE_DIRECTORIES)
+   foreach(source
+       "${P710_ENGINE_ROOT}/Utils/XML_SenderNameList.cpp"
+-      "${P710_ENGINE_ROOT}/Laptop/XML_History.cpp")
++      "${P710_ENGINE_ROOT}/Laptop/XML_History.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_EmailMercAvailable.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_EmailMercLevelUp.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_Email.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_OldAIMArchive.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_IMPVoices.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/XML_CampaignStatsEvents.cpp"
++      "${P710_ENGINE_ROOT}/Strategic/XML_SquadNames.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_XML_TEXT)
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_xml_text_include}")
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_text_header)
+   add_dependencies(p710_engine_Laptop p710_rust_text_header)
++  add_dependencies(p710_engine_Strategic p710_rust_text_header)
+ endif()
+ if(P710_MULTIPLAYER)
+ 
+@@ -302,9 +310,13 @@ add_test(NAME text.original_xml_transitions COMMAND p710_native_xml_text_tests
+   "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/parity")
+ add_test(NAME text.original_xml_error_paths COMMAND p710_native_xml_text_tests
+   --errors "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/errors")
++add_test(NAME text.original_xml_ui_transitions COMMAND p710_native_xml_text_tests
++  --ui "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-parity")
+ if(P710_RUST_XML_TEXT)
+   add_test(NAME text.xml_rust_dispatch COMMAND p710_native_xml_text_tests
+     --dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/dispatch")
++  add_test(NAME text.xml_ui_rust_dispatch COMMAND p710_native_xml_text_tests
++    --ui-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/ui-dispatch")
+ endif()
+ 
+ add_executable(p710_native_profile101_tests
+diff --git a/sgp/NativeXmlTextTransitions.h b/sgp/NativeXmlTextTransitions.h
+new file mode 100644
+index 0000000..3213d24
+--- /dev/null
++++ b/sgp/NativeXmlTextTransitions.h
+@@ -0,0 +1,55 @@
++#ifndef P710_NATIVE_XML_TEXT_TRANSITIONS_H
++#define P710_NATIVE_XML_TEXT_TRANSITIONS_H
++
++#include "ja2_text.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++static_assert(sizeof(Ja2XmlTextState) == 16 && alignof(Ja2XmlTextState) == 4);
++static_assert(offsetof(Ja2XmlTextState, stage) == 0 &&
++	offsetof(Ja2XmlTextState, current_depth) == 4 &&
++	offsetof(Ja2XmlTextState, max_read_depth) == 8 &&
++	offsetof(Ja2XmlTextState, text_length) == 12);
++static_assert(sizeof(Ja2XmlTextResult) == 24 && alignof(Ja2XmlTextResult) == 4);
++static_assert(offsetof(Ja2XmlTextResult, status) == 0 &&
++	offsetof(Ja2XmlTextResult, state) == 4 &&
++	offsetof(Ja2XmlTextResult, value) == 20);
++
++namespace p710::xml_text
++{
++inline bool start(Ja2XmlTextState &state, std::uint32_t tag, char *text)
++{
++	const std::uint32_t previousStage = state.stage;
++	const Ja2XmlTextResult result = ja2_text_xml_start(state, tag);
++	if(result.status != JA2_XML_TEXT_OK) return false;
++	state = result.state;
++	if(result.value != 0) text[0] = '\0';
++	return state.stage != previousStage;
++}
++
++inline void data(Ja2XmlTextState &state, const char *source, int length,
++	char *text, std::uint32_t capacity)
++{
++	if(length <= 0) return;
++	const std::uint32_t offset = state.text_length;
++	const Ja2XmlTextResult result = ja2_text_xml_data(
++		state, static_cast<std::uint32_t>(length), capacity);
++	if(result.status != JA2_XML_TEXT_OK) return;
++	state = result.state;
++	if(result.value == 0) return;
++	std::memcpy(text + offset, source, result.value);
++	text[offset + result.value] = '\0';
++}
++
++inline std::uint32_t end(Ja2XmlTextState &state, std::uint32_t tag)
++{
++	const Ja2XmlTextResult result = ja2_text_xml_end(state, tag);
++	if(result.status != JA2_XML_TEXT_OK) return JA2_XML_TEXT_ACTION_NONE;
++	state = result.state;
++	return result.value;
++}
++}
++
++#endif
+diff --git a/tests/native-core/native_xml_text_tests.cpp b/tests/native-core/native_xml_text_tests.cpp
+index 0d6cebc..b4e2829 100644
+--- a/tests/native-core/native_xml_text_tests.cpp
++++ b/tests/native-core/native_xml_text_tests.cpp
+@@ -1,5 +1,8 @@
+ #include "FileManBackend.h"
+ #include "FileManIO.h"
++#include "AimArchives.h"
++#include "CampaignStats.h"
++#include "IMP Confirm.h"
+ #include "Text.h"
+ #include "XML.h"
+ #include "expat.h"
+@@ -36,6 +39,10 @@ extern "C" void __real_XML_ParserFree(XML_Parser);
+ template<std::size_t N>
+ void ProcessHistoryTransactionString(CHAR16 (&text)[N], HistoryUnitPtr entry);
+ extern BOOLEAN fSortSenderUpwards;
++extern BOOLEAN fCharacterIsMale;
++extern INT32 iCurrentVoice;
++extern std::vector<std::wstring> gSquadNameVector;
++void IncrementVoice();
+ void FromCallback(GUI_BUTTON*, INT32);
+ void PlaceMessagesinPages();
+ 
+@@ -68,6 +75,15 @@ void hash(std::wstring_view text)
+     digest *= UINT64_C(1099511628211);
+ }
+ 
++void hashValue(std::uint64_t value)
++{
++    for (unsigned shift = 0; shift < 64; shift += 8)
++    {
++        digest ^= (value >> shift) & 0xff;
++        digest *= UINT64_C(1099511628211);
++    }
++}
++
+ void resetParserTracking()
+ {
+     check(liveParsers.empty(), "parser tracker starts empty");
+@@ -94,6 +110,14 @@ void setText(wchar_t* destination, std::wstring_view text)
+     std::wmemcpy(destination, text.data(), text.size());
+ }
+ 
++template<std::size_t N>
++void setWide(wchar_t (&destination)[N], std::wstring_view text)
++{
++    check(text.size() < N, "test text fits destination");
++    std::wmemset(destination, 0, N);
++    std::wmemcpy(destination, text.data(), text.size());
++}
++
+ void write(const fs::path& path, const std::string& bytes)
+ {
+     std::ofstream output(path, std::ios::binary | std::ios::trunc);
+@@ -365,6 +389,287 @@ void parity(const fs::path& root)
+     verifyParserTracking(4, 4, 0, "successful loaders release every Expat parser");
+ }
+ 
++void uiParity(const fs::path& root)
++{
++    const BoundaryText boundary = boundaries();
++    const std::string archiveBio = repeated(u8"😀", 250);
++    const std::wstring archiveBioWide = repeated(L'\U0001f600', 250);
++
++    std::string availableBase =
++        "<EMAIL_MERC_AVAILABLE>"
++        "<IGNORED><EMAIL><uiIndex>9</uiIndex><Subject>wrong</Subject></EMAIL></IGNORED>"
++        u8"<EMAIL><uiIndex>2</uiIndex><Subject>Verfü<![CDATA[g]]>bar</Subject><Message>";
++    availableBase += boundary.bytes501;
++    availableBase +=
++        "</Message></EMAIL>"
++        "<EMAIL><uiIndex>3</uiIndex><Subject>carry subject</Subject><Message>carry message</Message></EMAIL>"
++        "<EMAIL><uiIndex>4</uiIndex><Subject>subject four</Subject></EMAIL>"
++        "</EMAIL_MERC_AVAILABLE>";
++    write(root / "available-base.xml", availableBase);
++    write(root / "available-overlay.xml",
++        u8"<EMAIL_MERC_AVAILABLE>"
++        "<EMAIL><uiIndex>2</uiIndex><Subject>Über verfügbar</Subject><Message>overlay message</Message></EMAIL>"
++        "<EMAIL><uiIndex>4</uiIndex><Subject>overlay four</Subject></EMAIL>"
++        "</EMAIL_MERC_AVAILABLE>");
++
++    write(root / "level-base.xml",
++        u8"<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>5</uiIndex><Subject>Stufe <![CDATA[α]]></Subject><Message>Line one<![CDATA[ two]]></Message></EMAIL>"
++        "<EMAIL><uiIndex>6</uiIndex><Message>second level message</Message></EMAIL>"
++        "<EMAIL><uiIndex>7</uiIndex><Message>" + boundary.bytes501 + "</Message></EMAIL>"
++        "<EMAIL><uiIndex>8</uiIndex><Message>" + boundary.splitCodepoint + "</Message></EMAIL>"
++        "</EMAIL_MERC_LEVEL_UP>");
++    write(root / "level-overlay.xml",
++        u8"<EMAIL_MERC_LEVEL_UP>"
++        "<EMAIL><uiIndex>5</uiIndex><Subject>Stufenüberlagerung</Subject><Message>overlay level</Message></EMAIL>"
++        "<EMAIL><uiIndex>6</uiIndex><Message>overlay second</Message></EMAIL>"
++        "</EMAIL_MERC_LEVEL_UP>");
++
++    write(root / "emails-base.xml",
++        u8"<EMAILS>"
++        "<EMAIL><Sender>7</Sender><Subject>Erste Grüße</Subject><Message>one</Message><Message>two</Message></EMAIL>"
++        "<EMAIL><Sender>9</Sender><Subject>Second</Subject><Message>three</Message></EMAIL>"
++        "<EMAIL><Index>0</Index><Sender>11</Sender><Subject>suppressed</Subject><Message>suppressed</Message></EMAIL>"
++        "</EMAILS>");
++    write(root / "emails-overlay.xml",
++        u8"<EMAILS>"
++        "<EMAIL><Sender>97</Sender><Subject>Erste überlagert</Subject><Message>eins</Message>"
++        "<Message>" + boundary.bytes501 + "</Message></EMAIL>"
++        "<EMAIL><Sender>98</Sender><Subject>Zweite überlagert</Subject><Message>drei</Message></EMAIL>"
++        "</EMAILS>");
++
++    std::string archiveBase =
++        u8"<OLD_MERC><MERC><uiIndex>1</uiIndex><NickName>Alt<![CDATA[ eins]]></NickName>"
++        "<Name>Archive One</Name><Bio>";
++    archiveBase += archiveBio + "x";
++    archiveBase +=
++        "</Bio><FaceID>42</FaceID></MERC>"
++        "<MERC><uiIndex>2</uiIndex></MERC></OLD_MERC>";
++    write(root / "archive-base.xml", archiveBase);
++    write(root / "archive-overlay.xml",
++        u8"<OLD_MERC><MERC><uiIndex>1</uiIndex><NickName>Über alt</NickName>"
++        "<Name>Localized archive</Name><Bio>Localized bio</Bio><FaceID>99</FaceID>"
++        "</MERC></OLD_MERC>");
++
++    write(root / "voices.xml",
++        u8"<IMPVOICELIST>"
++        "<VOICE><szVoiceSetName>Stimme <![CDATA[α]]></szVoiceSetName><voiceset>12</voiceset><bSex>1</bSex></VOICE>"
++        "<VOICE><szVoiceSetName>Zweite</szVoiceSetName></VOICE>"
++        "<VOICE><szVoiceSetName>01234567890123456789</szVoiceSetName><bSex>0</bSex></VOICE>"
++        "</IMPVOICELIST>");
++
++    write(root / "campaign-ignored.xml",
++        "<WRAPPER><CAMPAIGNSTATSEVENTS><EVENT><uiIndex>0</uiIndex>"
++        "<szText0>wrong</szText0></EVENT></CAMPAIGNSTATSEVENTS></WRAPPER>");
++    write(root / "campaign-base.xml",
++        u8"<CAMPAIGNSTATSEVENTS>"
++        "<EVENT><uiIndex>1</uiIndex><szText0>Event eins</szText0><szText1>Shared base</szText1>"
++        "<EVENT><uiIndex>2</uiIndex><szText0>ignored</szText0></EVENT>"
++        "<szText9>Last field</szText9><usCityTaken>7</usCityTaken></EVENT>"
++        "<EVENT><uiIndex>2</uiIndex><szText0>Event zwei</szText0></EVENT>"
++        "</CAMPAIGNSTATSEVENTS>");
++    write(root / "campaign-overlay.xml",
++        u8"<CAMPAIGNSTATSEVENTS>"
++        "<EVENT><uiIndex>1</uiIndex><szText0>Über eins</szText0><szText1>Shared overlay</szText1><usCityTaken>99</usCityTaken></EVENT>"
++        "<EVENT><uiIndex>2</uiIndex><szText0>Über zwei</szText0></EVENT>"
++        "</CAMPAIGNSTATSEVENTS>");
++
++    const std::string squad29 = repeated("x", 29);
++    write(root / "squads.xml",
++        u8"<SQUAD_NAMES>"
++        "<SQUADNAME><uiIndex>99</uiIndex><Squad>Alpha</Squad><Squad>Beta</Squad></SQUADNAME>"
++        "<SQUADNAME><uiIndex>7</uiIndex></SQUADNAME>"
++        "<SQUADNAME><uiIndex>1</uiIndex><Squad>Grü<![CDATA[ße]]></Squad></SQUADNAME>"
++        "<SQUADNAME><uiIndex>2</uiIndex><Squad>" + squad29 +
++        "</Squad></SQUADNAME></SQUAD_NAMES>");
++
++    mount(root);
++    for (const std::size_t index : {2u, 3u, 4u})
++    {
++        setWide(EmailMercAvailableText[index].szSubject, L"available sentinel");
++        setWide(EmailMercAvailableText[index].szMessage, L"available message sentinel");
++    }
++    for (const std::size_t index : {5u, 6u})
++    {
++        setWide(EmailMercLevelUpText[index].szSubject, L"level sentinel");
++        setWide(EmailMercLevelUpText[index].szMessage, L"level message sentinel");
++    }
++    for (const std::size_t index : {1u, 2u})
++    {
++        gAimOldArchives[index].uiIndex = 77;
++        gAimOldArchives[index].FaceID = -7;
++        setWide(gAimOldArchives[index].szNickName, L"archive sentinel");
++        setWide(gAimOldArchives[index].szName, L"archive name sentinel");
++        setWide(gAimOldArchives[index].szBio, L"archive bio sentinel");
++    }
++    std::memset(zCampaignStatsEvent, 0, sizeof(zCampaignStatsEvent));
++    setWide(zCampaignStatsEvent[0].szText[0], L"campaign sentinel");
++    zCampaignStatsEvent[0].usCityTaken = 9;
++    gEmails.clear();
++    gIMPVoice.clear();
++    gSquadNameVector.clear();
++    resetParserTracking();
++
++    check(ReadInEmailMercAvailable(const_cast<char*>("available-base.xml"), FALSE),
++        "load available-email base");
++    check(std::wstring(EmailMercAvailableText[2].szSubject) == L"Verfügbar" &&
++            std::wstring(EmailMercAvailableText[2].szMessage) == boundary.wide500,
++        "available email keeps split UTF-8 and 500-byte cap");
++    check(std::wstring(EmailMercAvailableText[4].szSubject) == L"subject four" &&
++            std::wstring(EmailMercAvailableText[4].szMessage) == L"carry message",
++        "available email carries a missing field");
++    check(ReadInEmailMercAvailable(const_cast<char*>("available-overlay.xml"), TRUE),
++        "load available-email overlay");
++    check(std::wstring(EmailMercAvailableText[2].szSubject) == L"Über verfügbar" &&
++            std::wstring(EmailMercAvailableText[4].szMessage) == L"overlay message" &&
++            std::wstring(EmailMercAvailableText[3].szSubject) == L"carry subject",
++        "available overlay changes only authored entries and carries fields");
++
++    check(ReadInEmailMercLevelUp(const_cast<char*>("level-base.xml"), FALSE),
++        "load level-up-email base");
++    check(std::wstring(EmailMercLevelUpText[5].szSubject) == L"Stufe α" &&
++            std::wstring(EmailMercLevelUpText[5].szMessage) == L"Line one two" &&
++            std::wstring(EmailMercLevelUpText[6].szSubject) == L"Stufe α",
++        "level-up email preserves chunks and missing fields");
++    check(std::wstring(EmailMercLevelUpText[7].szMessage) == boundary.wide500 &&
++            std::wstring(EmailMercLevelUpText[8].szMessage) == boundary.wide500,
++        "level-up keeps the 500-byte prefix and prior text on a split character");
++    check(ReadInEmailMercLevelUp(const_cast<char*>("level-overlay.xml"), TRUE),
++        "load level-up-email overlay");
++    check(std::wstring(EmailMercLevelUpText[5].szSubject) == L"Stufenüberlagerung" &&
++            std::wstring(EmailMercLevelUpText[6].szSubject) == L"Stufenüberlagerung" &&
++            std::wstring(EmailMercLevelUpText[6].szMessage) == L"overlay second",
++        "level-up overlay keeps its separate table and field carry");
++
++    check(ReadInExternalizedEmails(const_cast<char*>("emails-base.xml"), FALSE),
++        "load dynamic-email base");
++    check(gEmails.size() == 2 && gEmails[0].Sender == 7 && gEmails[1].Sender == 9,
++        "dynamic emails preserve sender insertion order and Index suppression");
++    check(std::wstring(gEmails[0].Subject) == L"Erste Grüße" &&
++            gEmails[0].Messages == std::vector<std::wstring>{L"one", L"two"} &&
++            gEmails[1].Messages == std::vector<std::wstring>{L"three"},
++        "dynamic emails preserve subject and message order");
++    check(ReadInExternalizedEmails(const_cast<char*>("emails-overlay.xml"), TRUE),
++        "load dynamic-email overlay");
++    check(gEmails.size() == 2 && std::wstring(gEmails[0].Subject) == L"Erste überlagert" &&
++            gEmails[0].Sender == 7 && gEmails[1].Sender == 9 &&
++            gEmails[0].Messages == std::vector<std::wstring>{L"eins", boundary.wide500} &&
++            std::wstring(gEmails[1].Subject) == L"Zweite überlagert" &&
++            gEmails[1].Messages == std::vector<std::wstring>{L"drei"},
++        "dynamic email overlay replaces text in order");
++
++    check(ReadInAimOldArchive(const_cast<char*>("archive-base.xml"), FALSE),
++        "load archive base");
++    check(std::wstring(gAimOldArchives[1].szNickName) == L"Alt eins" &&
++            std::wstring(gAimOldArchives[1].szBio) == archiveBioWide &&
++            gAimOldArchives[1].FaceID == 42,
++        "archive keeps split text, 1000 bytes and base FaceID");
++    check(std::wstring(gAimOldArchives[2].szName) == L"Archive One" &&
++            std::wstring(gAimOldArchives[2].szBio) == archiveBioWide &&
++            gAimOldArchives[2].FaceID == 42,
++        "archive missing fields carry the previous record");
++    check(gAimOldArchives[1].uiIndex == 1 && gAimOldArchives[2].uiIndex == 2,
++        "archive base writes both indices");
++    gAimOldArchives[1].uiIndex = 77;
++    check(ReadInAimOldArchive(const_cast<char*>("archive-overlay.xml"), TRUE),
++        "load archive overlay");
++    check(std::wstring(gAimOldArchives[1].szNickName) == L"Über alt" &&
++            std::wstring(gAimOldArchives[1].szName) == L"Localized archive" &&
++            std::wstring(gAimOldArchives[1].szBio) == L"Localized bio" &&
++            gAimOldArchives[1].uiIndex == 77 && gAimOldArchives[1].FaceID == 42,
++        "archive overlay leaves both numeric fields unchanged");
++
++    check(ReadInIMPVoices(const_cast<char*>("voices.xml")), "load IMP voices");
++    check(gIMPVoice.size() == 3 && std::wstring(gIMPVoice[0].szVoiceSetName) == L"Stimme α" &&
++            gIMPVoice[0].voiceset == 12 && gIMPVoice[0].bSex == TRUE &&
++            gIMPVoice[0].exists == TRUE,
++        "IMP voice entry commits all fields at VOICE end");
++    check(std::wstring(gIMPVoice[1].szVoiceSetName) == L"Zweite" &&
++            gIMPVoice[1].voiceset == 12 && gIMPVoice[1].bSex == TRUE &&
++            gIMPVoice[1].exists == TRUE,
++        "IMP voice missing fields carry before push_back");
++    check(std::wstring(gIMPVoice[2].szVoiceSetName) == L"Zweite" && !gIMPVoice[2].bSex,
++        "IMP voice keeps prior text if the name has no space for a terminator");
++    const BOOLEAN previousCharacterIsMale = fCharacterIsMale;
++    fCharacterIsMale = FALSE;
++    iCurrentVoice = 0;
++    IncrementVoice();
++    check(iCurrentVoice == 1, "IMP voice consumer advances through the loaded table");
++    IncrementVoice();
++    check(iCurrentVoice == 0, "IMP voice consumer wraps through the loaded table");
++    fCharacterIsMale = TRUE;
++    IncrementVoice();
++    check(iCurrentVoice == 2, "IMP voice consumer selects the next matching entry");
++    fCharacterIsMale = previousCharacterIsMale;
++
++    check(ReadInCampaignStatsEvents(const_cast<char*>("campaign-ignored.xml"), FALSE),
++        "load ignored campaign root");
++    check(std::wstring(zCampaignStatsEvent[0].szText[0]) == L"campaign sentinel" &&
++            zCampaignStatsEvent[0].usCityTaken == 9,
++        "unaccepted campaign root does not clear the table");
++    check(ReadInCampaignStatsEvents(const_cast<char*>("campaign-base.xml"), FALSE),
++        "load campaign base");
++    check(std::wstring(zCampaignStatsEvent[1].szText[0]) == L"Event eins" &&
++            std::wstring(zCampaignStatsEvent[1].szText[1]) == L"Shared base" &&
++            std::wstring(zCampaignStatsEvent[1].szText[9]) == L"Last field" &&
++            zCampaignStatsEvent[1].usCityTaken == 7 &&
++            std::wstring(zCampaignStatsEvent[2].szText[1]).empty() &&
++            zCampaignStatsEvent[2].usCityTaken == 0 &&
++            std::wstring(zCampaignStatsEvent[0].szText[0]).empty(),
++        "campaign base clears table and each accepted entry");
++    check(ReadInCampaignStatsEvents(const_cast<char*>("campaign-overlay.xml"), TRUE),
++        "load campaign overlay");
++    check(std::wstring(zCampaignStatsEvent[1].szText[0]) == L"Über eins" &&
++            std::wstring(zCampaignStatsEvent[2].szText[0]) == L"Über zwei" &&
++            std::wstring(zCampaignStatsEvent[2].szText[1]) == L"Shared overlay" &&
++            zCampaignStatsEvent[1].usCityTaken == 7,
++        "campaign overlay preserves scalars and carries missing text");
++
++    check(ReadInSquadNamesStats(const_cast<char*>("squads.xml")), "load squad names");
++    check(gSquadNameVector == std::vector<std::wstring>{L"Alpha", L"Beta", L"Grüße", repeated(L'x', 29)},
++        "squad names ignore indices and commit valid 29-character fields in order");
++
++    for (const std::size_t index : {2u, 3u, 4u})
++    {
++        hash(EmailMercAvailableText[index].szSubject);
++        hash(EmailMercAvailableText[index].szMessage);
++    }
++    for (const std::size_t index : {5u, 6u, 7u, 8u})
++    {
++        hash(EmailMercLevelUpText[index].szSubject);
++        hash(EmailMercLevelUpText[index].szMessage);
++    }
++    for (const EMAIL_XML& email : gEmails)
++    {
++        hashValue(email.Sender);
++        hash(email.Subject);
++        for (const std::wstring& message : email.Messages) hash(message);
++    }
++    for (const std::size_t index : {1u, 2u})
++    {
++        hashValue(gAimOldArchives[index].uiIndex);
++        hashValue(static_cast<std::uint16_t>(gAimOldArchives[index].FaceID));
++        hash(gAimOldArchives[index].szNickName);
++        hash(gAimOldArchives[index].szName);
++        hash(gAimOldArchives[index].szBio);
++    }
++    for (const IMP_VOICESET& voice : gIMPVoice)
++    {
++        hash(voice.szVoiceSetName);
++        hashValue(voice.voiceset);
++        hashValue(voice.bSex);
++        hashValue(voice.exists);
++    }
++    for (const std::size_t index : {0u, 1u, 2u})
++    {
++        hashValue(zCampaignStatsEvent[index].uiIndex);
++        hashValue(zCampaignStatsEvent[index].usCityTaken);
++        for (const auto& text : zCampaignStatsEvent[index].szText) hash(text);
++    }
++    for (const std::wstring& squad : gSquadNameVector) hash(squad);
++    verifyParserTracking(13, 13, 0, "UI text loaders release every Expat parser");
++}
++
+ void errors(const fs::path& root)
+ {
+     write(root / "sender-broken.xml",
+@@ -393,7 +698,11 @@ void errors(const fs::path& root)
+         "history writes completed entries before a later parser error");
+     hash(pSenderNameList[7]);
+     hash(HistoryName[7].sHistory);
+-    verifyParserTracking(6, 0, 6, "legacy early returns retain exactly six Expat parsers");
++    check(!ReadInCampaignStatsEvents(const_cast<char*>("missing-campaign.xml"), TRUE),
++        "missing campaign overlay remains fatal");
++    check(ReadInExternalizedEmails(const_cast<char*>("missing-emails.xml"), TRUE),
++        "missing dynamic email overlay remains optional");
++    verifyParserTracking(8, 0, 8, "legacy early returns retain exactly eight Expat parsers");
+ }
+ 
+ #ifdef P710_TEST_RUST_XML_TEXT
+@@ -403,11 +712,20 @@ unsigned startCalls = 0;
+ unsigned dataCalls = 0;
+ unsigned endCalls = 0;
+ unsigned propertyDataCalls = 0;
++unsigned targetPropertyDataCall = 2;
++std::uint32_t targetEndAction = JA2_XML_TEXT_ACTION_COMMIT;
++unsigned startOverrides = 0;
++unsigned dataOverrides = 0;
++unsigned endOverrides = 0;
+ 
+-void resetDispatch(DispatchMode mode)
++void resetDispatch(DispatchMode mode, unsigned dataCall = 2,
++    std::uint32_t endAction = JA2_XML_TEXT_ACTION_COMMIT)
+ {
+     dispatchMode = mode;
+     startCalls = dataCalls = endCalls = propertyDataCalls = 0;
++    targetPropertyDataCall = dataCall;
++    targetEndAction = endAction;
++    startOverrides = dataOverrides = endOverrides = 0;
+ }
+ 
+ void dispatchLoader(bool sender, const char* file, wchar_t* destination, const wchar_t* sentinel)
+@@ -452,6 +770,179 @@ void dispatch(const fs::path& root)
+     }
+     verifyParserTracking(6, 6, 0, "dispatch loaders release every Expat parser");
+ }
++
++template<typename Reset, typename Load, typename Verify, typename Observe>
++void dispatchUiLoader(unsigned expectedStartCalls, unsigned expectedDataCalls,
++    unsigned expectedEndCalls, unsigned dataCall, std::uint32_t endAction,
++    Reset reset, Load load, Verify verify, Observe observe)
++{
++    for (const DispatchMode mode :
++        {DispatchMode::Forward, DispatchMode::SuppressStart,
++            DispatchMode::SuppressData, DispatchMode::SuppressEnd})
++    {
++        reset();
++        resetDispatch(mode, dataCall, endAction);
++        check(load(), "UI dispatch fixture loads through production XML parser");
++        check(startCalls == expectedStartCalls && dataCalls == expectedDataCalls &&
++                endCalls == expectedEndCalls,
++            "UI loader calls each Rust XML transition the expected number of times");
++        check(startOverrides == (mode == DispatchMode::SuppressStart ? 1u : 0u) &&
++                dataOverrides == (mode == DispatchMode::SuppressData ? 1u : 0u) &&
++                endOverrides == (mode == DispatchMode::SuppressEnd ? 1u : 0u),
++            "UI loader receives exactly one manipulated Rust result");
++        check(verify(mode), "UI loader consumes the manipulated Rust result");
++        observe();
++    }
++}
++
++void uiDispatch(const fs::path& root)
++{
++    write(root / "available-ui-dispatch.xml",
++        "<EMAIL_MERC_AVAILABLE><EMAIL><uiIndex>20</uiIndex><Subject>value</Subject>"
++        "</EMAIL></EMAIL_MERC_AVAILABLE>");
++    write(root / "level-ui-dispatch.xml",
++        "<EMAIL_MERC_LEVEL_UP><EMAIL><uiIndex>21</uiIndex><Subject>value</Subject>"
++        "</EMAIL></EMAIL_MERC_LEVEL_UP>");
++    write(root / "emails-ui-dispatch.xml",
++        "<EMAILS><EMAIL><Sender>7</Sender></EMAIL></EMAILS>");
++    write(root / "archive-ui-dispatch.xml",
++        "<OLD_MERC><MERC><uiIndex>3</uiIndex><NickName>value</NickName></MERC></OLD_MERC>");
++    write(root / "voices-ui-dispatch.xml",
++        "<IMPVOICELIST><VOICE><szVoiceSetName>value</szVoiceSetName></VOICE></IMPVOICELIST>");
++    write(root / "campaign-ui-dispatch.xml",
++        "<CAMPAIGNSTATSEVENTS><EVENT><uiIndex>3</uiIndex><szText0>value</szText0>"
++        "</EVENT></CAMPAIGNSTATSEVENTS>");
++    write(root / "squads-ui-dispatch.xml",
++        "<SQUAD_NAMES><SQUADNAME><uiIndex>3</uiIndex><Squad>value</Squad>"
++        "</SQUADNAME></SQUAD_NAMES>");
++    mount(root);
++    resetParserTracking();
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            setWide(EmailMercAvailableText[20].szSubject, L"available sentinel");
++            setWide(EmailMercAvailableText[20].szMessage, L"message sentinel");
++        },
++        [] { return ReadInEmailMercAvailable(
++            const_cast<char*>("available-ui-dispatch.xml"), FALSE); },
++        [](DispatchMode mode) {
++            const std::wstring subject = EmailMercAvailableText[20].szSubject;
++            if(mode == DispatchMode::Forward) return subject == L"value";
++            if(mode == DispatchMode::SuppressData) return subject.empty();
++            return subject == L"available sentinel";
++        },
++        [] {
++            hash(EmailMercAvailableText[20].szSubject);
++            hash(EmailMercAvailableText[20].szMessage);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            setWide(EmailMercLevelUpText[21].szSubject, L"level sentinel");
++            setWide(EmailMercLevelUpText[21].szMessage, L"message sentinel");
++        },
++        [] { return ReadInEmailMercLevelUp(
++            const_cast<char*>("level-ui-dispatch.xml"), FALSE); },
++        [](DispatchMode mode) {
++            const std::wstring subject = EmailMercLevelUpText[21].szSubject;
++            if(mode == DispatchMode::Forward) return subject == L"value";
++            if(mode == DispatchMode::SuppressData) return subject.empty();
++            return subject == L"level sentinel";
++        },
++        [] {
++            hash(EmailMercLevelUpText[21].szSubject);
++            hash(EmailMercLevelUpText[21].szMessage);
++        });
++
++    dispatchUiLoader(3, 1, 3, 1, JA2_XML_TEXT_ACTION_TEXT,
++        [] { gEmails.clear(); },
++        [] { return ReadInExternalizedEmails(
++            const_cast<char*>("emails-ui-dispatch.xml"), FALSE); },
++        [](DispatchMode mode) {
++            if(mode == DispatchMode::Forward)
++                return gEmails.size() == 1 && gEmails[0].Sender == 7;
++            if(mode == DispatchMode::SuppressData)
++                return gEmails.size() == 1 && gEmails[0].Sender == 0;
++            return gEmails.empty();
++        },
++        [] {
++            hashValue(gEmails.size());
++            if(!gEmails.empty()) hashValue(gEmails[0].Sender);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            gAimOldArchives[3].uiIndex = 3;
++            gAimOldArchives[3].FaceID = -3;
++            setWide(gAimOldArchives[3].szNickName, L"archive sentinel");
++            setWide(gAimOldArchives[3].szName, L"name sentinel");
++            setWide(gAimOldArchives[3].szBio, L"bio sentinel");
++        },
++        [] { return ReadInAimOldArchive(
++            const_cast<char*>("archive-ui-dispatch.xml"), FALSE); },
++        [](DispatchMode mode) {
++            const std::wstring nickname = gAimOldArchives[3].szNickName;
++            if(mode == DispatchMode::Forward) return nickname == L"value";
++            if(mode == DispatchMode::SuppressData) return nickname.empty();
++            return nickname == L"archive sentinel";
++        },
++        [] {
++            hash(gAimOldArchives[3].szNickName);
++            hashValue(static_cast<std::uint16_t>(gAimOldArchives[3].FaceID));
++        });
++
++    dispatchUiLoader(3, 1, 3, 1, JA2_XML_TEXT_ACTION_COMMIT,
++        [] { gIMPVoice.clear(); },
++        [] { return ReadInIMPVoices(const_cast<char*>("voices-ui-dispatch.xml")); },
++        [](DispatchMode mode) {
++            if(mode == DispatchMode::Forward)
++                return gIMPVoice.size() == 1 &&
++                    std::wstring(gIMPVoice[0].szVoiceSetName) == L"value";
++            if(mode == DispatchMode::SuppressData)
++                return gIMPVoice.size() == 1 && std::wstring(gIMPVoice[0].szVoiceSetName).empty();
++            return gIMPVoice.empty();
++        },
++        [] {
++            hashValue(gIMPVoice.size());
++            if(!gIMPVoice.empty()) hash(gIMPVoice[0].szVoiceSetName);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_COMMIT,
++        [] {
++            std::memset(&zCampaignStatsEvent[3], 0, sizeof(zCampaignStatsEvent[3]));
++            setWide(zCampaignStatsEvent[3].szText[0], L"campaign sentinel");
++            zCampaignStatsEvent[3].usCityTaken = 8;
++        },
++        [] { return ReadInCampaignStatsEvents(
++            const_cast<char*>("campaign-ui-dispatch.xml"), TRUE); },
++        [](DispatchMode mode) {
++            const std::wstring text = zCampaignStatsEvent[3].szText[0];
++            if(mode == DispatchMode::Forward) return text == L"value";
++            if(mode == DispatchMode::SuppressData) return text.empty();
++            return text == L"campaign sentinel";
++        },
++        [] {
++            hash(zCampaignStatsEvent[3].szText[0]);
++            hashValue(zCampaignStatsEvent[3].usCityTaken);
++        });
++
++    dispatchUiLoader(4, 2, 4, 2, JA2_XML_TEXT_ACTION_TEXT,
++        [] { gSquadNameVector.clear(); },
++        [] { return ReadInSquadNamesStats(const_cast<char*>("squads-ui-dispatch.xml")); },
++        [](DispatchMode mode) {
++            if(mode == DispatchMode::Forward)
++                return gSquadNameVector == std::vector<std::wstring>{L"value"};
++            if(mode == DispatchMode::SuppressData)
++                return gSquadNameVector == std::vector<std::wstring>{L""};
++            return gSquadNameVector.empty();
++        },
++        [] {
++            hashValue(gSquadNameVector.size());
++            if(!gSquadNameVector.empty()) hash(gSquadNameVector[0]);
++        });
++
++    verifyParserTracking(28, 28, 0, "UI dispatch loaders release every Expat parser");
++}
+ #endif
+ }
+ 
+@@ -489,6 +980,7 @@ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_start(Ja2XmlTextState state, std
+         ++result.state.current_depth;
+         result.state.text_length = 0;
+         result.value = 1;
++        ++startOverrides;
+     }
+     return result;
+ }
+@@ -501,10 +993,12 @@ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_data(
+     if (state.stage == JA2_XML_TEXT_STAGE_PROPERTY && state.current_depth <= state.max_read_depth)
+     {
+         ++propertyDataCalls;
+-        if (dispatchMode == DispatchMode::SuppressData && propertyDataCalls == 2)
++        if (dispatchMode == DispatchMode::SuppressData &&
++            propertyDataCalls == targetPropertyDataCall)
+         {
+             result.state.text_length = state.text_length;
+             result.value = 0;
++            ++dataOverrides;
+         }
+     }
+     return result;
+@@ -514,8 +1008,12 @@ extern "C" Ja2XmlTextResult __wrap_ja2_text_xml_end(Ja2XmlTextState state, std::
+ {
+     ++endCalls;
+     Ja2XmlTextResult result = __real_ja2_text_xml_end(state, tag);
+-    if (dispatchMode == DispatchMode::SuppressEnd && result.value == JA2_XML_TEXT_ACTION_COMMIT)
++    if (dispatchMode == DispatchMode::SuppressEnd && endOverrides == 0 &&
++        result.value == targetEndAction)
++    {
+         result.value = JA2_XML_TEXT_ACTION_NONE;
++        ++endOverrides;
++    }
+     return result;
+ }
+ #endif
+@@ -535,8 +1033,10 @@ int main(int argc, char** argv)
+ 
+         if (mode == "--parity") parity(root);
+         else if (mode == "--errors") errors(root);
++        else if (mode == "--ui") uiParity(root);
+ #ifdef P710_TEST_RUST_XML_TEXT
+         else if (mode == "--dispatch") dispatch(root);
++        else if (mode == "--ui-dispatch") uiDispatch(root);
+ #endif
+         else throw std::runtime_error("unknown XML text test mode");
+ 

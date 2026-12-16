@@ -1,0 +1,492 @@
+diff --git a/sgp/NativeSoundMan.cpp b/sgp/NativeSoundMan.cpp
+index e5d0486..735df90 100644
+--- a/sgp/NativeSoundMan.cpp
++++ b/sgp/NativeSoundMan.cpp
+@@ -70,9 +70,24 @@ struct EOS {
+ std::mutex guard;
+ std::array<Cached, Slots> cache;
+ std::array<Voice, Slots> voices;
++#ifdef P710_RUST_AUDIO
++static_assert(sizeof(Ja2AudioHistory) == 2052 && alignof(Ja2AudioHistory) == 4 &&
++              offsetof(Ja2AudioHistory, results) == 1024 && offsetof(Ja2AudioHistory, next) == 2048);
++static_assert(SOUND_ERROR == UINT32_MAX && NO_SAMPLE == UINT32_MAX &&
++              unsigned(NativeSoundStreamOutcome::Unknown) == 0);
++enum HistoryAction : UINT32 { HistoryLookup, HistoryReuse, HistorySave };
++
++// Ein einziges Objekt unter guard. Die Historie bleibt bei einem Neustart erhalten.
++Ja2AudioHistory audioHistory = [] {
++    Ja2AudioHistory state{};
++    for (auto& id : state.ids) id = NO_SAMPLE;
++    return state;
++}();
++#else
+ struct StreamTerminal { UINT32 id=NO_SAMPLE; NativeSoundStreamOutcome outcome=NativeSoundStreamOutcome::Unknown; };
+ std::array<StreamTerminal,256> streamTerminals{};
+ unsigned nextStreamTerminal=0;
++#endif
+ SDL_AudioStream* output=nullptr;
+ bool enabled=true, initialized=false, ownAudio=false, manual=false;
+ UINT32 memoryLimit=8048u*1024u, threshold=256u*8024u, defaultVolume=127, nextID=0;
+@@ -156,6 +171,29 @@ bool evict() {
+ UINT32 vacantCache() { for(UINT32 i=0;i<Slots;++i) if(!cache[i].pcm) return i; return NO_SAMPLE; }
+ Voice* find(UINT32 id) { if(id==NO_SAMPLE) return nullptr; for(auto& v:voices) if(allocated(v) && v.id==id) return &v; return nullptr; }
+ #ifdef P710_RUST_AUDIO
++enum VoiceCommand : UINT32 { IsPlaying, StopVoice, SetVoiceVolume, SetVoicePan, ReadVoiceVolume, DefaultLevel };
++enum VoiceSelection : UINT32 { AllVoices, CompletedVoices, RandomVoices, ActiveVoices };
++static_assert(sizeof(Ja2AudioControl) == 12 && sizeof(Ja2AudioSelection) == 24);
++static_assert(sizeof(Ja2AudioFlags) == Slots && Slots == 128);
++
++Ja2AudioControl commandFor(const Voice* v, VoiceCommand operation, UINT32 value = 0) {
++    const UINT32 flags = !v ? 0u : v->done ? 3u : 1u;
++    return ja2_audio_control(operation, flags, v ? v->volume255 : 0, v ? v->pan : 0, value);
++}
++
++Ja2AudioSelection selectVoices(VoiceSelection mode) {
++    Ja2AudioFlags flags{};
++    for (unsigned i = 0; i < Slots; ++i) {
++        const auto& v = voices[i];
++        if (!allocated(v)) continue;
++        flags.slots[i] = v.done ? 3u : 1u;
++        if (mode == RandomVoices && v.pcm && v.sample < Slots && (cache[v.sample].flags & SAMPLE_RANDOM))
++            flags.slots[i] |= 4u;
++    }
++    return ja2_audio_select(mode, flags);
++}
++#endif
++#ifdef P710_RUST_AUDIO
+ NativeSoundStreamOutcome streamOutcome(const Voice& v, bool retired) {
+     using Outcome=NativeSoundStreamOutcome;
+     static_assert(unsigned(Outcome::Playing)==1 && unsigned(Outcome::Finished)==2 &&
+@@ -171,12 +209,25 @@ EOS retire(Voice& v) {
+         const auto outcome=v.stream->failed?NativeSoundStreamOutcome::Failed:
+             (v.done && v.stream->eof && !v.stream->count?NativeSoundStreamOutcome::Finished:NativeSoundStreamOutcome::Stopped);
+ #endif
++#ifdef P710_RUST_AUDIO
++        ja2_audio_history(&audioHistory, HistorySave, v.id, static_cast<UINT32>(outcome));
++#else
+         streamTerminals[nextStreamTerminal++%streamTerminals.size()]={v.id,outcome};
++#endif
+     }
+     EOS callback{v.callback,v.data,std::move(v.stream),std::move(v.pcm)};
+     v=Voice{};
+     return callback;
+ }
++#ifdef P710_RUST_AUDIO
++void retireSelected(VoiceSelection mode, std::array<EOS, Slots>& callbacks) {
++    const auto selected = selectVoices(mode);
++    for (unsigned i = 0; i < Slots; ++i) {
++        const auto mask = i < 64 ? selected.low : selected.high;
++        if (mask & (std::uint64_t{1} << (i % 64))) callbacks[i] = retire(voices[i]);
++    }
++}
++#endif
+ void invoke(EOS& e) {
+     const auto callback=e.callback; void* const data=e.data; e.callback=nullptr;
+ 
+@@ -490,7 +541,11 @@ UINT32 start(std::shared_ptr<PCM> pcm, UINT32 sample, const SOUNDPARMS* p, bool
+ #else
+     do { v.id=nextID++; } while(v.id==NO_SAMPLE || find(v.id));
+ #endif
++#ifdef P710_RUST_AUDIO
++    ja2_audio_history(&audioHistory, HistoryReuse, v.id, 0);
++#else
+     for(auto& terminal:streamTerminals) if(terminal.id==v.id) terminal=StreamTerminal{};
++#endif
+     v.startedAt=static_cast<UINT32>(SDL_GetTicks());
+     *voice=std::move(v); if(sample!=NO_SAMPLE) {
+ #ifdef P710_RUST_AUDIO
+@@ -518,8 +573,14 @@ NativeSoundStreamOutcome NativeSoundGetStreamOutcome(UINT32 id) {
+         return NativeSoundStreamOutcome::Playing;
+ #endif
+     }
++#ifdef P710_RUST_AUDIO
++    const auto saved = ja2_audio_history(&audioHistory, HistoryLookup, id, 0);
++    return saved <= unsigned(NativeSoundStreamOutcome::Failed)
++        ? static_cast<NativeSoundStreamOutcome>(saved) : NativeSoundStreamOutcome::Unknown;
++#else
+     if(id!=NO_SAMPLE) for(const auto& terminal:streamTerminals) if(terminal.id==id) return terminal.outcome;
+     return NativeSoundStreamOutcome::Unknown;
++#endif
+ }
+ void NativeSoundSetManualRendering(BOOLEAN value) { std::lock_guard<std::mutex> lock(guard); if(!initialized) manual=value!=FALSE; }
+ BOOLEAN NativeSoundRender(float* stereo, UINT32 frames) {
+@@ -527,7 +588,14 @@ BOOLEAN NativeSoundRender(float* stereo, UINT32 frames) {
+     if(!initialized || !manual || !stereo || frames>Rate*60) return FALSE;
+     mix(stereo,frames); return TRUE;
+ }
++#ifdef P710_RUST_AUDIO
++UINT32 NativeSoundActiveVoices() {
++    std::lock_guard<std::mutex> lock(guard);
++    return selectVoices(ActiveVoices).count;
++}
++#else
+ UINT32 NativeSoundActiveVoices() { std::lock_guard<std::mutex> lock(guard); UINT32 count=0; for(auto& v:voices) if(allocated(v) && !v.done) ++count; return count; }
++#endif
+ UINT32 NativeSoundCachedBytes() { std::lock_guard<std::mutex> lock(guard); return static_cast<UINT32>(cachedBytes()); }
+ std::size_t NativeSoundRetainedBytes() { std::lock_guard<std::mutex> lock(guard); return totalBytes(); }
+ UINT32 NativeSoundStreamBufferedFrames(UINT32 id) { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); return v && v->stream?v->stream->count:0; }
+@@ -575,7 +643,14 @@ BOOLEAN SoundSetCacheThreshhold(UINT32 value) {
+ BOOLEAN SoundSetMemoryLimit(UINT32 limit) { std::lock_guard<std::mutex> lock(guard); if(limit<cachedBytes() || limit>HardMemory) return FALSE; memoryLimit=limit; return TRUE; }
+ BOOLEAN SoundSetCacheThreshhold(UINT32 value) { std::lock_guard<std::mutex> lock(guard); threshold=value?value:256u*8024u; return TRUE; }
+ #endif
++#ifdef P710_RUST_AUDIO
++void SoundSetDefaultVolume(UINT32 value) {
++    std::lock_guard<std::mutex> lock(guard);
++    defaultVolume = commandFor(nullptr, DefaultLevel, value).result;
++}
++#else
+ void SoundSetDefaultVolume(UINT32 value) { std::lock_guard<std::mutex> lock(guard); defaultVolume=std::min(value,127u); }
++#endif
+ UINT32 SoundGetDefaultVolume() { std::lock_guard<std::mutex> lock(guard); return defaultVolume; }
+ UINT32 SoundLoadSample(STR filename) { { std::lock_guard<std::mutex> lock(guard); if(!initialized) return NO_SAMPLE; } return loadCached(filename); }
+ #ifdef P710_RUST_AUDIO
+@@ -705,16 +780,64 @@ UINT32 SoundPlayFromBuffer(const char*, const void* bytes, UINT32 size, SOUNDPAR
+ void ResetSoundMap() { std::lock_guard<std::mutex> lock(guard); for(auto& entry:throttles) entry=Throttle{}; nextThrottle=0; }
+ void NativeSoundSetSimultaneousLimit(BOOLEAN value) { std::lock_guard<std::mutex> lock(guard); limitSimultaneous=value!=FALSE; }
+ void NativeSoundSetRandomSource(UINT32 (*source)(UINT32)) { std::lock_guard<std::mutex> lock(guard); randomSource=source; }
++#ifdef P710_RUST_AUDIO
++BOOLEAN SoundStop(UINT32 id) {
++    EOS callback;
++    {
++        std::lock_guard<std::mutex> lock(guard);
++        auto* v = find(id);
++        if (!commandFor(v, StopVoice).result || !v) return FALSE;
++        callback = retire(*v);
++    }
++    invoke(callback);
++    return TRUE;
++}
++#else
+ BOOLEAN SoundStop(UINT32 id) { EOS e; { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); if(!v || v->done) return FALSE; e=retire(*v); } invoke(e); return TRUE; }
++#endif
+ BOOLEAN SoundStopAll() {
+     std::array<EOS,Slots> callbacks{};
++#ifdef P710_RUST_AUDIO
++    {
++        std::lock_guard<std::mutex> lock(guard);
++        retireSelected(AllVoices, callbacks);
++    }
++#else
+     { std::lock_guard<std::mutex> lock(guard); for(unsigned i=0;i<Slots;++i) if(allocated(voices[i])) callbacks[i]=retire(voices[i]); }
++#endif
+     for(auto& e:callbacks) invoke(e); return TRUE;
+ }
++#ifdef P710_RUST_AUDIO
++BOOLEAN SoundIsPlaying(UINT32 id) {
++    std::lock_guard<std::mutex> lock(guard);
++    return commandFor(find(id), IsPlaying).result != 0;
++}
++BOOLEAN SoundSetVolume(UINT32 id, UINT32 volume) {
++    std::lock_guard<std::mutex> lock(guard);
++    auto* v = find(id);
++    const auto changed = commandFor(v, SetVoiceVolume, volume);
++    if (!changed.result || !v) return FALSE;
++    v->volume255 = changed.volume;
++    return TRUE;
++}
++BOOLEAN SoundSetPan(UINT32 id, UINT32 pan) {
++    std::lock_guard<std::mutex> lock(guard);
++    auto* v = find(id);
++    const auto changed = commandFor(v, SetVoicePan, pan);
++    if (!changed.result || !v) return FALSE;
++    v->pan = changed.pan;
++    return TRUE;
++}
++UINT32 SoundGetVolume(UINT32 id) {
++    std::lock_guard<std::mutex> lock(guard);
++    return commandFor(find(id), ReadVoiceVolume).result;
++}
++#else
+ BOOLEAN SoundIsPlaying(UINT32 id) { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); return v && !v->done; }
+ BOOLEAN SoundSetVolume(UINT32 id, UINT32 volume) { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); if(!v || v->done) return FALSE; v->volume255=std::min(volume,127u)*2; return TRUE; }
+ BOOLEAN SoundSetPan(UINT32 id, UINT32 pan) { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); if(!v || v->done) return FALSE; v->pan=std::min(pan,255u); return TRUE; }
+ UINT32 SoundGetVolume(UINT32 id) { std::lock_guard<std::mutex> lock(guard); auto* v=find(id); return v && !v->done?v->volume255/2:SOUND_ERROR; }
++#endif
+ UINT32 SoundGetPosition(UINT32 id) {
+     std::lock_guard<std::mutex> lock(guard);
+     auto* v=find(id);
+@@ -751,7 +874,14 @@ BOOLEAN SoundServiceStreams() {
+ #endif
+     }
+     std::array<EOS,Slots> callbacks{};
++#ifdef P710_RUST_AUDIO
++    {
++        std::lock_guard<std::mutex> lock(guard);
++        retireSelected(CompletedVoices, callbacks);
++    }
++#else
+     { std::lock_guard<std::mutex> lock(guard); for(unsigned i=0;i<Slots;++i) if(allocated(voices[i]) && voices[i].done) callbacks[i]=retire(voices[i]); }
++#endif
+     for(auto& e:callbacks) invoke(e); return TRUE;
+ }
+ UINT32 SoundPlayRandom(STR filename, RANDOMPARMS* p) {
+@@ -818,7 +948,11 @@ BOOLEAN SoundServiceRandom() {
+ BOOLEAN SoundStopAllRandom() {
+     std::array<EOS,Slots> callbacks{};
+     { std::lock_guard<std::mutex> lock(guard);
++#ifdef P710_RUST_AUDIO
++      retireSelected(RandomVoices, callbacks);
++#else
+       for(unsigned i=0;i<Slots;++i) if(voices[i].pcm && voices[i].sample!=NO_SAMPLE && (cache[voices[i].sample].flags&SAMPLE_RANDOM)) callbacks[i]=retire(voices[i]);
++#endif
+ #ifdef P710_RUST_AUDIO
+       for (auto& c : cache) changeCache(c, CacheStopRandom);
+ #else
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index dcd9d5a..e77ae57 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -875,19 +875,22 @@ static UINT32 fold(UINT32 ScrollFlags)
+     add_test(NAME audio.refill_matrix COMMAND p710_native_mixer_tests --refill)
+     add_test(NAME audio.schedule_matrix COMMAND p710_native_mixer_tests --schedule)
+     add_test(NAME audio.cache_matrix COMMAND p710_native_mixer_tests --cache)
++    add_test(NAME audio.voice_matrix COMMAND p710_native_mixer_tests --voice)
+     add_test(NAME audio.channel_matrix COMMAND p710_native_mixer_tests --channels)
+     add_test(NAME audio.mixer_matrix COMMAND p710_native_mixer_tests --matrix)
+     if(P710_RUST_AUDIO)
+       target_include_directories(p710_native_mixer_tests PRIVATE "${P710_RUST_WORKSPACE}/ja2-audio-ffi/tests")
+       add_test(NAME audio.cache_abi COMMAND p710_native_mixer_tests --cache-abi)
+       add_test(NAME audio.cache_dispatch COMMAND p710_native_mixer_tests --cache-dispatch)
++      add_test(NAME audio.voice_abi COMMAND p710_native_mixer_tests --voice-abi)
++      add_test(NAME audio.voice_dispatch COMMAND p710_native_mixer_tests --voice-dispatch)
+       foreach(target IN ITEMS p710_sound p710_native_mixer_tests)
+         add_dependencies(${target} p710_rust_audio_header)
+         target_compile_definitions(${target} PRIVATE P710_RUST_AUDIO)
+         target_link_libraries(${target} PUBLIC ja2_audio_ffi)
+       endforeach()
+       foreach(symbol IN ITEMS pcm stream limit allocate settings outcome evict reserve available append pass random pending throttle position
+-                              cache_key cache_change cache_admit cache_rule)
++                              cache_key cache_change cache_admit cache_rule control select history)
+         target_link_options(p710_native_mixer_tests PRIVATE "LINKER:--wrap=ja2_audio_${symbol}")
+       endforeach()
+       add_test(NAME audio.refill_dispatch COMMAND p710_native_mixer_tests --refill-dispatch)
+diff --git a/tests/native-core/native_mixer_tests.cpp b/tests/native-core/native_mixer_tests.cpp
+index f22c800..15a1ed0 100644
+--- a/tests/native-core/native_mixer_tests.cpp
++++ b/tests/native-core/native_mixer_tests.cpp
+@@ -947,9 +947,11 @@ void mixerDispatch() {
+ 
+ namespace mixer_tests {
+ #include "native_cache_tests.inc"
++#include "native_voice_tests.inc"
+ }
+ #ifdef P710_RUST_AUDIO
+ #include "cache_check.h"
++#include "voice_check.h"
+ #endif
+ 
+ int main(int argc,char** argv) {
+@@ -969,6 +971,10 @@ int main(int argc,char** argv) {
+             recording=!std::strcmp(argv[1],"--cache-record");
+             cacheMatrix();
+             if (!recording) std::cout<<"PASS: "<<checks<<" cache checks digest=0x"<<std::hex<<digest<<"\n";
++        } else if (!std::strcmp(argv[1],"--voice") || !std::strcmp(argv[1],"--voice-record")) {
++            recording=!std::strcmp(argv[1],"--voice-record");
++            voiceMatrix();
++            if (!recording) std::cout<<"PASS: "<<checks<<" voice checks digest=0x"<<std::hex<<digest<<"\n";
+         } else if (!std::strcmp(argv[1],"--channels") || !std::strcmp(argv[1],"--channel-record")) {
+             recording=!std::strcmp(argv[1],"--channel-record");
+             channelMatrix();
+@@ -990,6 +996,12 @@ int main(int argc,char** argv) {
+         } else if (!std::strcmp(argv[1],"--cache-dispatch")) {
+             cacheDispatch();
+             std::cout<<"PASS: "<<checks<<" cache dispatch checks\n";
++        } else if (!std::strcmp(argv[1],"--voice-abi")) {
++            voiceAbi();
++            std::cout<<"PASS: "<<checks<<" voice ABI checks\n";
++        } else if (!std::strcmp(argv[1],"--voice-dispatch")) {
++            voiceDispatch();
++            std::cout<<"PASS: "<<checks<<" voice dispatch checks\n";
+         } else if (!std::strcmp(argv[1],"--channel-dispatch")) {
+             channelDispatch();
+             std::cout<<"PASS: "<<checks<<" channel dispatch checks\n";
+diff --git b/tests/native-core/native_voice_tests.inc b/tests/native-core/native_voice_tests.inc
+new file mode 100644
+index 0000000..8b4c1ab
+--- /dev/null
++++ b/tests/native-core/native_voice_tests.inc
+@@ -0,0 +1,184 @@
++void voiceControlMatrix() {
++    const auto eq = [](UINT32 got, UINT32 want, const char* message) {
++        check(got == want, message);
++        record32(got);
++    };
++    constexpr UINT32 values[] = {0, 1, 2, 63, 64, 126, 127, 128, 129, 254, 255, 256, 257,
++                                 0x7fffffffu, 0x80000000u, 0xfffffffeu, 0xffffffffu};
++    const auto pcm = [] { return std::make_shared<PCM>(); };
++    for (UINT32 n : values) {
++        SoundSetDefaultVolume(n);
++        eq(SoundGetDefaultVolume(), std::min(n, 127u), "Standardlautstaerke");
++        const auto plain = start(pcm(), NO_SAMPLE, nullptr);
++        eq(SoundGetVolume(plain), std::min(n, 127u) / 2, "Unskalierter Standard");
++        check(SoundStop(plain), "Standard beenden");
++        SOUNDPARMS args{};
++        args.uiVolume = n;
++        const auto explicitID = start(pcm(), NO_SAMPLE, &args);
++        eq(SoundGetVolume(explicitID), n == Default ? 63 : std::min(n, 127u), "Explizite Lautstaerke");
++        check(SoundStop(explicitID), "Explizite Stimme beenden");
++    }
++    for (unsigned kind = 0; kind < 6; ++kind) {
++        for (auto id : {0u, 77u, 0x80000000u, 0xfffffffeu, NO_SAMPLE}) {
++            auto& target = voices[127];
++            target = Voice{};
++            target.id = id;
++            target.volume255 = 93;
++            target.pan = 37;
++            if (kind == 1 || kind == 2) target.pcm = pcm();
++            if (kind == 3 || kind == 4) target.stream = std::make_shared<Streaming>();
++            target.done = kind == 2 || kind == 4 || kind == 5;
++            const bool live = (kind == 1 || kind == 3) && id != NO_SAMPLE;
++            eq(SoundIsPlaying(id), live, "Aktive Stimme");
++            eq(SoundGetVolume(id), live ? 46 : SOUND_ERROR, "Anfangswert");
++            for (auto n : values) {
++                eq(SoundSetPan(id, n), live, "Panorama setzen");
++                eq(target.pan, live ? std::min(n, 255u) : 37, "Panoramawert");
++                eq(SoundSetVolume(id, n), live, "Lautstaerke setzen");
++                eq(target.volume255, live ? std::min(n, 127u) * 2 : 93, "Interne Lautstaerke");
++                eq(SoundGetVolume(id), live ? std::min(n, 127u) : SOUND_ERROR, "Gelesene Lautstaerke");
++            }
++            eq(SoundStop(id), live, "Erster Stopp");
++            eq(SoundStop(id), FALSE, "Zweiter Stopp");
++            eq(allocated(target), kind >= 1 && kind <= 4 && !live, "Belegung nach Stopp");
++            target = Voice{};
++        }
++    }
++}
++
++void voiceHistoryMatrix() {
++    using Outcome = NativeSoundStreamOutcome;
++    const auto expect = [](UINT32 id, Outcome wanted) {
++        const auto got = NativeSoundGetStreamOutcome(id);
++        check(got == wanted, "Gespeichertes Ergebnis");
++        record32(static_cast<UINT32>(got));
++    };
++    const auto put = [](UINT32 id, Outcome outcome) {
++        Voice v;
++        v.id = id;
++        v.stream = std::make_shared<Streaming>();
++        v.stream->failed = outcome == Outcome::Failed;
++        v.done = v.stream->eof = outcome == Outcome::Finished;
++        auto closed = retire(v);
++        check(closed.releaseStream && !allocated(v), "Stream beim Austragen verschoben");
++        invoke(closed);
++    };
++    // Für die erste Abfrage bleibt die Historie des Prozesses unbenutzt.
++    expect(0, Outcome::Unknown);
++    expect(NO_SAMPLE, Outcome::Unknown);
++    constexpr Outcome codes[] = {Outcome::Failed, Outcome::Finished, Outcome::Stopped};
++    for (unsigned i = 0; i < 768; ++i) {
++        const auto id = 10000u + i;
++        put(id, codes[i % 3]);
++        expect(id, codes[i % 3]);
++        if (i >= 255) expect(id - 255, codes[(i - 255) % 3]);
++        if (i >= 256) expect(id - 256, Outcome::Unknown);
++        if (i % 64 == 63)
++            for (unsigned k = 0; k < 768; ++k)
++                expect(10000u + k, k <= i && i - k < 256 ? codes[k % 3] : Outcome::Unknown);
++    }
++
++    // Das zweite Duplikat steht nach dem Umlauf im ersten physischen Slot.
++    for (unsigned i = 0; i < 255; ++i) put(30000u + i, Outcome::Stopped);
++    put(80, Outcome::Failed);
++    put(80, Outcome::Finished);
++    expect(80, Outcome::Finished);
++    // Synthetische Doppelbelegung in physischer Reihenfolge.
++    constexpr UINT32 duplicate = 81;
++    put(duplicate, Outcome::Finished);
++    put(duplicate, Outcome::Failed);
++    expect(duplicate, Outcome::Finished);
++    put(82, Outcome::Stopped);
++    nextID = duplicate;
++    const auto first = start(std::make_shared<PCM>(), NO_SAMPLE, nullptr);
++    check(first == duplicate, "Kennung erneut vergeben");
++    expect(first, Outcome::Unknown);
++    check(SoundStop(first), "Erneut vergebene Kennung stoppen");
++    expect(first, Outcome::Unknown);
++    expect(82, Outcome::Stopped);
++    ShutdownSoundManager();
++    expect(82, Outcome::Stopped);
++    initialized = true;
++    nextID = UINT32_MAX;
++    const auto wrapped = start({}, NO_SAMPLE, nullptr, false, std::make_shared<Streaming>());
++    check(wrapped == 0, "Umlauf bei Kennungsvergabe");
++    expect(wrapped, Outcome::Playing);
++    check(SoundStop(wrapped), "Stream nach Umlauf stoppen");
++    expect(wrapped, Outcome::Stopped);
++}
++
++void voiceBatchMatrix() {
++    struct Batch {
++        std::vector<unsigned> selected, order;
++        UINT32 restarted = SOUND_ERROR;
++    };
++    struct Context {
++        Batch* batch;
++        unsigned index;
++        std::weak_ptr<PCM> old;
++    };
++    const auto callback = +[](void* user) {
++        auto& row = *static_cast<Context*>(user);
++        auto& batch = *row.batch;
++        check(row.old.expired(), "Eigentuemer vor Rueckruf freigegeben");
++        if (batch.order.empty()) {
++            for (auto slot : batch.selected)
++                check(!allocated(voices[slot]), "Alle ausgewaehlten Stimmen entfernt");
++            batch.restarted = start(std::make_shared<PCM>(), NO_SAMPLE, nullptr);
++            check(batch.restarted != SOUND_ERROR && SoundSetVolume(batch.restarted, 17),
++                  "Neustart im Rueckruf");
++        }
++        batch.order.push_back(row.index);
++    };
++    for (unsigned mode : {0u, 1u, 2u}) {
++        for (unsigned pattern = 0; pattern < 19; ++pattern) {
++            Batch batch;
++            std::array<Context, Slots> contexts{};
++            struct Cleanup {
++                ~Cleanup() {
++                    for (auto& v : voices) v = Voice{};
++                    for (auto& entry : cache) entry = Cached{};
++                }
++            } cleanup;
++            unsigned live = 0, survivors = 0;
++            for (unsigned i = 0; i < Slots; ++i) {
++                auto& v = voices[i];
++                v = Voice{};
++                const unsigned f = pattern == 0 ? 0 : pattern == 1 ? 7 :
++                    pattern == 2 ? 5 : (i * 13 + i / 7 + pattern) % 16;
++                if (!(f & 1)) continue;
++                v.id = 20000 + i;
++                v.pcm = std::make_shared<PCM>();
++                v.done = (f & 2) != 0;
++                v.random = (i & 1) != 0;
++                v.sample = (f & 8) ? NO_SAMPLE : i;
++                cache[i].flags = (f & 4) ? SAMPLE_RANDOM | SAMPLE_LOCKED : SAMPLE_LOCKED;
++                contexts[i] = {&batch, i, v.pcm};
++                v.callback = callback;
++                v.data = &contexts[i];
++                live += !v.done;
++                if (mode == 0 || (mode == 1 && v.done) ||
++                    (mode == 2 && v.sample != NO_SAMPLE && (f & 4))) batch.selected.push_back(i);
++                else survivors += !v.done;
++            }
++            check(NativeSoundActiveVoices() == live, "Aktive Stimmen vor Auswahl");
++            const auto ok = mode == 0 ? SoundStopAll() : mode == 1 ? SoundServiceStreams() : SoundStopAllRandom();
++            check(ok && batch.order == batch.selected, "Vollstaendige Rueckrufe in Slotfolge");
++            record32(live);
++            record32(static_cast<UINT32>(batch.order.size()));
++            for (auto slot : batch.order) record32(slot);
++            if (!batch.order.empty())
++                check(SoundGetVolume(batch.restarted) == 17, "Im Rueckruf erzeugte Stimme behalten");
++            const auto active = NativeSoundActiveVoices();
++            check(active == survivors + !batch.order.empty(), "Verbliebene aktive Stimmen");
++            record32(active);
++        }
++    }
++}
++
++void voiceMatrix() {
++    ScheduleFixture fixture;
++    voiceHistoryMatrix();
++    voiceBatchMatrix();
++    voiceControlMatrix();
++}

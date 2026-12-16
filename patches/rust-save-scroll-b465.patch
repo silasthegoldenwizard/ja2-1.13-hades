@@ -1,0 +1,621 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+index d2d579b..bd03003 100644
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -374,12 +374,19 @@ void ScrollString( )
+ {
+ 	UINT32 suiTimer=0;
+ 	UINT32 cnt;
++#ifdef P710_RUST_SAVE
++	UINT8 iNumberOfNewStrings = 0;
++	INT32 iNumberOfMessagesOnQueue = 0;
++	const bool newInventory = UsingNewInventorySystem();
++	const INT16 iMsgYStart = ja2_save_message_start_y(SCREEN_HEIGHT, newInventory);
++#else
+ 	INT32 iNumberOfNewStrings = 0; // the count of new strings, so we can update position by WIDTH_BETWEEN_NEW_STRINGS pixels in the y
+ 	INT32 iNumberOfMessagesOnQueue = 0;
+ 	INT32 iMaxAge = 0;
+ 	BOOLEAN fDitchLastMessage = FALSE;
+ 
+ 	INT16 iMsgYStart = ((UsingNewInventorySystem() == false)) ? SCREEN_HEIGHT - 150 : SCREEN_HEIGHT - 210;
++#endif
+ 
+ 
+ 	// UPDATE TIMER
+@@ -409,6 +416,7 @@ void ScrollString( )
+ 	}
+ 
+ 	iNumberOfMessagesOnQueue = GetMessageQueueSize( );
++#ifndef P710_RUST_SAVE
+ 	iMaxAge =	MAX_AGE;
+ 
+ 	if( ( iNumberOfMessagesOnQueue > 0 )&&( gpDisplayList[ ubLines - 1 ] != NULL) )
+@@ -430,18 +438,26 @@ void ScrollString( )
+ 	{
+ 		iNumberOfMessagesOnQueue = 0;
+ 	}
++#endif
+ 
+ 	//AGE
+ 	for ( cnt = 0; cnt < ubLines; cnt++ )
+ 	{
+ 		if ( gpDisplayList[ cnt ] != NULL )
+ 		{
++#ifdef P710_RUST_SAVE
++			const auto age = ja2_save_message_age_line(iNumberOfMessagesOnQueue, suiTimer,
++				gpDisplayList[cnt]->uiTimeOfLastUpdate, cnt, ubLines);
++			gpDisplayList[cnt]->uiTimeOfLastUpdate = age.last_update;
++			if (age.remove)
++#else
+ 			if( ( fDitchLastMessage ) && ( cnt == ubLines - 1 ) )
+ 			{
+ 				gpDisplayList[ cnt ]->uiTimeOfLastUpdate = iMaxAge;
+ 			}
+ 				// CHECK IF WE HAVE AGED
+ 			if ( ( suiTimer - gpDisplayList[ cnt ]->uiTimeOfLastUpdate ) > ( UINT32 )( iMaxAge - ( 1000 * iNumberOfMessagesOnQueue ) ) )
++#endif
+ 			{
+ 				// Remove our sorry ass
+ 				RemoveStringVideoOverlay( gpDisplayList[ cnt ] );
+@@ -476,10 +492,14 @@ void ScrollString( )
+ 		cnt = 0;
+ 		gpDisplayList[ cnt ] = pStringS;
+ 		CreateStringVideoOverlay( pStringS, X_START, iMsgYStart );
++#ifdef P710_RUST_SAVE
++		iNumberOfNewStrings = ja2_save_message_count_begin(0, pStringS->fBeginningOfNewString);
++#else
+ 		if( pStringS->fBeginningOfNewString == TRUE )
+ 		{
+ 			iNumberOfNewStrings++;
+ 		}
++#endif
+ 
+ 		// set up age
+ 		pStringS->uiTimeOfLastUpdate = GetJA2Clock();
+@@ -492,6 +512,12 @@ void ScrollString( )
+ 				if ( gpDisplayList[ cnt	] != NULL )
+ 				{
+ 
++#ifdef P710_RUST_SAVE
++					SetStringVideoOverlayPosition(gpDisplayList[cnt], X_START,
++						ja2_save_message_line_y(iMsgYStart, cnt, GetFontHeight(SMALLFONT1), iNumberOfNewStrings));
++					iNumberOfNewStrings = ja2_save_message_count_begin(
++						iNumberOfNewStrings, gpDisplayList[cnt]->fBeginningOfNewString);
++#else
+ 					SetStringVideoOverlayPosition( gpDisplayList[ cnt ], X_START, (INT16)( ( iMsgYStart - ( ( cnt ) * GetFontHeight( SMALLFONT1 ) ) ) - ( INT16)( WIDTH_BETWEEN_NEW_STRINGS * ( iNumberOfNewStrings ) ) ) );
+ 
+ 					// start of new string, increment count of new strings, for spacing purposes
+@@ -499,6 +525,7 @@ void ScrollString( )
+ 					{
+ 						iNumberOfNewStrings++;
+ 					}
++#endif
+ 
+ 
+ 				}
+@@ -611,7 +638,12 @@ void UnHideMessagesDuringNPCDialogue( void )
+ 	{
+ 		if ( gpDisplayList[ cnt ] != NULL )
+ 		{
++#ifdef P710_RUST_SAVE
++			gpDisplayList[cnt]->uiTimeOfLastUpdate = ja2_save_message_resume(
++				gpDisplayList[cnt]->uiTimeOfLastUpdate, GetJA2Clock(), uiStartOfPauseTime);
++#else
+ 			gpDisplayList[ cnt ]->uiTimeOfLastUpdate+= GetJA2Clock() - uiStartOfPauseTime;
++#endif
+ 			UpdateVideoOverlay( &VideoOverlayDesc, gpDisplayList[ cnt ]->iVideoOverlay, FALSE );
+ 		}
+ 	}
+@@ -1684,7 +1716,11 @@ void HandleLastQuotePopUpTimer( void )
+ 	}
+ 
+ 	// check if timed out
++#ifdef P710_RUST_SAVE
++	if (ja2_save_message_quote_expired(GetJA2Clock(), guiDialogueLastQuoteTime, guiDialogueLastQuoteDelay))
++#else
+ 	if( GetJA2Clock() - guiDialogueLastQuoteTime >	guiDialogueLastQuoteDelay )
++#endif
+ 	{
+ 		// done clear up
+ 		ShutDownLastQuoteTacticalTextBox( );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index f5ee729..917a06f 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1007,19 +1007,28 @@ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+ add_test(NAME saves.original_map_message_utf16 COMMAND p710_native_map_message_save_tests)
+ target_link_options(p710_native_map_message_save_tests PRIVATE
++  "LINKER:--wrap=_Z20RegisterVideoOverlayjP18VIDEO_OVERLAY_DESC"
++  "LINKER:--wrap=_Z18UpdateVideoOverlayP18VIDEO_OVERLAY_DESCjh"
++  "LINKER:--wrap=_Z18RemoveVideoOverlayi"
++  "LINKER:--wrap=_Z23UsingNewInventorySystemv"
++  "LINKER:--wrap=_Z13GetFontHeighti"
++  "LINKER:--wrap=_Z34RestoreExternBackgroundRectGivenIDi"
++  "LINKER:--wrap=_Z32ShutDownLastQuoteTacticalTextBoxv"
+   "LINKER:--wrap=_Z8LineWrapitPtPwz"
+   "LINKER:--wrap=_Z14BeginUIMessagePwz"
+   "LINKER:--wrap=_Z17BeginMapUIMessagehPwz"
+   "LINKER:--wrap=_Z22InternalBeginUIMessagehPwz"
+   "LINKER:--wrap=_ZN3ja26native11VFormatWideEPwmPKwP13__va_list_tag")
++add_test(NAME save.scroll_matrix COMMAND p710_native_map_message_save_tests --scroll)
+ add_test(NAME save.route_matrix COMMAND p710_native_map_message_save_tests --route)
+ add_test(NAME save.message_matrix COMMAND p710_native_map_message_save_tests --msg)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_message_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_message_save_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS length decode push range scroll plan)
++  foreach(symbol IN ITEMS length decode push range scroll plan age_line start_y count_begin line_y resume quote_expired)
+     target_link_options(p710_native_map_message_save_tests PRIVATE "LINKER:--wrap=ja2_save_message_${symbol}")
+   endforeach()
++  add_test(NAME save.scroll_dispatch COMMAND p710_native_map_message_save_tests --scroll-dispatch)
+   add_test(NAME save.route_dispatch COMMAND p710_native_map_message_save_tests --route-dispatch)
+   add_test(NAME save.message_dispatch COMMAND p710_native_map_message_save_tests --msg-dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_message_save_tests.cpp b/tests/native-core/native_map_message_save_tests.cpp
+index 070e079..77ab370 100644
+--- a/tests/native-core/native_map_message_save_tests.cpp
++++ b/tests/native-core/native_map_message_save_tests.cpp
+@@ -717,11 +717,462 @@ void routeDispatch() {
+ }
+ #endif
+ 
++#include "screenids.h"
++#include "GameSettings.h"
++#include "Render Dirty.h"
++extern UINT16 SCREEN_HEIGHT;
++extern UINT32 guiBaseJA2Clock, guiDialogueLastQuoteTime, guiDialogueLastQuoteDelay;
++extern BOOLEAN fTextBoxMouseRegionCreated, fDialogueBoxDueToLastMessage;
++extern BOOLEAN gfScrollPending, gfScrollInertia, fScrollMessagesHidden;
++extern VIDEO_OVERLAY gVideoOverlays[];
++extern ScrollStringStPtr AddString(STR16, UINT16, UINT32, BOOLEAN, UINT8);
++
++namespace {
++namespace scroll_test {
++enum Kind { Reg = 1, Pos, Disabled, Removed, Restored, Quote, Other };
++struct Event { Kind kind; INT32 id, x, y, left, top; UINT32 flags, arg; };
++Event events[128];
++unsigned used, read;
++bool active;
++bool live[36], overflow, newInv;
++INT32 nextId;
++UINT16 font;
++enum Hook { Native, AgeTime, AgeRemove, StartY, CountBegin, LineY, Resume, QuoteExpired };
++Hook hook = Native;
++
++void emit(Event e) {
++    if (used < 128) events[used++] = e;
++    else overflow = true;
++}
++Event take(Kind k, INT32 id) {
++    check(read < used, "Overlayereignis fehlt");
++    const auto e = events[read++];
++    check(e.kind == k && e.id == id, "Overlayereignis oder Reihenfolge");
++    return e;
++}
++void done(unsigned queued) {
++    check(!overflow && read == used, "Unerwartete Overlayereignisse");
++    for (unsigned i = 0; i < used; ++i) {
++        const auto& e = events[i];
++        for (auto v : {UINT32(e.kind), UINT32(e.id), UINT32(e.x), UINT32(e.y),
++                       UINT32(e.left), UINT32(e.top), e.flags, e.arg}) record32(v);
++    }
++    unsigned n = 0;
++    ScrollStringStPtr prev = nullptr;
++    for (auto p = pStringS; p; p = p->pNext) {
++        check(++n <= queued && p->pPrev == prev, "Warteschlange oder Rückverkettung");
++        prev = p;
++    }
++    check(n == queued, "Länge der Warteschlange");
++    for (auto v : {guiBaseJA2Clock, UINT32(used), UINT32(n),
++                   UINT32(fScrollMessagesHidden), guiDialogueLastQuoteTime,
++                   guiDialogueLastQuoteDelay}) record32(v);
++    used = read = 0;
++}
++void reg(INT32 id, INT32 y) {
++    const auto e = take(Reg, id);
++    check(e.x == 2 && e.y == y && e.left == 2 && e.top == y, "Registerposition");
++}
++void pos(INT32 id, INT32 y) {
++    const auto e = take(Pos, id);
++    check(e.x == 2 && e.y == y && e.left == 2 && e.top == y && !e.arg, "Updateposition");
++}
++void disabled(INT32 id, bool hide) {
++    if (hide) {
++        take(Restored, id);
++    }
++    const auto e = take(Disabled, id);
++    check(e.arg == UINT32(hide) && e.x == 0, "Sichtbarkeit oder Force-Flag");
++}
++void stamp(ScrollStringStPtr p, INT32 id, UINT32 want) {
++    // IDs werden im Fall nie wiederverwendet. Erst die Lebensdauer prüfen.
++    check(id >= 0 && id < nextId && id < 36 && live[id], "Zeitstempel ohne lebendes Overlay");
++    const auto got = p->uiTimeOfLastUpdate;
++    record32(got);
++    check(got == want, "Zeitstempel");
++}
++ScrollStringStPtr enqueue(unsigned n, BOOLEAN begin = 0) {
++    CHAR16 text[] = L"x";
++    ScrollStringStPtr tail = nullptr, first = nullptr;
++    for (auto p = pStringS; p; p = p->pNext) tail = p;
++    while (n--) {
++        auto p = AddString(text, 0, 0, begin, 0);
++        check(p != nullptr, "AddString");
++        if (!first) first = p;
++        p->pPrev = tail;
++        if (tail) tail->pNext = p; else pStringS = p;
++        tail = p;
++    }
++    return first;
++}
++void tick(UINT32 t) { guiBaseJA2Clock = t; ScrollString(); }
++struct Case {
++    bool closed = false;
++    explicit Case(UINT8 lines, UINT16 h = 11, bool inv = false) {
++        active = true;
++        nextId = 0;
++        used = read = 0; overflow = false;
++        for (auto& b : live) b = false;
++        hook = Native; font = h; newInv = inv;
++        SCREEN_HEIGHT = 480;
++        gGameExternalOptions.ubMaxMessagesTactical = lines;
++        guiCurrentScreen = GAME_SCREEN; guiBaseJA2Clock = 0;
++        guiDialogueLastQuoteTime = guiDialogueLastQuoteDelay = 0;
++        fTextBoxMouseRegionCreated = fDialogueBoxDueToLastMessage = 0;
++        fOkToBeepNewMessage = gfScrollPending = gfScrollInertia = fScrollMessagesHidden = 0;
++        check(pStringS == nullptr, "Warteschlange am Anfang nicht leer");
++        record32(lines); record32(h); record32(inv);
++    }
++    void clean() {
++        hook = Native;
++        gGameExternalOptions.ubMaxMessagesTactical = 36;
++        ClearTacticalMessageQueue();
++        closed = true;
++    }
++    void finish() {
++        clean();
++        while (read < used) take(Removed, events[read].id);
++        done(0);
++        for (auto b : live) check(!b, "Overlay nach Cleanup noch registriert");
++    }
++    ~Case() { if (!closed) clean(); active = false; }
++};
++void insert(UINT32 t, INT32 id, BOOLEAN begin = 0) {
++    auto p = enqueue(1, begin);
++    tick(t); reg(id, 330); pos(id, 330 - (begin == 1 ? 5 : 0));
++    done(0); stamp(p, id, t);
++}
++} // namespace scroll_test
++} // namespace
++
++extern "C" INT32 __real__Z20RegisterVideoOverlayjP18VIDEO_OVERLAY_DESC(UINT32, VIDEO_OVERLAY_DESC*);
++extern "C" INT32 __wrap__Z20RegisterVideoOverlayjP18VIDEO_OVERLAY_DESC(
++    UINT32 flags, VIDEO_OVERLAY_DESC* d) {
++    if (!scroll_test::active) return __real__Z20RegisterVideoOverlayjP18VIDEO_OVERLAY_DESC(flags, d);
++    using namespace scroll_test;
++    const auto id = nextId++;
++    emit({Reg, id, d->sX, d->sY, d->sLeft, d->sTop, flags, 0});
++    if (id >= 36) return -1;
++    gVideoOverlays[id].uiBackground = id;
++    live[id] = true;
++    return id;
++}
++extern "C" BOOLEAN __real__Z18UpdateVideoOverlayP18VIDEO_OVERLAY_DESCjh(VIDEO_OVERLAY_DESC*, UINT32, BOOLEAN);
++extern "C" BOOLEAN __wrap__Z18UpdateVideoOverlayP18VIDEO_OVERLAY_DESCjh(
++    VIDEO_OVERLAY_DESC* d, UINT32 id, BOOLEAN force) {
++    if (!scroll_test::active) return __real__Z18UpdateVideoOverlayP18VIDEO_OVERLAY_DESCjh(d, id, force);
++    using namespace scroll_test;
++    if (d->uiFlags == VOVERLAY_DESC_POSITION)
++        emit({Pos, INT32(id), d->sX, d->sY, d->sLeft, d->sTop, d->uiFlags, force});
++    else if (d->uiFlags == VOVERLAY_DESC_DISABLED)
++        emit({Disabled, INT32(id), force, 0, 0, 0, d->uiFlags, d->fDisabled});
++    else emit({Other, INT32(id), 0, 0, 0, 0, d->uiFlags, force});
++    return 1;
++}
++extern "C" void __real__Z18RemoveVideoOverlayi(INT32);
++extern "C" void __wrap__Z18RemoveVideoOverlayi(INT32 id) {
++    if (!scroll_test::active) return __real__Z18RemoveVideoOverlayi(id);
++    using namespace scroll_test;
++    const bool valid = id >= 0 && id < 36 && live[id];
++    emit({valid ? Removed : Other, id, 0, 0, 0, 0, 0, 0});
++    if (valid) live[id] = false;
++}
++extern "C" bool __real__Z23UsingNewInventorySystemv();
++extern "C" bool __wrap__Z23UsingNewInventorySystemv() {
++    if (!scroll_test::active) return __real__Z23UsingNewInventorySystemv();
++    return scroll_test::newInv;
++}
++extern "C" UINT16 __real__Z13GetFontHeighti(INT32);
++extern "C" UINT16 __wrap__Z13GetFontHeighti(INT32 fontId) {
++    if (!scroll_test::active) return __real__Z13GetFontHeighti(fontId);
++    return scroll_test::font;
++}
++extern "C" BOOLEAN __real__Z34RestoreExternBackgroundRectGivenIDi(INT32);
++extern "C" BOOLEAN __wrap__Z34RestoreExternBackgroundRectGivenIDi(INT32 id) {
++    if (!scroll_test::active) return __real__Z34RestoreExternBackgroundRectGivenIDi(id);
++    scroll_test::emit({scroll_test::Restored, id, 0, 0, 0, 0, 0, 0}); return 1;
++}
++extern "C" void __real__Z32ShutDownLastQuoteTacticalTextBoxv();
++extern "C" void __wrap__Z32ShutDownLastQuoteTacticalTextBoxv() {
++    if (!scroll_test::active) return __real__Z32ShutDownLastQuoteTacticalTextBoxv();
++    scroll_test::emit({scroll_test::Quote, 0, 0, 0, 0, 0, 0, 0});
++}
++
++void scrollMatrix() {
++    using namespace scroll_test;
++    for (unsigned limit = 1; limit <= 36; ++limit) {
++        const UINT16 h = limit == 36 ? 65535 : (limit % 3 == 0 ? 1025 : limit % 3 == 1 ? 11 : 257);
++        Case c(UINT8(limit), h, limit % 2 != 0);
++        const INT32 start = limit % 2 ? 270 : 330;
++        tick(99); done(0);
++        BOOLEAN begins[36]{};
++        for (unsigned i = 0; i < limit; ++i) {
++            begins[i] = BOOLEAN((i + 1) % 3);
++            auto p = enqueue(1, begins[i]);
++            tick(100 + i); reg(i, start);
++            // TRUE am Kopf zählt vor der Schleife und erneut für die Folgezeilen.
++            INT32 gaps = begins[i] == 1;
++            for (unsigned j = 0; j <= i; ++j) {
++                INT32 y = start - INT32(j) * h - 5 * gaps;
++                y = static_cast<UINT16>(y);
++                if (y > 32767) y -= 65536;
++                pos(i - j, y);
++                gaps += begins[i - j] == 1;
++            }
++            done(0); stamp(p, i, 100 + i);
++        }
++        c.finish();
++    }
++    for (bool inv : {false, true}) for (bool high : {false, true}) {
++        Case c(2, 11, inv);
++        SCREEN_HEIGHT = UINT16((inv ? 32977 : 32917) + high);
++        enqueue(1); tick(1);
++        const INT32 expected = high ? -32768 : 32767;
++        reg(0, expected); pos(0, expected); done(0);
++        c.finish();
++    }
++    for (UINT32 now : {9999u, 10000u}) {
++        Case c(1);
++        auto p = enqueue(1); tick(5000); reg(0, 330); pos(0, 330); done(0);
++        enqueue(1); tick(now);
++        if (now == 9999) {
++            take(Removed, 0); reg(1, 330); pos(1, 330); done(0);
++        } else {
++            done(1); stamp(p, 0, 10000);
++        }
++        c.finish();
++    }
++    for (unsigned q : {0u, 1u, 9u, 10u, 11u})
++        for (bool wrap : {false, true}) for (bool past : {false, true}) {
++            Case c(2);
++            const UINT32 age = q >= 10 ? 0 : 10000 - 1000 * q;
++            if (wrap && age == 0 && !past) { c.finish(); continue; }
++            const UINT32 t = wrap ? UINT32(0xffffffffu - age / 2) : 20000u;
++            insert(t, 0); enqueue(q);
++            tick(t + age + UINT32(past));
++            if (past) take(Removed, 0);
++            if (q) { reg(1, 330); pos(1, 330); if (!past) pos(0, 319); }
++            done(q ? q - 1 : 0); c.finish();
++        }
++    for (bool hole : {false, true}) {
++        Case c(3);
++        auto bottom = enqueue(1); tick(5000); reg(0, 330); pos(0, 330); done(0);
++        enqueue(1); tick(6000); reg(1, 330); pos(1, 330); pos(0, 319); done(0);
++        enqueue(1); tick(14000); reg(2, 330); pos(2, 330); pos(1, 319); pos(0, 308); done(0);
++        enqueue(1, 1); tick(19000); take(Removed, 1); done(1); stamp(bottom, 0, 10000);
++        // Mehr Platz macht die bereits entstandene innere Lücke beim Verschieben sichtbar.
++        if (hole) gGameExternalOptions.ubMaxMessagesTactical = 4;
++        tick(hole ? 19000 : 19001); if (!hole) take(Removed, 0);
++        reg(3, 330); pos(3, 325); pos(2, 309); if (hole) pos(0, 287);
++        done(0); c.finish();
++    }
++    {
++        Case c(2);
++        auto a = enqueue(1); auto b = enqueue(1);
++        tick(0xfffffff0u); reg(0, 330); pos(0, 330); done(1);
++        tick(0xfffffff0u); reg(1, 330); pos(1, 330); pos(0, 319); done(0);
++        guiCurrentScreen = MAP_SCREEN; gGameExternalOptions.ubMaxMessagesTactical = 1;
++        guiBaseJA2Clock = 0xfffffffcu; HideMessagesDuringNPCDialogue();
++        disabled(1, true); disabled(0, true); done(0);
++        guiBaseJA2Clock = 16; UnHideMessagesDuringNPCDialogue();
++        disabled(1, false); disabled(0, false); done(0);
++        stamp(a, 0, 4); stamp(b, 1, 4);
++        guiCurrentScreen = GAME_SCREEN; gGameExternalOptions.ubMaxMessagesTactical = 2;
++        tick(10004); done(0); tick(10005); take(Removed, 1); take(Removed, 0); done(0);
++        c.finish();
++    }
++    for (unsigned guard = 0; guard < 4; ++guard) {
++        Case c(2); insert(100, 0); enqueue(1);
++        if (guard == 0) guiCurrentScreen = MAP_SCREEN;
++        if (guard == 1) gfScrollPending = 1;
++        if (guard == 2) gfScrollInertia = 1;
++        if (guard == 3) { HideMessagesDuringNPCDialogue(); disabled(0, true); done(1); }
++        fTextBoxMouseRegionCreated = fDialogueBoxDueToLastMessage = 1;
++        guiDialogueLastQuoteTime = 100; guiDialogueLastQuoteDelay = 20;
++        tick(20000); take(Quote, 0); done(1);
++        check(guiDialogueLastQuoteTime == 0 && guiDialogueLastQuoteDelay == 0, "Quote-Reset");
++        c.finish();
++    }
++    for (bool wrap : {false, true}) for (unsigned flags = 0; flags < 4; ++flags) {
++        Case c(1);
++        const UINT32 t = wrap ? 0xfffffffbu : 100u;
++        fTextBoxMouseRegionCreated = flags & 1; fDialogueBoxDueToLastMessage = (flags >> 1);
++        guiDialogueLastQuoteTime = t; guiDialogueLastQuoteDelay = 9;
++        tick(t + 9u); done(0);
++        check(guiDialogueLastQuoteTime == t && guiDialogueLastQuoteDelay == 9, "Quote bei Gleichheit");
++        tick(t + 10u); if (flags == 3) take(Quote, 0); done(0);
++        check(guiDialogueLastQuoteTime == (flags == 3 ? 0u : t) &&
++              guiDialogueLastQuoteDelay == (flags == 3 ? 0u : 9u), "Quote-Guards");
++        c.finish();
++    }
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++namespace scroll_test {
++using U8 = std::uint8_t; using U16 = std::uint16_t; using U32 = std::uint32_t;
++using I16 = std::int16_t; using I32 = std::int32_t;
++unsigned hits;
++U32 args[5];
++bool probe(Hook h, U32 a, U32 b = 0, U32 c = 0, U32 d = 0, U32 e = 0) {
++    if (hook != h || hits++ != 0) return false;
++    args[0]=a; args[1]=b; args[2]=c; args[3]=d; args[4]=e; return true;
++}
++void called(unsigned n, U32 a, U32 b = 0, U32 c = 0, U32 d = 0, U32 e = 0) {
++    record32(hits); for (auto v : args) record32(v);
++    check(hits == n && args[0]==a && args[1]==b && args[2]==c && args[3]==d && args[4]==e,
++          "Rust-Dispatch: Aufrufzahl oder Argumente");
++}
++}
++}
++extern "C" {
++using namespace scroll_test;
++Ja2MessageAge __real_ja2_save_message_age_line(I32,U32,U32,U32,U8);
++I16 __real_ja2_save_message_start_y(U16,U8);
++U8 __real_ja2_save_message_count_begin(U8,U8);
++I16 __real_ja2_save_message_line_y(I16,U32,U16,U8);
++U32 __real_ja2_save_message_resume(U32,U32,U32);
++U8 __real_ja2_save_message_quote_expired(U32,U32,U32);
++
++Ja2MessageAge __wrap_ja2_save_message_age_line(I32 q,U32 t,U32 last,U32 i,U8 n) {
++    auto r = __real_ja2_save_message_age_line(q,t,last,i,n);
++    if (probe(AgeTime,q,t,last,i,n)) r.last_update = 1234;
++    if (probe(AgeRemove,q,t,last,i,n)) r.remove = 1;
++    return r;
++}
++I16 __wrap_ja2_save_message_start_y(U16 h,U8 inv) {
++    return probe(StartY,h,inv) ? -123 : __real_ja2_save_message_start_y(h,inv);
++}
++U8 __wrap_ja2_save_message_count_begin(U8 n,U8 b) {
++    return probe(CountBegin,n,b) ? 3 : __real_ja2_save_message_count_begin(n,b);
++}
++I16 __wrap_ja2_save_message_line_y(I16 s,U32 i,U16 h,U8 n) {
++    return probe(LineY,U32(s),i,h,n) ? -321 : __real_ja2_save_message_line_y(s,i,h,n);
++}
++U32 __wrap_ja2_save_message_resume(U32 last,U32 now,U32 paused) {
++    return probe(Resume,last,now,paused) ? 4321u
++        : __real_ja2_save_message_resume(last,now,paused);
++}
++U8 __wrap_ja2_save_message_quote_expired(U32 now,U32 last,U32 delay) {
++    return probe(QuoteExpired,now,last,delay) ? 1
++        : __real_ja2_save_message_quote_expired(now,last,delay);
++}
++} // extern "C"
++
++void scrollDispatch() {
++    using namespace scroll_test;
++    const auto arm = [](Hook h) {
++        hits = 0;
++        for (auto& a : args) a = 0;
++        hook = h;
++    };
++    {
++        Case c(2);
++        auto p = enqueue(1);
++        tick(100); reg(0,330); pos(0,330); done(0);
++        stamp(p,0,100);
++        arm(AgeTime);
++        tick(110);
++        called(1,0,110,100,0,2);
++        done(0);
++        stamp(p,0,1234);
++        c.finish();
++    }
++    {
++        Case c(2);
++        insert(100,0);
++        arm(AgeRemove);
++        tick(110);
++        called(1,0,110,100,0,2);
++        take(Removed,0);
++        check(!live[0], "Rust-Dispatch: Overlay nicht entfernt");
++        done(0);
++        c.finish();
++    }
++    {
++        Case c(2);
++        enqueue(1);
++        arm(StartY);
++        tick(100);
++        called(1,480,0);
++        reg(0,-123); pos(0,-123);
++        done(0);
++        c.finish();
++    }
++    {
++        Case c(2);
++        enqueue(1,1);
++        arm(CountBegin);
++        tick(100);
++        called(2,0,1);
++        reg(0,330); pos(0,315);
++        done(0);
++        c.finish();
++    }
++    {
++        Case c(2,257);
++        enqueue(1,1);
++        arm(LineY);
++        tick(100);
++        called(1,330,0,257,1);
++        reg(0,330); pos(0,-321);
++        done(0);
++        c.finish();
++    }
++    {
++        Case c(2);
++        auto p = enqueue(1);
++        tick(100); reg(0,330); pos(0,330); done(0);
++        stamp(p,0,100);
++        guiBaseJA2Clock = 130;
++        HideMessagesDuringNPCDialogue();
++        disabled(0,true); done(0);
++        arm(Resume);
++        guiBaseJA2Clock = 160;
++        UnHideMessagesDuringNPCDialogue();
++        called(1,100,160,130);
++        disabled(0,false);
++        check(fScrollMessagesHidden == 0, "Rust-Dispatch: Anzeige bleibt verborgen");
++        done(0);
++        stamp(p,0,4321);
++        c.finish();
++    }
++    {
++        Case c(2);
++        fTextBoxMouseRegionCreated = fDialogueBoxDueToLastMessage = 1;
++        guiDialogueLastQuoteTime = 100;
++        guiDialogueLastQuoteDelay = 20;
++        arm(QuoteExpired);
++        tick(110);
++        called(1,110,100,20);
++        take(Quote,0);
++        check(guiDialogueLastQuoteTime == 0 && guiDialogueLastQuoteDelay == 0,
++              "Rust-Dispatch: Quote-Timer nicht zurückgesetzt");
++        done(0);
++        c.finish();
++    }
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide boundary");
+         Temporary temporary; mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
++        recording = argc == 2 && !std::strcmp(argv[1], "--scroll-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--scroll"))) {
++            scrollMatrix();
++            if (!recording)
++                std::cout << "PASS: " << checks << " scroll checks digest=0x" << std::hex << digest << "\n";
++            return 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--scroll-dispatch")) {
++            scrollDispatch();
++            std::cout << "PASS: " << checks << " scroll dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--route-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--route"))) {
+             routeMatrix();

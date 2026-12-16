@@ -1,0 +1,426 @@
+diff --git a/sgp/NativeFileMan.cpp b/sgp/NativeFileMan.cpp
+index 69aacf3..9edc801 100644
+--- a/sgp/NativeFileMan.cpp
++++ b/sgp/NativeFileMan.cpp
+@@ -2,6 +2,9 @@
+ 
+ 
+ #include "native_fileman.h"
++#ifdef P710_RUST_FILEMAN
++#include "ja2_file.h"
++#endif
+ #include "FileManBackend.h"
+ #include "native_text.h"
+ #include <vfs/Core/vfs.h>
+@@ -29,7 +32,12 @@ BOOLEAN currentEntry(GETFILESTRUCT* output) {
+     const std::string name = file->getName().to_string();
+     const auto size = file->getSize();
+     GETFILESTRUCT result{};
++#ifdef P710_RUST_FILEMAN
++    if (!ja2_file_entry(size,name.size(),sizeof(result.zFileName)) ||
++        !copyPath(result.zFileName,sizeof(result.zFileName),name)) {
++#else
+     if (size > std::numeric_limits<UINT32>::max() || !copyPath(result.zFileName, sizeof(result.zFileName), name)) {
++#endif
+         fileIterator.reset();
+         return FALSE;
+     }
+@@ -98,7 +106,11 @@ UINT32 FileSize(const char* filename) {
+         auto* file = getVFS()->getFile(vfs::Path(filename));
+         if (!file) return 0;
+         const auto size = file->getSize();
++#ifdef P710_RUST_FILEMAN
++        return ja2_file_size(size);
++#else
+         return size <= std::numeric_limits<UINT32>::max() ? static_cast<UINT32>(size) : 0;
++#endif
+     } catch (...) { return 0; }
+ }
+ BOOLEAN SetFileManCurrentDirectory(const char* directory) {
+@@ -147,6 +159,19 @@ BOOLEAN SoundFileExists(const char* filename, char* found, std::size_t capacity)
+     if (!valid(filename) || !found || capacity < 5) return FALSE;
+     try {
+         const std::string stem(filename);
++#ifdef P710_RUST_FILEMAN
++        for (UINT32 attempt=0;attempt<3;++attempt) {
++            const auto part=ja2_file_extension(stem.size(),capacity,attempt);
++            if (!part.ok) return FALSE;
++            std::string candidate=stem;
++            candidate.append(reinterpret_cast<const char*>(part.extension),sizeof(part.extension));
++            if (FileExists(candidate.c_str())) return copyPath(found,capacity,candidate);
++            if (part.last) {
++                copyPath(found,capacity,candidate);
++                break;
++            }
++        }
++#else
+         if (stem.size() > capacity - 5) return FALSE;
+         for (const char* extension : {".mp3", ".ogg", ".wav"}) {
+             const std::string candidate = stem + extension;
+@@ -156,6 +181,7 @@ BOOLEAN SoundFileExists(const char* filename, char* found, std::size_t capacity)
+         }
+ 
+         copyPath(found, capacity, stem + ".wav");
++#endif
+         return FALSE;
+     } catch (...) { return FALSE; }
+ }
+@@ -190,7 +216,19 @@ bool MakeNativeWideFilePath(const std::string& prefix, const wchar_t* name,
+         std::string converted(static_cast<std::size_t>(required), '\0');
+         if (!sgp::NativeWideToUtf8(name, -1, &converted[0], converted.size())) return false;
+         converted.pop_back();
++#ifdef P710_RUST_FILEMAN
++        const auto part=[](const std::string& value) {
++            return Ja2FilePart{reinterpret_cast<const UINT8*>(value.data()),value.size()};
++        };
++        const auto a=part(prefix), b=part(converted), c=part(suffix);
++        const auto requiredPath=ja2_file_join(a,b,c,nullptr,0);
++        if (!requiredPath.ok) return false;
++        std::string path(requiredPath.bytes,'\0');
++        const auto result=ja2_file_join(a,b,c,reinterpret_cast<UINT8*>(path.data()),path.size());
++        if (!result.ok || result.bytes!=path.size()) return false;
++#else
+         std::string path = prefix + converted + suffix;
++#endif
+         output.swap(path);
+         return true;
+     } catch (...) { return false; }
+@@ -210,6 +248,15 @@ bool GetNativeFileModificationTime(const char* filename, NativeFileDateTime& out
+         if (::stat(hostPath.c_str(), &metadata) != 0 || !S_ISREG(metadata.st_mode)) return false;
+         const std::time_t seconds = metadata.st_mtime;
+         std::tm local{};
++#ifdef P710_RUST_FILEMAN
++        if (!::localtime_r(&seconds,&local)) return false;
++        static_assert(sizeof(std::time_t)<=sizeof(std::int64_t));
++        const auto value=ja2_file_date({local.tm_year,local.tm_mon,local.tm_mday,local.tm_hour,
++                                        local.tm_min,local.tm_sec,seconds,metadata.st_mtim.tv_nsec});
++        if (!value.ok) return false;
++        NativeFileDateTime result{value.year,value.month,value.day,value.hour,value.minute,value.second,
++                                  value.epoch,value.nanos};
++#else
+         if (!::localtime_r(&seconds, &local) || local.tm_year < -1899 || local.tm_year > 8099) return false;
+         NativeFileDateTime result{};
+         result.year = local.tm_year + 1900;
+@@ -221,6 +268,7 @@ bool GetNativeFileModificationTime(const char* filename, NativeFileDateTime& out
+         static_assert(sizeof(std::time_t) <= sizeof(std::int64_t), "native epoch must fit the metadata record");
+         result.epochSeconds = static_cast<std::int64_t>(seconds);
+         result.nanosecond = static_cast<INT32>(metadata.st_mtim.tv_nsec);
++#endif
+         output = result;
+         return true;
+     } catch (...) { return false; }
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index 902fbff..e79b5cf 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -270,6 +270,18 @@ if(P710_VFS)
+   target_include_directories(p710_fileman_services PUBLIC "${P710_SOURCE_ROOT}/sgp")
+   target_link_libraries(p710_fileman_services PUBLIC bfVFS)
+   add_executable(p710_native_fileman_metadata_tests native_fileman_metadata_tests.cpp)
++  add_test(NAME fileman.paths COMMAND p710_native_fileman_metadata_tests --paths)
++  if(P710_RUST_FILEMAN)
++    foreach(target IN ITEMS p710_fileman_services p710_native_fileman_metadata_tests)
++      add_dependencies(${target} p710_rust_file_header)
++      target_compile_definitions(${target} PRIVATE P710_RUST_FILEMAN)
++      target_link_libraries(${target} PUBLIC ja2_file_ffi)
++    endforeach()
++    foreach(symbol IN ITEMS join entry extension date size)
++      target_link_options(p710_native_fileman_metadata_tests PRIVATE "LINKER:--wrap=ja2_file_${symbol}")
++    endforeach()
++    add_test(NAME fileman.paths_dispatch COMMAND p710_native_fileman_metadata_tests --paths-dispatch)
++  endif()
+   target_link_libraries(p710_native_fileman_metadata_tests PRIVATE p710_fileman_services
+     p710_fileman p710_fileman_vfs bfVFS)
+   list(APPEND P710_NATIVE_TARGETS p710_fileman_services p710_native_fileman_metadata_tests)
+diff --git a/tests/native-core/native_fileman_metadata_tests.cpp b/tests/native-core/native_fileman_metadata_tests.cpp
+index d4b947e..2a9ea24 100644
+--- a/tests/native-core/native_fileman_metadata_tests.cpp
++++ b/tests/native-core/native_fileman_metadata_tests.cpp
+@@ -6,6 +6,14 @@
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+ #include <vfs/Tools/vfs_log.h>
+ #include <cstdlib>
++#include <array>
++#include <vector>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <ctime>
++#ifdef P710_RUST_FILEMAN
++#include "ja2_file.h"
++#endif
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+@@ -171,14 +179,243 @@ void directoriesAndLifecycle(const Temporary& temporary) {
+     check(!FileRead(stale, &byte, 1, nullptr) && !GetFileNext(&entry), "shutdown invalidates opaque handles and enumeration");
+     check(InitializeFileManager(nullptr) && FileExists("readonly.txt"), "service reinit preserves caller-owned VFS profiles");
+ }
++bool recording=false;
++std::uint64_t digest=14695981039346656037ULL;
++void record32(UINT32 value) {
++    digest=(digest^value)*1099511628211ULL;
++    if(recording) std::cout.write(reinterpret_cast<const char*>(&value),sizeof(value));
++}
++void record64(std::uint64_t value) {
++    record32(static_cast<UINT32>(value));
++    record32(static_cast<UINT32>(value>>32));
++}
++void recordText(const std::string& value) {
++    record64(value.size());
++    for(char ch:value) record32(static_cast<unsigned char>(ch));
++}
++
++void pathMatrix(const Temporary& temporary) {
++    for (const char* stem : {"sound", "other", "last", "absent"}) {
++        const std::string name(stem);
++        const bool exists = name != "absent";
++        const std::string tail =
++            name == "sound" ? ".mp3" : name == "other" ? ".ogg" : ".wav";
++        for (std::size_t cap = 0; cap <= 24; ++cap) {
++            for (bool alias : {false, true}) {
++                std::array<char, 32> out;
++                out.fill('~');
++                if (alias) std::memcpy(out.data(), stem, name.size() + 1);
++                auto expected = out;
++                const bool fits = cap >= name.size() + 5;
++                if (fits) {
++                    const std::string path = name + tail;
++                    std::memcpy(expected.data(), path.c_str(), path.size() + 1);
++                }
++                const bool ok = SoundFileExists(alias ? out.data() : stem, out.data(), cap) != 0;
++                record32(static_cast<UINT32>(ok));
++                recordText(std::string(out.data(), out.size()));
++                check(ok == (exists && fits) && out == expected, "sound path");
++            }
++        }
++    }
++
++    auto wide = [](std::string p, const std::wstring& name, std::string s,
++                   const std::string& utf8, int alias = 0, bool valid = true) {
++        std::string separate("old\0value", 9);
++        auto& out = alias == 1 || alias == 3 ? p : alias == 2 ? s : separate;
++        const auto& suffix = alias == 3 ? p : s;
++        const std::string expected = valid ? p + utf8 + suffix : out;
++        const bool ok = MakeNativeWideFilePath(p, name.c_str(), suffix, out);
++        record32(static_cast<UINT32>(ok));
++        recordText(out);
++        check(ok == valid && out == expected, "wide path");
++    };
++    wide("\xff/", L"\u00e9\u6c34\U0001f642", "\\\xfe",
++         u8"\u00e9\u6c34\U0001f642");
++    wide("prefix//", L"%n/%s\\..\\{0}$(literal)", "/suffix\\",
++         "%n/%s\\..\\{0}$(literal)");
++    for (std::size_t n : {std::size_t{256}, std::size_t{1024}})
++        wide(std::string(n, 'p'), std::wstring(n, L'x'), std::string(n, 's'),
++             std::string(n, 'x'));
++    for (int alias = 1; alias <= 3; ++alias)
++        wide("pre/", L"\U0001f642/%s", "\\ext", u8"\U0001f642/%s", alias);
++    const std::string nul("a\0b", 3);
++    wide(nul, L"x", "s", "", 0, false);
++    wide("p", L"x", nul, "", 0, false);
++    wide(nul, L"x", "s", "", 1, false);
++    wide("p", L"x", nul, "", 2, false);
++    wide(nul, L"x", "", "", 3, false);
++
++    check(setenv("TZ", "UTC0", 1) == 0, "set TZ");
++    tzset();
++    auto stamp = [&](const char* layer, std::int64_t seconds, long nanos) {
++        const auto path = temporary.root / layer / "shared.txt";
++        const timespec ts[2] = {{0, UTIME_OMIT}, {static_cast<time_t>(seconds), nanos}};
++        check(utimensat(AT_FDCWD, path.c_str(), ts, 0) == 0, "set mtime");
++    };
++    stamp("base", 0, 0);
++    stamp("writable", 951827696, 123456789);
++
++    auto date = [](bool ok, const NativeFileDateTime& t) {
++        record32(static_cast<UINT32>(ok));
++        for (int field : {t.year, t.month, t.day, t.hour, t.minute, t.second})
++            record32(static_cast<UINT32>(field));
++        record64(static_cast<std::uint64_t>(t.epochSeconds));
++        record32(static_cast<UINT32>(t.nanosecond));
++    };
++    NativeFileDateTime t{};
++    bool ok = GetNativeFileModificationTime("shared.txt", t);
++    date(ok, t);
++    check(ok && t.year == 2000 && t.month == 2 && t.day == 29 &&
++          t.hour == 12 && t.minute == 34 && t.second == 56 &&
++          t.epochSeconds == 951827696 && t.nanosecond == 123456789, "overlay mtime");
++
++    t.year = 1999;
++    t.month = 3;
++    t.day = 4;
++    t.hour = 5;
++    t.minute = 6;
++    t.second = 7;
++    t.epochSeconds = 8;
++    t.nanosecond = 9;
++    ok = GetNativeFileModificationTime("absent.txt", t);
++    date(ok, t);
++    check(!ok && t.year == 1999 && t.month == 3 && t.day == 4 &&
++          t.hour == 5 && t.minute == 6 && t.second == 7 &&
++          t.epochSeconds == 8 && t.nanosecond == 9, "missing mtime");
++
++    const UINT32 shared = FileSize("shared.txt"), oversized = FileSize("oversized.bin");
++    record32(shared);
++    record32(oversized);
++    check(shared == 7 && oversized == 0, "file sizes");
++
++    struct Entry { UINT32 size, attrs; };
++    std::map<std::string, Entry> entries;
++    GETFILESTRUCT item{};
++    check(GetFileFirst("*.txt", &item) != 0, "find first");
++    bool terminated = true;
++    do {
++        const auto* end = static_cast<const char*>(
++            std::memchr(item.zFileName, 0, sizeof item.zFileName));
++        if (!end) {
++            terminated = false;
++            break;
++        }
++        const Entry value{static_cast<UINT32>(item.uiFileSize),
++                          static_cast<UINT32>(item.uiFileAttribs)};
++        auto result = entries.emplace(std::string(item.zFileName, static_cast<std::size_t>(end-item.zFileName)), value);
++        if (!result.second && result.first->first == "shared.txt" &&
++            result.first->second.size == 4 && value.size == 7)
++            result.first->second = value;
++    } while (GetFileNext(&item));
++    GetFileClose(&item);
++    check(terminated, "unterminated filename");
++
++    for (const auto& pair : entries) {
++        recordText(pair.first);
++        record32(pair.second.attrs);
++        record32(pair.second.size);
++    }
++    const auto ro = entries.find("readonly.txt"), rw = entries.find("shared.txt");
++    const auto only=entries.find("upper.txt");
++    check(only!=entries.end() && only->second.size==3 && only->second.attrs==FILE_IS_NORMAL,"writable entry");
++    const auto readOnly = static_cast<UINT32>(FILE_IS_READONLY);
++    check(ro != entries.end() && ro->second.size == 4 &&
++          (ro->second.attrs & readOnly) != 0, "readonly entry");
++    check(rw != entries.end() &&
++          (rw->second.size == 4 ||
++           (rw->second.size == 7 && (rw->second.attrs & readOnly) == 0)),
++          "shared entry");
++}
++
++#ifdef P710_RUST_FILEMAN
++static_assert(sizeof(Ja2FilePart)==16 && offsetof(Ja2FilePart,len)==8);
++static_assert(sizeof(Ja2FileJoin)==16 && offsetof(Ja2FileJoin,bytes)==8);
++static_assert(sizeof(Ja2FileExtension)==12 && offsetof(Ja2FileExtension,last)==8);
++static_assert(sizeof(Ja2FileLocal)==40 && offsetof(Ja2FileLocal,epoch)==24);
++static_assert(sizeof(Ja2FileDate)==48 && offsetof(Ja2FileDate,nanos)==40);
++bool alter=false;
++unsigned joins=0, sizes=0, entries=0, extensions=0, dates=0;
++extern "C" {
++Ja2FileJoin __real_ja2_file_join(Ja2FilePart,Ja2FilePart,Ja2FilePart,uint8_t*,size_t);
++Ja2FileJoin __wrap_ja2_file_join(Ja2FilePart a,Ja2FilePart b,Ja2FilePart c,uint8_t* dst,size_t cap) {
++    auto result=__real_ja2_file_join(a,b,c,dst,cap);
++    if(alter) {
++        ++joins;
++        if(dst && result.ok && result.bytes) dst[0]='X';
++    }
++    return result;
++}
++uint32_t __real_ja2_file_size(uint64_t);
++uint32_t __wrap_ja2_file_size(uint64_t value) {
++    const auto result=__real_ja2_file_size(value);
++    if(alter && result==7) { ++sizes; return 20; }
++    return result;
++}
++uint32_t __real_ja2_file_entry(uint64_t,size_t,size_t);
++uint32_t __wrap_ja2_file_entry(uint64_t size,size_t len,size_t cap) {
++    const auto result=__real_ja2_file_entry(size,len,cap);
++    if(alter && result) { ++entries; return 0; }
++    return result;
++}
++Ja2FileExtension __real_ja2_file_extension(size_t,size_t,uint32_t);
++Ja2FileExtension __wrap_ja2_file_extension(size_t stem,size_t cap,uint32_t attempt) {
++    auto result=__real_ja2_file_extension(stem,cap,attempt);
++    if(alter && result.ok && !std::memcmp(result.extension,".mp3",4)) {
++        ++extensions;
++        std::memcpy(result.extension,".ogg",4);
++    }
++    return result;
++}
++Ja2FileDate __real_ja2_file_date(Ja2FileLocal);
++Ja2FileDate __wrap_ja2_file_date(Ja2FileLocal value) {
++    auto result=__real_ja2_file_date(value);
++    if(alter && result.ok) { ++dates; result.year=42; }
++    return result;
++}
++}
++
++void pathDispatch() {
++    check(ja2_file_entry(UINT32_MAX,259,260) && !ja2_file_entry(UINT32_MAX,260,260) &&
++          !ja2_file_entry(UINT64_C(1)<<32,1,260),"entry bounds");
++    Ja2FileLocal local{};
++    local.year=INT32_MAX;
++    check(!ja2_file_date(local).ok,"date upper bound");
++    local.year=INT32_MIN;
++    check(!ja2_file_date(local).ok,"date lower bound");
++    uint8_t bytes[]{1,2,3,4};
++    const Ja2FilePart part{bytes,2};
++    check(!ja2_file_join(part,{},{},bytes+1,2).ok && bytes[1]==2 && bytes[2]==3,"rejected overlap");
++    check(!ja2_file_join(part,{},{},bytes+2,1).ok && bytes[2]==3,"short destination");
++    check(ja2_file_join(part,{},{},bytes+2,2).ok && bytes[2]==1 && bytes[3]==2,"adjacent destination");
++    alter=true;
++    check(FileSize("shared.txt")==20 && sizes==1,"size dispatch");
++    char sound[32]{};
++    check(SoundFileExists("sound",sound,sizeof sound) && !std::strcmp(sound,"sound.ogg") &&
++          extensions==1,"extension dispatch");
++    GETFILESTRUCT item{};
++    item.uiFileSize=99;
++    check(!GetFileFirst("*.txt",&item) && entries==1 && item.uiFileSize==99 &&
++          !GetFileNext(&item),"entry dispatch");
++    NativeFileDateTime stamp{};
++    check(GetNativeFileModificationTime("shared.txt",stamp) && stamp.year==42 && dates==1,"date dispatch");
++    std::string path;
++    check(MakeNativeWideFilePath("aa",L"b",".txt",path) && path=="Xab.txt" && joins==2,"join dispatch");
++    alter=false;
++}
++#endif
++
+ void cleanup() {
+     ShutdownFileManager(); vfs::Log::flushDeleteAll();
+     vfs::CVirtualFileSystem::shutdownVFS(); vfs::ObjectAllocator::clear();
+ }
+ }
+-int main(int argc, char**) {
++int main(int argc, char** argv) {
+     try {
+-        if (argc != 1) throw std::runtime_error("no arguments: generates its own temporary VFS fixtures");
++        const bool paths=argc==2 && !std::strcmp(argv[1],"--paths");
++        const bool dispatch=argc==2 && !std::strcmp(argv[1],"--paths-dispatch");
++        recording=argc==2 && !std::strcmp(argv[1],"--paths-record");
++        if(argc!=1 && !recording && !paths && !dispatch) return 2;
+         Temporary temporary;
+         write(temporary.root / "base/shared.txt", "base");
+         write(temporary.root / "base/readonly.txt", "base");
+@@ -197,8 +434,26 @@ int main(int argc, char**) {
+         write(temporary.root / "writable/wipe/sub/nested.txt", "retained");
+         write(temporary.root / "writable/erase/remove.txt", "remove");
+         write(temporary.root / "outside.txt", "not-mounted");
++        if(argc==2) write(temporary.root / "writable/upper.txt", "mod");
+         mount(temporary.root / "base", "base", false);
+         mount(temporary.root / "writable", "writable", true);
++        if(argc==2) {
++            check(InitializeFileManager(nullptr),"path test FileMan initialization");
++            if(paths || recording) {
++                pathMatrix(temporary);
++                if(!recording) std::cout<<"PASS: "<<checks<<" path checks digest=0x"<<std::hex<<digest<<"\n";
++            }
++#ifdef P710_RUST_FILEMAN
++            else {
++                pathDispatch();
++                std::cout<<"PASS: "<<checks<<" path dispatch checks\n";
++            }
++#else
++            else { cleanup(); return 2; }
++#endif
++            cleanup();
++            return std::cout ? 0 : 1;
++        }
+         metadataAndIO(temporary); enumerationAndSound(); directoriesAndLifecycle(temporary); cleanup();
+         std::cout << "PASS: " << checks << " native FileMan metadata/service assertions; owned temporary fixtures only\n";
+         return 0;

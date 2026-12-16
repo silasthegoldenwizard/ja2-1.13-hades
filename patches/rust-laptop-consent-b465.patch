@@ -1,0 +1,547 @@
+diff --git a/Laptop/AimMembers.cpp b/Laptop/AimMembers.cpp
+index 51330ce..75db6b9 100644
+--- a/Laptop/AimMembers.cpp
++++ b/Laptop/AimMembers.cpp
+@@ -4,7 +4,7 @@
+ 	#include "laptop.h"
+ 	#include "AimMembers.h"
+ #ifdef P710_RUST_LAPTOP
+-#include "ja2_laptop.h"
++#include "NativeConsent.h"
+ #endif
+ 	#include "aim.h"
+ 	#include "Utilities.h"
+@@ -3230,6 +3230,38 @@ UINT8 WillMercAcceptCall()
+ 
+ BOOLEAN CanMercBeHired()
+ {
++#ifdef P710_RUST_LAPTOP
++	static_assert(NUMBER_HATED_MERCS_ONTEAM == 6);
++	static constexpr UINT16 lines[] = {
++		0,
++		QUOTE_LAME_REFUSAL,
++		QUOTE_JOINING_CAUSE_BUDDY_1_ON_TEAM,
++		QUOTE_JOINING_CAUSE_BUDDY_2_ON_TEAM,
++		QUOTE_JOINING_CAUSE_BUDDY_3_ON_TEAM,
++		QUOTE_JOINING_CAUSE_BUDDY_4_ON_TEAM,
++		QUOTE_JOINING_CAUSE_BUDDY_5_ON_TEAM,
++		QUOTE_JOINING_CAUSE_LEARNED_TO_LIKE_BUDDY_ON_TEAM,
++		QUOTE_HATED_1_ON_TEAM,
++		QUOTE_HATED_2_ON_TEAM,
++		QUOTE_HATED_3_ON_TEAM,
++		QUOTE_HATED_4_ON_TEAM,
++		QUOTE_HATED_5_ON_TEAM,
++		QUOTE_LEARNED_TO_HATE_MERC_ON_TEAM,
++		QUOTE_HATED_1_ON_TEAM_LONGTIMETOHATE,
++		QUOTE_HATED_2_ON_TEAM_LONGTIMETOHATE,
++		QUOTE_HATED_3_ON_TEAM_LONGTIMETOHATE,
++		QUOTE_HATED_4_ON_TEAM_LONGTIMETOHATE,
++		QUOTE_HATED_5_ON_TEAM_LONGTIMETOHATE,
++		QUOTE_DEATH_RATE_REFUSAL,
++		QUOTE_REPUTATION_REFUSAL
++	};
++	StopMercTalking();
++	const auto result = ResolveMercConsent(gbCurrentSoldier, false);
++	if (result.detail >= sizeof(lines) / sizeof(lines[0])) return FALSE;
++	if (result.action == 9) WaitForMercToFinishTalkingOrUserToClick();
++	if (result.detail) InitVideoFaceTalking(gbCurrentSoldier, lines[result.detail]);
++	return result.action == 8;
++#else
+ 	UINT8	bMercID;
+ 	BOOLEAN fRetVal = FALSE;
+ 	BOOLEAN	fBuddyOnTeam=FALSE;
+@@ -3434,6 +3466,7 @@ BOOLEAN CanMercBeHired()
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/Laptop/NativeConsent.h b/Laptop/NativeConsent.h
+new file mode 100644
+index 0000000..c633b7b
+--- /dev/null
++++ b/Laptop/NativeConsent.h
+@@ -0,0 +1,55 @@
++#pragma once
++
++#include "ja2_laptop.h"
++#include "Soldier Profile.h"
++#include "Soldier Add.h"
++#include "Merc Hiring.h"
++#include "Strategic Status.h"
++
++namespace
++{
++Ja2LaptopConsent ResolveMercConsent(UINT8 id, bool buddyOnly)
++{
++    static_assert(NUM_PROFILES == 255);
++    static_assert(sizeof(Ja2LaptopRelations) == 20 && sizeof(Ja2LaptopConsent) == 4);
++    const auto& p = gMercProfiles[id];
++    Ja2LaptopRelations data{};
++    for (unsigned i = 0; i < 5; ++i) {
++        data.buddies[i] = static_cast<UINT8>(p.bBuddy[i]);
++        if (!buddyOnly) {
++            data.hated[i] = static_cast<UINT8>(p.bHated[i]);
++            data.tolerance[i] = p.bHatedTime[i];
++        }
++    }
++    data.buddies[5] = p.bLearnToLike;
++    data.like_count = p.bLearnToLikeCount;
++    if (!buddyOnly) {
++        data.hated[5] = p.bLearnToHate;
++        data.hate_count = p.bLearnToHateCount;
++        data.hangover = p.ubDaysOfMoraleHangover;
++    }
++    Ja2LaptopConsent state{};
++    state.action = buddyOnly ? 10 : 0;
++    BOOLEAN reply = FALSE;
++    for (unsigned calls = 0; calls <= 24; ++calls) {
++        state = ja2_laptop_consent(data, state, reply);
++        if (state.action >= 1 && state.action <= 4 && state.detail >= NUM_PROFILES) break;
++        switch (state.action) {
++            case 1:
++            case 4: reply = IsMercDead(state.detail); break;
++            case 2:
++            case 3: reply = IsMercOnTeam(state.detail, FALSE, FALSE); break;
++            case 5:
++                if (buddyOnly) return {};
++                reply = DoesMercHaveABuddyOnTheTeam(id);
++                break;
++            case 6: reply = MercThinksDeathRateTooHigh(id); break;
++            case 7: reply = MercThinksBadReputationTooHigh(id); break;
++            case 8:
++            case 9: return state;
++            default: return {};
++        }
++    }
++    return {};
++}
++}
+diff --git a/Tactical/Soldier Profile.cpp b/Tactical/Soldier Profile.cpp
+index b7f62fc..743dc43 100644
+--- a/Tactical/Soldier Profile.cpp	
++++ b/Tactical/Soldier Profile.cpp	
+@@ -12,6 +12,9 @@
+ 	#include "Soldier Ani.h"
+ 	#include "Overhead.h"
+ 	#include "Soldier Profile.h"
++#ifdef P710_RUST_LAPTOP
++#include "NativeConsent.h"
++#endif
+ 	#include "Game Clock.h"
+ 	#include "Assignments.h"
+ 	#include "Dialogue Control.h"
+@@ -2153,6 +2156,9 @@ void UpdateSoldierPointerDataIntoProfile( BOOLEAN fPlayerMercs )
+ 
+ BOOLEAN DoesMercHaveABuddyOnTheTeam( UINT8 ubMercID )
+ {
++#ifdef P710_RUST_LAPTOP
++	return ResolveMercConsent(ubMercID, true).action == 8;
++#else
+ 	UINT8	ubCnt;
+ 	UINT8	bBuddyID;
+ 
+@@ -2186,6 +2192,7 @@ BOOLEAN DoesMercHaveABuddyOnTheTeam( UINT8 ubMercID )
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN MercIsHot( SOLDIERTYPE * pSoldier )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index d8801c8..e29e44d 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -271,9 +271,9 @@ if(P710_RUST_LAPTOP)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Laptop/laptop.cpp" "${P710_ENGINE_ROOT}/Laptop/AimSort.cpp" "${P710_ENGINE_ROOT}/Laptop/aim.cpp"
+     "${P710_ENGINE_ROOT}/Laptop/AimFacialIndex.cpp" "${P710_ENGINE_ROOT}/Laptop/AimMembers.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Laptop p710_rust_laptop_header)
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_LAPTOP>")
+-  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Merc Hiring.cpp" "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_laptop_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_laptop_header)
+ endif()
+ if(P710_RUST_SAVE)
+@@ -616,6 +616,9 @@ add_executable(p710_native_laptop_state_tests
+ target_link_libraries(p710_native_laptop_state_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_laptop_state_tests PRIVATE
++  "LINKER:--wrap=_Z17MSYS_EnableRegionP13_MOUSE_REGION"
++  "LINKER:--wrap=_Z26MercThinksDeathRateTooHighh"
++  "LINKER:--wrap=_Z30MercThinksBadReputationTooHighh"
+   "LINKER:--wrap=_Z18GetMercSwapPartnerh"
+   "LINKER:--wrap=_Z12IsMercOnTeamhhh"
+   "LINKER:--wrap=_Z16GetWorldTotalMinv"
+@@ -647,11 +650,12 @@ add_test(NAME laptop.member COMMAND p710_native_laptop_state_tests --member)
+ add_test(NAME laptop.conf COMMAND p710_native_laptop_state_tests --conf)
+ add_test(NAME laptop.noise COMMAND p710_native_laptop_state_tests --noise)
+ add_test(NAME laptop.avail COMMAND p710_native_laptop_state_tests --avail)
++add_test(NAME laptop.consent COMMAND p710_native_laptop_state_tests --consent)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+   foreach(symbol IN ITEMS bookmarks queue_init queue_open queue_last restore tab
+-      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry)
++      visit subpage show hint load title disk exit sort_init select sort aim_key page page_label face member_move member_contact member_color video_title video_frame video_speech noise_tick noise_sample noise_frame availability attitude annoyed expiry consent)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -663,6 +667,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.conf_dispatch COMMAND p710_native_laptop_state_tests --conf-dispatch)
+   add_test(NAME laptop.noise_dispatch COMMAND p710_native_laptop_state_tests --noise-dispatch)
+   add_test(NAME laptop.avail_dispatch COMMAND p710_native_laptop_state_tests --avail-dispatch)
++  add_test(NAME laptop.consent_dispatch COMMAND p710_native_laptop_state_tests --consent-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index d2ceed7..b5878e8 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -5,6 +5,11 @@
+ #include "CharProfile.h"
+ #include "GameSettings.h"
+ #include "email.h"
++#include "Dialogue Control.h"
++extern BOOLEAN CanMercBeHired();
++extern BOOLEAN gfIsShutUpMouseRegionActive, gfStopMercFromTalking;
++extern BOOLEAN gfWaitingForMercToStopTalkingOrUserToClick;
++extern MOUSE_REGION gSelectedShutUpMercRegion;
+ #include "Game Event Hook.h"
+ extern UINT8 WillMercAcceptCall();
+ extern void ResetMercAnnoyanceAtPlayer(UINT8);
+@@ -916,11 +921,14 @@ void navDispatch()
+ }
+ #endif
+ 
++bool inOffer;
++BOOLEAN offerQuery(unsigned action, UINT8 id);
+ bool memberDead;
+ unsigned memberDeadCalls;
+ 
+ extern "C" BOOLEAN __wrap__Z10IsMercDeadh(UINT8 id)
+ {
++    if (inOffer) return offerQuery(1, id);
+     check(id == gbCurrentSoldier, "contact profile");
+     ++memberDeadCalls;
+     return memberDead;
+@@ -1554,6 +1562,10 @@ extern "C" UINT8 __wrap__Z18GetMercSwapPartnerh(UINT8 id)
+ 
+ extern "C" BOOLEAN __wrap__Z12IsMercOnTeamhhh(UINT8 id, BOOLEAN here, BOOLEAN alive)
+ {
++    if (inOffer) {
++        check(!here && !alive, "team flags");
++        return offerQuery(2, id);
++    }
+     check(id == 7 && !here && !alive, "partner query");
+     ++availTeam;
+     return availPartner == 2;
+@@ -1820,6 +1832,278 @@ void availDispatch()
+ }
+ #endif
+ 
++struct Offer {
++    std::array<UINT8,6> hated{255,255,255,255,255,255}, buddies{255,255,255,255,255,255};
++    std::array<INT8,5> tolerance{};
++    INT8 hateCount = 0, likeCount = 0;
++    UINT8 hangover = 0;
++    bool death = false, bad = false, answering = false;
++    std::array<bool,255> dead{}, team{};
++};
++
++struct Verdict { bool accepted; unsigned line; unsigned queries; };
++
++const Offer* offerData;
++unsigned offerQueries, offerEnables;
++
++BOOLEAN offerQuery(unsigned action, UINT8 id)
++{
++    check(id < 255 && !confCalls && !offerEnables, "late or invalid profile query");
++    check(action <= 2 || id == gbCurrentSoldier, "offer subject");
++    ++offerQueries;
++    const bool answer = action == 1 ? offerData->dead[id] : action == 2 ? offerData->team[id]
++                      : action == 3 ? offerData->death : offerData->bad;
++    record32(action); record32(id); record32(answer);
++    return answer;
++}
++
++extern "C" BOOLEAN __wrap__Z26MercThinksDeathRateTooHighh(UINT8 id) { return offerQuery(3, id); }
++extern "C" BOOLEAN __wrap__Z30MercThinksBadReputationTooHighh(UINT8 id) { return offerQuery(4, id); }
++
++extern "C" void __wrap__Z17MSYS_EnableRegionP13_MOUSE_REGION(MOUSE_REGION* region)
++{
++    check(region == &gSelectedShutUpMercRegion && !confCalls, "offer dismissal area");
++    ++offerEnables;
++}
++
++Verdict giveOffer(const Offer& data, bool buddyOnly = false)
++{
++    static constexpr UINT16 lines[] = {
++        0,
++        QUOTE_LAME_REFUSAL,
++        QUOTE_JOINING_CAUSE_BUDDY_1_ON_TEAM,
++        QUOTE_JOINING_CAUSE_BUDDY_2_ON_TEAM,
++        QUOTE_JOINING_CAUSE_BUDDY_3_ON_TEAM,
++        QUOTE_JOINING_CAUSE_BUDDY_4_ON_TEAM,
++        QUOTE_JOINING_CAUSE_BUDDY_5_ON_TEAM,
++        QUOTE_JOINING_CAUSE_LEARNED_TO_LIKE_BUDDY_ON_TEAM,
++        QUOTE_HATED_1_ON_TEAM,
++        QUOTE_HATED_2_ON_TEAM,
++        QUOTE_HATED_3_ON_TEAM,
++        QUOTE_HATED_4_ON_TEAM,
++        QUOTE_HATED_5_ON_TEAM,
++        QUOTE_LEARNED_TO_HATE_MERC_ON_TEAM,
++        QUOTE_HATED_1_ON_TEAM_LONGTIMETOHATE,
++        QUOTE_HATED_2_ON_TEAM_LONGTIMETOHATE,
++        QUOTE_HATED_3_ON_TEAM_LONGTIMETOHATE,
++        QUOTE_HATED_4_ON_TEAM_LONGTIMETOHATE,
++        QUOTE_HATED_5_ON_TEAM_LONGTIMETOHATE,
++        QUOTE_DEATH_RATE_REFUSAL,
++        QUOTE_REPUTATION_REFUSAL
++    };
++    gbCurrentSoldier = 42;
++    auto& p = gMercProfiles[gbCurrentSoldier];
++    for (unsigned i = 0; i < 5; ++i) {
++        p.bHated[i] = data.hated[i];
++        p.bBuddy[i] = data.buddies[i];
++        p.bHatedTime[i] = data.tolerance[i];
++        record32(data.hated[i]); record32(data.buddies[i]); record32(data.tolerance[i]);
++    }
++    p.bLearnToHate = data.hated[5];
++    p.bLearnToLike = data.buddies[5];
++    p.bLearnToHateCount = data.hateCount;
++    p.bLearnToLikeCount = data.likeCount;
++    p.ubDaysOfMoraleHangover = data.hangover;
++    record32(data.hated[5]); record32(data.buddies[5]); record32(data.hateCount); record32(data.likeCount);
++    record32(data.hangover); record32(data.answering); record32(buddyOnly);
++    gfIsAnsweringMachineActive = data.answering;
++    gfIsShutUpMouseRegionActive = gfWaitingForMercToStopTalkingOrUserToClick = gfHangUpMerc = FALSE;
++    gfStopMercFromTalking = TRUE;
++    gubVideoConferencingMode = 4;
++    confCalls = confQuote = offerQueries = offerEnables = 0;
++    offerData = &data;
++    inOffer = true;
++    const bool accepted = buddyOnly ? DoesMercHaveABuddyOnTheTeam(gbCurrentSoldier) : CanMercBeHired();
++    inOffer = false;
++    offerData = nullptr;
++    const bool wait = !accepted && !buddyOnly;
++    check(offerEnables == unsigned(wait) && gfHangUpMerc == wait && gfIsShutUpMouseRegionActive == wait &&
++          gfWaitingForMercToStopTalkingOrUserToClick == wait && gfStopMercFromTalking == !wait, "offer wait");
++    check(gubVideoConferencingMode == (wait ? (data.answering ? 5 : 3) : 4), "offer mode");
++    check(confCalls <= 1 && (!wait || confCalls == 1) && (!buddyOnly || !confCalls), "offer dialogue");
++    if (confCalls) check(confProfile == gbCurrentSoldier, "offer speaker");
++    unsigned line = 0;
++    if (confCalls) {
++        const auto it = std::find(std::begin(lines) + 1, std::end(lines), confQuote);
++        check(it != std::end(lines), "offer line");
++        line = unsigned(it - lines);
++    }
++    record32(accepted); record32(offerEnables); record32(gubVideoConferencingMode);
++    record32(confCalls); record32(offerQueries);
++    return {accepted, line, offerQueries};
++}
++
++void consentMatrix() {
++    const auto expect = [](const Offer& offer, bool accepted, unsigned line,
++                           unsigned queries, bool buddyOnly = false) {
++        const Verdict actual = giveOffer(offer, buddyOnly);
++        check(actual.accepted == accepted, "offer acceptance");
++        check(actual.line == line, "offer line");
++        check(actual.queries == queries, "offer query count");
++    };
++
++    for (unsigned h = 0; h < 6; ++h) {
++        for (unsigned b = 0; b < 6; ++b) {
++            Offer o;
++            o.answering = (h + b) % 2 != 0;
++            o.team[0] = o.team[254] = true;
++            for (unsigned i = 0; i < 6; ++i) {
++                o.hated[i] = static_cast<UINT8>(i < h ? i + 1 : 0);
++                o.buddies[i] = static_cast<UINT8>(i < b ? i + 248 : 254);
++                o.team[i + 248] = o.dead[i + 248] = true;
++            }
++            expect(o, true, 2 + b, 2 * (h + b + 2));
++            expect(o, true, 0, 2 * (b + 1), true);
++        }
++    }
++
++    for (unsigned h = 0; h < 5; ++h) {
++        Offer o;
++        o.hated[h] = 0;
++        o.team[0] = o.death = o.bad = true;
++        for (int tolerance = -128; tolerance <= 127; ++tolerance) {
++            o.tolerance[h] = static_cast<INT8>(tolerance);
++            o.answering = tolerance % 2 != 0;
++            const bool accepted = tolerance >= 24;
++            expect(o, accepted, (accepted ? 14 : 8) + h, 2);
++        }
++    }
++
++    const int counts[] = {-128, -1, 0, 1, 127};
++    for (int hate : counts) {
++        for (int like : counts) {
++            Offer o;
++            o.hated[5] = 254;
++            o.buddies[5] = 0;
++            o.team[254] = o.team[0] = true;
++            o.hateCount = static_cast<INT8>(hate);
++            o.likeCount = static_cast<INT8>(like);
++            const bool hostile = hate <= 0;
++            const bool buddy = like <= 0;
++            const unsigned probes = hostile && buddy ? 4 : 2;
++            expect(o, !hostile || buddy, hostile ? (buddy ? 7 : 13) : 0, probes);
++            o.hangover = 255;
++            expect(o, false, 1, 0);
++            expect(o, buddy, 0, buddy ? 2 : 0, true);
++        }
++    }
++
++    for (unsigned flags = 0; flags < 8; ++flags) {
++        Offer o;
++        o.death = (flags & 1) != 0;
++        o.bad = (flags & 2) != 0;
++        o.answering = (flags & 4) != 0;
++        const bool accepted = !o.death && !o.bad;
++        const unsigned line = o.death ? 19 : (o.bad ? 20 : 0);
++        const unsigned fallback = o.death ? 1 : 2;
++        expect(o, accepted, line, fallback);
++        expect(o, false, 0, 0, true);
++        o.hated[0] = 253;
++        o.buddies[0] = 254;
++        expect(o, accepted, line, fallback + 3);
++        o.team[254] = true;
++        expect(o, true, 0, 4);
++        o.hangover = 1;
++        expect(o, false, 1, 0);
++        expect(o, true, 0, 2, true);
++    }
++
++    {
++        Offer o;
++        o.death = true;
++        o.hated[0] = 254;
++        o.team[254] = o.dead[254] = true;
++        check(giveOffer(o).queries == 2, "dead hostile skips team");
++        o.team[254] = o.dead[254] = false;
++        check(giveOffer(o).queries == 3, "live hostile checks team");
++        o.hated[0] = 255;
++        o.buddies[0] = 254;
++        check(giveOffer(o, true).queries == 1, "absent buddy skips dead");
++        o.team[254] = o.dead[254] = true;
++        check(giveOffer(o, true).queries == 2, "buddy teammate checks dead");
++    }
++
++    {
++        Offer o;
++        o.hated[1] = 254;
++        o.hated[3] = 0;
++        o.team[254] = o.team[0] = true;
++        o.tolerance[1] = 23;
++        o.tolerance[3] = 24;
++        expect(o, false, 9, 2);
++        o.dead[254] = true;
++        expect(o, true, 17, 3);
++        o.buddies[1] = 253;
++        o.buddies[4] = 1;
++        o.team[253] = o.team[1] = true;
++        expect(o, true, 3, 5);
++    }
++
++    {
++        Offer o;
++        for (unsigned i = 0; i < 6; ++i) {
++            o.hated[i] = static_cast<UINT8>(i);
++            o.buddies[i] = static_cast<UINT8>(249 + i);
++            o.team[249 + i] = o.dead[249 + i] = true;
++        }
++        o.team[5] = true;
++        expect(o, false, 13, 24);
++        o.team[5] = false;
++        o.dead[254] = false;
++        o.death = o.bad = o.answering = true;
++        expect(o, true, 0, 24);
++    }
++    {
++        Offer o;
++        o.hated = {2, 2, 255, 254, 254, 254};
++        o.buddies = {0, 0, 0, 9, 255, 0};
++        o.team[254] = o.team[9] = true;
++        expect(o, true, 5, 11);
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" Ja2LaptopConsent __real_ja2_laptop_consent(Ja2LaptopRelations, Ja2LaptopConsent, uint8_t);
++unsigned offerInjection, offerSteps;
++
++extern "C" Ja2LaptopConsent __wrap_ja2_laptop_consent(Ja2LaptopRelations data, Ja2LaptopConsent state, uint8_t reply)
++{
++    const auto out = __real_ja2_laptop_consent(data, state, reply);
++    if (!offerInjection) return out;
++    ++offerSteps;
++    if (offerInjection == 1) {
++        check(state.action == 10 && out.action == 9, "buddy entry");
++        return {8, 0, 0, 0};
++    }
++    if (offerInjection == 2) {
++        check(state.action == 0 && out.action == 5, "offer entry");
++        return {9, 0, 0, 19};
++    }
++    if (!state.action) {
++        check(out.action == 1 && out.detail == 42, "first query");
++        return {1, 2, 0, 254};
++    }
++    check(state.action == 1 && state.hostile == 2 && state.detail == 254 && reply == 1, "query reply");
++    return {8, 0, 0, 17};
++}
++
++void consentDispatch()
++{
++    Offer data;
++    offerInjection = 1;
++    check(giveOffer(data, true).accepted, "buddy response ignored");
++    offerInjection = 2;
++    const auto refusal = giveOffer(data);
++    check(!refusal.accepted && refusal.line == 19 && !refusal.queries, "refusal ignored");
++    offerInjection = 3;
++    data.hated[0] = 42;
++    data.hated[2] = 254;
++    data.dead[254] = true;
++    const auto join = giveOffer(data);
++    check(join.accepted && join.line == 17 && join.queries == 1 && offerSteps == 4, "consent ignored");
++}
++#endif
++
+ void webMatrix()
+ {
+     constexpr UINT8 encyclopedia =
+@@ -2459,6 +2743,12 @@ int main(int argc, char** argv) {
+             if (!recording) std::cout << "PASS: " << checks << " avail checks digest=0x" << std::hex << digest << "\n";
+             return std::cout ? 0 : 1;
+         }
++        recording = argc == 2 && !std::strcmp(argv[1], "--consent-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--consent"))) {
++            consentMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " consent checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
+ #ifdef P710_RUST_LAPTOP
+         if (argc == 2 && !std::strcmp(argv[1], "--web-dispatch")) {
+             webDispatch();
+@@ -2500,6 +2790,11 @@ int main(int argc, char** argv) {
+             std::cout << "PASS: " << checks << " avail dispatch checks\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--consent-dispatch")) {
++            consentDispatch();
++            std::cout << "PASS: " << checks << " consent dispatch checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
+             laptopDispatch();
+             std::cout << "PASS: " << checks << " laptop dispatch checks\n";

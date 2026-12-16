@@ -1,0 +1,606 @@
+diff --git a/Utils/WordWrap.cpp b/Utils/WordWrap.cpp
+index 39afa00..78055ba 100644
+--- a/Utils/WordWrap.cpp
++++ b/Utils/WordWrap.cpp
+@@ -451,8 +451,153 @@ WRAPPED_STRING *LineWrap(INT32 iFont, UINT16 usLineWidthPixels, UINT16 *pusLineW
+ //					the width of the buffer
+ //					the gap in between the lines
+ //
++#ifdef P710_RUST_LAPTOP
++namespace {
++
++struct PaintContext {
++    INT32 font;
++    const CHAR16* text;
++    UINT16 x = 0;
++    UINT16 width = 0;
++    UINT8 foreground = 0;
++    UINT8 background = 0;
++    BOOLEAN dirty = 0;
++    UINT32 flags = 0;
++    UINT32 surface = FRAME_BUFFER;
++    STR16 wrapText = nullptr;
++    WRAPPED_STRING* rows = nullptr;
++    std::exception_ptr failure;
++
++    PaintContext(INT32 font, const CHAR16* text) noexcept : font(font), text(text) {}
++    PaintContext(const PaintContext&) = delete;
++    PaintContext& operator=(const PaintContext&) = delete;
++
++    ~PaintContext() noexcept
++    {
++        if (rows != nullptr)
++            DeleteWrappedString(rows);
++    }
++
++    void check(bool success) const
++    {
++        if (failure)
++            std::rethrow_exception(failure);
++        if (!success)
++            throw std::runtime_error("Text drawing aborted");
++    }
++};
++
++uint64_t paintValues(UINT16 first, UINT16 second = 0) noexcept
++{
++    return uint64_t{first} | (uint64_t{second} << 16);
++}
++
++} // namespace
++
++extern "C" {
++static uint64_t paintEvent(void* context, uint8_t action, int32_t x, int32_t y,
++                           int32_t right, int32_t bottom) noexcept
++{
++    auto& c = *static_cast<PaintContext*>(context);
++    try {
++        switch (action) {
++        case 1:
++        case 2: {
++            INT16 px = 0, py = 0;
++            const auto height = WFGetFontHeight(c.font);
++            const auto ux = static_cast<UINT16>(x);
++            const auto uy = static_cast<UINT16>(y);
++            if (action == 1)
++                VarFindFontCenterCoordinates(ux, uy, c.width, height, c.font, &px, &py, c.text);
++            else
++                VarFindFontRightCoordinates(ux, uy, c.width, height, c.font, &px, &py, c.text);
++            return paintValues(static_cast<UINT16>(px), static_cast<UINT16>(py));
++        }
++        case 3:
++            (void)SetFont(c.font);
++            SetFontForeground(c.foreground);
++            SetFontBackground(c.background);
++            return 0;
++        case 4: {
++            const INT16 width = StringPixLength(c.text, c.font);
++            const UINT16 height = WFGetFontHeight(c.font);
++            return paintValues(static_cast<UINT16>(width), height);
++        }
++        case 5:
++            (void)ShadowVideoSurfaceRect(c.surface, x, y, right, bottom);
++            return 0;
++        case 6:
++            gprintfdirty(static_cast<INT16>(x), static_cast<INT16>(y), c.text);
++            return 0;
++        case 7:
++            mprintf(x, y, c.text);
++            return 0;
++        case 8: {
++            const UINT16 height = WFGetFontHeight(c.font);
++            const INT16 width = WFStringPixLength(c.text, c.font);
++            return paintValues(static_cast<UINT16>(width), height);
++        }
++        case 9:
++            InvalidateRegion(x, y, right, bottom);
++            return 0;
++        case 10:
++            return paintValues(static_cast<UINT16>(WFGetFontHeight(c.font)));
++        case 11: {
++            UINT16 reported = 0;
++            c.rows = gfUseSingleCharWordsForWordWrap
++                ? LineWrapForSingleCharWords(c.font, c.width, &reported, c.wrapText)
++                : LineWrap(c.font, c.width, &reported, c.wrapText);
++            c.width = reported;
++            return c.rows != nullptr;
++        }
++        case 12: {
++            auto* row = c.rows;
++            if (row == nullptr)
++                return UINT64_MAX;
++            DrawTextToScreen(row->sString, c.x, static_cast<UINT16>(y), c.width,
++                             c.font, c.foreground, c.background, c.dirty, c.flags);
++            c.rows = row->pNextWrappedString;
++            MemFree(row->sString);
++            row->sString = nullptr;
++            MemFree(row);
++            return c.rows != nullptr;
++        }
++        default:
++            return UINT64_MAX;
++        }
++    } catch (...) {
++        c.failure = std::current_exception();
++        return UINT64_MAX;
++    }
++}
++}
++
++namespace {
++
++Ja2PaintHost paintHost(PaintContext& context) noexcept
++{
++    return Ja2PaintHost{&context, &paintEvent};
++}
++
++} // namespace
++#endif
++
+ UINT16 DisplayWrappedString(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT8 ubGap, INT32 iFont, UINT8 ubColor, STR16 pString, UINT8 ubBackGroundColor, BOOLEAN fDirty, UINT32 uiFlags)
+ {
++#ifdef P710_RUST_LAPTOP
++    PaintContext context(iFont, nullptr);
++    context.x = usPosX;
++    context.width = usWidth;
++    context.foreground = ubColor;
++    context.background = ubBackGroundColor;
++    context.dirty = fDirty;
++    context.flags = uiFlags;
++    context.wrapText = pString;
++
++    const auto result = ja2_laptop_paint_rows(usPosY, ubGap, paintHost(context));
++    context.check(result != 0);
++    return static_cast<UINT16>(result);
++#else
+ 	WRAPPED_STRING *pFirstWrappedString, *pTempWrappedString;
+ 	UINT16	uiCounter=0;
+ 	UINT16	usLineWidthIfWordIsWiderThenWidth=0;
+@@ -491,6 +636,7 @@ UINT16 DisplayWrappedString(UINT16 usPosX, UINT16 usPosY, UINT16 usWidth, UINT8
+ 	}
+ 
+ 	return(uiCounter * (WFGetFontHeight(iFont) + ubGap));
++#endif
+ }
+ 
+ 
+@@ -527,6 +673,16 @@ UINT16 DeleteWrappedString(WRAPPED_STRING *pWrappedString)
+ 
+ BOOLEAN DrawTextToScreen(const CHAR16* pStr, UINT16 usLocX, UINT16 usLocY, UINT16 usWidth, INT32 iFont, UINT8 ubColor, UINT8 ubBackGroundColor, BOOLEAN fDirty, UINT32 ulFlags)
+ {
++#ifdef P710_RUST_LAPTOP
++    PaintContext context(iFont, pStr);
++    context.width = usWidth;
++    context.foreground = ubColor;
++    context.background = ubBackGroundColor;
++
++    const auto result = ja2_laptop_paint_text(usLocX, usLocY, ulFlags, fDirty, paintHost(context));
++    context.check(result != 0);
++    return TRUE;
++#else
+ 	UINT16	usPosX = 0, usPosY = 0;
+ 	UINT16	usFontHeight=0;
+ 	UINT16	usStringWidth=0;
+@@ -585,6 +741,7 @@ BOOLEAN DrawTextToScreen(const CHAR16* pStr, UINT16 usLocX, UINT16 usLocY, UINT1
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+@@ -2069,10 +2226,18 @@ INT32 GetNewTotalYPositionOfThisString( INT32 iTotalYPosition, INT32 iPageSize,
+ 
+ void ShadowText(UINT32 uiDestVSurface, const CHAR16* pString, INT32 iFont, UINT16 usPosX, UINT16 usPosY )
+ {
++#ifdef P710_RUST_LAPTOP
++    PaintContext context(iFont, pString);
++    context.surface = uiDestVSurface;
++
++    const auto result = ja2_laptop_paint_shadow(usPosX, usPosY, paintHost(context));
++    context.check(result != 0);
++#else
+ 	UINT32 uiLength = StringPixLength( pString, iFont);
+ 	UINT16 usFontHeight = WFGetFontHeight( iFont );
+ 
+ 	ShadowVideoSurfaceRect( uiDestVSurface, usPosX, usPosY, usPosX+uiLength+1, usPosY+usFontHeight+1 );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 7e59c29..1ef43d6 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -837,6 +837,7 @@ target_link_options(p710_native_laptop_state_tests PRIVATE
+   "LINKER:--wrap=_Z12IsFontLoadedi"
+   "LINKER:--wrap=_Z12gprintfdirtyssPKwz"
+   "LINKER:--wrap=_Z28VarFindFontCenterCoordinatesssssiPsS_PKwz"
++  "LINKER:--wrap=_Z27VarFindFontRightCoordinatesssssiPsS_PKwz"
+   "LINKER:--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
+   "LINKER:--wrap=_Z15StringPixLengthPKwi"
+   "LINKER:--wrap=_Z17SetFontBackgroundh"
+@@ -891,6 +892,7 @@ add_test(NAME laptop.origin COMMAND p710_native_laptop_state_tests --origin)
+ add_test(NAME laptop.wrap COMMAND p710_native_laptop_state_tests --wrap)
+ add_test(NAME laptop.trim COMMAND p710_native_laptop_state_tests --trim)
+ add_test(NAME laptop.flow COMMAND p710_native_laptop_state_tests --flow)
++add_test(NAME laptop.paint COMMAND p710_native_laptop_state_tests --paint)
+ if(P710_RUST_LAPTOP)
+   add_dependencies(p710_native_laptop_state_tests p710_rust_laptop_header)
+   target_compile_definitions(p710_native_laptop_state_tests PRIVATE P710_RUST_LAPTOP)
+@@ -912,7 +914,7 @@ if(P710_RUST_LAPTOP)
+       origin_plan origin_row
+       wrap_run
+       trim_strip trim_prefix
+-      flow_lines)
++      flow_lines paint_text paint_shadow paint_rows)
+     target_link_options(p710_native_laptop_state_tests PRIVATE "LINKER:--wrap=ja2_laptop_${symbol}")
+   endforeach()
+   add_test(NAME laptop.state_dispatch COMMAND p710_native_laptop_state_tests --dispatch)
+@@ -946,6 +948,7 @@ if(P710_RUST_LAPTOP)
+   add_test(NAME laptop.wrap_dispatch COMMAND p710_native_laptop_state_tests --wrap-dispatch)
+   add_test(NAME laptop.trim_dispatch COMMAND p710_native_laptop_state_tests --trim-dispatch)
+   add_test(NAME laptop.flow_dispatch COMMAND p710_native_laptop_state_tests --flow-dispatch)
++  add_test(NAME laptop.paint_dispatch COMMAND p710_native_laptop_state_tests --paint-dispatch)
+ endif()
+ add_executable(p710_native_strategic_event_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_event_save_tests.cpp")
+diff --git a/tests/native-core/native_laptop_state_tests.cpp b/tests/native-core/native_laptop_state_tests.cpp
+index 9ffa1e7..35bcef6 100644
+--- a/tests/native-core/native_laptop_state_tests.cpp
++++ b/tests/native-core/native_laptop_state_tests.cpp
+@@ -498,11 +498,13 @@ extern "C" BOOLEAN __wrap__Z12IsFontLoadedi(INT32 font) {
+     return trimActive ? font == 17 : __real__Z12IsFontLoadedi(font);
+ }
+ 
+-static bool wrapTracing;
++static bool wrapTracing, paintTracing;
++static std::vector<std::array<INT32, 3>> paintCalls;
+ static bool wrapThrow, wrapDrawError;
+ static UINT8 wrapShade;
+ static UINT32 wrapPrints;
+ static void wrapLog(UINT32 kind, INT32 a = 0, INT32 b = 0, const wchar_t* text = nullptr) {
++    if (paintTracing) paintCalls.push_back({static_cast<INT32>(kind), a, b});
+     record32(kind); record32(a); record32(b);
+     if (text) {
+         record32(static_cast<UINT32>(std::wcslen(text)));
+@@ -523,6 +525,15 @@ extern "C" void __wrap__Z28VarFindFontCenterCoordinatesssssiPsS_PKwz(
+     *cy = y;
+ }
+ 
++extern "C" void __wrap__Z27VarFindFontRightCoordinatesssssiPsS_PKwz(
++    INT16 x, INT16 y, INT16 w, INT16 h, INT32 font, INT16* cx, INT16* cy, const wchar_t* s, ...) {
++    if (wrapTracing) {
++        wrapLog(10, x, y, s); record32(w); record32(h); record32(font);
++    }
++    *cx = static_cast<INT16>(x + w - static_cast<INT32>(std::wcslen(s)));
++    *cy = y;
++}
++
+ struct EnvelopeIcon { UINT16 image; INT32 x, y; };
+ struct EnvelopeText { INT32 x, y, font; std::wstring s; };
+ struct EnvelopeClip { INT32 x, y, right, bottom; };
+@@ -559,6 +570,10 @@ extern "C" BOOLEAN __wrap__Z17SetFontDestBufferjiiiih(UINT32 buffer, INT32 x, IN
+     return TRUE;
+ }
+ extern "C" INT16 __wrap__Z15StringPixLengthPKwi(const wchar_t* text, INT32 font) {
++    if (paintTracing) {
++        wrapLog(11, font, 0, text);
++        return text[0] == L'#' ? -1 : static_cast<INT16>(std::wcslen(text));
++    }
+     if (trimActive) {
+         trimQueries.emplace_back(text);
+         if (trimQueries.back() == L"...") return trimDots;
+@@ -6886,12 +6901,13 @@ extern "C" UINT16 __real__Z23IanDisplayWrappedStringttthihPwhhj(
+ struct WrapRestore {
+     decltype(g_lang) lang = g_lang;
+     INT32 bold = gp10PointArialBold;
+-    bool trace = wrapTracing;
++    bool trace = wrapTracing, paint = paintTracing;
+     UINT32 count = wrapPrints;
+     ~WrapRestore() {
+         g_lang = lang;
+         gp10PointArialBold = bold;
+         wrapTracing = trace;
++        paintTracing = paint;
+         wrapPrints = count;
+     }
+ };
+@@ -7441,8 +7457,297 @@ void flowDispatch()
+ }
+ #endif
+ 
++extern "C" BOOLEAN __real__Z16DrawTextToScreenPKwtttihhhj(
++    const CHAR16*, UINT16, UINT16, UINT16, INT32, UINT8, UINT8, BOOLEAN, UINT32);
++
++namespace paint_test {
++constexpr INT32 font = 17, fg = 23, bg = 42, height = 10;
++constexpr UINT16 rowX = 40000, rowY = 65530;
++
++struct ResetWords {
++    ~ResetWords() { UseSingleCharWordsForWordWrap(false); }
++};
++
++void clear() {
++    paintCalls.clear();
++    deviceUsed = 0;
++}
++
++unsigned count(INT32 kind) {
++    unsigned n = 0;
++    for (const auto& c : paintCalls) n += c[0] == kind;
++    return n;
++}
++
++bool seen(INT32 kind, INT32 x) {
++    for (const auto& c : paintCalls) if (c[0] == kind && c[1] == x) return true;
++    return false;
++}
++
++BOOLEAN text(const CHAR16* s, UINT16 x, UINT16 y, UINT16 w, BOOLEAN dirty, UINT32 flags) {
++    return __real__Z16DrawTextToScreenPKwtttihhhj(s, x, y, w, font, fg, bg, dirty, flags);
++}
++
++void pen(UINT16 x, UINT16 y, bool dirty) {
++    unsigned n = 0;
++    for (const auto& c : paintCalls) {
++        if (c[0] != 7 && c[0] != 8) continue;
++        const bool signedCall = dirty && n == 0;
++        check(c[0] == (signedCall ? 8 : 7), "dirty/normal draw order");
++        check(c[1] == (signedCall ? INT32(INT16(x)) : INT32(x)) &&
++              c[2] == (signedCall ? INT32(INT16(y)) : INT32(y)), "draw coordinates");
++        ++n;
++    }
++    check(n == (dirty ? 2u : 1u), "draw count");
++}
++
++UINT16 rows(bool empty, UINT8 gap, UINT32 flags = 0) {
++    CHAR16 s[] = L"abc def";
++    if (empty) s[0] = 0;
++    return DisplayWrappedString(rowX, rowY, 4, gap, font, fg, s, bg, 0, flags);
++}
++
++unsigned rowDraws(UINT8 gap) {
++    unsigned n = 0;
++    UINT16 y = rowY;
++    for (const auto& c : paintCalls) {
++        if (c[0] != 7) continue;
++        check(c[1] == rowX && c[2] == y, "wrapped draw coordinates");
++        ++n;
++        y = UINT16(y + height + gap);
++    }
++    check(!count(8) && deviceUsed == 0, "plain rows have no dirty draws or device events");
++    return n;
++}
++
++void noDraw() {
++    check(!count(7) && !count(8) && deviceUsed == 0, "no draw or device event");
++}
++}
++
++void paintMatrix() {
++    using namespace paint_test;
++    const WrapRestore restore;
++    const ResetWords resetWords;
++    wrapTracing = paintTracing = true;
++    g_lang = i18n::Lang::en;
++    UseSingleCharWordsForWordWrap(false);
++    const UINT16 edge[] = {0, 32767, 32768, 65535};
++    const UINT32 high[] = {0, 64, 0x80000000u, 0xffffffc0u};
++    const BOOLEAN dirties[] = {0, 1, 7};
++    const CHAR16* const strings[] = {L"abc", L"#abc", L""};
++    for (INT32 i = 0; i < 3; ++i) {
++        const INT32 chars = i == 0 ? 3 : i == 1 ? 4 : 0;
++        const INT32 pixels = i == 1 ? -1 : chars;
++        for (UINT16 x : edge) for (UINT16 y : edge) {
++            clear();
++            ShadowText(FRAME_BUFFER, strings[i], font, x, y);
++            check(deviceUsed == 1 &&
++                  deviceEvents[0] == deviceEvent(6, FRAME_BUFFER, x, y,
++                                                UINT32(x) + UINT32(pixels) + 1, y + height + 1),
++                  "direct shadow rectangle");
++            for (UINT16 w : edge) for (UINT32 h : high)
++            for (UINT32 low = 0; low < 64; ++low) for (BOOLEAN dirty : dirties) {
++                clear();
++                const UINT32 flags = h | low;
++                const BOOLEAN ok = text(strings[i], x, y, w, dirty, flags);
++                check(ok == TRUE, "text status");
++                record32(ok);
++                if (flags & 32) {
++                    noDraw();
++                    check(paintCalls.empty(), "suppressed text setup");
++                    continue;
++                }
++                const bool left = !flags || (flags & 1);
++                const bool center = !left && (flags & 2);
++                const bool right = !left && !center && (flags & 4);
++                check(bool(count(9)) == center && bool(count(10)) == right, "alignment priority");
++                const INT32 delta = INT32(INT16(w)) - chars;
++                const UINT16 px = left ? x : center || right
++                    ? UINT16(INT32(INT16(x)) + (center ? delta / 2 : delta)) : 0;
++                const UINT16 py = left || center || right ? y : 0;
++                check(seen(1, font) && seen(2, fg) && seen(3, bg), "font and colors");
++                pen(px, py, dirty != 0);
++                unsigned d = 0;
++                if (flags & 8) {
++                    const UINT16 sx = UINT16(px - 1), sy = UINT16(py - 1);
++                    check(deviceUsed > d && deviceEvents[d++] ==
++                          deviceEvent(6, FRAME_BUFFER, sx, sy, UINT32(sx) + UINT32(pixels) + 1,
++                                      sy + height + 1), "text shadow rectangle");
++                }
++                if (flags & 16)
++                    check(deviceUsed > d && deviceEvents[d++] ==
++                          deviceEvent(3, px, py, INT32(px) + UINT16(pixels), py + height),
++                          "invalidation rectangle");
++                check(deviceUsed == d, "device event count");
++            }
++        }
++    }
++    for (bool single : {false, true}) {
++        UseSingleCharWordsForWordWrap(single);
++        for (bool empty : {false, true}) {
++            clear();
++            const UINT16 result = rows(empty, 255);
++            const unsigned n = rowDraws(255);
++            check(n == (empty ? 1u : 2u), "wrapped line count");
++            check(result == UINT16(n * (height + 255)), "wrapped height");
++            record32(result);
++            clear();
++            const UINT16 hidden = rows(empty, 255, 32);
++            noDraw();
++            check(hidden == result, "hidden wrapped height");
++            record32(hidden);
++        }
++    }
++}
++
++#ifdef P710_RUST_LAPTOP
++extern "C" {
++uint8_t __real_ja2_laptop_paint_text(uint16_t, uint16_t, uint32_t, uint8_t, Ja2PaintHost);
++uint8_t __real_ja2_laptop_paint_shadow(uint16_t, uint16_t, Ja2PaintHost);
++uint32_t __real_ja2_laptop_paint_rows(uint16_t, uint8_t, Ja2PaintHost);
++}
++
++namespace paint_dispatch_test {
++enum Entry { Text, Shadow, Rows };
++enum Mode { Observe, Change, NoContext, NoFunction };
++struct State {
++    unsigned calls[3]{}, hits{};
++    uint32_t status[3]{};
++    Entry target = Text;
++    Mode mode = Observe;
++} state;
++constexpr uint16_t referenceX = 1234, referenceY = 2345, dx = 19;
++constexpr uint8_t changedGap = 3;
++
++uint64_t shifted(void* p, uint8_t kind, int32_t x, int32_t y, int32_t r, int32_t b) {
++    const auto& host = *static_cast<const Ja2PaintHost*>(p);
++    if (x == referenceX && y == referenceY) {
++        ++state.hits;
++        x += dx;
++        if (state.target == Shadow) r += dx;
++    }
++    return host.event(host.context, kind, x, y, r, b);
++}
++
++Ja2PaintHost hostFor(Entry e, Ja2PaintHost& host) {
++    ++state.calls[e];
++    if (e != state.target) return host;
++    if (state.mode == NoContext) return {nullptr, host.event};
++    if (state.mode == NoFunction) return {host.context, nullptr};
++    if (state.mode == Change && e != Rows && host.context && host.event)
++        return {&host, shifted};
++    return host;
++}
++}
++
++extern "C" uint8_t __wrap_ja2_laptop_paint_text(
++    uint16_t x, uint16_t y, uint32_t flags, uint8_t dirty, Ja2PaintHost host) {
++    using namespace paint_dispatch_test;
++    if (state.target == Text && state.mode == Change) flags = 1;
++    return state.status[Text] = __real_ja2_laptop_paint_text(x, y, flags, dirty, hostFor(Text, host));
++}
++
++extern "C" uint8_t __wrap_ja2_laptop_paint_shadow(uint16_t x, uint16_t y, Ja2PaintHost host) {
++    using namespace paint_dispatch_test;
++    return state.status[Shadow] = __real_ja2_laptop_paint_shadow(x, y, hostFor(Shadow, host));
++}
++
++extern "C" uint32_t __wrap_ja2_laptop_paint_rows(uint16_t y, uint8_t gap, Ja2PaintHost host) {
++    using namespace paint_dispatch_test;
++    const bool change = state.target == Rows && state.mode == Change;
++    const auto raw = __real_ja2_laptop_paint_rows(y, change ? changedGap : gap, hostFor(Rows, host));
++    state.status[Rows] = raw;
++    return change && raw ? raw + 7 : raw;
++}
++
++void paintDispatch() {
++    using namespace paint_test;
++    using namespace paint_dispatch_test;
++    const WrapRestore restore;
++    const ResetWords resetWords;
++    struct ResetFaults {
++        bool draw = wrapDrawError, width = wrapThrow;
++        ~ResetFaults() { wrapDrawError = draw; wrapThrow = width; state = {}; }
++    } resetFaults;
++    wrapTracing = paintTracing = true;
++    g_lang = i18n::Lang::en;
++    UseSingleCharWordsForWordWrap(false);
++    wrapDrawError = wrapThrow = false;
++    const auto start = [](Entry e, Mode m) { clear(); state = {}; state.target = e; state.mode = m; };
++    start(Text, Change);
++    check(text(L"abc", referenceX, referenceY, 21, 0, 4) == TRUE, "mutated text status");
++    check(state.calls[Text] == 1 && state.status[Text] == 1 && state.hits, "text dispatch");
++    check(!count(10), "mutated flags bypass right alignment");
++    pen(referenceX + dx, referenceY, false);
++    start(Shadow, Change);
++    ShadowText(FRAME_BUFFER, L"abc", font, referenceX, referenceY);
++    check(state.calls[Shadow] == 1 && state.status[Shadow] == 1 && state.hits, "shadow dispatch");
++    check(deviceUsed == 1 && deviceEvents[0] ==
++          deviceEvent(6, FRAME_BUFFER, referenceX + dx, referenceY, referenceX + dx + 4, referenceY + height + 1), "shifted shadow");
++    start(Rows, Change);
++    const UINT16 result = rows(false, 255);
++    const unsigned n = rowDraws(changedGap);
++    check(state.calls[Rows] == 1 && n == 2 &&
++          state.status[Rows] == 65536u + n * (height + changedGap), "rows dispatch and raw status");
++    check(result == UINT16(n * (height + changedGap) + 7), "mutated rows result");
++    for (Entry e : {Text, Shadow, Rows}) for (Mode m : {NoContext, NoFunction}) {
++        start(e, m);
++        bool rejected = false;
++        try {
++            if (e == Text) (void)text(L"abc", referenceX, referenceY, 21, 0, 1);
++            else if (e == Shadow) ShadowText(FRAME_BUFFER, L"abc", font, referenceX, referenceY);
++            else (void)rows(false, 255);
++        } catch (const std::runtime_error&) { rejected = true; }
++        check(rejected && state.calls[e] == 1 && state.status[e] == 0, "invalid host rejected");
++        noDraw();
++    }
++    for (bool drawFault : {false, true}) {
++        start(Text, Observe);
++        wrapDrawError = drawFault;
++        wrapThrow = !drawFault;
++        bool propagated = false;
++        try { (void)text(L"abc", referenceX, referenceY, 21, 0, 1 | 16); }
++        catch (const std::runtime_error& ex) {
++            propagated = !std::strcmp(ex.what(), drawFault ? "test drawing error" : "test wrapping callback");
++        }
++        check(propagated, "original painting exception");
++        wrapDrawError = wrapThrow = false;
++        check(state.calls[Text] == 1 && state.status[Text] == 0, "callback failure status");
++        check(deviceUsed == 0, "callback failure stops before invalidation");
++        if (!drawFault) pen(referenceX, referenceY, false);
++    }
++    start(Rows, Observe);
++    wrapDrawError = true;
++    bool propagated = false;
++    try { (void)rows(false, 2); }
++    catch (const std::runtime_error& ex) {
++        propagated = !std::strcmp(ex.what(), "test drawing error");
++    }
++    wrapDrawError = false;
++    check(propagated && state.calls[Rows] == 1 && state.calls[Text] == 1 &&
++          !state.status[Rows] && !state.status[Text], "nested drawing exception");
++    noDraw();
++    start(Rows, Observe);
++    check(rows(false, 2) == 24 && rowDraws(2) == 2, "drawing after error");
++}
++#endif
++
+ int main(int argc, char** argv) {
+     try {
++        recording = argc == 2 && !std::strcmp(argv[1], "--paint-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--paint"))) {
++            paintMatrix();
++            if (!recording) std::cout << "PASS: " << checks << " paint checks digest=0x" << std::hex << digest << "\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_LAPTOP
++        if (argc == 2 && !std::strcmp(argv[1], "--paint-dispatch")) {
++            paintDispatch();
++            std::cout << "PASS: " << checks << " paint dispatch checks\n";
++            return 0;
++        }
++#endif
+         recording = argc == 2 && !std::strcmp(argv[1], "--flow-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--flow"))) {
+             flowMatrix();

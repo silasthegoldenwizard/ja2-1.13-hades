@@ -1,0 +1,864 @@
+diff --git a/sgp/NativeButtons.cpp b/sgp/NativeButtons.cpp
+index e9cda73..45a7fce 100644
+--- a/sgp/NativeButtons.cpp
++++ b/sgp/NativeButtons.cpp
+@@ -921,6 +921,220 @@ void ShutdownButtonSystem() {
+     for (INT32 id = 0; id < static_cast<INT32>(ButtonList.size()); ++id) RemoveButton(id);
+     collect();
+ }
++#ifdef P710_RUST_INPUT
++namespace {
++constexpr std::int32_t partCapacity = 40;
++constexpr std::uint64_t partSlots = (std::uint64_t{1} << partCapacity) - 1;
++static_assert(genericSkins.size() == partCapacity && genericIcons.size() == partCapacity);
++static_assert(sizeof(Ja2PartInput) == 16 && sizeof(Ja2PartReply) == 12);
++static_assert(offsetof(Ja2PartInput,index) == 8 && offsetof(Ja2PartInput,kind) == 11 &&
++              offsetof(Ja2PartInput,referenced) == 15 && offsetof(Ja2PartReply,ok) == 8);
++
++enum class PartKind : std::uint8_t { LoadSkin, LoadIcon, UnloadSkin, UnloadIcon };
++enum class PartAction : std::uint8_t { Background = 5, Fill, LoadIcon, UnloadSkin, UnloadIcon };
++
++bool partSlot(std::int32_t slot) {
++    return slot >= 0 && slot < partCapacity;
++}
++
++bool emptySkin(const GenericSkin& skin) {
++    return std::none_of(skin.images.begin(), skin.images.end(),
++                        [](HVOBJECT image) { return image != nullptr; });
++}
++
++struct PartCall {
++    explicit PartCall(PartKind kind, INT16 index = 0)
++        : input{0, index, 0, static_cast<std::uint8_t>(kind), 0, 0, 0, 0} {}
++
++    PartCall(const PartCall&) = delete;
++    PartCall& operator=(const PartCall&) = delete;
++    ~PartCall() {
++        if (input.kind == static_cast<UINT8>(PartKind::LoadSkin)) releaseSkin(skin);
++        if (icon) DeleteVideoObject(icon);
++    }
++
++    Ja2PartInput input;
++    std::array<const char*, 6> names{};
++    GenericSkin skin{};
++    HVOBJECT icon{};
++    std::exception_ptr error{};
++    unsigned completed = 0;
++    bool stopped = false;
++    bool success = false;
++};
++
++Ja2PartReply performPart(PartCall& call, std::uint8_t action, std::uint16_t frame) {
++    const auto& in = call.input;
++    const auto requested = static_cast<PartAction>(action);
++
++    switch (static_cast<PartKind>(in.kind)) {
++    case PartKind::LoadSkin: {
++        constexpr unsigned required = (1u << 1) | (1u << 3);
++        if (!in.initialized || in.closing || in.occupied == partSlots ||
++            in.index < 0 || (in.names & required) != required) return {};
++
++        if (action <= static_cast<std::uint8_t>(PartAction::Background)) {
++            const unsigned bit = 1u << action;
++            const bool background = requested == PartAction::Background;
++            if (!(in.names & bit) || call.completed != (in.names & (bit - 1)) ||
++                frame != (background ? static_cast<std::uint16_t>(in.index) : 0) ||
++                !call.names[action]) return {};
++
++            auto& object = call.skin.images[action];
++            object = loadObject(call.names[action]);
++            if (background) {
++                if (!validIndexed(object, frame)) return {};
++                const auto& tile = object->pETRLEObject[frame];
++                const auto dx = std::int32_t(tile.usWidth) + tile.sOffsetX;
++                const auto dy = std::int32_t(tile.usHeight) + tile.sOffsetY;
++                if (dx > 0 && dy > 0) call.completed |= bit;
++                else call.stopped = true;
++                return {dx, dy, 1};
++            }
++            if (!validSkin(object)) return {};
++            call.completed |= bit;
++            return {0, 0, 1};
++        }
++
++        if (requested != PartAction::Fill || frame != 8 ||
++            call.completed != in.names) return {};
++        UINT8 pixel = 0;
++        const auto off = call.skin.images[1];
++        if (!GetETRLEPixelValue(&pixel, off, frame, 0, 0)) return {};
++        call.skin.fill = off->p16BPPPalette[pixel];
++        break;
++    }
++    case PartKind::LoadIcon:
++        if (requested != PartAction::LoadIcon || frame != 0 ||
++            !in.initialized || in.closing || in.occupied == partSlots) return {};
++        call.icon = loadObject(call.names[0]);
++        if (!validIndexed(call.icon, 0)) return {};
++        break;
++
++    case PartKind::UnloadSkin:
++        if (requested != PartAction::UnloadSkin || !partSlot(in.index) ||
++            frame != static_cast<std::uint16_t>(in.index) || !in.valid ||
++            in.referenced || !genericValid(frame)) return {};
++        releaseSkin(genericSkins[frame]);
++        if (genericValid(frame)) return {};
++        break;
++
++    case PartKind::UnloadIcon:
++        if (requested != PartAction::UnloadIcon || !partSlot(in.index) ||
++            frame != static_cast<std::uint16_t>(in.index) || !in.valid ||
++            in.referenced || !genericIcons[frame]) return {};
++        if (!DeleteVideoObject(genericIcons[frame])) return {};
++        genericIcons[frame] = nullptr;
++        break;
++
++    default:
++        return {};
++    }
++
++    call.stopped = call.success = true;
++    return {0, 0, 1};
++}
++
++extern "C" {
++static Ja2PartReply visitButtonPart(void* context, std::uint8_t action,
++                                    std::uint16_t frame) noexcept {
++    if (!context) return {};
++    auto& call = *static_cast<PartCall*>(context);
++    if (call.stopped) return {};
++    try {
++        const auto reply = performPart(call, action, frame);
++        if (!reply.ok) call.stopped = true;
++        return reply;
++    } catch (...) {
++        call.error = std::current_exception();
++        call.stopped = true;
++        return {};
++    }
++}
++}
++
++std::int32_t runPart(PartCall& call) {
++    const auto result = ja2_input_gui_resource(call.input, &call, visitButtonPart);
++    if (call.error) std::rethrow_exception(call.error);
++    return result;
++}
++
++void snapshotLoad(PartCall& call) {
++    call.input.initialized = initialized;
++    call.input.closing = shutdownPending;
++    if (!call.input.initialized || call.input.closing) return;
++    for (std::int32_t slot = 0; slot < partCapacity; ++slot) {
++        const bool occupied = call.input.kind == static_cast<UINT8>(PartKind::LoadSkin)
++            ? !emptySkin(genericSkins[slot]) : genericIcons[slot] != nullptr;
++        if (occupied) call.input.occupied |= std::uint64_t{1} << slot;
++    }
++}
++
++bool canPublish(const PartCall& call, std::int32_t slot) {
++    return call.success && partSlot(slot) &&
++        !(call.input.occupied & (std::uint64_t{1} << slot));
++}
++
++BOOLEAN unloadPart(PartKind kind, INT16 index) {
++    PartCall call(kind, index);
++    if (partSlot(index)) {
++        if (kind == PartKind::UnloadSkin) {
++            call.input.valid = genericValid(static_cast<UINT32>(index));
++            if (call.input.valid)
++                call.input.referenced = genericReferenced(static_cast<UINT32>(index));
++        } else {
++            call.input.valid = genericIcons[index] != nullptr;
++            if (call.input.valid) call.input.referenced = iconReferenced(index);
++        }
++    }
++    return runPart(call) == 1 && call.success ? TRUE : FALSE;
++}
++}
++
++INT16 LoadGenericButtonImages(const char* gray, const char* off, const char* hover,
++    const char* on, const char* onHover, const char* background,
++    INT16 index, INT16 offsetX, INT16 offsetY) {
++    collect();
++    PartCall call(PartKind::LoadSkin, index);
++    call.names = {gray, off, hover, on, onHover, background};
++    for (std::size_t i = 0; i < call.names.size(); ++i)
++        if (call.names[i]) call.input.names |= static_cast<std::uint8_t>(1u << i);
++    snapshotLoad(call);
++
++    const auto slot = runPart(call);
++    if (!canPublish(call, slot) || call.completed != call.input.names ||
++        !call.skin.images[1] || !call.skin.images[3] || !emptySkin(genericSkins[slot])) return -1;
++    call.skin.backgroundIndex = static_cast<UINT16>(index);
++    call.skin.offsetX = offsetX;
++    call.skin.offsetY = offsetY;
++    genericSkins[slot] = call.skin;
++    call.skin = {};
++    return static_cast<INT16>(slot);
++}
++
++BOOLEAN UnloadGenericButtonImage(INT16 image) {
++    collect();
++    return unloadPart(PartKind::UnloadSkin, image);
++}
++
++INT16 LoadGenericButtonIcon(const char* filename) {
++    collect();
++    PartCall call(PartKind::LoadIcon);
++    call.names[0] = filename;
++    snapshotLoad(call);
++
++    const auto slot = runPart(call);
++    if (!canPublish(call, slot) || !call.icon || genericIcons[slot]) return -1;
++    genericIcons[slot] = call.icon;
++    call.icon = nullptr;
++    return static_cast<INT16>(slot);
++}
++
++BOOLEAN UnloadGenericButtonIcon(INT16 icon) {
++    collect();
++    return unloadPart(PartKind::UnloadIcon, icon);
++}
++#else
+ INT16 LoadGenericButtonImages(const char* gray,const char* off,const char* hover,const char* on,
+     const char* onHover,const char* background,INT16 index,INT16 offsetX,INT16 offsetY) {
+     collect();
+@@ -969,6 +1183,7 @@ BOOLEAN UnloadGenericButtonIcon(INT16 icon) {
+     if(!DeleteVideoObject(genericIcons[icon])) return FALSE;
+     genericIcons[icon]=nullptr; return TRUE;
+ }
++#endif
+ INT32 CreateTextButton(STR16 text,UINT32 font,INT16 fore,INT16 shadow,INT16 image,
+     INT16 x,INT16 y,INT16 width,INT16 height,INT32 type,INT16 priority,GUI_CALLBACK move,GUI_CALLBACK click) {
+ #ifdef P710_RUST_INPUT
+@@ -1010,6 +1225,72 @@ INT32 CreateTextButton(STR16 text,UINT32 font,INT16 fore,INT16 shadow,INT16 imag
+     }
+     return id;
+ }
++#ifdef P710_RUST_INPUT
++namespace {
++static_assert(sizeof(Ja2GuiIconPlan) == 16);
++
++enum class IconSource : std::uint8_t { Detach = 1, Generic, External };
++enum class IconBind : std::uint8_t { Create, Specify };
++
++HVOBJECT lookupPartIcon(const Ja2GuiIconPlan& plan) {
++    switch (static_cast<IconSource>(plan.source)) {
++    case IconSource::Generic:
++        return partSlot(plan.icon) ? genericIcons[plan.icon] : nullptr;
++    case IconSource::External: {
++        if (plan.icon < 0) return nullptr;
++        HVOBJECT object = nullptr;
++        return GetVideoObject(&object, static_cast<UINT32>(plan.icon)) ? object : nullptr;
++    }
++    default:
++        return nullptr;
++    }
++}
++}
++
++INT32 CreateIconButton(INT16 icon, INT16 frame, INT16 image, INT16 x, INT16 y,
++    INT16 width, INT16 height, INT32 type, INT16 priority, GUI_CALLBACK move,
++    GUI_CALLBACK click) {
++    const auto plan = ja2_input_gui_bind_icon(static_cast<std::uint8_t>(IconBind::Create),
++        static_cast<std::uint32_t>(type), icon, frame, 0, 0);
++    if (plan.source != static_cast<std::uint8_t>(IconSource::Generic) ||
++        !plan.attach || plan.frame < 0 ||
++        !validIndexed(lookupPartIcon(plan), static_cast<UINT16>(plan.frame))) return -1;
++
++    const INT32 id = CreateTextButton(nullptr, 0, 0, -1, image, x, y, width, height,
++                                     type, priority, move, click);
++    if (GUI_BUTTON* b = live(id)) {
++        b->iIconID = plan.icon;
++        b->usIconIndex = plan.frame;
++    }
++    return id;
++}
++
++BOOLEAN SpecifyButtonIcon(INT32 id, INT32 icon, UINT16 frame, INT8 x, INT8 y, BOOLEAN) {
++    GUI_BUTTON* b = live(id);
++    if (!b) return FALSE;
++
++    const auto plan = ja2_input_gui_bind_icon(static_cast<std::uint8_t>(IconBind::Specify),
++        b->uiFlags, icon, frame, x, y);
++    if (plan.source == static_cast<std::uint8_t>(IconSource::Detach)) {
++        b->iIconID = plan.icon;
++        b->usIconIndex = plan.frame;
++        b->uiFlags |= plan.flags & BUTTON_DIRTY;
++        return FALSE;
++    }
++
++    const auto object = lookupPartIcon(plan);
++    if (!plan.attach || plan.frame < 0 ||
++        !validIndexed(object, static_cast<UINT16>(plan.frame))) return FALSE;
++
++    b->iIconID = plan.icon;
++    b->usIconIndex = plan.frame;
++    b->bIconXOffset = plan.x;
++    b->bIconYOffset = plan.y;
++    b->fShiftImage = plan.shift;
++    b->uiFlags |= plan.flags & BUTTON_DIRTY;
++    return TRUE;
++}
++#else
+ INT32 CreateIconButton(INT16 icon,INT16 frame,INT16 image,INT16 x,INT16 y,INT16 width,INT16 height,
+     INT32 type,INT16 priority,GUI_CALLBACK move,GUI_CALLBACK click) {
+     if(icon<0 || icon>=MAX_BUTTON_ICONS || frame<0 || !validIndexed(genericIcons[icon],static_cast<UINT16>(frame))) return -1;
+@@ -1028,6 +1309,7 @@ BOOLEAN SpecifyButtonIcon(INT32 id,INT32 icon,UINT16 frame,INT8 x,INT8 y,BOOLEAN
+ 
+     b->fShiftImage=TRUE;b->uiFlags|=BUTTON_DIRTY;return TRUE;
+ }
++#endif
+ void SpecifyButtonTextWrappedWidth(INT32 id,INT16 width) {
+ #ifdef P710_RUST_INPUT
+     Ja2GuiEdit edit{}; edit.a=width;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index fb27778..6ca81cc 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -1024,6 +1024,12 @@ if(P710_IMAGES)
+     add_test(NAME input.repaint_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint)
+     target_link_options(p710_native_generic_button_tests PRIVATE
+       "LINKER:--wrap=_Z15StringPixLengthPKwi" "LINKER:--wrap=_ZN3sgp18DrawNativeFontTextEiiPKwb")
++    target_link_options(p710_native_generic_button_tests PRIVATE
++      "LINKER:--wrap=_Z14GetVideoObjectPP12TAG_HVOBJECTj"
++      "LINKER:--wrap=_Z17CreateVideoObjectP12VOBJECT_DESC"
++      "LINKER:--wrap=_Z17DeleteVideoObjectP12TAG_HVOBJECT"
++      "LINKER:--wrap=_Z18GetETRLEPixelValuePhP12TAG_HVOBJECTttt")
++    add_test(NAME input.parts_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --parts)
+     add_test(NAME input.style_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --style)
+     add_test(NAME input.canvas_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --canvas)
+     target_link_options(p710_native_generic_button_tests PRIVATE
+@@ -1034,16 +1040,18 @@ if(P710_IMAGES)
+       "LINKER:--wrap=_Z39Blt8BPPDataTo16BPPBufferTransparentClipPtjP12TAG_HVOBJECTiitP7SGPRect")
+     add_test(NAME input.caption_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption)
+     add_test(NAME input.decor_matrix COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor)
+-    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix input.canvas_matrix input.style_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++    set_tests_properties(input.layout_matrix input.repaint_matrix input.decor_matrix input.caption_matrix input.canvas_matrix input.style_matrix input.parts_matrix PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     if(P710_RUST_INPUT)
+       add_dependencies(p710_native_generic_button_tests p710_rust_input_header)
+       target_compile_definitions(p710_native_generic_button_tests PRIVATE P710_RUST_INPUT)
+-      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap draw forced style create)
++      foreach(symbol IN ITEMS clip label line icon frame skin paint overlay tiles pixels ink wrap draw forced style create resource bind_icon)
+         target_link_options(p710_native_generic_button_tests PRIVATE "LINKER:--wrap=ja2_input_gui_${symbol}")
+       endforeach()
+       add_test(NAME input.layout_abi COMMAND p710_native_generic_button_tests --layout-abi)
+       add_test(NAME input.layout_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --layout-dispatch)
+       add_test(NAME input.repaint_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --repaint-dispatch)
++      add_test(NAME input.parts_abi COMMAND p710_native_generic_button_tests --parts-abi)
++      add_test(NAME input.parts_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --parts-dispatch)
+       add_test(NAME input.style_abi COMMAND p710_native_generic_button_tests --style-abi)
+       add_test(NAME input.style_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --style-dispatch)
+       add_test(NAME input.canvas_abi COMMAND p710_native_generic_button_tests --canvas-abi)
+@@ -1052,7 +1060,7 @@ if(P710_IMAGES)
+       add_test(NAME input.caption_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --caption-dispatch)
+       add_test(NAME input.decor_abi COMMAND p710_native_generic_button_tests --decor-abi)
+       add_test(NAME input.decor_dispatch COMMAND p710_native_generic_button_tests "${layout_inputs}" --decor-dispatch)
+-      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch input.canvas_dispatch input.style_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
++      set_tests_properties(input.layout_dispatch input.repaint_dispatch input.decor_dispatch input.caption_dispatch input.canvas_dispatch input.style_dispatch input.parts_dispatch PROPERTIES FIXTURES_REQUIRED generic_button_inputs)
+     endif()
+     add_executable(p710_native_game_mouse_tests native_game_mouse_tests.cpp)
+     target_link_libraries(p710_native_game_mouse_tests PRIVATE p710_ui p710_input p710_video
+diff --git a/tests/native-core/native_generic_button_tests.cpp b/tests/native-core/native_generic_button_tests.cpp
+index 3fb136f..8cda5df 100644
+--- a/tests/native-core/native_generic_button_tests.cpp
++++ b/tests/native-core/native_generic_button_tests.cpp
+@@ -1739,6 +1739,464 @@ void styleMatrix(INT32 font) {
+     check(unloaded, "cleanup");
+ }
+ 
++struct partsException { UINT32 after; };
++struct partsCounts {
++    UINT32 creates=0, made=0, deletes=0, freed=0, reads=0, readOK=0;
++    UINT32 lookups=0, lookupOK=0, index=0, frame=0, x=0, y=0;
++    bool failRead=false, throwSecond=false, throwRead=false;
++};
++partsCounts* partsActive=nullptr;
++struct partsScope {
++    partsCounts* prior;
++    explicit partsScope(partsCounts* next) : prior(partsActive) { partsActive=next; }
++    ~partsScope() { partsActive=prior; }
++};
++extern "C" {
++HVOBJECT __real__Z17CreateVideoObjectP12VOBJECT_DESC(VOBJECT_DESC*);
++BOOLEAN __real__Z17DeleteVideoObjectP12TAG_HVOBJECT(HVOBJECT);
++BOOLEAN __real__Z18GetETRLEPixelValuePhP12TAG_HVOBJECTttt(UINT8*,HVOBJECT,UINT16,UINT16,UINT16);
++BOOLEAN __real__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT*,UINT32);
++
++HVOBJECT __wrap__Z17CreateVideoObjectP12VOBJECT_DESC(VOBJECT_DESC* d) {
++    partsScope pause(nullptr);
++    if(pause.prior && pause.prior->throwSecond && pause.prior->made==1) throw partsException{1};
++    auto p=__real__Z17CreateVideoObjectP12VOBJECT_DESC(d);
++    if(auto* c=pause.prior) { ++c->creates; c->made+=p!=nullptr; }
++    return p;
++}
++BOOLEAN __wrap__Z17DeleteVideoObjectP12TAG_HVOBJECT(HVOBJECT p) {
++    partsScope pause(nullptr);
++    auto ok=__real__Z17DeleteVideoObjectP12TAG_HVOBJECT(p);
++    if(auto* c=pause.prior) { ++c->deletes; c->freed+=ok!=FALSE; }
++    return ok;
++}
++BOOLEAN __wrap__Z18GetETRLEPixelValuePhP12TAG_HVOBJECTttt(
++    UINT8* out, HVOBJECT p, UINT16 frame, UINT16 x, UINT16 y) {
++    partsScope pause(nullptr);
++    auto* c=pause.prior;
++    if(c) {
++        ++c->reads; c->frame=frame; c->x=x; c->y=y;
++        if(c->throwRead) throw partsException{c->made};
++        if(c->failRead) return FALSE;
++    }
++    auto ok=__real__Z18GetETRLEPixelValuePhP12TAG_HVOBJECTttt(out,p,frame,x,y);
++    if(c) c->readOK+=ok!=FALSE;
++    return ok;
++}
++BOOLEAN __wrap__Z14GetVideoObjectPP12TAG_HVOBJECTj(HVOBJECT* p, UINT32 id) {
++    partsScope pause(nullptr);
++    auto ok=__real__Z14GetVideoObjectPP12TAG_HVOBJECTj(p,id);
++    if(auto* c=pause.prior) { ++c->lookups; c->lookupOK+=ok!=FALSE; c->index=id; }
++    return ok;
++}
++}
++template<class F> partsCounts partsObserve(F f, bool failRead=false) {
++    partsCounts c;
++    c.failRead=failRead;
++    { partsScope scope(&c); f(); }
++    for(auto n:{c.creates,c.made,c.deletes,c.freed,c.reads,c.readOK,c.lookups,c.lookupOK})
++        captionWord(n);
++    return c;
++}
++void partsExpect(const partsCounts& c, UINT32 calls, UINT32 made, UINT32 freed,
++                 UINT32 reads=0, UINT32 readOK=0) {
++    check(c.creates==calls && c.made==made && c.deletes==freed && c.freed==freed &&
++          c.reads==reads && c.readOK==readOK && c.lookups==0,"parts resource traffic");
++    if(reads) check(c.frame==8 && c.x==0 && c.y==0,"parts fill sample");
++}
++struct partsOwned {
++    std::array<INT16,40> skins, icons;
++    INT16 extraSkin=-1, extraIcon=-1;
++    INT32 generic=-1, quick=-1, frames=-1;
++    UINT32 video=0;
++    bool hasVideo=false;
++    partsOwned() { skins.fill(-1); icons.fill(-1); }
++    ~partsOwned() {
++        if(quick>=0) RemoveButton(quick);
++        if(generic>=0) RemoveButton(generic);
++        if(frames>=0) UnloadButtonImage(frames);
++        if(hasVideo) DeleteVideoObjectFromIndex(video);
++        if(extraIcon>=0) UnloadGenericButtonIcon(extraIcon);
++        if(extraSkin>=0) UnloadGenericButtonImage(extraSkin);
++        for(auto i:icons) if(i>=0) UnloadGenericButtonIcon(i);
++        for(auto i:skins) if(i>=0) UnloadGenericButtonImage(i);
++    }
++};
++std::array<UINT32,7> partsState(const GUI_BUTTON& b) {
++    std::array<UINT32,7> s{static_cast<UINT32>(b.iIconID),static_cast<UINT32>(b.usIconIndex),
++        static_cast<UINT32>(b.bIconXOffset),static_cast<UINT32>(b.bIconYOffset),
++        static_cast<UINT32>(b.fShiftImage),static_cast<UINT32>(b.uiFlags),
++        static_cast<UINT32>(b.ImageNum)};
++    for(auto n:s) captionWord(n);
++    return s;
++}
++void partsDetach(INT32 id, const GUI_BUTTON& b) {
++    UnMarkButtonDirty(id);
++    const auto before=partsState(b);
++    const auto ok=SpecifyButtonIcon(id,-1,65535,11,12,FALSE);
++    captionWord(ok); partsState(b);
++    check(ok==FALSE && b.iIconID==-1 &&
++          b.usIconIndex==static_cast<decltype(b.usIconIndex)>(-1),"parts detach sentinel");
++    check(static_cast<UINT32>(b.bIconXOffset)==before[2] &&
++          static_cast<UINT32>(b.bIconYOffset)==before[3] &&
++          static_cast<UINT32>(b.fShiftImage)==before[4] &&
++          b.uiFlags==(before[5]|BUTTON_DIRTY),"parts detach state");
++}
++void partsMatrix(INT32) {
++    partsOwned r;
++    const char *off="generic_off.sti", *on="generic_on.sti", *shortSkin="generic_short.sti",
++               *bg="generic_background.sti", *icon="generic_icon.sti", *missing="missing.sti";
++    const auto minimal=[&]{ return LoadGenericButtonImages(nullptr,off,nullptr,on,nullptr,nullptr,0,0,0); };
++    struct partsCase {
++        const char *gray,*off,*hover,*on,*onHover,*bg;
++        INT16 index;
++        UINT32 calls,made;
++        bool force;
++    };
++    for(const auto& t : std::array<partsCase,9>{{
++        {off,nullptr,off,on,on,bg,0,0,0,false}, {off,off,off,nullptr,on,bg,0,0,0,false},
++        {off,off,off,on,on,bg,-1,0,0,false}, {off,shortSkin,off,on,on,bg,0,2,2,false},
++        {off,off,off,missing,on,bg,0,4,3,false}, {off,off,off,on,shortSkin,bg,0,5,5,false},
++        {off,off,off,on,on,missing,0,6,5,false}, {off,off,off,on,on,bg,1,6,6,false},
++        {off,off,off,on,on,bg,0,6,6,true}
++    }}) {
++        const auto c=partsObserve([&]{ r.extraSkin=LoadGenericButtonImages(
++            t.gray,t.off,t.hover,t.on,t.onHover,t.bg,t.index,1,2); },t.force);
++        captionWord(r.extraSkin); check(r.extraSkin==-1,"parts reject skin");
++        partsExpect(c,t.calls,t.made,t.made,t.force?1:0);
++    }
++    partsExpect(partsObserve([&]{ r.skins[0]=LoadGenericButtonImages(off,off,off,on,on,bg,0,1,2); }),
++                6,6,0,1,1);
++    partsExpect(partsObserve([&]{
++        for(int i=1;i<40;++i) r.skins[i]=minimal();
++        for(auto& i:r.icons) i=LoadGenericButtonIcon(icon);
++    }),118,118,0,39,39);
++    for(INT16 i=0;i<40;++i) {
++        captionWord(r.skins[i]); captionWord(r.icons[i]);
++        check(r.skins[i]==i && r.icons[i]==i,"parts slot order");
++    }
++    partsExpect(partsObserve([&]{ r.extraSkin=minimal(); r.extraIcon=LoadGenericButtonIcon(icon); }),0,0,0);
++    captionWord(r.extraSkin); captionWord(r.extraIcon);
++    check(r.extraSkin==-1 && r.extraIcon==-1,"parts exhausted");
++    for(int i:{23,7}) {
++        BOOLEAN s=FALSE,k=FALSE;
++        partsExpect(partsObserve([&]{
++            if((s=UnloadGenericButtonImage(r.skins[i]))) r.skins[i]=-1;
++            if((k=UnloadGenericButtonIcon(r.icons[i]))) r.icons[i]=-1;
++        }),0,0,3);
++        check(s && k,"parts open holes");
++    }
++    for(int i:{7,23}) {
++        partsExpect(partsObserve([&]{ r.skins[i]=minimal(); r.icons[i]=LoadGenericButtonIcon(icon); }),
++                    3,3,0,1,1);
++        captionWord(r.skins[i]); captionWord(r.icons[i]);
++        check(r.skins[i]==i && r.icons[i]==i,"parts first free");
++    }
++
++    r.generic=CreateIconButton(r.icons[0],0,r.skins[0],2,2,12,8,0,31,nullptr,nullptr);
++    captionWord(r.generic); check(r.generic>=0,"parts create generic");
++    auto* g=GetButtonPtr(r.generic);
++    check(g && (g->uiFlags&BUTTON_GENERIC) && g->ImageNum==0 &&
++          g->iIconID==0 && g->usIconIndex==0,"parts generic initial state");
++    partsState(*g);
++    BOOLEAN s=FALSE,k=FALSE,ok=FALSE;
++    partsExpect(partsObserve([&]{ s=UnloadGenericButtonImage(0); k=UnloadGenericButtonIcon(0); }),0,0,0);
++    captionWord(s); captionWord(k); check(!s && !k,"parts live references");
++    partsDetach(r.generic,*g);
++    partsExpect(partsObserve([&]{ if((k=UnloadGenericButtonIcon(0))) r.icons[0]=-1; }),0,0,1);
++    check(k,"parts detach releases icon reference");
++    partsExpect(partsObserve([&]{ r.icons[0]=LoadGenericButtonIcon(icon); }),1,1,0);
++    captionWord(r.icons[0]); check(r.icons[0]==0,"parts reuse detached icon slot");
++    UnMarkButtonDirty(r.generic);
++    partsExpect(partsObserve([&]{ ok=SpecifyButtonIcon(r.generic,0,0,2,1,FALSE); }),0,0,0);
++    partsState(*g);
++    check(ok && g->iIconID==0 && g->usIconIndex==0 && g->bIconXOffset==2 &&
++          g->bIconYOffset==1 && g->fShiftImage==TRUE && (g->uiFlags&BUTTON_DIRTY),"parts generic icon");
++
++    VOBJECT_DESC description{};
++    description.fCreateFlags=VOBJECT_CREATE_FROMFILE;
++    std::strcpy(description.ImageFile,"generic_icon.sti");
++    r.hasVideo=AddStandardVideoObject(&description,&r.video)!=FALSE;
++    check(r.hasVideo,"parts register video"); captionWord(r.video);
++    const auto frames=LoadButtonImage("generic_off.sti",0,1,2,3,4);
++    r.frames=frames; captionWord(frames); check(r.frames>=0,"parts load quick frames");
++    const auto quick=QuickCreateButton(static_cast<UINT32>(frames),4,5,0,31,nullptr,nullptr);
++    r.quick=quick; captionWord(quick); check(quick>=0,"parts create quick");
++    auto* b=GetButtonPtr(quick);
++    check(b && !(b->uiFlags&BUTTON_GENERIC),"parts quick state");
++    for(BOOLEAN shift:{static_cast<BOOLEAN>(FALSE),static_cast<BOOLEAN>(TRUE)}) {
++        UnMarkButtonDirty(quick);
++        const auto c=partsObserve([&]{ ok=SpecifyButtonIcon(quick,r.video,0,3,2,shift); });
++        check(c.lookups==1 && c.lookupOK==1 && c.index==r.video,"parts quick lookup");
++        partsState(*b);
++        check(ok && static_cast<UINT32>(b->iIconID)==r.video && b->usIconIndex==0 &&
++              b->bIconXOffset==3 && b->bIconYOffset==2 && b->fShiftImage==TRUE &&
++              (b->uiFlags&BUTTON_DIRTY),"parts quick icon");
++    }
++    UnMarkButtonDirty(quick);
++    const auto before=partsState(*b);
++    const auto bad=partsObserve([&]{ ok=SpecifyButtonIcon(quick,r.video,65535,7,6,FALSE); });
++    const auto after=partsState(*b);
++    captionWord(ok);
++    check(!ok && bad.lookups==1 && bad.lookupOK==1 && bad.index==r.video &&
++          after==before,"parts lookup before frame rejection, no writes");
++    partsDetach(quick,*b);
++    RemoveButton(quick); r.quick=-1;
++    UnloadButtonImage(frames); r.frames=-1;
++    DeleteVideoObjectFromIndex(r.video); r.hasVideo=false;
++
++    clear();
++    RenderButtons();
++    const auto rendered=pixels();
++    check(rendered.size()==32u*24u,"parts render dimensions");
++    for(UINT16 pixel:rendered) captionWord(pixel);
++
++    RemoveButton(r.generic); r.generic=-1;
++    partsExpect(partsObserve([&]{
++        for(auto& i:r.icons) if(UnloadGenericButtonIcon(i)) i=-1;
++        for(auto& i:r.skins) if(UnloadGenericButtonImage(i)) i=-1;
++    }),0,0,124);
++    for(int i=0;i<40;++i) check(r.skins[i]==-1 && r.icons[i]==-1,"parts final release");
++}
++#ifdef P710_RUST_INPUT
++using PartsCalls = std::array<std::uint32_t, 7>;
++constexpr std::uint32_t partsCall(unsigned action, unsigned arg = 0) {
++    return ((action + 1u) << 16) | arg;
++}
++struct PartsTrace {
++    PartsCalls calls{};
++    std::size_t count = 0;
++    int fail = -1;
++    std::int32_t sx = 1, sy = 1;
++};
++Ja2PartReply partsVisit(void* ctx, std::uint8_t action, std::uint16_t arg) noexcept {
++    auto& t = *static_cast<PartsTrace*>(ctx);
++    const auto n = t.count++;
++    if (n < t.calls.size()) t.calls[n] = partsCall(action, arg);
++    return {action == 5 ? t.sx : 0, action == 5 ? t.sy : -1,
++            n == static_cast<std::size_t>(t.fail) ? 0u : 0x80000000u};
++}
++
++void partsAbi() {
++    static_assert(sizeof(Ja2PartInput) == 16 && sizeof(Ja2PartReply) == 12);
++    static_assert(sizeof(Ja2GuiIconPlan) == 16 && offsetof(Ja2GuiIconPlan, reserved) == 15);
++    const auto run = [](Ja2PartInput in, int result, PartsCalls want, int fail = -1,
++                        std::int32_t sx = 1, std::int32_t sy = 1, bool visitor = true) {
++        PartsTrace t{{}, 0, fail, sx, sy};
++        const auto got = ja2_input_gui_resource(in, &t, visitor ? partsVisit : nullptr);
++        check(got == result, "parts resource result");
++        check(t.count == want.size() - std::count(want.begin(), want.end(), 0u) &&
++              t.calls == want, "parts callback sequence and arguments");
++    };
++    constexpr auto lo = std::numeric_limits<std::int16_t>::min();
++    constexpr auto high = ~std::uint64_t{0} << 40;
++    const Ja2PartInput skin{high, 32767, 0x3f, 0, 0x80, 0, 0, 0};
++    const Ja2PartInput icon{high, lo, 0, 1, 0xff, 0, 0, 0};
++    constexpr PartsCalls full{partsCall(0), partsCall(1), partsCall(2), partsCall(3),
++                              partsCall(4), partsCall(5, 32767), partsCall(6, 8)};
++    for (auto base : {skin, icon}) {
++        const PartsCalls script = base.kind == 0 ? full : PartsCalls{partsCall(7)};
++        for (unsigned slot = 0; slot < 40; ++slot) {
++            auto in = base;
++            in.occupied = high | ((std::uint64_t{1} << slot) - 1);
++            run(in, slot, script);
++            in.occupied = ~(std::uint64_t{1} << slot);
++            run(in, slot, script);
++        }
++        auto in = base; in.occupied = ~std::uint64_t{0}; run(in, -1, {});
++        in = base; in.initialized = 0; run(in, -1, {});
++        in = base; in.closing = 2; run(in, -1, {});
++        run(base, -1, {}, -1, 1, 1, false);
++    }
++    for (int i = 0; i < 7; ++i) {
++        auto prefix = full;
++        std::fill(prefix.begin() + i + 1, prefix.end(), 0u);
++        run(skin, -1, prefix, i);
++    }
++    run(icon, -1, {partsCall(7)}, 0);
++    auto noFill = full; noFill.back() = 0;
++    for (int bad : {0, -1, std::numeric_limits<std::int32_t>::min()}) {
++        run(skin, -1, noFill, -1, bad, 1);
++        run(skin, -1, noFill, -1, 1, bad);
++    }
++    auto in = skin; in.index = -1; run(in, -1, {});
++    in.index = 0;
++    auto zeroFrame = full; zeroFrame[5] = partsCall(5);
++    run(in, 0, zeroFrame);
++
++    constexpr unsigned optional[] = {0, 2, 4, 5};
++    for (unsigned subset = 0; subset < 16; ++subset) {
++        PartsCalls script{partsCall(1), partsCall(3)};
++        unsigned mask = 0, n = 2;
++        for (unsigned j = 0; j < 4; ++j) {
++            if (!(subset & (1u << j))) continue;
++            const auto piece = optional[j];
++            mask |= 1u << piece;
++            script[n++] = partsCall(piece, piece == 5 ? 32767 : 0);
++        }
++        std::sort(script.begin(), script.begin() + n);
++        script[n] = partsCall(6, 8);
++        for (unsigned upper : {0u, 64u, 128u, 192u}) {
++            in = skin; in.names = mask | upper | 10u; run(in, 0, script);
++            for (unsigned required : {0u, 2u, 8u}) {
++                in.names = mask | upper | required; run(in, -1, {});
++            }
++            in = icon; in.names = mask | upper | 10u; run(in, 0, {partsCall(7)});
++        }
++    }
++    for (unsigned kind : {2u, 3u}) {
++        Ja2PartInput out{~std::uint64_t{0}, 0, 0xff, static_cast<std::uint8_t>(kind),
++                         0, 0x80, 0x80, 0};
++        for (int slot = 0; slot < 40; ++slot) {
++            out.index = slot;
++            run(out, 1, {partsCall(kind + 6, slot)});
++        }
++        out.index = 39;
++        run(out, 0, {partsCall(kind + 6, 39)}, 0);
++        run(out, 0, {}, -1, 1, 1, false);
++        for (std::int16_t bad : {lo, std::int16_t{-1}, std::int16_t{40}, std::int16_t{32767}}) {
++            out.index = bad; run(out, 0, {});
++        }
++        out.index = 0;
++        for (auto valid : {0, 0xff}) for (auto ref : {0, 2}) {
++            out.valid = valid; out.referenced = ref;
++            if (valid && !ref) run(out, 1, {partsCall(kind + 6)});
++            else run(out, 0, {});
++        }
++    }
++    for (unsigned kind = 4; kind < 256; ++kind) {
++        in = skin; in.kind = kind; run(in, -1, {});
++    }
++
++    constexpr std::uint32_t F = 0x80000005u, G = F | 32u, D = 1024u;
++    constexpr auto min = std::numeric_limits<std::int32_t>::min();
++    constexpr auto max = std::numeric_limits<std::int32_t>::max();
++    const auto bind = [](std::uint8_t k, std::uint32_t flags, int id, int frame,
++                         Ja2GuiIconPlan w, std::int8_t x = -128, std::int8_t y = 127) {
++        const auto p = ja2_input_gui_bind_icon(k, flags, id, frame, x, y);
++        check(p.flags == w.flags && p.icon == w.icon && p.frame == w.frame &&
++              p.x == w.x && p.y == w.y && p.source == w.source && p.attach == w.attach &&
++              p.shift == w.shift && p.reserved == w.reserved, "parts icon plan");
++    };
++    for (auto f : {F, G}) {
++        const Ja2GuiIconPlan reject{f, 0, 0, 0, 0, 0, 0, 0, 0};
++        for (int id = 0; id < 40; ++id)
++            bind(0, f, id, 32767, {f, id, 32767, 0, 0, 2, 1, 0, 0});
++        bind(0, f, 0, 0, {f, 0, 0, 0, 0, 2, 1, 0, 0});
++        for (int id : {min, -1, 40, max}) bind(0, f, id, 0, reject);
++        for (int frame : {min, -1, 32768, 65535, 65536, max}) bind(0, f, 39, frame, reject);
++        const int id = f == G ? 39 : max;
++        const std::uint8_t src = f == G ? 2 : 3;
++        bind(1, f, -1, min, {f | D, -1, -1, 0, 0, 1, 0, 0, 0});
++        bind(1, f, -2, 0, reject);
++        if (f == G) bind(1, f, 40, 32768, reject);
++        for (int frame : {min, -1, 65536, max}) bind(1, f, id, frame, reject);
++        for (int frame : {32768, 65535}) bind(1, f, id, frame, {f, id, 0, 0, 0, src, 0, 0, 0});
++        bind(1, f, id, 32767, {f | D, id, 32767, -128, 127, src, 1, 1, 0});
++        bind(1, f | D, 0, 0, {f | D, 0, 0, 17, -29, src, 1, 1, 0}, 17, -29);
++        for (unsigned k = 2; k < 256; ++k) bind(k, f, 0, 0, reject);
++    }
++}
++enum class PartFault { none, veto, skip, interrupt, occupied, limit, position, reject, frame };
++PartFault partFault=PartFault::none;
++std::array<unsigned,4> partOps{};
++std::array<unsigned,2> bindOps{};
++unsigned partRequests=0;
++struct PartHook { void* context; Ja2PartVisitor visit; };
++extern "C" Ja2PartReply partInterrupt(void* context,UINT8 action,UINT16 frame) noexcept {
++    auto& hook=*static_cast<PartHook*>(context);
++    ++partRequests;
++    auto r=hook.visit(hook.context,action,frame);
++    if (action==1) r.ok=0;
++    return r;
++}
++extern "C" decltype(ja2_input_gui_resource) __real_ja2_input_gui_resource;
++extern "C" INT32 __wrap_ja2_input_gui_resource(Ja2PartInput input,void* context,Ja2PartVisitor visit) {
++    if (input.kind<partOps.size()) ++partOps[input.kind];
++    if (partFault==PartFault::veto) return input.kind<2 ? -1 : 0;
++    if (partFault==PartFault::skip) return 1;
++    if (partFault==PartFault::interrupt) {
++        PartHook hook{context,visit};
++        return __real_ja2_input_gui_resource(input,&hook,partInterrupt);
++    }
++    const auto rc=__real_ja2_input_gui_resource(input,context,visit);
++    if (partFault==PartFault::occupied) return 0;
++    if (partFault==PartFault::limit) return 40;
++    return rc;
++}
++extern "C" decltype(ja2_input_gui_bind_icon) __real_ja2_input_gui_bind_icon;
++extern "C" Ja2GuiIconPlan __wrap_ja2_input_gui_bind_icon(UINT8 kind,UINT32 flags,INT32 icon,
++                                                          INT32 frame,INT8 x,INT8 y) {
++    if (kind<bindOps.size()) ++bindOps[kind];
++    auto r=__real_ja2_input_gui_bind_icon(kind,flags,icon,frame,x,y);
++    if (partFault==PartFault::reject) r.attach=0;
++    if (partFault==PartFault::frame) r.frame=77;
++    if (partFault==PartFault::position) {
++        r.x=5; r.y=3; r.shift=0; r.flags&=~static_cast<UINT32>(BUTTON_DIRTY);
++    }
++    return r;
++}
++
++void partsDispatch(INT32) {
++    const auto frame=[] {
++        return LoadGenericButtonImages(nullptr,"generic_off.sti",nullptr,"generic_on.sti",
++                                       nullptr,nullptr,0,0,0);
++    };
++    const auto symbol=[] { return LoadGenericButtonIcon("generic_icon.sti"); };
++    for (UINT32 made : {1u,2u}) {
++        partsCounts c;
++        c.throwSecond=made==1;
++        c.throwRead=made==2;
++        bool caught=false;
++        try {
++            partsScope guard(&c);
++            frame();
++        } catch(const partsException& e) { caught=e.after==made; }
++        check(caught && c.made==made && c.freed==made && c.deletes==made,
++              "unwind rollback after returning from Rust");
++    }
++    auto image=frame(), icon=symbol();
++    check(image==0 && icon==0,"first slots");
++    for (auto fault : {PartFault::veto,PartFault::skip,PartFault::occupied,PartFault::limit}) {
++        partFault=fault;
++        check(frame()==-1 && symbol()==-1,"reject invalid publication");
++    }
++    partFault=PartFault::interrupt;
++    check(frame()==-1 && partRequests==1,"stop on first partial failure");
++    partFault=PartFault::none;
++    check(frame()==1 && symbol()==1,"reusable slots");
++    partFault=PartFault::veto;
++    check(!UnloadGenericButtonImage(1) && !UnloadGenericButtonIcon(1),"respect release veto");
++    partFault=PartFault::none;
++    check(UnloadGenericButtonImage(1) && UnloadGenericButtonIcon(1),"release after veto");
++
++    const auto create=[&] { return CreateIconButton(icon,0,image,2,2,12,8,0,31,nullptr,nullptr); };
++    for (auto fault : {PartFault::reject,PartFault::frame}) {
++        partFault=fault;
++        check(create()==-1,"no publication on invalid creation plan");
++    }
++    partFault=PartFault::none;
++    const auto id=create();
++    auto* b=GetButtonPtr(id);
++    check(b && b->iIconID==0 && b->usIconIndex==0,"create with icon");
++    UnMarkButtonDirty(id);
++    for (auto fault : {PartFault::reject,PartFault::frame}) {
++        partFault=fault;
++        check(!SpecifyButtonIcon(id,icon,0,1,1,TRUE) && !(b->uiFlags&BUTTON_DIRTY),
++              "reject icon update without marking dirty");
++    }
++    partFault=PartFault::position;
++    check(SpecifyButtonIcon(id,icon,0,1,1,TRUE) && b->bIconXOffset==5 && b->bIconYOffset==3 &&
++          !b->fShiftImage && !(b->uiFlags&BUTTON_DIRTY),"consume changed icon offsets and flags");
++    partFault=PartFault::none;
++    RemoveButton(id);
++    check(UnloadGenericButtonIcon(icon) && UnloadGenericButtonImage(image),"free resources");
++    for (auto c:partOps) check(c>0,"all resource operations reached");
++    for (auto c:bindOps) check(c>0,"all binding operations reached");
++}
++
++#endif
++
+ void layoutMatrix(INT32 font) {
+     const auto image=skin(true);
+     const auto icon=LoadGenericButtonIcon("generic_icon.sti");
+@@ -1968,6 +2426,11 @@ int main(int argc,char** argv){try{
+         std::cout<<"PASS: "<<checks<<" style ABI checks\n";
+         return 0;
+     }
++    if(argc==2 && !std::strcmp(argv[1],"--parts-abi")) {
++        partsAbi();
++        std::cout<<"PASS: "<<checks<<" parts ABI checks\n";
++        return 0;
++    }
+     if(argc==2 && !std::strcmp(argv[1],"--caption-abi")) {
+         captionAbi();
+         std::cout<<"PASS: "<<checks<<" caption ABI checks\n";
+@@ -2023,6 +2486,21 @@ int main(int argc,char** argv){try{
+             std::cout<<"PASS: "<<checks<<" style dispatch checks\n";
+             return 0;
+         }
++#endif
++        layoutRecord=!std::strcmp(argv[2],"--parts-record");
++        if (layoutRecord || !std::strcmp(argv[2],"--parts")) {
++            partsMatrix(font);
++            cleanup();
++            if (!layoutRecord) std::cout<<"PASS: "<<checks<<" parts checks digest=0x"<<std::hex<<layoutDigest<<"\n";
++            return std::cout ? 0 : 1;
++        }
++#ifdef P710_RUST_INPUT
++        if (!std::strcmp(argv[2],"--parts-dispatch")) {
++            partsDispatch(font);
++            cleanup();
++            std::cout<<"PASS: "<<checks<<" parts dispatch checks\n";
++            return 0;
++        }
+ #endif
+         layoutRecord=!std::strcmp(argv[2],"--caption-record");
+         if (layoutRecord || !std::strcmp(argv[2],"--caption")) {

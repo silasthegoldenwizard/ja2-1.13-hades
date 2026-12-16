@@ -1,0 +1,859 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 8838398..24a7c31 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2338,25 +2338,29 @@ add_test(NAME movies.original_bink_native_interfaces COMMAND p710_native_movie_t
+   "${CMAKE_CURRENT_BINARY_DIR}/movie-fixtures")
+ set_tests_properties(movies.original_bink_native_interfaces PROPERTIES
+   FIXTURES_REQUIRED movie_inputs ENVIRONMENT "SDL_VIDEODRIVER=x11;SDL_AUDIODRIVER=dummy")
+-add_executable(p710_native_platform_tests
+-  "${P710_ENGINE_ROOT}/tests/native-core/native_platform_tests.cpp")
+-target_compile_features(p710_native_platform_tests PRIVATE cxx_std_17)
+-target_compile_options(p710_native_platform_tests PRIVATE -Wall -Wextra -Wpedantic)
+-if(P710_SANITIZERS)
+-  target_compile_options(p710_native_platform_tests PRIVATE
+-    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+-  target_link_options(p710_native_platform_tests PRIVATE
+-    -fsanitize=address,undefined -fno-sanitize-recover=all)
+-endif()
+-add_test(NAME platform.lifecycle COMMAND p710_native_platform_tests --matrix)
+-if(P710_RUST_PLATFORM)
+-  add_dependencies(p710_native_platform_tests p710_rust_platform_header)
+-  target_compile_definitions(p710_native_platform_tests PRIVATE P710_RUST_PLATFORM)
+-  target_link_libraries(p710_native_platform_tests PRIVATE ja2_platform_ffi)
+-  target_link_options(p710_native_platform_tests PRIVATE "LINKER:--wrap=ja2_platform_step")
+-  add_test(NAME platform.lifecycle_abi COMMAND p710_native_platform_tests --abi)
+-  add_test(NAME platform.lifecycle_dispatch COMMAND p710_native_platform_tests --dispatch)
+-endif()
++function(p710_platform_matrix target test_source suite symbol)
++  add_executable(${target}
++    "${P710_ENGINE_ROOT}/tests/native-core/${test_source}")
++  target_compile_features(${target} PRIVATE cxx_std_17)
++  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
++  if(P710_SANITIZERS)
++    target_compile_options(${target} PRIVATE
++      -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++    target_link_options(${target} PRIVATE
++      -fsanitize=address,undefined -fno-sanitize-recover=all)
++  endif()
++  add_test(NAME platform.${suite} COMMAND ${target} --matrix)
++  if(P710_RUST_PLATFORM)
++    add_dependencies(${target} p710_rust_platform_header)
++    target_compile_definitions(${target} PRIVATE P710_RUST_PLATFORM)
++    target_link_libraries(${target} PRIVATE ja2_platform_ffi)
++    target_link_options(${target} PRIVATE "LINKER:--wrap=${symbol}")
++    add_test(NAME platform.${suite}_abi COMMAND ${target} --abi)
++    add_test(NAME platform.${suite}_dispatch COMMAND ${target} --dispatch)
++  endif()
++endfunction()
++p710_platform_matrix(p710_native_platform_tests native_platform_tests.cpp lifecycle ja2_platform_step)
++p710_platform_matrix(p710_native_main_tests native_main_tests.cpp main ja2_platform_main)
+ 
+ add_executable(p710_native_runtime_tests "${P710_ENGINE_ROOT}/tests/native-core/native_runtime_tests.cpp")
+ target_compile_options(p710_native_runtime_tests PRIVATE -ffunction-sections -fdata-sections)
+diff --git b/platform/linux/NativeMainLoop.inc b/platform/linux/NativeMainLoop.inc
+new file mode 100644
+index 0000000..93c6e05
+--- /dev/null
++++ b/platform/linux/NativeMainLoop.inc
+@@ -0,0 +1,152 @@
++#ifdef P710_RUST_PLATFORM
++int p710::RunNativeMain(int argc,const char* const* argv) {
++    fs::path oldDirectory;
++    enum : uint8_t { BeforeChange, DirectoryChanged, ReporterReady, InitializationAttempted };
++    uint8_t checkpoint=BeforeChange;
++    uint8_t failed=0;
++
++    const auto transition=[](uint8_t phase,uint8_t value,MainAction first,MainAction second) {
++        const auto step=ja2_platform_main(phase,value,0);
++        if(step.failed!=0 || (step.action!=first && step.action!=second))
++            fail("Invalid native main transition");
++        return step.action;
++    };
++
++    try {
++        auto options=ParseNativeOptions(argc,argv);
++        if(transition(0,options.help ? 1 : 0,MainAction_Usage,MainAction_Validate)==MainAction_Usage) {
++            std::cout<<NativeUsage(); return 0;
++        }
++        ValidateNativeProfile(options);
++        if(transition(1,options.checkProfile ? 1 : 0,MainAction_Confirm,MainAction_Setup)==MainAction_Confirm) {
++            std::cout<<"Native profile topology valid; game initialization was not invoked.\n"; return 0;
++        }
++
++        (void)profileFile(options,GAME_INI_FILE);
++        oldDirectory=fs::current_path();
++        fs::current_path(fs::canonical(options.settings)); checkpoint=DirectoryChanged;
++        sgp::InstallNativeCrashReporter(czVersionString); checkpoint=ReporterReady;
++        activeOptions=std::move(options); services={};
++        std::snprintf(gzCommandLine,sizeof(gzCommandLine),"%s",activeOptions.gameCommandLine.c_str());
++        InitializeRandom();
++        checkpoint=InitializationAttempted;
++        require(InitializeStandardGamingPlatform(nullptr,0),"standard gaming platform");
++        if(transition(2,g_lang==i18n::Lang::en ? 1 : 0,MainAction_Splash,MainAction_Activate)==MainAction_Splash)
++            SetIntroType(INTRO_SPLASH);
++        gfApplicationActive=TRUE; gfProgramIsRunning=TRUE;
++        while(transition(3,gfProgramIsRunning ? 1 : 0,MainAction_Frame,MainAction_Finish)==MainAction_Frame) {
++            sgp::PumpNativeVideoEvents();
++            if(!ContinueNativeWindowedFrame(gfProgramIsRunning,sgp::NativeVideoQuitRequested(),
++                sgp::NativeInputTerminated(),sgp::NativeInputFocused())) { gfProgramIsRunning=FALSE; break; }
++            gfApplicationActive=TRUE;
++            PumpJA2Clock(); SoundServiceStreams();
++            GameLoop();
++            if(gzErrorMsg[0]) fail(gzErrorMsg);
++            SDL_Delay(1);
++        }
++    } catch(const std::exception& error) {
++        if(checkpoint>=ReporterReady) sgp::WriteNativeRuntimeFailure("native startup/runtime failure",error.what());
++        std::cerr<<"Native startup/runtime failure: "<<error.what()<<'\n'; failed=1;
++    } catch(const char* error) {
++        if(checkpoint>=ReporterReady) sgp::WriteNativeRuntimeFailure("native engine failure",error?error:"unknown");
++        std::cerr<<"Native engine failure: "<<(error?error:"unknown")<<'\n'; failed=1;
++    } catch(...) {
++        if(checkpoint>=ReporterReady) sgp::WriteNativeRuntimeFailure("native engine failure","unknown exception");
++        std::cerr<<"Native engine failure: unknown exception\n"; failed=1;
++    }
++
++    auto step=ja2_platform_main(4,checkpoint,failed);
++    const MainAction required=checkpoint==InitializationAttempted ? MainAction_Shutdown
++        : checkpoint!=BeforeChange ? MainAction_Restore : MainAction_Done;
++    bool invalidTransition=step.action!=required || step.failed!=failed;
++    if(invalidTransition) step={required,failed};
++
++    if(step.action==MainAction_Shutdown) {
++        uint8_t shutdownFailed=0;
++        try { ShutdownStandardGamingPlatform(); }
++        catch(const std::exception& error) {
++            if(checkpoint>=ReporterReady) sgp::WriteNativeRuntimeFailure("native shutdown failure",error.what());
++            std::cerr<<"Native shutdown failure: "<<error.what()<<'\n'; shutdownFailed=1;
++        }
++        catch(...) {
++            if(checkpoint>=ReporterReady) sgp::WriteNativeRuntimeFailure("native shutdown failure","unknown exception");
++            std::cerr<<"Native shutdown failure\n"; shutdownFailed=1;
++        }
++        const uint8_t sticky=step.failed | shutdownFailed;
++        step=ja2_platform_main(5,shutdownFailed,step.failed);
++        if(step.action!=MainAction_Restore || step.failed!=sticky) {
++            invalidTransition=true;
++            step={MainAction_Restore,sticky};
++        }
++    }
++
++    if(step.action==MainAction_Restore) {
++        uint8_t restoreFailed=0;
++        {
++            std::error_code error;
++            fs::current_path(oldDirectory,error);
++            if(error) { std::cerr<<"Cannot restore original directory\n"; restoreFailed=1; }
++        }
++        const uint8_t sticky=step.failed | restoreFailed;
++        step=ja2_platform_main(6,restoreFailed,step.failed);
++        if(step.action!=MainAction_Done || step.failed!=sticky) invalidTransition=true;
++    }
++    return invalidTransition ? 1 : step.failed;
++}
++#else
++int p710::RunNativeMain(int argc,const char* const* argv) {
++    fs::path oldDirectory;
++    bool changedDirectory=false, initializationAttempted=false, crashReportingReady=false;
++    int result=0;
++    try {
++        auto options=ParseNativeOptions(argc,argv);
++        if(options.help) { std::cout<<NativeUsage(); return 0; }
++        ValidateNativeProfile(options);
++        if(options.checkProfile) { std::cout<<"Native profile topology valid; game initialization was not invoked.\n"; return 0; }
++
++        (void)profileFile(options,GAME_INI_FILE);
++        oldDirectory=fs::current_path();
++        fs::current_path(fs::canonical(options.settings)); changedDirectory=true;
++        sgp::InstallNativeCrashReporter(czVersionString); crashReportingReady=true;
++        activeOptions=std::move(options); services={};
++        std::snprintf(gzCommandLine,sizeof(gzCommandLine),"%s",activeOptions.gameCommandLine.c_str());
++        InitializeRandom();
++        initializationAttempted=true;
++        require(InitializeStandardGamingPlatform(nullptr,0),"standard gaming platform");
++        if(g_lang==i18n::Lang::en) SetIntroType(INTRO_SPLASH);
++        gfApplicationActive=TRUE; gfProgramIsRunning=TRUE;
++        while(gfProgramIsRunning) {
++            sgp::PumpNativeVideoEvents();
++            if(!ContinueNativeWindowedFrame(gfProgramIsRunning,sgp::NativeVideoQuitRequested(),
++                sgp::NativeInputTerminated(),sgp::NativeInputFocused())) { gfProgramIsRunning=FALSE; break; }
++            gfApplicationActive=TRUE;
++            PumpJA2Clock(); SoundServiceStreams();
++            GameLoop();
++            if(gzErrorMsg[0]) fail(gzErrorMsg);
++            SDL_Delay(1);
++        }
++    } catch(const std::exception& error) {
++        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native startup/runtime failure",error.what());
++        std::cerr<<"Native startup/runtime failure: "<<error.what()<<'\n'; result=1;
++    } catch(const char* error) {
++        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native engine failure",error?error:"unknown");
++        std::cerr<<"Native engine failure: "<<(error?error:"unknown")<<'\n'; result=1;
++    } catch(...) {
++        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native engine failure","unknown exception");
++        std::cerr<<"Native engine failure: unknown exception\n"; result=1;
++    }
++    if(initializationAttempted) {
++        try { ShutdownStandardGamingPlatform(); }
++        catch(const std::exception& error) {
++            if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native shutdown failure",error.what());
++            std::cerr<<"Native shutdown failure: "<<error.what()<<'\n'; result=1;
++        }
++        catch(...) {
++            if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native shutdown failure","unknown exception");
++            std::cerr<<"Native shutdown failure\n"; result=1;
++        }
++    }
++    if(changedDirectory) { std::error_code error; fs::current_path(oldDirectory,error); if(error) { std::cerr<<"Cannot restore original directory\n"; result=1; } }
++    return result;
++}
++#endif
+diff --git a/platform/linux/NativeRuntime.cpp b/platform/linux/NativeRuntime.cpp
+index e9b2cee..083c3b4 100644
+--- a/platform/linux/NativeRuntime.cpp
++++ b/platform/linux/NativeRuntime.cpp
+@@ -514,58 +514,4 @@ void ShutdownWithErrorBox(CHAR8* message) {
+     gfIgnoreMessages=TRUE; gfProgramIsRunning=FALSE;
+     fail(gzErrorMsg);
+ }
+-int p710::RunNativeMain(int argc,const char* const* argv) {
+-    fs::path oldDirectory;
+-    bool changedDirectory=false, initializationAttempted=false, crashReportingReady=false;
+-    int result=0;
+-    try {
+-        auto options=ParseNativeOptions(argc,argv);
+-        if(options.help) { std::cout<<NativeUsage(); return 0; }
+-        ValidateNativeProfile(options);
+-        if(options.checkProfile) { std::cout<<"Native profile topology valid; game initialization was not invoked.\n"; return 0; }
+-
+-        (void)profileFile(options,GAME_INI_FILE);
+-        oldDirectory=fs::current_path();
+-        fs::current_path(fs::canonical(options.settings)); changedDirectory=true;
+-        sgp::InstallNativeCrashReporter(czVersionString); crashReportingReady=true;
+-        activeOptions=std::move(options); services={};
+-        std::snprintf(gzCommandLine,sizeof(gzCommandLine),"%s",activeOptions.gameCommandLine.c_str());
+-        InitializeRandom();
+-        initializationAttempted=true;
+-        require(InitializeStandardGamingPlatform(nullptr,0),"standard gaming platform");
+-        if(g_lang==i18n::Lang::en) SetIntroType(INTRO_SPLASH);
+-        gfApplicationActive=TRUE; gfProgramIsRunning=TRUE;
+-        while(gfProgramIsRunning) {
+-            sgp::PumpNativeVideoEvents();
+-            if(!ContinueNativeWindowedFrame(gfProgramIsRunning,sgp::NativeVideoQuitRequested(),
+-                sgp::NativeInputTerminated(),sgp::NativeInputFocused())) { gfProgramIsRunning=FALSE; break; }
+-            gfApplicationActive=TRUE;
+-            PumpJA2Clock(); SoundServiceStreams();
+-            GameLoop();
+-            if(gzErrorMsg[0]) fail(gzErrorMsg);
+-            SDL_Delay(1);
+-        }
+-    } catch(const std::exception& error) {
+-        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native startup/runtime failure",error.what());
+-        std::cerr<<"Native startup/runtime failure: "<<error.what()<<'\n'; result=1;
+-    } catch(const char* error) {
+-        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native engine failure",error?error:"unknown");
+-        std::cerr<<"Native engine failure: "<<(error?error:"unknown")<<'\n'; result=1;
+-    } catch(...) {
+-        if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native engine failure","unknown exception");
+-        std::cerr<<"Native engine failure: unknown exception\n"; result=1;
+-    }
+-    if(initializationAttempted) {
+-        try { ShutdownStandardGamingPlatform(); }
+-        catch(const std::exception& error) {
+-            if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native shutdown failure",error.what());
+-            std::cerr<<"Native shutdown failure: "<<error.what()<<'\n'; result=1;
+-        }
+-        catch(...) {
+-            if(crashReportingReady) sgp::WriteNativeRuntimeFailure("native shutdown failure","unknown exception");
+-            std::cerr<<"Native shutdown failure\n"; result=1;
+-        }
+-    }
+-    if(changedDirectory) { std::error_code error; fs::current_path(oldDirectory,error); if(error) { std::cerr<<"Cannot restore original directory\n"; result=1; } }
+-    return result;
+-}
++#include "NativeMainLoop.inc"
+diff --git b/tests/native-core/native_main_tests.cpp b/tests/native-core/native_main_tests.cpp
+new file mode 100644
+index 0000000..152a88e
+--- /dev/null
++++ b/tests/native-core/native_main_tests.cpp
+@@ -0,0 +1,578 @@
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
++#include <iostream>
++#include <optional>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <system_error>
++#include <utility>
++#include <vector>
++
++void check(bool, const char*);
++namespace p710 { int RunNativeMain(int, const char* const*); }
++enum class Op : std::uint8_t {
++    ParseNativeOptions, NativeUsage, ValidateNativeProfile, profileFile, ReadDirectory,
++    Canonical, SetDirectory, InstallNativeCrashReporter, AssignActiveOptions, ResetServices,
++    InitializeRandom, InitializeStandardGamingPlatform, Require, SetIntroType,
++    PumpNativeVideoEvents, NativeVideoQuitRequested, NativeInputTerminated, NativeInputFocused,
++    ContinueNativeWindowedFrame, PumpJA2Clock, SoundServiceStreams, GameLoop, Fail, SDL_Delay,
++    DestroyOptions, WriteNativeRuntimeFailure, ShutdownStandardGamingPlatform, RestoreDirectory
++};
++std::string logBytes;
++std::function<void(Op)> hook;
++std::vector<std::pair<std::string, std::string>> reports;
++bool gfApplicationActive{}, gfProgramIsRunning{}, framePending{};
++constexpr bool TRUE = true, FALSE = false;
++bool help{}, checkProfile{}, english = true, initSuccess = true, frameAllowed = true, restoreFailure{};
++bool videoQuit{}, inputTerminated{}, inputFocused = true, lastInit{};
++unsigned stopAfterFrames = 2, turns{}, frames{}, queryMask{}, runningMask{};
++bool queryValues[3]{};
++char gzCommandLine[100]{}, gzErrorMsg[256]{};
++std::vector<std::string> parsedArgv;
++std::optional<std::string> gameCommandLine;
++std::string parsedCommandLine, recordedCommandLine, loopError;
++constexpr char GAME_INI_FILE[] = "game.ini", czVersionString[] = "test version";
++constexpr int INTRO_SPLASH = 1;
++namespace i18n { enum class Lang { en, other }; }
++i18n::Lang g_lang = i18n::Lang::en;
++
++void record(Op op) {
++    logBytes.push_back(static_cast<char>(op));
++    logBytes.push_back(static_cast<char>(gfApplicationActive | (gfProgramIsRunning << 1)));
++}
++void emit(Op op) {
++    record(op);
++    try { if (hook) hook(op); }
++    catch (...) { framePending = false; throw; }
++}
++
++namespace fs {
++using path = std::string;
++const path old = "old", settings = "settings";
++path directory = old;
++path current_path();
++path canonical(const path&);
++void current_path(const path&);
++void current_path(const path&, std::error_code&);
++}
++struct Options {
++    bool help{}, checkProfile{};
++    fs::path settings = fs::settings;
++    std::string gameCommandLine;
++    bool local{};
++    Options() = default;
++    Options(bool h, bool c, std::string line) : help(h), checkProfile(c), gameCommandLine(std::move(line)), local(true) {}
++    Options(const Options&) = delete;
++    Options(Options&&) = delete;
++    Options& operator=(Options&&);
++    ~Options() { if (local) record(Op::DestroyOptions); }
++} activeOptions;
++struct Services {
++    bool dirty{};
++    Services& operator=(const Services&);
++} services{true};
++
++Options ParseNativeOptions(int, const char* const*);
++const char* NativeUsage();
++void ValidateNativeProfile(const Options&);
++fs::path profileFile(const Options&, const char*);
++namespace sgp {
++void InstallNativeCrashReporter(const char*);
++void WriteNativeRuntimeFailure(const char*, const char*);
++void PumpNativeVideoEvents();
++bool NativeVideoQuitRequested();
++bool NativeInputTerminated();
++bool NativeInputFocused();
++}
++void InitializeRandom();
++bool InitializeStandardGamingPlatform(void*, int);
++void require(bool, const char*);
++void SetIntroType(int);
++bool ContinueNativeWindowedFrame(bool, bool, bool, bool);
++void PumpJA2Clock();
++void SoundServiceStreams();
++void GameLoop();
++[[noreturn]] void fail(const char*);
++void SDL_Delay(std::uint32_t);
++void ShutdownStandardGamingPlatform();
++
++void reset() {
++    hook = nullptr; logBytes.clear(); reports.clear(); parsedArgv.clear();
++    gameCommandLine.reset(); parsedCommandLine.clear(); recordedCommandLine.clear(); loopError.clear();
++    help = checkProfile = restoreFailure = videoQuit = inputTerminated = lastInit = false;
++    english = initSuccess = frameAllowed = inputFocused = true;
++    gfApplicationActive = gfProgramIsRunning = framePending = false;
++    stopAfterFrames = 2; turns = frames = queryMask = runningMask = 0;
++    std::fill_n(queryValues, 3, false);
++    std::fill_n(gzCommandLine, sizeof gzCommandLine, '\0'); std::fill_n(gzErrorMsg, sizeof gzErrorMsg, '\0');
++    activeOptions.help = activeOptions.checkProfile = activeOptions.local = false;
++    activeOptions.settings = fs::settings; activeOptions.gameCommandLine.clear(); services.dirty = true;
++    fs::directory = fs::old; g_lang = i18n::Lang::en;
++}
++Options ParseNativeOptions(int argc, const char* const* argv) {
++    check(argc >= 0 && (argc == 0 || argv), "argc/argv");
++    emit(Op::ParseNativeOptions);
++    std::string line;
++    for (int i = 0; argv && i < argc; ++i) {
++        check(argv[i] != nullptr, "argv entry"); parsedArgv.emplace_back(argv[i] ? argv[i] : "");
++        if (i > 1) line += ' ';
++        if (i > 0) line += parsedArgv.back();
++    }
++    parsedCommandLine = gameCommandLine.value_or(line);
++    g_lang = english ? i18n::Lang::en : i18n::Lang::other;
++    return Options(help, checkProfile, parsedCommandLine);
++}
++const char* NativeUsage() { emit(Op::NativeUsage); return "native usage\n"; }
++void ValidateNativeProfile(const Options& o) { check(o.local && o.settings == fs::settings, "profile options"); emit(Op::ValidateNativeProfile); }
++fs::path profileFile(const Options& o, const char* name) {
++    check(o.local && o.settings == fs::settings && name && std::string_view(name) == GAME_INI_FILE, "profile file arguments");
++    emit(Op::profileFile); return o.settings + "/" + name;
++}
++fs::path fs::current_path() { check(directory == old, "initial directory"); emit(Op::ReadDirectory); return directory; }
++fs::path fs::canonical(const path& p) { check(p == settings, "canonical settings"); emit(Op::Canonical); return p; }
++void fs::current_path(const path& p) { check(p == settings && directory == old, "enter settings"); emit(Op::SetDirectory); directory = p; }
++void fs::current_path(const path& p, std::error_code& ec) {
++    check(p == old && directory == settings, "restore old from settings"); emit(Op::RestoreDirectory);
++    if (restoreFailure) { ec = std::make_error_code(std::errc::permission_denied); check(directory == settings, "failed restore stays in settings"); }
++    else { directory = p; ec.clear(); check(directory == old, "restored old"); }
++}
++Options& Options::operator=(Options&& o) {
++    check(this == &activeOptions && o.local && !local, "active options assignment"); emit(Op::AssignActiveOptions);
++    help = o.help; checkProfile = o.checkProfile; settings = std::move(o.settings); gameCommandLine = std::move(o.gameCommandLine); return *this;
++}
++Services& Services::operator=(const Services& s) { check(this == &services && dirty && !s.dirty, "services reset"); emit(Op::ResetServices); dirty = s.dirty; return *this; }
++void sgp::InstallNativeCrashReporter(const char* v) { check(v && std::string_view(v) == czVersionString, "crash reporter version"); emit(Op::InstallNativeCrashReporter); }
++void sgp::WriteNativeRuntimeFailure(const char* h, const char* t) { check(h && t, "report arguments"); emit(Op::WriteNativeRuntimeFailure); reports.emplace_back(h ? h : "", t ? t : ""); }
++void InitializeRandom() {
++    const auto end = std::find(gzCommandLine, gzCommandLine + sizeof gzCommandLine, '\0');
++    recordedCommandLine.assign(gzCommandLine, end);
++    check(!services.dirty && activeOptions.gameCommandLine == parsedCommandLine, "startup state");
++    check(end != gzCommandLine + sizeof gzCommandLine &&
++          recordedCommandLine == parsedCommandLine.substr(0, std::min(sizeof gzCommandLine - 1, parsedCommandLine.find('\0'))), "command line truncation");
++    emit(Op::InitializeRandom);
++}
++bool InitializeStandardGamingPlatform(void* p, int n) { check(!p && n == 0, "platform arguments"); emit(Op::InitializeStandardGamingPlatform); return lastInit = initSuccess; }
++void require(bool ok, const char* s) { check(ok == lastInit && s && std::string_view(s) == "standard gaming platform", "require arguments"); emit(Op::Require); if (!ok) throw std::runtime_error(std::string("Original/native initialization failed: ") + s); }
++void SetIntroType(int intro) { check(intro == INTRO_SPLASH && g_lang == i18n::Lang::en, "splash intro"); emit(Op::SetIntroType); }
++void sgp::PumpNativeVideoEvents() {
++    if (++turns > 8) std::abort();
++    check(!framePending && gfProgramIsRunning, "event pump"); emit(Op::PumpNativeVideoEvents);
++    framePending = true; queryMask = 0; runningMask = 1u << gfProgramIsRunning;
++}
++bool frameQuery(unsigned i, Op op, const bool& value) {
++    check(framePending && !(queryMask & (1u << i)), "frame query exactly once");
++    queryMask |= 1u << i; emit(op); runningMask |= 1u << gfProgramIsRunning; return queryValues[i] = value;
++}
++bool sgp::NativeVideoQuitRequested() { return frameQuery(0, Op::NativeVideoQuitRequested, videoQuit); }
++bool sgp::NativeInputTerminated() { return frameQuery(1, Op::NativeInputTerminated, inputTerminated); }
++bool sgp::NativeInputFocused() { return frameQuery(2, Op::NativeInputFocused, inputFocused); }
++bool ContinueNativeWindowedFrame(bool running, bool quit, bool terminated, bool focused) {
++    check(framePending && queryMask == 7, "one frame decision after all queries");
++    check((runningMask & (1u << running)) && quit == queryValues[0] && terminated == queryValues[1] && focused == queryValues[2], "frame arguments");
++    emit(Op::ContinueNativeWindowedFrame); framePending = false; return frameAllowed;
++}
++void PumpJA2Clock() { emit(Op::PumpJA2Clock); }
++void SoundServiceStreams() { emit(Op::SoundServiceStreams); }
++void GameLoop() { emit(Op::GameLoop); if (!loopError.empty()) std::snprintf(gzErrorMsg, sizeof gzErrorMsg, "%s", loopError.c_str()); if (++frames == stopAfterFrames) gfProgramIsRunning = false; }
++[[noreturn]] void fail(const char* s) { check((s == gzErrorMsg && gzErrorMsg[0]) || std::string_view(s) == "Invalid native main transition", "engine error argument"); emit(Op::Fail); throw std::runtime_error(s); }
++void SDL_Delay(std::uint32_t ms) { check(ms == 1, "delay argument"); emit(Op::SDL_Delay); }
++void ShutdownStandardGamingPlatform() { check(!framePending, "unfinished frame decision"); emit(Op::ShutdownStandardGamingPlatform); }
++
++unsigned checks = 0;
++void check(bool result, const char* message) {
++    ++checks;
++    if (!result) {
++        std::fprintf(stderr, "FAIL: %s\n", message);
++        std::exit(1);
++    }
++}
++
++#ifdef P710_RUST_PLATFORM
++#include "ja2_platform.h"
++#endif
++#include "../../platform/linux/NativeMainLoop.inc"
++
++namespace native_matrix_test {
++using O = Op;
++using Event = std::pair<O, unsigned>;
++using Trace = std::vector<Event>;
++using Reports = std::vector<std::pair<std::string, std::string>>;
++enum class K { none, standard, text, nullText, other, invalid };
++
++struct Fault { K kind = K::none; const char* text = ""; };
++[[noreturn]] void raise(Fault f) {
++    switch (f.kind) {
++        case K::standard: throw std::runtime_error(f.text);
++        case K::invalid: throw std::invalid_argument(f.text);
++        case K::text: throw f.text;
++        case K::nullText: throw static_cast<const char*>(nullptr);
++        default: throw 71;
++    }
++}
++struct Want {
++    Trace trace;
++    unsigned flags = 0, frames = 0;
++    int rc = 0;
++    std::string dir = fs::old, out, err;
++    Reports reports;
++    Fault escape;
++    explicit Want(Trace t = {}) : trace(std::move(t)) {}
++    void mark(O op) { trace.emplace_back(op, flags); }
++    void cleanup(bool shutdown, bool restore) {
++        if (shutdown) mark(O::ShutdownStandardGamingPlatform);
++        if (restore) mark(O::RestoreDirectory);
++    }
++};
++Trace seq(unsigned flags, const std::vector<O>& ops) {
++    Trace t;
++    for (O op : ops) t.emplace_back(op, flags);
++    return t;
++}
++void append(Trace& a, const Trace& b) { a.insert(a.end(), b.begin(), b.end()); }
++unsigned query(O op) {
++    return op == O::NativeVideoQuitRequested ? 1u :
++           op == O::NativeInputTerminated ? 2u : op == O::NativeInputFocused ? 4u : 0u;
++}
++bool matches(const Trace& want) {
++    if (logBytes.size() % 2) return false;
++    const auto opAt = [](std::size_t p) { return static_cast<O>(logBytes[p]); };
++    std::size_t p = 0;
++    for (std::size_t i = 0; i < want.size();) {
++        const auto [op, flags] = want[i++];
++        if (!query(op)) {
++            if (p == logBytes.size() || opAt(p) != op || static_cast<unsigned char>(logBytes[p + 1]) != flags) return false;
++            p += 2;
++            continue;
++        }
++        const bool full = i + 1 < want.size() && query(want[i].first) && query(want[i + 1].first);
++        if (full) i += 2;
++        unsigned seen = 0, last = 0;
++        while (p < logBytes.size() && query(opAt(p))) {
++            last = query(opAt(p));
++            if ((seen & last) || static_cast<unsigned char>(logBytes[p + 1]) != flags) return false;
++            seen |= last;
++            p += 2;
++        }
++        if (full ? seen != 7 : last != query(op)) return false;
++    }
++    return p == logBytes.size();
++}
++void diagnostic(Want& w, Fault f, bool enabled, bool shutdown = false) {
++    const bool standard = f.kind == K::standard || f.kind == K::invalid;
++    const char* heading = shutdown ? "native shutdown failure" :
++                          standard ? "native startup/runtime failure" : "native engine failure";
++    const char* text = shutdown && !standard ? "unknown exception" :
++                       f.kind == K::other ? "unknown exception" : f.kind == K::nullText ? "unknown" : f.text;
++    if (enabled) { w.mark(O::WriteNativeRuntimeFailure); w.reports.emplace_back(heading, text); }
++    if (shutdown && !standard) w.err += "Native shutdown failure\n";
++    else w.err += std::string("N") + (heading + 1) + ": " + text + '\n';
++    w.rc = 1;
++}
++void le(std::string& b, std::uint32_t n) {
++    for (unsigned i = 0; i < 4; ++i, n >>= 8) b.push_back(static_cast<char>(n & 255u));
++}
++void field(std::string& b, const std::string& s) {
++    le(b, static_cast<std::uint32_t>(s.size())); b += s;
++}
++struct Capture {
++    std::streambuf *out, *err;
++    Capture(std::stringstream& o, std::stringstream& e)
++        : out(std::cout.rdbuf(o.rdbuf())), err(std::cerr.rdbuf(e.rdbuf())) {}
++    ~Capture() { std::cerr.rdbuf(err); std::cout.rdbuf(out); }
++};
++void run(std::string* bytes, const Want& w) {
++    const char* argv[] = {"native", "one", "two"};
++    const std::string line = gameCommandLine.value_or("one two");
++    std::stringstream out, err;
++    K escaped = K::none;
++    std::string exception;
++    int rc = 0;
++    {
++        Capture capture(out, err);
++        try { rc = p710::RunNativeMain(3, argv); }
++        catch (const std::exception& e) { escaped = K::standard; exception = e.what(); }
++        catch (const char* e) { escaped = e ? K::text : K::nullText; if (e) exception = e; }
++        catch (int e) { escaped = K::other; exception = std::to_string(e); }
++        catch (...) { escaped = K::other; exception = "unexpected type"; }
++    }
++    const unsigned flags = gfApplicationActive | (gfProgramIsRunning << 1);
++    const std::string command(gzCommandLine, sizeof gzCommandLine);
++    const auto has = [&](O op) {
++        return std::any_of(w.trace.begin(), w.trace.end(), [=](const Event& e) { return e.first == op; });
++    };
++    const auto copied = has(O::InitializeRandom) ? line.substr(0, std::min<std::size_t>(99, line.find('\0'))) : "";
++    std::string buffer = copied; buffer.resize(sizeof gzCommandLine, '\0');
++    const auto stdoutText = out.str(), stderrText = err.str();
++    check(matches(w.trace), "operation order and flags");
++    check(flags == w.flags && !framePending && frames == w.frames, "final frame state");
++    check(fs::directory == w.dir, "final directory");
++    check(command == buffer && recordedCommandLine == copied, "command buffer");
++    check(reports == w.reports, "report messages and order");
++    check(stdoutText == w.out && stderrText == w.err, "console messages");
++    check(rc == w.rc && escaped == w.escape.kind &&
++          exception == (escaped == K::other ? "71" : w.escape.text), "return or propagated exception");
++    if (!bytes) return;
++    field(*bytes, logBytes); le(*bytes, flags); le(*bytes, framePending); field(*bytes, fs::directory);
++    field(*bytes, parsedCommandLine); field(*bytes, activeOptions.gameCommandLine);
++    field(*bytes, recordedCommandLine); field(*bytes, command);
++    le(*bytes, frames); le(*bytes, static_cast<std::uint32_t>(rc));
++    le(*bytes, static_cast<unsigned>(escaped)); field(*bytes, exception);
++    le(*bytes, static_cast<std::uint32_t>(reports.size()));
++    for (const auto& r : reports) { field(*bytes, r.first); field(*bytes, r.second); }
++    field(*bytes, stdoutText); field(*bytes, stderrText);
++}
++}
++
++void runtimeMatrix(bool record) {
++    using namespace native_matrix_test;
++    std::string bytes;
++    const auto test = [&](const Want& w) { run(record ? &bytes : nullptr, w); };
++    const Fault site{K::standard, "site failure"}, invalid{K::invalid, "invalid arguments"};
++    const Trace start = seq(0, {O::ParseNativeOptions, O::ValidateNativeProfile, O::profileFile,
++        O::ReadDirectory, O::Canonical, O::SetDirectory, O::InstallNativeCrashReporter,
++        O::AssignActiveOptions, O::ResetServices, O::InitializeRandom,
++        O::InitializeStandardGamingPlatform, O::Require, O::SetIntroType});
++    const Trace frame = seq(3, {O::PumpNativeVideoEvents, O::NativeVideoQuitRequested,
++        O::NativeInputTerminated, O::NativeInputFocused, O::ContinueNativeWindowedFrame,
++        O::PumpJA2Clock, O::SoundServiceStreams, O::GameLoop, O::SDL_Delay});
++    const auto prefix = [](const Trace& t, std::size_t n) { check(n <= t.size(), "Trace prefix"); return Trace(t.begin(), t.begin() + n); };
++    const auto finish = [](Want& w) { w.mark(O::DestroyOptions); w.cleanup(true, true); };
++    const auto inject = [](O point, Fault f) { hook = [=](O op) { if (op == point) raise(f); }; };
++    for (unsigned bits = 1; bits < 4; ++bits) {
++        reset(); help = bits & 1; checkProfile = bits & 2;
++        Want w(seq(0, {O::ParseNativeOptions, help ? O::NativeUsage : O::ValidateNativeProfile, O::DestroyOptions}));
++        w.out = help ? "native usage\n" : "Native profile topology valid; game initialization was not invoked.\n";
++        test(w);
++    }
++    for (O point : {O::ParseNativeOptions, O::NativeUsage, O::ValidateNativeProfile}) {
++        reset(); help = point == O::NativeUsage; checkProfile = true;
++        inject(point, invalid);
++        Want w(prefix(start, 1));
++        if (point != O::ParseNativeOptions) { w.mark(point); w.mark(O::DestroyOptions); }
++        diagnostic(w, invalid, false); test(w);
++    }
++    for (std::size_t i = 0; i < start.size(); ++i) {
++        reset(); inject(start[i].first, site);
++        Want w(prefix(start, i + 1));
++        if (i) w.mark(O::DestroyOptions);
++        diagnostic(w, site, i >= 7); w.cleanup(i >= 10, i >= 6); test(w);
++    }
++    reset(); initSuccess = false;
++    {
++        Want w(prefix(start, 12)); w.mark(O::DestroyOptions);
++        diagnostic(w, {K::standard, "Original/native initialization failed: standard gaming platform"}, true);
++        w.cleanup(true, true); test(w);
++    }
++    const auto success = [&](bool en) {
++        Want w(prefix(start, en ? 13 : 12));
++        append(w.trace, frame); append(w.trace, frame); w.trace.back().second = 1;
++        w.flags = 1; w.frames = 2; finish(w); return w;
++    };
++    for (unsigned i = 0; i < 4; ++i) {
++        reset(); english = i != 1;
++        if (i == 1) gameCommandLine = "";
++        if (i == 2) gameCommandLine = std::string("ab\0cd", 5);
++        if (i == 3) gameCommandLine = std::string(180, 'x');
++        test(success(english));
++    }
++    reset(); frameAllowed = false; videoQuit = inputTerminated = true; inputFocused = false;
++    {
++        Want w(start); append(w.trace, prefix(frame, 5)); w.flags = 1; finish(w); test(w);
++    }
++    for (unsigned turn : {1u, 2u}) for (std::size_t i = 0; i <= frame.size(); ++i) {
++        reset();
++        const bool failingEngine = i == frame.size();
++        const O point = failingEngine ? O::Fail : frame[i].first;
++        hook = [=](O op) {
++            if (turns != turn) return;
++            if (failingEngine && op == O::GameLoop) loopError = "game loop error";
++            if (op == point) raise(site);
++        };
++        Want w(start); if (turn == 2) append(w.trace, frame);
++        w.frames = turn - 1 + (i >= 8); w.flags = w.frames == 2 ? 1 : 3;
++        append(w.trace, prefix(frame, query(point) ? 1 : std::min<std::size_t>(i, 8)));
++        w.mark(point); w.mark(O::DestroyOptions); diagnostic(w, site, true); w.cleanup(true, true); test(w);
++    }
++    reset(); stopAfterFrames = 1; loopError = "game loop error";
++    {
++        Want w(start); append(w.trace, prefix(frame, 8)); w.flags = 1; w.frames = 1;
++        w.mark(O::Fail); w.mark(O::DestroyOptions); diagnostic(w, {K::standard, "game loop error"}, true);
++        w.cleanup(true, true); test(w);
++    }
++    const std::vector<Fault> faults = {{K::standard, "first std"}, {K::text, "first engine"},
++                                      {K::nullText, ""}, {K::other, ""}};
++    for (Fault f : faults) for (bool inFrame : {false, true}) {
++        reset(); inject(inFrame ? O::GameLoop : O::InitializeStandardGamingPlatform, f);
++        Want w(inFrame ? start : prefix(start, 11));
++        if (inFrame) { append(w.trace, prefix(frame, 8)); w.flags = 3; }
++        w.mark(O::DestroyOptions); diagnostic(w, f, true); w.cleanup(true, true); test(w);
++    }
++    reset(); restoreFailure = true;
++    { auto w = success(true); w.rc = 1; w.dir = fs::settings; w.err = "Cannot restore original directory\n"; test(w); }
++    for (Fault f : faults) {
++        reset(); inject(O::ShutdownStandardGamingPlatform, f);
++        auto w = success(true); w.trace.pop_back(); diagnostic(w, f, true, true);
++        w.mark(O::RestoreDirectory); test(w);
++    }
++    for (bool restoreThrows : {false, true}) {
++        reset(); restoreFailure = !restoreThrows;
++        hook = [=](O op) {
++            if (op == O::GameLoop) raise(faults[1]);
++            if (op == O::ShutdownStandardGamingPlatform) raise(site);
++            if (op == O::RestoreDirectory && restoreThrows) raise(faults[3]);
++        };
++        Want w(start); append(w.trace, prefix(frame, 8)); w.flags = 3; w.dir = fs::settings;
++        w.mark(O::DestroyOptions); diagnostic(w, faults[1], true); w.mark(O::ShutdownStandardGamingPlatform);
++        diagnostic(w, site, true, true); w.mark(O::RestoreDirectory);
++        if (restoreThrows) { w.escape = faults[3]; w.rc = 0; }
++        else w.err += "Cannot restore original directory\n";
++        test(w);
++    }
++    for (bool shutdown : {false, true}) {
++        reset();
++        hook = [=](O op) {
++            if (op == (shutdown ? O::ShutdownStandardGamingPlatform : O::GameLoop)) raise(site);
++            if (op == O::WriteNativeRuntimeFailure) raise(shutdown ? faults[0] : faults[1]);
++        };
++        Want w = shutdown ? success(true) : Want(start);
++        if (shutdown) w.trace.pop_back();
++        else { append(w.trace, prefix(frame, 8)); w.flags = 3; w.mark(O::DestroyOptions); }
++        w.mark(O::WriteNativeRuntimeFailure); w.dir = fs::settings;
++        w.escape = shutdown ? faults[0] : faults[1]; test(w);
++    }
++    hook = nullptr;
++    if (record) std::cout.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
++}
++
++#ifdef P710_RUST_PLATFORM
++namespace {
++Ja2MainStep wantedMain(uint8_t phase, uint8_t value, uint8_t failed) {
++    constexpr Ja2MainStep invalid{MainAction_Invalid, 0};
++    if (failed > 1 || (failed && phase < 4)) return invalid;
++    if (phase == 4) {
++        const MainAction exit[] = {MainAction_Done, MainAction_Restore, MainAction_Restore, MainAction_Shutdown};
++        if (value > 3 || (!failed && value != 3)) return invalid;
++        return {exit[value], failed};
++    }
++    if (value > 1 || phase > 6) return invalid;
++    if (phase >= 5)
++        return {phase == 5 ? MainAction_Restore : MainAction_Done, static_cast<uint8_t>(failed || value)};
++    const MainAction choice[][2] = {
++        {MainAction_Validate, MainAction_Usage}, {MainAction_Setup, MainAction_Confirm},
++        {MainAction_Activate, MainAction_Splash}, {MainAction_Finish, MainAction_Frame}
++    };
++    return {choice[phase][value], 0};
++}
++
++int changedPhase = -1;
++Ja2MainStep replacement{};
++std::vector<uint8_t> phases;
++}
++
++extern "C" Ja2MainStep __real_ja2_platform_main(uint8_t phase, uint8_t value, uint8_t failed);
++extern "C" Ja2MainStep __wrap_ja2_platform_main(uint8_t phase, uint8_t value, uint8_t failed) {
++    const auto step = __real_ja2_platform_main(phase, value, failed);
++    const auto expected = wantedMain(phase, value, failed);
++    if (step.action == MainAction_Invalid || step.action != expected.action || step.failed != expected.failed)
++        check(false, "Unexpected main invocation");
++    if (changedPhase >= 0) phases.push_back(phase);
++    return changedPhase == phase ? replacement : step;
++}
++
++void runtimeAbi() {
++    static_assert(sizeof(MainAction) == 1 && sizeof(Ja2MainStep) == 2 && alignof(Ja2MainStep) == 1);
++    static_assert(offsetof(Ja2MainStep, action) == 0 && offsetof(Ja2MainStep, failed) == 1);
++    static_assert(MainAction_Invalid == 0 && MainAction_Done == 11);
++    for (unsigned phase = 0; phase <= 255; ++phase)
++        for (unsigned value = 0; value <= 255; ++value)
++            for (unsigned failed = 0; failed <= 255; ++failed) {
++                const auto expected = wantedMain(phase, value, failed);
++                const auto step = __real_ja2_platform_main(phase, value, failed);
++                check(step.action == expected.action && step.failed == expected.failed, "Main ABI");
++            }
++}
++
++void runtimeDispatch() {
++    const auto exercise = [](int phase, Ja2MainStep step, const std::vector<uint8_t>& expected, int result,
++                             const char* text, unsigned expectedFrames) {
++        reset();
++        changedPhase = phase;
++        replacement = step;
++        phases.clear();
++        std::stringstream out, err;
++        int rc;
++        {
++            native_matrix_test::Capture capture(out, err);
++            const char* args[] = {"native"};
++            rc = p710::RunNativeMain(1, args);
++        }
++        check(rc == result, "Main dispatch status");
++        check(phases == expected, "Main dispatch steps");
++        check(out.str() == text && err.str().empty(), "Main dispatch output");
++        check(frames == expectedFrames && fs::directory == fs::old, "Main dispatch cleanup");
++        unsigned shutdown = 0, splash = 0, restore = 0;
++        for (std::size_t i = 0; i < logBytes.size(); i += 2) {
++            const auto op = static_cast<Op>(logBytes[i]);
++            shutdown += op == Op::ShutdownStandardGamingPlatform;
++            restore += op == Op::RestoreDirectory;
++            splash += op == Op::SetIntroType;
++        }
++        check(shutdown == unsigned(phase >= 2) && restore == shutdown, "Required shutdown and restore");
++        check(splash == unsigned(phase >= 3), "Main splash decision");
++    };
++    const std::vector<uint8_t> full{0,1,2,3,3,3,4,5,6};
++    exercise(0, {MainAction_Usage,0}, {0}, 0, "native usage\n", 0);
++    exercise(1, {MainAction_Confirm,0}, {0,1}, 0,
++             "Native profile topology valid; game initialization was not invoked.\n", 0);
++    exercise(2, {MainAction_Activate,0}, full, 0, "", 2);
++    exercise(3, {MainAction_Finish,0}, {0,1,2,3,4,5,6}, 0, "", 0);
++    for (int phase : {4,5,6}) {
++        exercise(phase, {MainAction_Invalid,0}, full, 1, "", 2);
++        exercise(phase, {wantedMain(phase, phase == 4 ? 3 : 0, 0).action,2}, full, 1, "", 2);
++    }
++    for (int phase = 0; phase <= 3; ++phase) {
++        reset();
++        changedPhase = phase;
++        replacement = {MainAction_Invalid,0};
++        phases.clear();
++        std::stringstream out, err;
++        int result;
++        {
++            native_matrix_test::Capture capture(out, err);
++            const char* args[] = {"native"};
++            result = p710::RunNativeMain(1, args);
++        }
++        check(result == 1 && out.str().empty(), "Invalid main status");
++        check(err.str() == "Native startup/runtime failure: Invalid native main transition\n", "Invalid phase");
++        check(reports.size() == unsigned(phase >= 2), "Failure reporter before installation");
++        check(fs::directory == fs::old && frames == 0, "Invalid phase cleanup");
++        std::vector<uint8_t> expected;
++        for (int i = 0; i <= phase; ++i) expected.push_back(i);
++        expected.push_back(4);
++        if (phase >= 2) { expected.push_back(5); expected.push_back(6); }
++        check(phases == expected, "Invalid phase path");
++    }
++    changedPhase = -1;
++}
++#endif
++
++int main(int argc, char** argv) {
++    if (argc != 2) return 2;
++    const std::string mode(argv[1]);
++    if (mode == "--matrix" || mode == "--record") {
++        runtimeMatrix(mode == "--record");
++        if (mode == "--record") return std::cout.flush() ? 0 : 1;
++    }
++#ifdef P710_RUST_PLATFORM
++    else if (mode == "--abi") runtimeAbi();
++    else if (mode == "--dispatch") runtimeDispatch();
++#endif
++    else return 2;
++    std::cout << checks << " native runtime checks passed\n";
++    return 0;
++}

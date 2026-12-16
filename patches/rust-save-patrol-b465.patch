@@ -1,0 +1,450 @@
+diff --git a/Strategic/MilitiaSquads.cpp b/Strategic/MilitiaSquads.cpp
+index f76354a..5612f62 100644
+--- a/Strategic/MilitiaSquads.cpp
++++ b/Strategic/MilitiaSquads.cpp
+@@ -25,6 +25,10 @@
+ #include "Inventory Choosing.h"		// added by Flugente for MoveOneMilitiaEquipmentSet() and MoveMilitiaEquipment()
+ #include "MilitiaIndividual.h"		// added by Flugente
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "GameVersion.h"
++#include "ja2_save.h"
++#endif
+ 
+ // Debug defines
+ 
+@@ -1587,11 +1591,22 @@ UINT16 MilitiaUpgradeSlotsCheck( INT16 sMapX, INT16 sMapY )
+ }
+ 
+ // Flugente: militia movement
++#ifdef P710_RUST_SAVE
++static_assert(MILITIA_PATH_PLOTTING == 162 && MILITIA_PATROLS_MAX == 30);
++static_assert(MAP_WORLD_X == 18 && MAP_WORLD_Y == 18 && NORMAL_MVT == 1);
++static_assert(sizeof(Ja2PatrolCount) == sizeof(UINT32) && sizeof(Ja2PatrolId) == sizeof(INT16));
++#endif
++
+ BOOLEAN SaveMilitiaMovementInformationToSaveGameFile( HWFILE hFile )
+ {
+ 	UINT32		uiNumBytesWritten = 0;
+ 
++#ifdef P710_RUST_SAVE
++	const UINT8 number = ja2_save_patrol_slots(SAVE_GAME_VERSION);
++	if (number != MILITIA_PATROLS_MAX) return FALSE;
++#else
+ 	UINT8 number = MILITIA_PATROLS_MAX;
++#endif
+ 
+ 	//Save the number of elements
+ 	FileWrite( hFile, &number, sizeof(UINT8), &uiNumBytesWritten );
+@@ -1615,7 +1630,12 @@ BOOLEAN SaveMilitiaMovementInformationToSaveGameFile( HWFILE hFile )
+ 		}
+ 
+ 		//Save the number of the nodes
++#ifdef P710_RUST_SAVE
++		const auto encoded = ja2_save_patrol_encode(uiNumOfNodes, gMilitiaPath[cnt].sGroupid);
++		FileWrite(hFile, encoded.count.bytes, sizeof(encoded.count.bytes), &uiNumBytesWritten);
++#else
+ 		FileWrite( hFile, &uiNumOfNodes, sizeof(UINT32), &uiNumBytesWritten );
++#endif
+ 		if ( uiNumBytesWritten != sizeof(UINT32) )
+ 		{
+ 			return(FALSE);
+@@ -1638,7 +1658,11 @@ BOOLEAN SaveMilitiaMovementInformationToSaveGameFile( HWFILE hFile )
+ 		}
+ 
+ 		//Save the group id
++#ifdef P710_RUST_SAVE
++		FileWrite(hFile, encoded.group.bytes, sizeof(encoded.group.bytes), &uiNumBytesWritten);
++#else
+ 		FileWrite( hFile, &gMilitiaPath[cnt].sGroupid, sizeof(INT16), &uiNumBytesWritten );
++#endif
+ 		if ( uiNumBytesWritten != sizeof(INT16) )
+ 		{
+ 			return(FALSE);
+@@ -1672,7 +1696,12 @@ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiS
+ 	};
+ 
+ 	// if this is an older savegame, nothing to read
++#ifdef P710_RUST_SAVE
++	const UINT8 slots = ja2_save_patrol_slots(uiSavedGameVersion);
++	if (!slots)
++#else
+ 	if ( uiSavedGameVersion < MILITIA_PATH_PLOTTING )
++#endif
+ 	{
+ 		DeleteAllMilitiaPaths();
+ 		return TRUE;
+@@ -1694,9 +1723,21 @@ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiS
+ 		INT16 groupid = 0;
+ 
+ 		//Load the number of the nodes
++#ifdef P710_RUST_SAVE
++		Ja2PatrolCount count;
++		if (!LoadDataFromBuffer(count.bytes, cursor, sizeof(count.bytes), "MilitiaMovementInfo node amount"))
++		{
++			clearLoadedPaths();
++			return FALSE;
++		}
++		uiNumOfNodes = ja2_save_patrol_count(count);
++		if (!LoadBufferContainsElements(cursor, uiNumOfNodes, sizeof(PathSt), sizeof(INT16),
++		                                "MilitiaMovementInfo path nodes"))
++#else
+ 		if ( !LoadDataFromBuffer(&uiNumOfNodes, cursor, sizeof(UINT32), "MilitiaMovementInfo node amount") ||
+ 			!LoadBufferContainsElements(cursor, uiNumOfNodes, sizeof(PathSt), sizeof(INT16),
+ 				"MilitiaMovementInfo path nodes") )
++#endif
+ 		{
+ 			clearLoadedPaths();
+ 			return FALSE;
+@@ -1708,8 +1749,12 @@ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiS
+ 			PathSt savedNode;
+ 			memset(&savedNode, 0, sizeof(savedNode));
+ 			if ( !LoadDataFromBuffer(&savedNode, cursor, sizeof(PathSt), "MilitiaMovementInfo nodes") ||
++#ifdef P710_RUST_SAVE
++				!ja2_save_patrol_node(savedNode.uiSectorId, savedNode.fSpeed))
++#else
+ 				savedNode.uiSectorId >= MAP_WORLD_X * MAP_WORLD_Y ||
+ 				savedNode.fSpeed > NORMAL_MVT )
++#endif
+ 			{
+ 				if ( pHead )
+ 					ClearStrategicPathList(pHead, -1);
+@@ -1740,8 +1785,16 @@ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiS
+ 			pTail = pNode;
+ 		}
+ 
++#ifdef P710_RUST_SAVE
++		Ja2PatrolId encoded;
++		const bool read = LoadDataFromBuffer(encoded.bytes, cursor, sizeof(encoded.bytes), "MilitiaMovementInfo groupid");
++		const auto group = read ? ja2_save_patrol_group(encoded) : Ja2PatrolGroup{};
++		groupid = group.id;
++		if (!group.valid)
++#else
+ 		if ( !LoadDataFromBuffer(&groupid, cursor, sizeof(INT16), "MilitiaMovementInfo groupid") ||
+ 			groupid < -1 || groupid > 255 )
++#endif
+ 		{
+ 			if ( pHead )
+ 				ClearStrategicPathList(pHead, -1);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 57c59e8..f216e6a 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -318,6 +318,7 @@ if(P710_RUST_SAVE)
+   add_dependencies(p710_engine_Laptop p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Utils/message.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+@@ -952,6 +953,16 @@ if(P710_RUST_SAVE)
+   add_test(NAME save.roster_dispatch COMMAND p710_native_squad_save_tests --roster-dispatch)
+ endif()
+ add_test(NAME saves.original_militia_movement_lifecycle COMMAND p710_native_militia_movement_save_tests)
++add_test(NAME save.patrol_matrix COMMAND p710_native_militia_movement_save_tests --patrol)
++target_link_options(p710_native_militia_movement_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_militia_movement_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_militia_movement_save_tests PRIVATE P710_RUST_SAVE)
++  foreach(symbol IN ITEMS slots encode count group node)
++    target_link_options(p710_native_militia_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_patrol_${symbol}")
++  endforeach()
++  add_test(NAME save.patrol_dispatch COMMAND p710_native_militia_movement_save_tests --patrol-dispatch)
++endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
+ add_test(NAME saves.original_arms_dealer_lifecycle COMMAND p710_native_arms_dealer_save_tests)
+diff --git a/tests/native-core/native_militia_movement_save_tests.cpp b/tests/native-core/native_militia_movement_save_tests.cpp
+index d5a4813..40b798b 100644
+--- a/tests/native-core/native_militia_movement_save_tests.cpp
++++ b/tests/native-core/native_militia_movement_save_tests.cpp
+@@ -8,6 +8,11 @@
+ #include <cstdint>
+ #include <iostream>
+ #include <vector>
++#include <array>
++#include <cstring>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ namespace {
+ using Bytes = std::vector<UINT8>;
+@@ -176,8 +181,275 @@ int finish()
+ }
+ }
+ 
+-int main()
++namespace {
++bool patrolRecording = false;
++std::uint64_t patrolDigest = UINT64_C(14695981039346656037);
++
++void patrolEq(UINT32 actual, UINT32 expected, const char* what)
+ {
++    check(actual == expected, what);
++    for (unsigned shift = 0; shift < 32; shift += 8) {
++        const auto value = static_cast<UINT8>(actual >> shift);
++        patrolDigest = (patrolDigest ^ value) * UINT64_C(1099511628211);
++        if (patrolRecording) std::cout.put(static_cast<char>(value));
++    }
++}
++}
++
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++BOOLEAN SaveMilitiaMovementInformationToSaveGameFile(HWFILE);
++
++namespace {
++constexpr std::size_t patrolNoShort = static_cast<std::size_t>(-1);
++constexpr std::size_t patrolSaveChunks = 62;
++bool patrolCapturing = false;
++std::size_t patrolShortAt = patrolNoShort;
++std::vector<Bytes> patrolChunks;
++
++void patrolSlot(unsigned slot, const std::vector<PathSt>& nodes, INT16 group) {
++    const auto& entry = gMilitiaPath[slot];
++    patrolEq(static_cast<UINT16>(entry.sGroupid), static_cast<UINT16>(group), "live group");
++    const PathSt* prev = nullptr;
++    const PathSt* node = entry.path;
++    for (const auto& expected : nodes) {
++        check(node != nullptr, "live node present");
++        if (!node) return;
++        patrolEq(node->uiSectorId, expected.uiSectorId, "live sector");
++        patrolEq(node->uiEta, expected.uiEta, "live eta");
++        patrolEq(node->fSpeed, expected.fSpeed, "live speed");
++        check(node->pPrev == prev, "live prev");
++        prev = node;
++        node = node->pNext;
++    }
++    check(node == nullptr, "live tail next");
++}
++
++void patrolLoadCase(Bytes& bytes, bool ok, bool shortRead,
++                    UINT32 version = 162, bool discard = false) {
++    publishSentinelPath();
++    std::size_t used = 0;
++    patrolEq(load(bytes, used, version) != 0, ok, "load result");
++    const auto expected = ok && version >= 162 && !discard ? bytes.size() : 0;
++    check(used == expected, "load cursor");
++    patrolEq(gfBufferLoadFailed != 0, shortRead, "buffer failure");
++    if (!ok) check(sentinelPathIsPublished(), "failure preserves sentinel");
++}
++
++BOOLEAN patrolCapture(std::size_t shortAt = patrolNoShort) {
++    patrolChunks.clear();
++    patrolShortAt = shortAt;
++    patrolCapturing = true;
++    const BOOLEAN result = SaveMilitiaMovementInformationToSaveGameFile(HWFILE{});
++    patrolCapturing = false;
++    patrolShortAt = patrolNoShort;
++    return result;
++}
++
++void patrolWord(std::size_t i, std::size_t size, UINT32 expected, const char* label) {
++    const auto& chunk = patrolChunks[i];
++    patrolEq(static_cast<UINT32>(chunk.size()), static_cast<UINT32>(size), "word chunk size");
++    if (chunk.size() != size) return;
++    UINT32 value = 0;
++    for (std::size_t j = 0; j < size; ++j) value |= UINT32{chunk[j]} << (8 * j);
++    patrolEq(value, expected, label);
++}
++
++void patrolSaved(UINT32 firstCount, UINT16 firstGroup) {
++    patrolEq(static_cast<UINT32>(patrolChunks.size()), patrolSaveChunks, "save chunk count");
++    if (patrolChunks.size() != patrolSaveChunks) return;
++    patrolWord(0, 1, 30, "saved slots");
++    patrolWord(1, 4, firstCount, "saved first count");
++    patrolEq(static_cast<UINT32>(patrolChunks[2].size()), sizeof(PathSt), "node chunk size");
++    if (patrolChunks[2].size() == sizeof(PathSt)) {
++        PathSt node{};
++        std::memcpy(&node, patrolChunks[2].data(), sizeof node);
++        patrolEq(node.uiSectorId, 171, "saved sector");
++        patrolEq(node.uiEta, pathNode(171).uiEta, "saved eta");
++        patrolEq(node.fSpeed, 1, "saved speed");
++    }
++    patrolWord(3, 2, firstGroup, "saved first group");
++    for (std::size_t i = 4; i < patrolSaveChunks; i += 2) {
++        patrolWord(i, 4, 0, "saved empty count");
++        patrolWord(i + 1, 2, 0xffffu, "saved empty group");
++    }
++}
++
++#ifdef P710_RUST_SAVE
++enum class PatrolMutation { none, count, slots, node, groupId, groupValid, encode };
++PatrolMutation patrolMutation = PatrolMutation::none;
++struct PatrolMutationScope {
++    explicit PatrolMutationScope(PatrolMutation mode) { patrolMutation = mode; }
++    ~PatrolMutationScope() { patrolMutation = PatrolMutation::none; }
++};
++#endif
++}
++
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* data,
++                                             UINT32 n, UINT32* written) {
++    if (!patrolCapturing) return __real__Z9FileWritejPKvjPj(file, data, n, written);
++    const bool shortWrite = patrolChunks.size() == patrolShortAt && n != 0;
++    auto& chunk = patrolChunks.emplace_back(n);
++    if (n != 0) std::memcpy(chunk.data(), data, n);
++    if (written) *written = n - static_cast<UINT32>(shortWrite);
++    return static_cast<BOOLEAN>(true);
++}
++
++void patrolMatrix() {
++    const std::vector<PathSt> first{pathNode(11)};
++    const std::vector<PathSt> last{pathNode(0, 0), pathNode(323)};
++    auto modern = paths(first, 4);
++    patrolLoadCase(modern, true, false, 161);
++    check(liveStateIsEmpty(), "legacy clears state");
++    patrolLoadCase(modern, true, false);
++    patrolSlot(0, first, 4);
++
++    std::vector<PathSt> route;
++    for (UINT32 i = 0; i < 257; ++i) route.push_back(pathNode(i, static_cast<UINT8>(i & 1)));
++    auto extended = paths(route, 7);
++    patrolLoadCase(extended, true, false);
++    patrolSlot(0, route, 7);
++
++    for (unsigned i = 0; i < 256; ++i) {
++        auto bytes = paths();
++        bytes[0] = static_cast<UINT8>(i);
++        patrolLoadCase(bytes, i == 30, false);
++        if (i == 30) check(liveStateIsEmpty(), "empty table clears state");
++    }
++    for (UINT32 i = 0; i <= 325; ++i) {
++        const UINT32 sector = i == 325 ? 0xffffffffu : i;
++        const std::vector<PathSt> nodes{pathNode(sector)};
++        auto bytes = paths(nodes, 4);
++        patrolLoadCase(bytes, sector < 324, false);
++        if (sector < 324) patrolSlot(0, nodes, 4);
++    }
++    for (unsigned i = 0; i < 256; ++i) {
++        const std::vector<PathSt> nodes{pathNode(323, static_cast<UINT8>(i))};
++        auto bytes = paths(nodes, 4);
++        patrolLoadCase(bytes, i <= 1, false);
++        if (i <= 1) patrolSlot(0, nodes, 4);
++    }
++    for (INT16 group : std::array<INT16, 8>{-32768, -2, -1, 0, 254, 255, 256, 32767}) {
++        const bool ok = group >= -1 && group <= 255;
++        auto bytes = paths(first, group);
++        patrolLoadCase(bytes, ok, false);
++        if (ok) patrolSlot(0, first, group);
++    }
++
++    Bytes prefix{30};
++    appendSlot(prefix, first, 4);
++    for (unsigned i = 1; i < 29; ++i) appendSlot(prefix, {}, -1);
++    auto complete = prefix;
++    appendSlot(complete, last, 255);
++    patrolLoadCase(complete, true, false);
++    patrolSlot(0, first, 4);
++    for (unsigned i = 1; i < 29; ++i) patrolSlot(i, {}, -1);
++    patrolSlot(29, last, 255);
++    for (std::size_t n = prefix.size(); n < complete.size(); ++n) {
++        auto truncated = complete;
++        truncated.resize(n);
++        patrolLoadCase(truncated, false, true);
++    }
++    for (unsigned i = 0; i < 3; ++i) {
++        auto nodes = last;
++        if (i == 0) nodes.back().uiSectorId = 324;
++        if (i == 1) nodes.back().fSpeed = 2;
++        auto bytes = prefix;
++        appendSlot(bytes, nodes, i == 2 ? -2 : 255);
++        patrolLoadCase(bytes, false, false);
++    }
++    append(prefix, UINT32{0xffffffffu});
++    append(prefix, INT16{-1});
++    patrolLoadCase(prefix, false, true);
++
++    publishSentinelPath();
++    patrolSlot(0, {pathNode(171)}, 7);
++    for (unsigned i = 1; i < 30; ++i) patrolSlot(i, {}, -1);
++    patrolEq(patrolCapture() != 0, 1, "save result");
++    patrolSaved(1, 7);
++    for (auto i : std::array<std::size_t, 5>{0, 1, 2, 3, patrolSaveChunks - 1}) {
++        patrolEq(patrolCapture(i) != 0, 0, "short save result");
++        patrolEq(static_cast<UINT32>(patrolChunks.size()), static_cast<UINT32>(i + 1), "short save stops");
++    }
++    patrolChunks.clear();
++    clearState();
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" UINT8 __real_ja2_save_patrol_slots(UINT32);
++extern "C" Ja2PatrolRecord __real_ja2_save_patrol_encode(UINT32, INT16);
++extern "C" UINT32 __real_ja2_save_patrol_count(Ja2PatrolCount);
++extern "C" Ja2PatrolGroup __real_ja2_save_patrol_group(Ja2PatrolId);
++extern "C" UINT8 __real_ja2_save_patrol_node(UINT32, UINT8);
++
++extern "C" UINT8 __wrap_ja2_save_patrol_slots(UINT32 version) {
++    const auto slots = __real_ja2_save_patrol_slots(version);
++    return patrolMutation == PatrolMutation::slots && version == 162 ? 0 : slots;
++}
++extern "C" UINT32 __wrap_ja2_save_patrol_count(Ja2PatrolCount count) {
++    const auto value = __real_ja2_save_patrol_count(count);
++    return patrolMutation == PatrolMutation::count && value == 1 ? 0xffffffffu : value;
++}
++extern "C" UINT8 __wrap_ja2_save_patrol_node(UINT32 sector, UINT8 speed) {
++    const auto valid = __real_ja2_save_patrol_node(sector, speed);
++    return patrolMutation == PatrolMutation::node && sector == 83 ? 0 : valid;
++}
++extern "C" Ja2PatrolGroup __wrap_ja2_save_patrol_group(Ja2PatrolId id) {
++    auto group = __real_ja2_save_patrol_group(id);
++    if (group.id == 7 && patrolMutation == PatrolMutation::groupId) group.id = 99;
++    if (group.id == 7 && patrolMutation == PatrolMutation::groupValid) group.valid = 0;
++    return group;
++}
++extern "C" Ja2PatrolRecord __wrap_ja2_save_patrol_encode(UINT32 count, INT16 group) {
++    auto record = __real_ja2_save_patrol_encode(count, group);
++    if (patrolMutation == PatrolMutation::encode && count == 1 && group == 7) {
++        record.count = Ja2PatrolCount{{0x12, 0x34, 0x56, 0x78}};
++        record.group = Ja2PatrolId{{0xcd, 0xab}};
++    }
++    return record;
++}
++
++void patrolDispatch() {
++    using M = PatrolMutation;
++    const std::vector<PathSt> nodes{pathNode(83)};
++    for (auto mode : {M::count, M::slots, M::node, M::groupId, M::groupValid}) {
++        auto bytes = paths(nodes, 7);
++        const PatrolMutationScope scope(mode);
++        patrolLoadCase(bytes, mode == M::slots || mode == M::groupId, mode == M::count,
++                       162, mode == M::slots);
++        if (mode == M::slots) check(liveStateIsEmpty(), "altered slots discard");
++        if (mode == M::groupId) patrolSlot(0, nodes, 99);
++    }
++    publishSentinelPath();
++    {
++        const PatrolMutationScope scope(M::encode);
++        patrolEq(patrolCapture() != 0, 1, "altered encode save");
++    }
++    patrolSaved(0x78563412u, 0xabcdu);
++    patrolChunks.clear();
++    clearState();
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    if (argc == 2) {
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--patrol-dispatch")) {
++            patrolDispatch();
++            if (failures) return 1;
++            std::cout << "PASS: " << checks << " patrol dispatch checks\n";
++            return 0;
++        }
++#endif
++        patrolRecording = !std::strcmp(argv[1], "--patrol-record");
++        if (patrolRecording || !std::strcmp(argv[1], "--patrol")) {
++            patrolMatrix();
++            if (failures || !std::cout) return 1;
++            if (!patrolRecording)
++                std::cout << "PASS: " << checks << " patrol checks digest=0x" << std::hex << patrolDigest << "\n";
++            return 0;
++        }
++    }
+     clearState();
+ 
+     auto empty = paths();

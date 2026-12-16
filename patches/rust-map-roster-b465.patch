@@ -1,0 +1,663 @@
+diff --git a/Strategic/mapscreen.cpp b/Strategic/mapscreen.cpp
+index 0596b54..1ef66a1 100644
+--- a/Strategic/mapscreen.cpp
++++ b/Strategic/mapscreen.cpp
+@@ -14688,9 +14688,11 @@ void AddMPButtonsForMapScreen( void )
+ void SortListOfMercsInTeamPanel( BOOLEAN fRetainSelectedMercs, BOOLEAN fReverse )
+ {
+ 	INT32 iCounter = 0, iCounterA = 0;
++#ifndef P710_RUST_MAP
+ 	INT16 sEndSectorA, sEndSectorB;
+ 	INT32 iExpiryTime, iExpiryTimeA;
+ 	SoldierID uiID, uiIDA;
++#endif
+ 	SOLDIERTYPE *pSelectedSoldier[ CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS ] = {};
+ 	SOLDIERTYPE *pCurrentSoldier = NULL;
+ 	SOLDIERTYPE *pPreviousSelectedInfoChar = NULL;
+@@ -14737,6 +14739,84 @@ void SortListOfMercsInTeamPanel( BOOLEAN fRetainSelectedMercs, BOOLEAN fReverse
+ 
+ 
+ 	// do the sort
++#ifdef P710_RUST_MAP
++	for (iCounter = 1; iCounter < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; ++iCounter) {
++		if (gCharactersList[iCounter].fValid == FALSE) {
++			break;
++		}
++
++		const INT32 method = giSortStateForMapScreenList;
++		if (method < 0 || method > 6) {
++			Assert(0);
++			return;
++		}
++
++		const auto numericValue = [method](INT32 row) -> INT32 {
++			switch (method) {
++				case 3:
++					return static_cast<INT16>(CalcLocationValueForChar(row));
++				case 4: {
++					const INT16 endSector =
++						GetLengthOfMercPath(gCharactersList[row].usSolID) == 0
++							? 9999
++							: static_cast<INT16>(GetLastSectorIdInCharactersPath(gCharactersList[row].usSolID));
++					return endSector;
++				}
++				case 5:
++					return GetContractExpiryTime(gCharactersList[row].usSolID);
++				case 6:
++					return static_cast<UINT16>(gCharactersList[row].usSolID->ubID);
++				default:
++					return 0;
++			}
++		};
++
++		const bool numeric = method >= 3;
++		const Ja2MapSortKey frozen{numeric ? numericValue(iCounter) : 0, 0};
++		for (iCounterA = 0; iCounterA < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; ++iCounterA) {
++			if (gCharactersList[iCounterA].fValid == FALSE) {
++				break;
++			}
++
++			Ja2MapSortKey left{numeric ? numericValue(iCounterA) : 0, 0};
++			if (iCounterA >= iCounter) {
++				continue;
++			}
++
++			Ja2MapSortKey right = frozen;
++			switch (method) {
++				case 0:
++					left.value = wcscmp(gCharactersList[iCounterA].usSolID->name,
++						gCharactersList[iCounter].usSolID->name);
++					break;
++				case 1: {
++					auto& earlier = gCharactersList[iCounterA].usSolID;
++					auto& current = gCharactersList[iCounter].usSolID;
++					const INT8 earlierAssignment = earlier->bAssignment;
++					const INT8 currentAssignment = current->bAssignment;
++					left.value = earlierAssignment;
++					right.value = currentAssignment;
++					if (earlierAssignment == VEHICLE && currentAssignment == VEHICLE) {
++						left.detail = earlier->iVehicleId;
++						right.detail = current->iVehicleId;
++					}
++					break;
++				}
++				case 2:
++					left.value = gCharactersList[iCounterA].usSolID->flags.fMercAsleep;
++					right.value = gCharactersList[iCounter].usSolID->flags.fMercAsleep;
++					break;
++				default:
++					break;
++			}
++
++			if (ja2_map_sort_pair(method, fReverse,
++					static_cast<INT8>(VEHICLE), left, right) != 0) {
++				SwapCharactersInList(iCounter, iCounterA);
++			}
++		}
++	}
++#else
+ 	for( iCounter = 1; iCounter < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS ; iCounter++ )
+ 	{
+ 		// have we gone too far
+@@ -14934,6 +15014,7 @@ void SortListOfMercsInTeamPanel( BOOLEAN fRetainSelectedMercs, BOOLEAN fReverse
+ 				return;
+ 		}
+ 	}
++#endif
+ 
+ 
+ 	if ( fRetainSelectedMercs )
+@@ -15733,6 +15814,10 @@ BOOLEAN HandleCtrlOrShiftInTeamPanel( INT16 bCharNumber, BOOLEAN fFromRightClick
+ 
+ INT32 GetContractExpiryTime( SOLDIERTYPE *pSoldier )
+ {
++#if defined(P710_RUST_MAP) && !defined(JA2UB)
++	const bool eligible = pSoldier->ubWhatKindOfMercAmI == MERC_TYPE__AIM_MERC || pSoldier->ubProfile == SLAY;
++	return ja2_map_sort_expiry(eligible, eligible ? pSoldier->iEndofContractTime : 0);
++#else
+ #ifdef JA2UB
+ /* JA25 UB  */
+ #else
+@@ -15746,6 +15831,7 @@ INT32 GetContractExpiryTime( SOLDIERTYPE *pSoldier )
+ 		// never - really high number
+ 		return ( 999999 );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -16038,7 +16124,11 @@ INT16 CalcLocationValueForChar( INT32 iCounter )
+ 	{
+ 		sLocValue = SECTOR( pSoldier->sSectorX, pSoldier->sSectorY );
+ 		// underground: add 1000 per sublevel
++#ifdef P710_RUST_MAP
++		sLocValue = ja2_map_sort_location(static_cast<UINT8>(sLocValue), pSoldier->bSectorZ);
++#else
+ 		sLocValue += 1000 * ( pSoldier->bSectorZ );
++#endif
+ 	}
+ 
+ 	return( sLocValue );
+@@ -17437,6 +17527,12 @@ void ChangeCharacterListSortMethod( INT32 iValue )
+ 		AbortMovementPlottingMode( );
+ 	}
+ 
++#ifdef P710_RUST_MAP
++	const auto sort = ja2_map_sort_mode(iValue, iValue == 0 && _KeyDown(ALT),
++	                                    giSortStateForMapScreenList, giSortOrderAscending);
++	giSortStateForMapScreenList = sort.method;
++	giSortOrderAscending = sort.reverse;
++#else
+ 	if(iValue == 0 && _KeyDown( ALT ) )
+ 		iValue = 6;
+ 	if(iValue == giSortStateForMapScreenList && giSortOrderAscending == TRUE)
+@@ -17445,6 +17541,7 @@ void ChangeCharacterListSortMethod( INT32 iValue )
+ 		giSortOrderAscending = TRUE;
+ 
+ 	giSortStateForMapScreenList = iValue;
++#endif
+ 	SortListOfMercsInTeamPanel( TRUE, giSortOrderAscending );
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index d22de90..5afc3e6 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -620,18 +620,28 @@ target_link_options(p710_native_map_filter_tests PRIVATE
+   "LINKER:--wrap=_Z11JumpToLeveli"
+   "LINKER:--wrap=_Z11SetFactTruet"
+   "LINKER:--wrap=_Z13GetFontHeighti"
+-  "LINKER:--wrap=_Z27RestoreExternBackgroundRectssss")
++  "LINKER:--wrap=_Z27RestoreExternBackgroundRectssss"
++  "LINKER:--wrap=_Z23SetAllAutoFacesInactivev"
++  "LINKER:--wrap=_Z29ResetSelectedListForMapScreenv"
++  "LINKER:--wrap=_Z19GetLengthOfMercPathP11SOLDIERTYPE"
++  "LINKER:--wrap=_Z31GetLastSectorIdInCharactersPathP11SOLDIERTYPE")
+ add_test(NAME strategic.map_filters COMMAND p710_native_map_filter_tests)
+ add_test(NAME strategic.map_display COMMAND p710_native_map_filter_tests --display)
+ add_test(NAME strategic.map_geometry COMMAND p710_native_map_filter_tests --geometry)
++add_test(NAME strategic.map_roster COMMAND p710_native_map_filter_tests --roster)
+ if(P710_RUST_MAP)
+   add_dependencies(p710_native_map_filter_tests p710_rust_map_header)
+   target_compile_definitions(p710_native_map_filter_tests PRIVATE P710_RUST_MAP)
+   target_link_options(p710_native_map_filter_tests PRIVATE "LINKER:--wrap=ja2_map_filters" "LINKER:--wrap=ja2_map_items"
+     "LINKER:--wrap=ja2_map_display" "LINKER:--wrap=ja2_map_air_action"
+     "LINKER:--wrap=ja2_map_view" "LINKER:--wrap=ja2_map_border"
+-    "LINKER:--wrap=ja2_map_hit" "LINKER:--wrap=ja2_map_screen")
++    "LINKER:--wrap=ja2_map_hit" "LINKER:--wrap=ja2_map_screen"
++    "LINKER:--wrap=ja2_map_sort_mode"
++    "LINKER:--wrap=ja2_map_sort_pair"
++    "LINKER:--wrap=ja2_map_sort_location"
++    "LINKER:--wrap=ja2_map_sort_expiry")
+   add_test(NAME strategic.map_geometry_dispatch COMMAND p710_native_map_filter_tests --geometry-dispatch)
++  add_test(NAME strategic.map_roster_dispatch COMMAND p710_native_map_filter_tests --roster-dispatch)
+   add_test(NAME strategic.map_display_dispatch COMMAND p710_native_map_filter_tests --display-dispatch)
+   add_test(NAME strategic.map_filters_dispatch COMMAND p710_native_map_filter_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_map_filter_tests.cpp b/tests/native-core/native_map_filter_tests.cpp
+index 0229145..c9edfe2 100644
+--- a/tests/native-core/native_map_filter_tests.cpp
++++ b/tests/native-core/native_map_filter_tests.cpp
+@@ -10,6 +10,8 @@
+ #include "Text.h"
+ #include "Assignments.h"
+ #include "Quests.h"
++#include "Soldier Profile.h"
++#include "Soldier Control.h"
+ #include "Font Control.h"
+ #include "local.h"
+ 
+@@ -455,7 +457,9 @@ extern "C" void __wrap__Z16MapScreenMessagethPwz(UINT16, UINT8, STR16 text, ...)
+     e.message = text == e.training ? 1u : (text == e.empty ? 2u : 3u);
+ }
+ 
++static bool rosterRequest;
+ extern "C" INT16 __wrap__Z19GetSelectedDestCharv() {
++    if (rosterRequest) return -1;
+     if (displayProbe) { displayProbe->effect(1); return displayProbe->dest; }
+     check(fmEffects != nullptr, "destination query outside filter case");
+     auto& e = *fmEffects;
+@@ -921,7 +925,443 @@ void geometryDispatch() {
+ }
+ #endif
+ 
++extern INT32 giSortStateForMapScreenList;
++extern BOOLEAN giSortOrderAscending;
++void SortListOfMercsInTeamPanel(BOOLEAN, BOOLEAN);
++void ChangeCharacterListSortMethod(INT32);
++
++INT32 GetContractExpiryTime(SOLDIERTYPE*);
++INT16 CalcLocationValueForChar(INT32);
++
++namespace {
++constexpr UINT16 rosterCapacity = 10;
++
++struct RosterRow {
++    UINT32 id;
++    BOOLEAN valid;
++};
++
++using RosterRows = std::array<RosterRow, rosterCapacity>;
++
++constexpr RosterRows rosterCases[] = {
++    {{{8,0},{2,2},{7,1},{1,0},{5,1},{4,0},{3,0},{6,0},{2,0},{8,0}}},
++    {{{7,2},{1,0},{3,1},{5,0},{2,0},{6,0},{4,0},{8,0},{7,0},{1,0}}},
++    {{{2,1},{1,2},{8,0},{4,0},{5,1},{6,0},{3,0},{7,0},{1,0},{2,0}}},
++    {{{8,1},{3,2},{1,1},{7,1},{6,1},{2,2},{5,1},{4,1},{2,0},{8,0}}},
++    {{{3,2},{2,1},{1,1},{7,1},{8,0},{6,2},{4,1},{5,0},{3,1},{2,0}}},
++    {{{4,1},{2,2},{8,1},{1,1},{6,2},{3,1},{7,1},{5,1},{2,1},{3,2}}}
++};
++
++struct RosterInput {
++    INT32 id;
++    wchar_t name;
++    INT8 assignment;
++    INT32 vehicle;
++    BOOLEAN asleep;
++    INT16 x, y;
++    INT8 z;
++    BOOLEAN active;
++    bool aim, slay;
++    INT32 expiry;
++    INT16 location;
++    INT32 contract;
++};
++
++constexpr INT32 rosterMin = -2147483647 - 1;
++constexpr INT32 rosterMax = 2147483647;
++constexpr RosterInput rosterInputs[] = {
++    {6,L'C',VEHICLE,              40,  1, 1, 1, 0,1,true, false,rosterMin,    0,rosterMin},
++    {1,L'A',VEHICLE,              -5,  0,16,16, 0,1,false,true, rosterMax,  255,rosterMax},
++    {8,L'B',VEHICLE,              40,  2,16, 1, 1,0,false,false,     -222, 1015,999999},
++    {3,L'A',ASSIGNMENT_POW,         0,255,16,16, 2,1,true, true,         0,    0,     0},
++    {5,L'D',ASSIGNMENT_MINIEVENT,   0,  0, 1,16, 3,0,false,false,rosterMax,    0,999999},
++    {2,L'C',ASSIGNMENT_REBELCOMMAND,0,  1, 2, 3, 1,1,true, false,   999999,    0,999999},
++    {7,L'B',-3,                    0,  1, 1,16,-1,1,false,true,       -50, -760,   -50},
++    {4,L'A',0,                     0,  0,16,16,32,1,false,false,        17,32255,999999}
++};
++
++struct RosterPath {
++    INT32 length;
++    INT16 end;
++};
++
++constexpr RosterPath rosterPaths[] = {
++    {0,0}, {0,-300}, {3,-17}, {1,0}, {8,256},
++    {2,42}, {4,42}, {5,-1}, {6,9999}
++};
++
++enum : UINT32 { rosterLength = 1, rosterEnd, rosterReset, rosterInactive };
++
++struct RosterEvent {
++    UINT32 code, id;
++};
++
++struct RosterTrace {
++    std::array<RosterEvent, 2 * (rosterCapacity - 1) * (rosterCapacity + 1) + 2> events{};
++    UINT32 used = 0;
++
++    void add(UINT32 code, UINT32 id = 0) {
++        if (used < events.size()) events[used] = {code, id};
++        ++used;
++    }
++};
++
++struct RosterSavedSoldier {
++    SOLDIERTYPE& soldier;
++    SoldierID id = soldier.ubID;
++    std::array<wchar_t, 10> name{};
++    INT8 assignment = soldier.bAssignment, z = soldier.bSectorZ;
++    INT32 vehicle = soldier.iVehicleId, expiry = soldier.iEndofContractTime;
++    BOOLEAN asleep = soldier.flags.fMercAsleep, active = soldier.bActive;
++    INT16 x = soldier.sSectorX, y = soldier.sSectorY;
++    UINT8 kind = soldier.ubWhatKindOfMercAmI, profile = soldier.ubProfile;
++
++    RosterSavedSoldier(SOLDIERTYPE& s) : soldier(s) {
++        for (UINT32 i = 0; i < name.size(); ++i) name[i] = s.name[i];
++    }
++    RosterSavedSoldier(const RosterSavedSoldier&) = delete;
++
++    ~RosterSavedSoldier() {
++        soldier.ubID = id;
++        for (UINT32 i = 0; i < name.size(); ++i) soldier.name[i] = name[i];
++        soldier.bAssignment = assignment;
++        soldier.iVehicleId = vehicle;
++        soldier.flags.fMercAsleep = asleep;
++        soldier.sSectorX = x;
++        soldier.sSectorY = y;
++        soldier.bSectorZ = z;
++        soldier.ubWhatKindOfMercAmI = kind;
++        soldier.ubProfile = profile;
++        soldier.iEndofContractTime = expiry;
++        soldier.bActive = active;
++    }
++};
++
++struct RosterFixture;
++RosterFixture* rosterCurrent = nullptr;
++
++struct RosterFixture {
++    RosterTrace trace;
++    UINT32 lengths = 0, ends = 0, resets = 0, inactives = 0;
++    bool earlyDirty = false;
++
++    RosterFixture() {
++        for (UINT32 i = 1; i <= 8; ++i) pointers[i - 1] = MercPtrs[i];
++        rosterCurrent = this;
++        load(rosterCases[3], 0);
++    }
++
++    RosterFixture(const RosterFixture&) = delete;
++    RosterFixture& operator=(const RosterFixture&) = delete;
++
++    ~RosterFixture() {
++        rosterCurrent = previous;
++        for (UINT32 i = 0; i < rosterCapacity; ++i) gCharactersList[i] = rows[i];
++        for (UINT32 i = 1; i <= 8; ++i) MercPtrs[i] = pointers[i - 1];
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = slots;
++        giSortStateForMapScreenList = method;
++        fTeamPanelDirty = teamDirty;
++        fCharacterInfoPanelDirty = infoDirty;
++    }
++
++    void load(const RosterRows& input, INT32 sortMethod) {
++        trace.used = lengths = ends = resets = inactives = 0;
++        earlyDirty = false;
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = rosterCapacity;
++        giSortStateForMapScreenList = sortMethod;
++        fTeamPanelDirty = fCharacterInfoPanelDirty = 0;
++        for (UINT32 i = 0; i < rosterCapacity; ++i) {
++            gCharactersList[i].usSolID = SoldierID(static_cast<INT32>(input[i].id));
++            gCharactersList[i].fValid = input[i].valid;
++        }
++        for (UINT32 i = 1; i <= 8; ++i) {
++            const auto& a = rosterInputs[i - 1];
++            auto& s = Menptr[i];
++            MercPtrs[i] = &s;
++            s.ubID = SoldierID(a.id);
++            s.name[0] = a.name;
++            for (UINT32 j = 1; j < 10; ++j) s.name[j] = L'\0';
++            s.bAssignment = a.assignment;
++            s.iVehicleId = a.vehicle;
++            s.flags.fMercAsleep = a.asleep;
++            s.sSectorX = a.x;
++            s.sSectorY = a.y;
++            s.bSectorZ = a.z;
++            s.ubWhatKindOfMercAmI = a.aim ? MERC_TYPE__AIM_MERC : (MERC_TYPE__AIM_MERC == 0);
++            s.ubProfile = a.slay ? SLAY : (SLAY == 0);
++            s.iEndofContractTime = a.expiry;
++            s.bActive = a.active;
++        }
++    }
++
++private:
++    RosterFixture* previous = rosterCurrent;
++    UINT16 slots = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++    INT32 method = giSortStateForMapScreenList;
++    BOOLEAN teamDirty = fTeamPanelDirty, infoDirty = fCharacterInfoPanelDirty;
++    std::array<MapScreenCharacterSt, rosterCapacity> rows{{
++        gCharactersList[0], gCharactersList[1], gCharactersList[2], gCharactersList[3],
++        gCharactersList[4], gCharactersList[5], gCharactersList[6], gCharactersList[7],
++        gCharactersList[8], gCharactersList[9]
++    }};
++    std::array<SOLDIERTYPE*, 8> pointers{};
++    RosterSavedSoldier soldiers[8] = {
++        Menptr[1], Menptr[2], Menptr[3], Menptr[4],
++        Menptr[5], Menptr[6], Menptr[7], Menptr[8]
++    };
++};
++
++void rosterObserve(UINT32 code, UINT32 id = 0) {
++    if (auto* f = rosterCurrent) {
++        f->trace.add(code, id);
++        f->earlyDirty = f->earlyDirty || fTeamPanelDirty || fCharacterInfoPanelDirty;
++        if (code == rosterLength) ++f->lengths;
++        if (code == rosterEnd) ++f->ends;
++        if (code == rosterReset) ++f->resets;
++        if (code == rosterInactive) ++f->inactives;
++        record32(code);
++        record32(id);
++    }
++}
++
++UINT32 rosterPathId(const SOLDIERTYPE* s) {
++    return s ? s->ubID.i : static_cast<UINT32>(-1);
++}
++
++const RosterPath& rosterPath(UINT32 id) {
++    return rosterPaths[id <= 8 ? id : 0];
++}
++
++INT32 rosterKey(INT32 method, UINT32 rowId, RosterTrace& trace) {
++    const auto& a = rosterInputs[rowId - 1];
++    switch (method) {
++        case 3: return a.location;
++        case 4: {
++            const auto id = static_cast<UINT32>(a.id);
++            trace.add(rosterLength, id);
++            const auto& path = rosterPath(id);
++            if (path.length == 0) return 9999;
++            trace.add(rosterEnd, id);
++            return path.end;
++        }
++        case 5: return a.contract;
++        default: return a.id;
++    }
++}
++
++template<class T>
++bool rosterOutOfOrder(T left, T right, BOOLEAN reverse) {
++    return reverse ? left < right : left > right;
++}
++
++bool rosterLiveSwap(INT32 method, UINT32 left, UINT32 right, BOOLEAN reverse) {
++    const auto& a = rosterInputs[left - 1];
++    const auto& b = rosterInputs[right - 1];
++    if (method == 0) return rosterOutOfOrder(a.name, b.name, reverse);
++    if (method == 1) {
++        if (a.assignment == VEHICLE && b.assignment == VEHICLE)
++            return a.vehicle > b.vehicle;
++        return rosterOutOfOrder(a.assignment, b.assignment, reverse);
++    }
++    return reverse ? a.asleep == 0 && b.asleep == 1
++                   : a.asleep == 1 && b.asleep == 0;
++}
++
++UINT32 rosterModel(RosterRows& rows, INT32 method, BOOLEAN reverse, RosterTrace& trace) {
++    UINT32 n = 0;
++    while (n < rows.size() && rows[n].valid != 0) ++n;
++    for (UINT32 i = 1; i < rows.size() && rows[i].valid; ++i) {
++        const INT32 outer = method >= 3 ? rosterKey(method, rows[i].id, trace) : 0;
++        for (UINT32 j = 0; j < n; ++j) {
++            bool swap = false;
++            if (method < 3) {
++                swap = j < i && rosterLiveSwap(method, rows[j].id, rows[i].id, reverse);
++            } else {
++                const INT32 inner = rosterKey(method, rows[j].id, trace);
++                swap = j < i && (method == 6
++                    ? rosterOutOfOrder(static_cast<UINT32>(inner), static_cast<UINT32>(outer), reverse)
++                    : rosterOutOfOrder(inner, outer, reverse));
++            }
++            if (swap) std::swap(rows[j].id, rows[i].id);
++        }
++    }
++    trace.add(rosterReset);
++    trace.add(rosterInactive);
++    return n;
++}
++
++void rosterDirect(RosterFixture& fixture) {
++    fixture.load(rosterCases[5], 0);
++    for (UINT32 id = 1; id <= 8; ++id)
++        check(GetContractExpiryTime(&Menptr[id]) == rosterInputs[id - 1].contract,
++              "contract expiry");
++
++    for (UINT32 c : {0u, 4u, 5u}) {
++        const auto& rows = rosterCases[c];
++        fixture.load(rows, 0);
++        for (INT32 i = 0; i < rosterCapacity; ++i) {
++            const auto& row = rows[i];
++            const INT16 expected = row.valid ? rosterInputs[row.id - 1].location : 0;
++            check(CalcLocationValueForChar(i) == expected, "location value");
++        }
++    }
++}
++}
++
++extern "C" void __wrap__Z23SetAllAutoFacesInactivev() {
++    rosterObserve(rosterInactive);
++}
++
++extern "C" void __wrap__Z29ResetSelectedListForMapScreenv() {
++    rosterObserve(rosterReset);
++}
++
++extern "C" INT32 __wrap__Z19GetLengthOfMercPathP11SOLDIERTYPE(SOLDIERTYPE* s) {
++    const UINT32 id = rosterPathId(s);
++    rosterObserve(rosterLength, id);
++    return rosterPath(id).length;
++}
++
++extern "C" INT16 __wrap__Z31GetLastSectorIdInCharactersPathP11SOLDIERTYPE(SOLDIERTYPE* s) {
++    const UINT32 id = rosterPathId(s);
++    rosterObserve(rosterEnd, id);
++    return rosterPath(id).end;
++}
++
++void rosterMatrix() {
++    RosterFixture fixture;
++    rosterDirect(fixture);
++    constexpr BOOLEAN reverses[] = {0, 1, 2, 255};
++    for (INT32 method = 0; method != 7; ++method) {
++        for (BOOLEAN reverse : reverses) {
++            for (const auto& rows : rosterCases) {
++                fixture.load(rows, method);
++                auto expected = rows;
++                RosterTrace trace;
++                const UINT32 n = rosterModel(expected, method, reverse, trace);
++                UINT32 outerEnd = 1;
++                while (outerEnd < rows.size() && rows[outerEnd].valid) ++outerEnd;
++                const UINT32 lengths = method == 4 ? (outerEnd - 1) * (n + 1) : 0;
++
++                SortListOfMercsInTeamPanel(0, reverse);
++
++                for (UINT32 i = 0; i < rosterCapacity; ++i) {
++                    const auto& actual = gCharactersList[i];
++                    record32(actual.usSolID.i);
++                    record32(actual.fValid);
++                    check(actual.usSolID.i == expected[i].id, "roster id");
++                    check(actual.fValid == expected[i].valid, "roster validity");
++                }
++                record32(fTeamPanelDirty);
++                record32(fCharacterInfoPanelDirty);
++                record32(fixture.resets);
++                record32(fixture.inactives);
++                record32(fixture.lengths);
++                record32(fixture.ends);
++
++                check(fTeamPanelDirty == 1 && fCharacterInfoPanelDirty == 1 &&
++                      !fixture.earlyDirty, "dirty flag value or timing");
++                check(fixture.resets == 1 && fixture.inactives == 1, "cleanup counts");
++                check(fixture.lengths == lengths, "path length count");
++                check(fixture.ends == trace.used - lengths - 2, "path end count");
++                check(fixture.trace.used == trace.used &&
++                      trace.used <= trace.events.size(), "trace size");
++                for (UINT32 i = 0; i < trace.used; ++i) {
++                    const auto& a = fixture.trace.events[i];
++                    const auto& b = trace.events[i];
++                    check(a.code == b.code && a.id == b.id, "trace order");
++                }
++                check(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS == rosterCapacity &&
++                      giSortStateForMapScreenList == method, "sort globals changed");
++            }
++        }
++    }
++}
++
++#ifdef P710_RUST_MAP
++namespace {
++bool alterRoster = false;
++unsigned modeCalls, pairCalls, locationCalls, expiryCalls;
++}
++extern "C" Ja2MapSortMode __real_ja2_map_sort_mode(INT32, UINT8, INT32, UINT8);
++extern "C" UINT8 __real_ja2_map_sort_pair(INT32, UINT8, INT8, Ja2MapSortKey, Ja2MapSortKey);
++extern "C" INT16 __real_ja2_map_sort_location(UINT8, INT8);
++extern "C" INT32 __real_ja2_map_sort_expiry(UINT8, INT32);
++extern "C" Ja2MapSortMode __wrap_ja2_map_sort_mode(INT32 request, UINT8 alt, INT32 previous, UINT8 reverse) {
++    auto mode = __real_ja2_map_sort_mode(request, alt, previous, reverse);
++    if (alterRoster) {
++        ++modeCalls;
++        check(request == 2 && !alt && previous == 2 && reverse == 0 &&
++              mode.method == 2 && mode.reverse == 1, "sort mode arguments");
++        return {6, 0};
++    }
++    return mode;
++}
++extern "C" UINT8 __wrap_ja2_map_sort_pair(INT32 method, UINT8 reverse, INT8 vehicle,
++                                          Ja2MapSortKey left, Ja2MapSortKey right) {
++    auto swap = __real_ja2_map_sort_pair(method, reverse, vehicle, left, right);
++    if (alterRoster) {
++        ++pairCalls;
++        check(method == 6 && !reverse && vehicle == VEHICLE && left.value == 1 && right.value == 6 && !swap,
++              "sort pair arguments");
++        return 1;
++    }
++    return swap;
++}
++extern "C" INT16 __wrap_ja2_map_sort_location(UINT8 sector, INT8 depth) {
++    auto value = __real_ja2_map_sort_location(sector, depth);
++    if (alterRoster) {
++        ++locationCalls;
++        check(sector == 255 && !depth && value == 255, "sort location arguments");
++        return -237;
++    }
++    return value;
++}
++extern "C" INT32 __wrap_ja2_map_sort_expiry(UINT8 eligible, INT32 end) {
++    auto value = __real_ja2_map_sort_expiry(eligible, end);
++    if (alterRoster) {
++        ++expiryCalls;
++        check(eligible && end == rosterMax && value == rosterMax, "sort expiry arguments");
++        return 77;
++    }
++    return value;
++}
++void rosterDispatch() {
++    RosterFixture fixture;
++    fixture.load(rosterCases[2], 2);
++    alterRoster = true;
++    check(CalcLocationValueForChar(0) == -237 && locationCalls == 1, "sort location dispatch");
++    check(GetContractExpiryTime(&Menptr[2]) == 77 && expiryCalls == 1, "sort expiry dispatch");
++    BOOLEAN oldOrder = giSortOrderAscending;
++    INT16 oldSelection = bSelectedInfoChar;
++    giSortOrderAscending = FALSE;
++    bSelectedInfoChar = -1;
++    rosterRequest = true;
++    ChangeCharacterListSortMethod(2);
++    rosterRequest = false;
++    check(modeCalls == 1 && giSortStateForMapScreenList == 6 && !giSortOrderAscending, "sort mode dispatch");
++    check(pairCalls == 1 && gCharactersList[0].usSolID.i == 1 && gCharactersList[1].usSolID.i == 2,
++          "sort pair dispatch");
++    alterRoster = false;
++    bSelectedInfoChar = oldSelection;
++    giSortOrderAscending = oldOrder;
++}
++#endif
++
+ int main(int argc, char** argv) try {
++#ifdef P710_RUST_MAP
++    if (argc == 2 && !std::strcmp(argv[1], "--roster-dispatch")) {
++        rosterDispatch();
++        std::cout << "PASS: " << checks << " roster dispatch checks\n";
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--roster-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--roster"))) {
++        rosterMatrix();
++        if (!recording) std::cout << "PASS: " << checks << " roster checks digest=0x" << std::hex << digest << "\n";
++        return std::cout ? 0 : 1;
++    }
+ #ifdef P710_RUST_MAP
+     if (argc == 2 && !std::strcmp(argv[1], "--geometry-dispatch")) {
+         geometryDispatch();
