@@ -25,18 +25,47 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Detect documentation-only pull request
+        id: change-scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! parents=$(git show -s --format=%P HEAD) ||
+             [ "$parents" != "$BASE_SHA $HEAD_SHA" ]; then
+            exit 0
+          fi
+          paths=$(mktemp)
+          if ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD -- > "$paths" ||
+             [ ! -s "$paths" ]; then
+            exit 0
+          fi
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              README.md|docs/*.md) ;;
+              *) exit 0 ;;
+            esac
+          done < "$paths"
+          echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          echo 'Markdown-only pull request. Skipping native build and tests.'
       - name: Record tools
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           git --version
           python3 --version
           cmake --version
           clang++ --version
       - name: Identify pinned public inputs
+        if: steps.change-scope.outputs.docs-only != 'true'
         id: public-inputs
         run: |
           digest=$(python3 .github/scripts/reconstruct_ci.py --cache-key)
           echo "key=p710-public-v1-${{ runner.os }}-${{ runner.arch }}-$digest" >> "$GITHUB_OUTPUT"
       - name: Restore pinned public inputs
+        if: steps.change-scope.outputs.docs-only != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: public-input-cache
         continue-on-error: true
@@ -44,6 +73,7 @@ jobs:
           path: ${{ runner.temp }}/p710-inputs
           key: ${{ steps.public-inputs.outputs.key }}
       - name: Reconstruct pinned public source
+        if: steps.change-scope.outputs.docs-only != 'true'
         env:
           WRITE_PUBLIC_INPUT_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.public-input-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -51,13 +81,14 @@ jobs:
           if [ "$WRITE_PUBLIC_INPUT_CACHE" = true ]; then args+=(--write-input-cache); fi
           time python3 .github/scripts/reconstruct_ci.py "${args[@]}"
       - name: Save pinned public inputs from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.public-input-cache.outputs.cache-hit != 'true'
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.public-input-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/p710-inputs
           key: ${{ steps.public-inputs.outputs.key }}
       - name: Build and test native components
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           status=0
           for mode in debug sanitized; do
@@ -74,30 +105,37 @@ jobs:
           done
           exit "$status"
       - name: Verify strategic runtime state guards
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_rebel_command_mission_guards.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_loyalty_messagebox_state_guards.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_autoresolve_aim_state_guards.py" "$RUNNER_TEMP/p710/source"
       - name: Verify ownership and bounds regressions
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_popup_string_ownership.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_credits_state_ownership.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_postal_delivery_ownership.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_reinforcement_menu_ownership.py" "$RUNNER_TEMP/p710/source"
       - name: Verify tile-resource ownership regression
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_tile_resource_ownership.py" "$RUNNER_TEMP/p710/source"
       - name: Verify stream-loader lifecycle regression
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_stream_loader_lifecycle.py" "$RUNNER_TEMP/p710/source"
       - name: Verify word-wrap ownership regression
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_wordwrap_ownership.py" "$RUNNER_TEMP/p710/source"
       - name: Verify save-load preflight regression
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_save_load_preflight_guards.py" "$RUNNER_TEMP/p710/source"
           python3 -B "$RUNNER_TEMP/p710/source/tests/native-core/check_save_load_failure_propagation.py" "$RUNNER_TEMP/p710/source"
       - name: Verify attachment completion regression
+        if: steps.change-scope.outputs.docs-only != 'true'
         run: |
           status=0
           for mode in debug sanitized; do
@@ -113,7 +151,7 @@ jobs:
           done
           exit "$status"
       - name: Upload native CTest reports
-        if: ${{ !cancelled() }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-native-attempt-${{ github.run_attempt }}
@@ -127,7 +165,7 @@ jobs:
             ${{ runner.temp }}/attachment-debug/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/attachment-debug/Testing/Temporary/LastTestsFailed.log
       - name: Upload sanitizer CTest reports
-        if: ${{ !cancelled() }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-sanitizer-attempt-${{ github.run_attempt }}
@@ -141,7 +179,7 @@ jobs:
             ${{ runner.temp }}/attachment-sanitized/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/attachment-sanitized/Testing/Temporary/LastTestsFailed.log
       - name: Find available CTest reports
-        if: ${{ !cancelled() }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled()) }}
         id: ctest-reports
         run: |
           for mode in debug sanitized; do
@@ -151,7 +189,7 @@ jobs:
             fi
           done
       - name: Summarize native CTest results
-        if: ${{ !cancelled() && steps.ctest-reports.outputs.debug == 'true' }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled() && steps.ctest-reports.outputs.debug == 'true') }}
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
         with:
           paths: |
@@ -159,7 +197,7 @@ jobs:
             ${{ runner.temp }}/attachment-debug/ctest.xml
           output: ${{ runner.temp }}/p710-native.md
       - name: Summarize sanitizer CTest results
-        if: ${{ !cancelled() && steps.ctest-reports.outputs.sanitized == 'true' }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled() && steps.ctest-reports.outputs.sanitized == 'true') }}
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
         with:
           paths: |
@@ -167,7 +205,7 @@ jobs:
             ${{ runner.temp }}/attachment-sanitized/ctest.xml
           output: ${{ runner.temp }}/p710-sanitizer.md
       - name: Publish CTest summaries
-        if: ${{ !cancelled() }}
+        if: ${{ steps.change-scope.outputs.docs-only != 'true' && (!cancelled()) }}
         run: |
           for suite in Native Sanitizer; do
             report="$RUNNER_TEMP/p710-${suite,,}.md"
