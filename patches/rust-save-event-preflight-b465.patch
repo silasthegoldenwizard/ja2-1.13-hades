@@ -1,0 +1,244 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6803,6 +6803,25 @@
+ 		return(FALSE);
+ 	}
+ 
++	// The fixed-span preflight above already bounds the cursor through the clock.
++	// Inspect the event block without advancing the real load cursor or allocating.
++	const CHAR8* eventBuffer = validatedBuffer + tacticalBytes + GAME_CLOCK_WIRE_BYTES;
++	const auto eventBytes = static_cast<std::size_t>(giLoadBufferSize - (eventBuffer - gpLoadBufferStart));
++	UINT32 eventCount = 0;
++	if (eventBytes < sizeof(eventCount))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Missing strategic event count before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	memcpy(&eventCount, eventBuffer, sizeof(eventCount));
++	if (eventCount > (eventBytes - sizeof(eventCount)) / sizeof(STRATEGICEVENT))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Strategic event queue exceeds save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+ 
+ 	TrashAllSoldiers( );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -715,6 +715,8 @@
+   "LINKER:--wrap=_Z8FileOpenPcjhS_"
+   "LINKER:--wrap=_Z8FileReadjPvjPj"
+   "LINKER:--wrap=_Z9FileClosej"
++  "LINKER:--wrap=_Z15BeginLoadScreenv"
++  "LINKER:--wrap=_Z30CreateLoadingScreenProgressBarh"
+   "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
+   "LINKER:--wrap=free"
+   "LINKER:--wrap=malloc")
+@@ -726,6 +728,7 @@
+ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --tactical-span)
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
+ add_test(NAME save.input_tactical_team_reject COMMAND p710_native_save_input_tests --tactical-team-reject)
++add_test(NAME save.input_event_preflight COMMAND p710_native_save_input_tests --event-preflight)
+ add_test(NAME save.input_tactical_short COMMAND p710_native_save_input_tests --tactical-short)
+ add_test(NAME save.input_tactical_entry COMMAND p710_native_save_input_tests --tactical-entry)
+ add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -7,6 +7,7 @@
+ #include "SaveLoadScreen.h"
+ #include "SaveLoadGame.h"
+ #include "Game Clock.h"
++#include "Game Events.h"
+ #include "Timer Control.h"
+ #include "Text.h"
+ #include "FileMan.h"
+@@ -87,11 +88,11 @@
+     OpenIn = 20, BackendOpen, OpenOut, SizeIn, BackendSize, SizeOut, SizeError,
+     Allocate, AllocNull, ReadIn, BackendRead, ReadOut, ReadError, Release,
+     CloseIn, BackendClose, CloseOut, CloseError, Header, Options, Profile, Tactical,
+-    TacticalReader, ClockReader, UnexpectedBackend
++    TacticalReader, ClockReader, EventReader, UnexpectedBackend
+ };
+ enum Stop : unsigned {
+     AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions, AtCommit,
+-    AtTacticalReader, AtClockReader
++    AtTacticalReader, AtClockReader, AtEventReader
+ };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+@@ -121,6 +122,15 @@
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls;
+ bool directTactical;
++bool eventCases;
++bool eventShort, eventHeaderShort, eventRead;
++constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
++    + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
++
++Case eventCase() {
++    return {eventOffset + sizeof(UINT32) + (eventHeaderShort ? 0 : sizeof(STRATEGICEVENT))
++            - (eventShort ? 1u : 0u), 0};
++}
+ char sentinel;
+ STR16 messages[128]{};
+ wchar_t folder[] = L"---SavedGames", quick[] = L"QuickSave", extension[] = L"sav";
+@@ -150,6 +160,11 @@
+     if (scenario == Scenario::TacticalTeamReject)
+         saved.Team[ENEMY_TEAM].bLastID.i = 25;
+     std::memcpy(output + offset, &saved, bytes);
++    const auto countOffset = eventOffset - (oldVersion ? sizeof(GAME_OPTIONS) + 4 : 0);
++    if (countOffset <= count && sizeof(UINT32) <= count - countOffset) {
++        const UINT32 events = eventCases ? 1 : 0;
++        std::memcpy(output + countOffset, &events, sizeof(events));
++    }
+ }
+ 
+ void timerSentinel() {}
+@@ -258,7 +273,7 @@
+     static_assert(caseCount == 36);
+     if (id >= caseCount) { check(false); return; }
+ 
+-    Case spec = cases[id];
++    Case spec = eventCases ? eventCase() : cases[id];
+     if (scenario == Scenario::TacticalShort109)
+         spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+     if (scenario == Scenario::TacticalShort110)
+@@ -417,7 +432,7 @@
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+                 scenario == Scenario::ClockEntry)
+                 emit(Tactical);
+-            if (scenario == Scenario::Commit || scenario == Scenario::OldCommit) {
++            if ((scenario == Scenario::Commit && !eventShort) || scenario == Scenario::OldCommit) {
+                 emit(1);
+                 expectedOutcome = AtCommit;
+             } else if (scenario == Scenario::TacticalEntry) {
+@@ -427,7 +442,8 @@
+             } else if (scenario == Scenario::ClockEntry) {
+                 for (unsigned event = 1; event <= 12; ++event) emit(event);
+                 emit(ClockReader);
+-                expectedOutcome = AtClockReader;
++                if (eventRead) emit(EventReader);
++                expectedOutcome = eventRead ? AtEventReader : AtClockReader;
+             } else if (scenario == Scenario::InvalidOptions) {
+                 expectedOutcome = AtOptions;
+             }
+@@ -437,7 +453,7 @@
+         release();
+     }();
+ 
+-    const bool committed = scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
++    const bool committed = (scenario == Scenario::Commit && !eventShort) || scenario == Scenario::OldCommit ||
+         scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
+     const unsigned expectedWorld = scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry
+         ? 12u : (committed ? 1u : 0u);
+@@ -828,6 +844,16 @@
+     mark(Profile);
+     return FALSE;
+ }
++// Keep the successful event probe headless while still using the real readers.
++extern "C" void __real__Z15BeginLoadScreenv();
++extern "C" void __wrap__Z15BeginLoadScreenv() {
++    if (!eventRead) __real__Z15BeginLoadScreenv();
++}
++extern "C" void __real__Z30CreateLoadingScreenProgressBarh(BOOLEAN);
++extern "C" void __wrap__Z30CreateLoadingScreenProgressBarh(BOOLEAN reset) {
++    if (!eventRead) __real__Z30CreateLoadingScreenProgressBarh(reset);
++}
++
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
+     if (!p.active)
+@@ -846,6 +872,22 @@
+               gfBufferLoadFailed == FALSE);
+         mark(TacticalReader);
+         throw AtTacticalReader;
++    }
++    if (eventRead && label && (!std::strcmp(label, "uiNumGameEvents") || !std::strcmp(label, "sGameEvent"))) {
++        const bool countField = !std::strcmp(label, "uiNumGameEvents");
++        const auto offset = eventOffset + (countField ? 0 : sizeof(UINT32));
++        check(p.clockFields == sizeof clockPieces / sizeof *clockPieces && p.world == 12 &&
++              cursor == gpLoadBufferStart + offset &&
++              length == (countField ? sizeof(UINT32) : sizeof(STRATEGICEVENT)));
++        const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
++        check(result && cursor == gpLoadBufferStart + offset + length && !gfBufferLoadFailed);
++        if (countField) {
++            check(*static_cast<UINT32*>(destination) == 1);
++            return result;
++        }
++        check(cursor == gpLoadBufferStart + giLoadBufferSize);
++        mark(EventReader);
++        throw AtEventReader;
+     }
+     if (scenario == Scenario::ClockEntry && label &&
+         (p.clockFields != 0 || std::strcmp(label, clockPieces[0].label) == 0)) {
+@@ -874,7 +916,7 @@
+         if (p.clockFields == count) {
+             check(clockOffset + length == GAME_CLOCK_WIRE_BYTES);
+             mark(ClockReader);
+-            throw AtClockReader;
++            if (!eventRead) throw AtClockReader;
+         }
+         return result;
+     }
+@@ -941,6 +983,7 @@
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+                     ? INVENTORY_OLD : INVENTORY_NEW;
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
++            if (eventRead) header->sSectorX = -1;
+             writeTacticalTeamPrefix(p.buffer, p.logical);
+             return TRUE;
+         }
+@@ -987,7 +1030,8 @@
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
+     const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
+-    const bool commit = argc == 2 && !std::strcmp(argv[1], "--commit");
++    eventCases = argc == 2 && !std::strcmp(argv[1], "--event-preflight");
++    const bool commit = eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+     const bool tacticalSpan = argc == 2 && !std::strcmp(argv[1], "--tactical-span");
+@@ -1059,7 +1103,7 @@
+     };
+     const unsigned runs = semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (tacticalShort || clockShort ? 2u :
++        : (eventCases ? 3u : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1072,6 +1116,8 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
++        eventRead = eventCases && iCase == 2;
++        if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+             tacticalShort || tacticalEntry || clockShort || clockEntry
+@@ -1084,7 +1130,9 @@
+         tacticalRustCalls = 0;
+         teamRustCalls = 0;
+         p = Probe{};
+-        p.spec = cases[id];
++        eventShort = eventCases && !eventRead;
++        eventHeaderShort = eventCases && iCase == 0;
++        p.spec = eventCases ? eventCase() : cases[id];
+         if (scenario == Scenario::TacticalShort109)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+         if (scenario == Scenario::TacticalShort110)
+@@ -1176,6 +1224,8 @@
+         std::printf("input: %u rejected substitutions\n", runs);
+     else if (preflight)
+         std::printf("input: invalid game options preserve current state\n");
++    else if (eventCases)
++        std::printf("input: short event count and queue rejected before teardown; real reader consumes complete queue\n");
+     else if (commit)
+         std::printf("input: destructive state starts after valid game options\n");
+     else if (semantic)

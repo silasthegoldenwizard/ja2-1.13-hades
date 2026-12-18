@@ -1,0 +1,775 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index a8fdfb7..1998b67 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -482,6 +482,7 @@ UINT16 usNumNodes;
+ /****************************************************************************************
+  Helper functions for structures
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ static bool TallStructure(STRUCTURE* pStruct)
+ {
+ 	const auto flags = pStruct->fFlags;
+@@ -524,7 +525,6 @@ static bool Window(STRUCTURE* pStruct)
+ 	return false;
+ }
+ 
+-#ifndef P710_RUST_PALETTE
+ // A wall with no orientation occupies its whole tile instead of one edge and closes every
+ // edge of its tile, so it has no camera-facing plane of its own.
+ static bool FullTileWall(STRUCTURE* pStruct)
+@@ -742,15 +742,18 @@ static uint64_t ReadLightMap(void* context, UINT8 op, UINT32 arg) noexcept
+ }
+ }
+ 
++#ifdef P710_TEST_RUST_PALETTE
+ static BOOLEAN CheckLightPath(INT16 x, INT16 y, INT16 endX, INT16 endY, UINT8 mode)
+ {
+     LightFaceCursor cursor{UINT32_MAX, nullptr, nullptr, false};
+-    const UINT8 result = ja2_palette_world_path({x, y}, {endX, endY}, mode, &cursor, ReadLightMap);
++    const UINT8 result = ja2_palette_world_line({{x, y}, {endX, endY}, {}}, mode, &cursor, ReadLightMap);
+     if (result > 1) std::abort();
+     return result;
+ }
+ #endif
+ 
++#endif
++#if !defined(P710_RUST_PALETTE) || defined(P710_TEST_RUST_PALETTE)
+ // TRUE if a wall closes the boundary the ray crosses stepping from iPrevX/iPrevY into
+ // iX/iY. Cardinal steps cross one edge; diagonal steps pass through the vertex shared by the
+ // four tiles and are closed by any wall edge meeting it, mirroring how movement costs treat
+@@ -797,6 +800,8 @@ static BOOLEAN LightStepWallBlocked(INT16 iPrevX, INT16 iPrevY, INT16 iX, INT16
+ #endif
+ }
+ 
++#endif
++
+ #ifndef P710_RUST_PALETTE
+ // TRUE if both orientation values describe the same wall edge: the inside/outside bit only says
+ // which side of the boundary the piece sits on, so an open door structure and the art tile it moved
+@@ -880,6 +885,7 @@ static BOOLEAN LightMarchClear(INT16 iStartX, INT16 iStartY, INT16 iX, INT16 iY)
+ 	Returns TRUE/FALSE if the tile at the specified tile number can block light.
+ 
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ static BOOLEAN LightTileBlocked(INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY, INT16 iStartX, INT16 iStartY)
+ {
+     Assert(gpWorldLevelData != NULL);
+@@ -1027,6 +1033,73 @@ static BOOLEAN LightSoftBlock(INT16 iX, INT16 iY, INT16 iStartX, INT16 iStartY)
+ 
+ 	return(FALSE);
+ }
++#else
++static_assert(STRUCTURE_FENCE == 0x400);
++static_assert(sizeof(Ja2LightRayLine) == 12 && alignof(Ja2LightRayLine) == 2);
++static_assert(offsetof(Ja2LightRayLine, previous) == 0 && offsetof(Ja2LightRayLine, target) == 4);
++static_assert(offsetof(Ja2LightRayLine, origin) == 8);
++
++struct LightTileCursor
++{
++    LightFaceCursor edge;
++    LightFaceCursor list;
++    Ja2LightRayLine line;
++};
++
++extern "C" {
++static uint64_t ReadLightTile(void* context, UINT8 op, UINT32 value) noexcept
++{
++    if (!context) return UINT64_MAX;
++    auto& cursor = *static_cast<LightTileCursor*>(context);
++    switch (op)
++    {
++        case 0: return TileIsOutOfBounds(value);
++        case 2: case 4: case 5: return ReadLightMap(&cursor.edge, op, value);
++        case 6:
++        {
++            const INT16 x = static_cast<INT16>(value & 0xffffu);
++            const INT16 y = static_cast<INT16>(value >> 16);
++            return MAPROWCOLTOPOS(y, x);
++        }
++        case 7:
++            if (TileIsOutOfBounds(value)) return UINT64_MAX;
++            return gpWorldLevelData[value].sHeight;
++        case 8:
++            if (TileIsOutOfBounds(value)) return UINT64_MAX;
++            cursor.list = {value, nullptr, nullptr, false};
++            return 0;
++        case 9: return ReadLightMap(&cursor.list, 2, value);
++        case 10:
++            if (value || !cursor.list.current) return UINT64_MAX;
++            return UINT8(StructureHeight(cursor.list.current));
++        case 11:
++            if (value) return UINT64_MAX;
++            if (LogRays)
++            {
++                const auto from = cursor.line.previous;
++                const auto to = cursor.line.target;
++                CHAR8 text[96];
++                sprintf(text, "BLOCK_SRC %d,%d->%d,%d edge N=%d E=%d",
++                        from.x, from.y, to.x, to.y,
++                        to.x == from.x && to.y < from.y, to.y == from.y && to.x > from.x);
++                LiveMessage(text);
++            }
++            return 0;
++        default: return UINT64_MAX;
++    }
++}
++}
++
++static UINT8 CheckLightTile(Ja2LightRayLine line, UINT8 mode) noexcept
++{
++    Assert(gpWorldLevelData != NULL);
++    constexpr LightFaceCursor empty{UINT32_MAX, nullptr, nullptr, false};
++    LightTileCursor cursor{empty, empty, line};
++    const UINT8 result = ja2_palette_world_line(line, mode, &cursor, ReadLightTile);
++    if (result > (mode == 4 ? 2 : 1)) std::abort();
++    return result;
++}
++#endif
+ 
+ /****************************************************************************************
+  LightTileHasWall
+@@ -1036,6 +1109,9 @@ static BOOLEAN LightSoftBlock(INT16 iX, INT16 iY, INT16 iStartX, INT16 iStartY)
+ ***************************************************************************************/
+ static BOOLEAN LightTileHasWall( INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    return CheckLightTile({{iSrcX, iSrcY}, {iX, iY}, {}}, 3);
++#else
+ 	Assert(gpWorldLevelData!=NULL);
+ 
+     const UINT32 uiTileNo = MAPROWCOLTOPOS(iY, iX);
+@@ -1094,6 +1170,7 @@ static BOOLEAN LightTileHasWall( INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY)
+     }
+ 
+ 	return(FALSE);
++#endif
+ }
+ 
+ 
+@@ -3036,11 +3113,7 @@ static Ja2LightRayNode ReadLightNode(INT32 light, UINT16 index, UINT32 sprite) n
+ 
+ static UINT8 QueryLightRay(Ja2LightRayLine line) noexcept
+ {
+-    const auto target = line.target;
+-    const auto origin = line.origin;
+-    if (LightTileBlocked(line.previous.x, line.previous.y, target.x, target.y, origin.x, origin.y))
+-        return 1;
+-    return LightSoftBlock(target.x, target.y, origin.x, origin.y) ? 2 : 0;
++    return CheckLightTile(line, 4);
+ }
+ 
+ static void PaintLightRay(Ja2LightRayHit hit) noexcept
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c3dd191..5ec9688 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2744,7 +2744,7 @@ if(P710_RUST_PALETTE)
+   add_dependencies(p710_native_light_path_tests p710_rust_palette_header)
+   target_compile_definitions(p710_native_light_path_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_light_path_tests PRIVATE ja2_palette_ffi)
+-  target_link_options(p710_native_light_path_tests PRIVATE "LINKER:--wrap=ja2_palette_world_path")
++  target_link_options(p710_native_light_path_tests PRIVATE "LINKER:--wrap=ja2_palette_world_line")
+   add_test(NAME images.light_path_abi COMMAND p710_native_light_path_tests --abi)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+@@ -2760,12 +2760,16 @@ if(P710_SANITIZERS)
+   target_link_options(p710_native_light_face_tests PRIVATE
+     -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
++add_test(NAME images.light_tiles COMMAND p710_native_light_face_tests --tiles)
+ add_test(NAME images.light_face COMMAND p710_native_light_face_tests --matrix)
+ if(P710_RUST_PALETTE)
+   add_dependencies(p710_native_light_face_tests p710_rust_palette_header)
+   target_compile_definitions(p710_native_light_face_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_light_face_tests PRIVATE ja2_palette_ffi)
+-  target_link_options(p710_native_light_face_tests PRIVATE "LINKER:--wrap=ja2_palette_world_face")
++  target_link_options(p710_native_light_face_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_world_face" "LINKER:--wrap=ja2_palette_world_line")
++  add_test(NAME images.light_tile_abi COMMAND p710_native_light_face_tests --tile-abi)
++  add_test(NAME images.light_tile_dispatch COMMAND p710_native_light_face_tests --tile-dispatch)
+   add_test(NAME images.light_face_abi COMMAND p710_native_light_face_tests --abi)
+   add_test(NAME images.light_face_dispatch COMMAND p710_native_light_face_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_light_face_tests.cpp b/tests/native-core/native_light_face_tests.cpp
+index ff634df..4f5fa6f 100644
+--- a/tests/native-core/native_light_face_tests.cpp
++++ b/tests/native-core/native_light_face_tests.cpp
+@@ -79,6 +79,285 @@ TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
+ 
+ 
+ namespace face_test {
++void tiles()
++{
++    constexpr int n = 17, c = 8;
++    struct P { INT16 x, y; };
++    constexpr P mid{c,c}, west{c-1,c}, east{c+1,c}, north{c,c-1},
++                south{c,c+1}, nw{c-1,c-1}, farWest{c-2,c},
++                farSouth{c,c+2}, farDiag{c-2,c-2}, start{c+3,c-2},
++                above{c,-1}, below{c,n};
++    constexpr int il = INSIDE_TOP_LEFT, ir = INSIDE_TOP_RIGHT,
++                  or_ = OUTSIDE_TOP_RIGHT, ic = INSIDE_BOTTOM_CORNER;
++    constexpr std::uint32_t full = STRUCTURE_WALL | STRUCTURE_CAVEWALL;
++    constexpr std::uint32_t open = STRUCTURE_DOOR | STRUCTURE_OPEN;
++
++    MAP_ELEMENT world[n*n]{};
++    STRUCTURE items[16]{};
++    P places[16]{};
++    unsigned used = 0;
++    struct Restore {
++        MAP_ELEMENT* world;
++        INT32 rows, cols;
++        bool tracing;
++        ~Restore()
++        {
++            gpWorldLevelData = world;
++            guiWorldRows = rows;
++            guiWorldCols = cols;
++            trace = tracing;
++        }
++    } restore{gpWorldLevelData, guiWorldRows, guiWorldCols, trace};
++    gpWorldLevelData = world;
++    guiWorldRows = guiWorldCols = n;
++    trace = false;
++
++    auto valid = [](P p) { return p.x >= 0 && p.x < n && p.y >= 0 && p.y < n; };
++    auto cell = [&](P p) -> MAP_ELEMENT& { return world[p.y*n + p.x]; };
++    auto clear = [&] {
++        for (unsigned i = 0; i < used; ++i)
++            cell(places[i]).pStructureHead = nullptr;
++        used = 0;
++    };
++    auto put = [&](P p, std::uint32_t flags, int orient = NO_ORIENTATION,
++                   unsigned h = 0, UINT8 cache = 0) {
++        REQUIRE(valid(p) && used < 16);
++        auto& s = items[used];
++        s = STRUCTURE{};
++        s.fFlags = flags;
++        s.ubWallOrientation = static_cast<decltype(s.ubWallOrientation)>(orient);
++        s.usStructureID = static_cast<decltype(s.usStructureID)>(101 + used);
++        shape(s, h, used);
++        s.ubStructureHeight = cache;
++        s.pNext = cell(p).pStructureHead;
++        cell(p).pStructureHead = &s;
++        places[used++] = p;
++    };
++    auto point = [&](P p) {
++        emit(static_cast<std::uint32_t>(p.x));
++        emit(static_cast<std::uint32_t>(p.y));
++    };
++
++    enum class Query : std::uint32_t { Wall, Ray };
++    auto run = [&](Query query, P src, P dst, P origin, int want) {
++        UINT8 before[16]{};
++        emit(++cases);
++        emit(static_cast<std::uint32_t>(query));
++        for (P p : {src, dst, origin}) {
++            point(p);
++            emit(valid(p) ? static_cast<UINT8>(cell(p).sHeight) : 256u);
++        }
++        emit(used);
++        for (unsigned i = 0; i < used; ++i) {
++            const auto& s = items[i];
++            before[i] = s.ubStructureHeight;
++            point(places[i]);
++            emit(s.fFlags);
++            emit(s.ubWallOrientation);
++            emit(s.usStructureID);
++            emit((*s.pShape)[4][3]);
++            emit(before[i]);
++        }
++        int got;
++        trace = true;
++        if (query == Query::Wall) {
++            got = LightTileHasWall(src.x, src.y, dst.x, dst.y) ? 1 : 0;
++        } else {
++#ifdef P710_TEST_RUST_PALETTE
++            got = static_cast<int>(QueryLightRay(
++                Ja2LightRayLine{{src.x,src.y},{dst.x,dst.y},{origin.x,origin.y}}));
++#else
++            got = LightTileBlocked(src.x,src.y,dst.x,dst.y,origin.x,origin.y) ? 1
++                : LightSoftBlock(dst.x,dst.y,origin.x,origin.y) ? 2 : 0;
++#endif
++        }
++        trace = false;
++        emit(0x454E4421u);
++        emit(static_cast<std::uint32_t>(got));
++        for (unsigned i = 0; i < used; ++i) {
++            emit(items[i].ubStructureHeight);
++            items[i].ubStructureHeight = before[i];
++        }
++        REQUIRE(got >= 0 && got <= (query == Query::Wall ? 1 : 2));
++        if (want >= 0) REQUIRE(got == want);
++    };
++    auto both = [&](P src, P dst, P origin, int wall = -1, int ray = -1) {
++        run(Query::Wall, src, dst, origin, wall);
++        run(Query::Ray, src, dst, origin, ray);
++    };
++
++    both(west, mid, start, 0, 0);
++    put(mid, STRUCTURE_GENERIC);
++    both(west, mid, start, 0, 2);
++    both(above, mid, start, 0, 2);
++    both(below, mid, start, 0, 2);
++    both(above, mid, mid, 0, 0);
++    both(west, mid, mid, 0, 0);
++    both(west, mid, above, 0, 0);
++    both(mid, mid, start, 0, 2);
++    both(mid, mid, mid, 0, 0);
++    both(mid, below, start, 0, 0);
++    both(above, above, start, 0, 0);
++    cell(mid).sHeight = UINT8(255);
++    both(above, mid, start, 0, 2);
++    both(west, mid, mid, 0, 1);
++    both(west, mid, above, 0, 0);
++    cell(mid).sHeight = 0;
++    clear();
++
++    const struct { UINT8 src, dst, origin; int ray; } ground[]{
++        {0,255,0,1}, {255,0,255,0}, {127,128,255,1},
++        {128,127,0,0}, {254,255,255,1}, {255,255,0,0},
++        {1,0,255,0}, {0,1,255,1}
++    };
++    for (const auto& g : ground) {
++        cell(west).sHeight = g.src;
++        cell(mid).sHeight = g.dst;
++        cell(start).sHeight = g.origin;
++        both(west, mid, start, 0, g.ray);
++    }
++    cell(west).sHeight = cell(mid).sHeight = cell(start).sHeight = 0;
++
++    const struct {
++        std::uint32_t flags;
++        unsigned h;
++        UINT8 cache;
++        int wall, ray;
++    } kinds[]{
++        {STRUCTURE_GENERIC,4,0,1,1},
++        {STRUCTURE_GENERIC,0,4,1,1},
++        {STRUCTURE_GENERIC,0,0x7f,1,1},
++        {STRUCTURE_GENERIC,4,0x80,0,2},
++        {STRUCTURE_GENERIC,4,0xff,0,2},
++        {STRUCTURE_GENERIC | STRUCTURE_PERSON,4,0,0,0},
++        {STRUCTURE_GENERIC | STRUCTURE_NORMAL_ROOF,0,0,0,0},
++        {STRUCTURE_GENERIC | STRUCTURE_SLANTED_ROOF,4,0,0,0},
++        {STRUCTURE_GENERIC | STRUCTURE_TALL_ROOF,4,0,0,0},
++        {STRUCTURE_GENERIC | STRUCTURE_PASSABLE,4,0,0,0},
++        {STRUCTURE_CORPSE,4,0,1,1},
++        {STRUCTURE_TREE,0,0,0,2},
++        {STRUCTURE_TREE,4,0,1,1},
++        {STRUCTURE_TREE | STRUCTURE_PASSABLE,4,0,0,2},
++        {STRUCTURE_TREE | STRUCTURE_PASSABLE | STRUCTURE_PERSON,4,0,0,2},
++        {STRUCTURE_WIREFENCE,4,0,0,2},
++        {STRUCTURE_FENCE,4,0,1,1},
++        {STRUCTURE_FENCE | STRUCTURE_PASSABLE,4,0,0,2},
++        {STRUCTURE_FENCE | STRUCTURE_WIREFENCE,4,0,0,2}
++    };
++    for (const auto& k : kinds) {
++        clear();
++        put(mid, k.flags, NO_ORIENTATION, k.h, k.cache);
++        both(west, mid, start, k.wall, k.ray);
++        both(west, mid, mid, k.wall, k.ray == 2 ? 0 : k.ray);
++    }
++    for (auto flags : {STRUCTURE_GENERIC, STRUCTURE_TREE, STRUCTURE_WIREFENCE,
++                       STRUCTURE_FENCE}) {
++        for (unsigned h = 1; h <= 3; ++h) {
++            clear();
++            put(mid, flags, NO_ORIENTATION, h);
++            both(west, mid, start);
++        }
++    }
++
++    clear();
++    put(mid, STRUCTURE_WALL, il, 4);
++    both(south, mid, start, 1, 1);
++    both(south, mid, mid, 1, 1);
++    both(south, mid, above, 1, 0);
++    both(mid, south, start, 0, 1);
++    both(north, mid, start, 0, 0);
++    both(west, mid, start, 0, 0);
++    both(farWest, mid, start, 1, 1);
++    both(farSouth, mid, start, 1, 1);
++    both(mid, mid, start, 0, 0);
++    clear();
++    put(mid, full, NO_ORIENTATION, 4);
++    both(north, mid, start, 1, 1);
++    both(east, mid, start, 1, 1);
++    both(nw, mid, start, 1, 1);
++
++    clear();
++    put(mid, STRUCTURE_WALLNWINDOW, il);
++    both(south, mid, start, 1, 2);
++    both(south, mid, mid, 1, 0);
++    both(north, mid, start, 0, 2);
++    both(farSouth, mid, start, 1, 2);
++    clear();
++    put(mid, STRUCTURE_WALLNWINDOW | STRUCTURE_SPECIAL, il);
++    both(south, mid, start, 1, 1);
++    both(north, mid, start, 0, 0);
++    both(farSouth, mid, start, 1, 1);
++    clear();
++    put(mid, STRUCTURE_WALL | STRUCTURE_TRANSPARENT, ir);
++    both(east, mid, start, 0, 2);
++    both(farWest, mid, start, 1, 1);
++
++    for (bool windowFirst : {false, true}) {
++        clear();
++        if (!windowFirst) put(mid, STRUCTURE_WALLNWINDOW, il);
++        put(mid, STRUCTURE_GENERIC, NO_ORIENTATION, 4);
++        if (windowFirst) put(mid, STRUCTURE_WALLNWINDOW, il);
++        both(south, mid, start, 1, 1);
++        both(farSouth, mid, start, 1, windowFirst ? 2 : 1);
++        both(farSouth, mid, mid, 1, windowFirst ? 0 : 1);
++    }
++
++    // Beide Wandstücke am Ziel lösen eigene Kantenproben aus.
++    for (unsigned h : {0u, 4u}) {
++        clear();
++        put(nw, STRUCTURE_WALL | STRUCTURE_TRANSPARENT, ic);
++        put(north, STRUCTURE_WALL, ir);
++        put(west, STRUCTURE_WALL, il);
++        put(mid, STRUCTURE_GENERIC, NO_ORIENTATION, h);
++        put(mid, STRUCTURE_WALL, ir);
++        put(mid, STRUCTURE_WALL, il);
++        both(nw, mid, start, h ? 1 : 0, h ? 1 : 2);
++        both(nw, mid, mid, h ? 1 : 0, h ? 1 : 0);
++        both(farDiag, mid, start, 1, 1);
++    }
++
++    for (bool base : {false, true}) {
++        clear();
++        const auto flags = open | (base ? STRUCTURE_BASE_TILE : 0u);
++        put(mid, flags, il);
++        both(west, mid, start, base ? 1 : 0, base ? 1 : 0);
++        both(farWest, mid, start, 1, 0);
++        clear();
++        put(mid, flags, or_);
++        both(north, mid, start, base ? 0 : 1, base ? 0 : 1);
++    }
++
++    clear();
++    constexpr P first{0,0}, last{n-1,n-1}, low{-32768,0}, high{32767,0};
++    put(first, STRUCTURE_TREE | STRUCTURE_PASSABLE, NO_ORIENTATION, 4);
++    for (P source : {low, high, first, last}) {
++        both(source, first, last, 0, 2);
++        both(source, first, first, 0, 0);
++        both(source, low, high, 0, 0);
++    }
++
++    constexpr std::uint32_t masks[]{
++        STRUCTURE_GENERIC, STRUCTURE_PERSON, STRUCTURE_NORMAL_ROOF, STRUCTURE_TREE,
++        STRUCTURE_TREE | STRUCTURE_WIREFENCE, STRUCTURE_TREE | STRUCTURE_PERSON,
++        STRUCTURE_WIREFENCE, STRUCTURE_FENCE, STRUCTURE_CORPSE, STRUCTURE_WALL,
++        STRUCTURE_WALLNWINDOW, STRUCTURE_SPECIAL | STRUCTURE_WALLNWINDOW,
++        open, open | STRUCTURE_BASE_TILE, STRUCTURE_DOOR, full,
++        full | STRUCTURE_TRANSPARENT, STRUCTURE_WALL | STRUCTURE_TREE
++    };
++    for (auto mask : masks) {
++        for (unsigned o = 0; o <= 6; ++o) {
++            for (unsigned h = 0; h <= PROFILE_Z_SIZE; ++h) {
++                for (auto extra : {0, STRUCTURE_PASSABLE, STRUCTURE_TRANSPARENT}) {
++                    clear();
++                    put(mid, mask | extra, int(o), h);
++                    for (P source : {west, south, farWest}) both(source, mid, start);
++                }
++            }
++        }
++    }
++}
++
++
+ void matrix()
+ {
+     constexpr int n = 17, c = 8;
+@@ -430,17 +709,201 @@ void dispatch()
+ #endif
+ 
+ 
++#ifdef P710_TEST_RUST_PALETTE
++namespace face_test {
++extern "C" UINT8 __real_ja2_palette_world_line(Ja2LightRayLine, UINT8, void*, Ja2LightRead);
++
++static int tileMode = -1;
++static UINT8 tileReplacement;
++static Ja2LightRayLine tileExpected{};
++
++extern "C" UINT8 __wrap_ja2_palette_world_line(
++    Ja2LightRayLine line, UINT8 mode, void* context, Ja2LightRead read)
++{
++    if (tileMode < 0) return __real_ja2_palette_world_line(line, mode, context, read);
++    const auto same = [](Ja2LightRayPoint a, Ja2LightRayPoint b) {
++        return a.x == b.x && a.y == b.y;
++    };
++    REQUIRE(mode == tileMode && context && read == ReadLightTile);
++    REQUIRE(same(line.previous, tileExpected.previous));
++    REQUIRE(same(line.target, tileExpected.target));
++    REQUIRE(same(line.origin, tileExpected.origin));
++    tileMode = -1;
++    REQUIRE(__real_ja2_palette_world_line(line, mode, context, read) == 0);
++    return tileReplacement;
++}
++
++struct TileStep { UINT8 op; UINT32 arg; uint64_t value; };
++static struct {
++    const TileStep* rows;
++    unsigned size, calls, stop;
++    uint64_t fault;
++} tileScript{};
++
++extern "C" uint64_t tileField(void* context, UINT8 op, UINT32 arg)
++{
++    auto& s = tileScript;
++    REQUIRE(context == &s && s.calls < s.size && s.calls < s.stop);
++    const auto& row = s.rows[s.calls++];
++    REQUIRE(op == row.op && arg == row.arg);
++    return s.calls == s.stop ? s.fault : row.value;
++}
++
++void tileAbi()
++{
++    cases = 0;
++    constexpr Ja2LightRayLine line{{1,1}, {2,1}, {30,40}};
++    constexpr UINT32 srcPos = 0x00010001, dstPos = 0x00010002, originPos = 0x0028001e;
++    constexpr UINT32 src = 17, dst = UINT32_MAX, origin = 93;
++    constexpr uint64_t end = uint64_t{1} << 32;
++    constexpr UINT32 tree = STRUCTURE_TREE | STRUCTURE_PASSABLE;
++    constexpr uint64_t tooLarge[] = {2, 256, end+1, 256, 256, 2,
++                                    end, 256, 1, end+1, 256, 1};
++    const std::vector<TileStep> prefix{
++        {6,dstPos,dst}, {6,srcPos,src}, {6,originPos,origin},
++        {0,dst,0}, {0,src,0}, {0,origin,0}, {7,dst,0}, {7,src,0}
++    };
++    auto soft = prefix;
++    soft.insert(soft.end(), {
++        {5,dstPos,0}, {5,srcPos,1}, {2,0,end}, {5,dstPos,0},
++        {8,dst,0}, {9,0,tree}, {10,0,255}, {9,0,end},
++        {6,dstPos,dst}, {6,originPos,origin}, {0,dst,0}, {0,origin,0},
++        {8,dst,0}, {9,0,tree}
++    });
++    auto signedHeight = soft;
++    signedHeight[13].value = signedHeight.back().value = 0;
++    signedHeight.push_back({10,0,255}); // Ohne PASSABLE entscheidet das Vorzeichen.
++    auto edge = prefix;
++    edge.insert(edge.end(), {
++        {5,dstPos,0}, {5,srcPos,1}, {2,0,STRUCTURE_WALL},
++        {4,0,INSIDE_TOP_RIGHT}, {11,0,0}
++    });
++    const std::vector<TileStep> wall{
++        {6,dstPos,dst}, {6,srcPos,src}, {0,dst,0}, {0,src,0},
++        {8,dst,0}, {9,0,STRUCTURE_WALL},
++        {5,dstPos,0}, {5,srcPos,1}, {2,0,STRUCTURE_WALL}, {4,0,INSIDE_TOP_RIGHT}
++    };
++    const auto run = [&](UINT8 mode, const std::vector<TileStep>& rows, UINT8 result) {
++        const auto n = unsigned(rows.size());
++        tileScript = {rows.data(), n, 0, n+1, 0};
++        REQUIRE(__real_ja2_palette_world_line(line, mode, &tileScript, tileField) == result);
++        REQUIRE(tileScript.calls == n);
++        ++cases;
++        for (unsigned i = 0; i < n; ++i) {
++            const auto op = rows[i].op;
++            for (auto bad : {UINT64_MAX, tooLarge[op], end | uint64_t(tree)}) {
++                if (bad != UINT64_MAX && bad != tooLarge[op] && op != 2 && op != 9)
++                    continue;
++                tileScript = {rows.data(), n, 0, i+1, bad};
++                REQUIRE(__real_ja2_palette_world_line(line, mode, &tileScript, tileField) == 255);
++                REQUIRE(tileScript.calls == i+1);
++                ++cases;
++            }
++        }
++        tileScript = {};
++    };
++    run(4, soft, 2);
++    run(4, signedHeight, 2);
++    run(4, edge, 1);
++    run(3, wall, 1);
++    for (UINT8 mode : {3, 4}) {
++        REQUIRE(__real_ja2_palette_world_line(line, mode, nullptr, tileField) == 255);
++        REQUIRE(__real_ja2_palette_world_line(line, mode, &tileScript, nullptr) == 255);
++        cases += 2;
++    }
++    for (unsigned mode = 5; mode <= 255; ++mode) {
++        REQUIRE(__real_ja2_palette_world_line(line, UINT8(mode), &tileScript, tileField) == 255);
++        ++cases;
++    }
++    REQUIRE(tileScript.calls == 0);
++
++    MAP_ELEMENT world[16]{};
++    STRUCTURE first{}, second{};
++    first.fFlags = UINT32_MAX;
++    second.fFlags = STRUCTURE_TREE;
++    first.pNext = &second;
++    shape(second, 4, 1);
++    world[3].pStructureHead = &first;
++    world[5].sHeight = 255;
++    guiWorldCols = guiWorldRows = 4;
++    gpWorldLevelData = world;
++    constexpr LightFaceCursor empty{UINT32_MAX, nullptr, nullptr, false};
++    LightTileCursor ctx{empty, empty, line};
++    REQUIRE(ReadLightTile(nullptr, 0, 0) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 6, 0xffffffffu) == UINT32_MAX);
++    REQUIRE(ReadLightTile(&ctx, 0, UINT32_MAX) == 1);
++    REQUIRE(ReadLightTile(&ctx, 7, 5) == 255);
++    REQUIRE(ReadLightTile(&ctx, 7, 16) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 8, UINT32_MAX) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 9, 0) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 10, 0) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 8, 3) == 0);
++    REQUIRE(ReadLightTile(&ctx, 9, 1) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 9, 0) == UINT32_MAX);
++    REQUIRE(ReadLightTile(&ctx, 5, srcPos) == 1);
++    REQUIRE(ReadLightTile(&ctx, 2, 0) == end);
++    REQUIRE(ReadLightTile(&ctx, 9, 0) == STRUCTURE_TREE);
++    REQUIRE(ReadLightTile(&ctx, 10, 1) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 10, 0) == 4);
++    REQUIRE(ReadLightTile(&ctx, 9, 0) == end);
++    REQUIRE(ReadLightTile(&ctx, 10, 0) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 11, 1) == UINT64_MAX);
++    REQUIRE(ReadLightTile(&ctx, 11, 0) == 0);
++    REQUIRE(ReadLightTile(&ctx, 12, 0) == UINT64_MAX);
++    gpWorldLevelData = nullptr;
++    cases += 21;
++    std::printf("PASS: %u light tile ABI checks\n", cases);
++}
++
++void tileDispatch()
++{
++    cases = 0;
++    MAP_ELEMENT world[16]{};
++    auto* savedWorld = gpWorldLevelData;
++    const auto cols = guiWorldCols, rows = guiWorldRows;
++    gpWorldLevelData = world;
++    guiWorldCols = guiWorldRows = 4;
++
++    tileExpected = {{1,1}, {2,1}, {}};
++    tileMode = 3;
++    tileReplacement = 1;
++    REQUIRE(LightTileHasWall(1, 1, 2, 1));
++    REQUIRE(tileMode == -1);
++    ++cases;
++    for (UINT8 result : {2, 1}) {
++        tileExpected = result == 2 ? Ja2LightRayLine{{0,1}, {1,1}, {3,3}}
++                                   : Ja2LightRayLine{{2,2}, {2,3}, {0,0}};
++        tileMode = 4;
++        tileReplacement = result;
++        REQUIRE(QueryLightRay(tileExpected) == result);
++        REQUIRE(tileMode == -1);
++        ++cases;
++    }
++    gpWorldLevelData = savedWorld;
++    guiWorldCols = cols;
++    guiWorldRows = rows;
++    std::printf("PASS: %u light tile dispatch checks\n", cases);
++}
++}
++#endif
++
++
+ int main(int argc, char** argv)
+ {
+     using namespace face_test;
+     REQUIRE(argc == 2);
+ #ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--tile-abi")) { tileAbi(); return 0; }
++    if (!std::strcmp(argv[1], "--tile-dispatch")) { tileDispatch(); return 0; }
+     if (!std::strcmp(argv[1], "--abi")) { abi(); return 0; }
+     if (!std::strcmp(argv[1], "--dispatch")) { dispatch(); return 0; }
+ #endif
+-    const bool record = !std::strcmp(argv[1], "--record");
+-    REQUIRE(record || !std::strcmp(argv[1], "--matrix"));
+-    matrix();
++    const bool tileRecord = !std::strcmp(argv[1], "--tiles-record");
++    const bool tile = tileRecord || !std::strcmp(argv[1], "--tiles");
++    const bool record = tileRecord || !std::strcmp(argv[1], "--record");
++    REQUIRE(record || tile || !std::strcmp(argv[1], "--matrix"));
++    if (tile) tiles();
++    else matrix();
+     const auto bytes = words.size() * sizeof(words[0]);
+     if (record) {
+         REQUIRE(std::fwrite(words.data(), 1, bytes, stdout) == bytes);
+@@ -449,8 +912,8 @@ int main(int argc, char** argv)
+         for (auto v : words)
+             for (int k = 0; k < 32; k += 8)
+                 digest = (digest ^ UINT8(v >> k)) * 1099511628211ull;
+-        std::printf("PASS: %u light faces digest=0x%016llx bytes=%zu\n",
+-                    cases, static_cast<unsigned long long>(digest), bytes);
++        std::printf("PASS: %u light %s digest=0x%016llx bytes=%zu\n",
++                    cases, tile ? "tiles" : "faces", static_cast<unsigned long long>(digest), bytes);
+     }
+     return 0;
+ }
+diff --git a/tests/native-core/native_light_path_tests.cpp b/tests/native-core/native_light_path_tests.cpp
+index 871fb1f..0f32f78 100644
+--- a/tests/native-core/native_light_path_tests.cpp
++++ b/tests/native-core/native_light_path_tests.cpp
+@@ -369,20 +369,23 @@ void structures()
+ #ifdef P710_TEST_RUST_PALETTE
+ namespace path_test {
+ using Point = Ja2LightRayPoint;
+-extern "C" UINT8 __real_ja2_palette_world_path(Point, Point, UINT8, void*, Ja2LightRead);
++using Line = Ja2LightRayLine;
++extern "C" UINT8 __real_ja2_palette_world_line(Line, UINT8, void*, Ja2LightRead);
+ static int armed = -1;
+ static unsigned calls, stopAt;
+ static uint64_t fault;
+ static constexpr uint64_t absent = uint64_t{1} << 32;
+ 
+-extern "C" UINT8 __wrap_ja2_palette_world_path(Point from, Point to, UINT8 mode, void* context,
+-                                              Ja2LightRead read)
++extern "C" UINT8 __wrap_ja2_palette_world_line(Line line, UINT8 mode, void* context, Ja2LightRead read)
+ {
+-    if (armed == -1) return __real_ja2_palette_world_path(from, to, mode, context, read);
++    if (armed == -1) return __real_ja2_palette_world_line(line, mode, context, read);
++    const auto from = line.previous;
++    const auto to = line.target;
++    REQUIRE(!line.origin.x && !line.origin.y);
+     REQUIRE(mode == armed && context && read == ReadLightMap);
+     REQUIRE(from.x == 1 && from.y == 2 && to.x == 2 && to.y == 3);
+     armed = -1;
+-    const auto rc = __real_ja2_palette_world_path(from, to, mode, context, read);
++    const auto rc = __real_ja2_palette_world_line(line, mode, context, read);
+     REQUIRE(rc == (mode == 2));
+     return UINT8(!rc);
+ }
+@@ -421,34 +424,34 @@ void abi()
+     const Point a{1,2}, b{2,3};
+     for (UINT8 mode : {0, 1, 2}) {
+         calls = 0;
+-        REQUIRE(__real_ja2_palette_world_path(a, b, mode, &calls, nullptr) == 2);
+-        REQUIRE(__real_ja2_palette_world_path(a, a, mode, nullptr, empty) == 2);
+-        REQUIRE(__real_ja2_palette_world_path(a, a, mode, &calls, empty) == (mode == 2));
++        REQUIRE(__real_ja2_palette_world_line({a, b, {}}, mode, &calls, nullptr) == 255);
++        REQUIRE(__real_ja2_palette_world_line({a, a, {}}, mode, nullptr, empty) == 255);
++        REQUIRE(__real_ja2_palette_world_line({a, a, {}}, mode, &calls, empty) == (mode == 2));
+         REQUIRE(!calls);
+         stopAt = 0;
+-        REQUIRE(__real_ja2_palette_world_path(a, b, mode, &calls, empty) == (mode == 2));
++        REQUIRE(__real_ja2_palette_world_line({a, b, {}}, mode, &calls, empty) == (mode == 2));
+         REQUIRE(calls == 18);
+         cases += 4;
+         for (stopAt = 1; stopAt <= 18; ++stopAt) {
+             for (auto v : {stopAt % 2 ? uint64_t{2} : absent + 1, UINT64_MAX}) {
+                 fault = v;
+                 calls = 0;
+-                REQUIRE(__real_ja2_palette_world_path(a, b, mode, &calls, empty) == 2);
++                REQUIRE(__real_ja2_palette_world_line({a, b, {}}, mode, &calls, empty) == 255);
+                 REQUIRE(calls == stopAt);
+                 ++cases;
+             }
+         }
+     }
+     calls = 0;
+-    for (UINT8 mode : {3,255}) {
+-        REQUIRE(__real_ja2_palette_world_path(a, b, mode, &calls, empty) == 2 && !calls);
++    for (UINT8 mode : {5,255}) {
++        REQUIRE(__real_ja2_palette_world_line({a, b, {}}, mode, &calls, empty) == 255 && !calls);
+         ++cases;
+     }
+     for (auto v : {uint64_t{1}, uint64_t{5}, uint64_t{256}, UINT64_MAX}) {
+         calls = 0;
+         stopAt = 5;
+         fault = v;
+-        REQUIRE(__real_ja2_palette_world_path(a, b, 1, &calls, windowField) == (v > 255 ? 2 : 1));
++        REQUIRE(__real_ja2_palette_world_line({a, b, {}}, 1, &calls, windowField) == (v > 255 ? 255 : 1));
+         REQUIRE(calls == 5);
+         ++cases;
+     }

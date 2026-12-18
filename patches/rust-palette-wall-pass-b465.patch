@@ -1,0 +1,867 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 0bee8a0..71f8ea3 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -3471,6 +3471,81 @@ CHAR8 zLightLogBuf[96];
+ #endif
+ }
+ 
++static bool ValidWallGrid() noexcept
++{
++    return gpWorldLevelData && WORLD_COLS > 0 && WORLD_COLS <= 32768 && WORLD_ROWS > 0 && WORLD_ROWS <= 32768;
++}
++
++#ifdef P710_RUST_PALETTE
++static_assert(INSIDE_TOP_LEFT == 1 && INSIDE_TOP_RIGHT == 2 && OUTSIDE_TOP_LEFT == 3 && OUTSIDE_TOP_RIGHT == 4);
++static_assert(sizeof(Ja2WallPass) == 20 && alignof(Ja2WallPass) == 4);
++static_assert(offsetof(Ja2WallPass, cols) == 4 && offsetof(Ja2WallPass, nodes) == 12 && offsetof(Ja2WallPass, mode) == 16);
++
++struct WallCursor
++{
++    UINT32 tile;
++    LEVELNODE* current;
++};
++
++extern "C" {
++static uint64_t StepWallPass(void* context, UINT8 op, UINT32 arg) noexcept
++{
++    constexpr uint64_t invalid = UINT64_MAX;
++    auto& cursor = *static_cast<WallCursor*>(context);
++    switch (op)
++    {
++        case 0:
++            if (arg >= usRaySize[0] || !pLightRayList[0]) return invalid;
++            return pLightRayList[0][arg];
++        case 1:
++        {
++            if (arg >= usTemplateSize[0] || !pLightList[0]) return invalid;
++            const auto& node = pLightList[0][arg];
++            return UINT16(node.iDX) | (UINT32(UINT16(node.iDY)) << 16);
++        }
++        case 2:
++        {
++            if (!ValidWallGrid()) return invalid;
++            const INT32 x = arg & 0xffff, y = arg >> 16;
++            cursor.tile = MAPROWCOLTOPOS(y, x);
++            cursor.current = nullptr;
++            return cursor.tile == 0xffffffffu ? invalid : 0;
++        }
++        case 3:
++            if (arg || cursor.tile == 0xffffffffu) return invalid;
++            return IsFencePresentAtGridNo(cursor.tile) != 0;
++        case 4:
++        case 5:
++            if (arg || cursor.tile == 0xffffffffu || (op == 5 && !cursor.current)) return invalid;
++            cursor.current = op == 4 ? gpWorldLevelData[cursor.tile].pStructHead : cursor.current->pNext;
++            if (!cursor.current || cursor.current->usIndex >= giNumberOfTiles)
++            {
++                cursor.current = nullptr;
++                return uint64_t{1} << 32;
++            }
++            return gTileDatabase[cursor.current->usIndex].usWallOrientation;
++        case 6:
++            if (!cursor.current || arg > 1) return invalid;
++            if (arg) cursor.current->uiFlags |= LEVELNODE_REVEAL;
++            else cursor.current->uiFlags &= ~LEVELNODE_REVEAL;
++            return 0;
++        case 7:
++            if (arg > 1 || cursor.current || cursor.tile == 0xffffffffu) return invalid;
++            SetRenderFlags(arg ? RENDER_FLAG_MARKED : RENDER_FLAG_FULL);
++            return 0;
++        default: return invalid;
++    }
++}
++}
++
++static BOOLEAN RunWallPass(INT16 x, INT16 y, UINT8 mode)
++{
++    if (!pLightList[0] || (usRaySize[0] && !pLightRayList[0])) return FALSE;
++    const Ja2WallPass pass{{x, y}, WORLD_COLS, WORLD_ROWS, usTemplateSize[0], usRaySize[0], mode, {}};
++    WallCursor cursor{0xffffffffu, nullptr};
++    return ja2_palette_wall_pass(pass, &cursor, StepWallPass) == 0;
++}
++#else
+ static BOOLEAN LightRevealWall(INT16 sX, INT16 sY, INT16 sSrcX, INT16 sSrcY)
+ {
+ 	LEVELNODE *pStruct;
+@@ -3636,6 +3711,7 @@ TILE_ELEMENT *TileElem;
+ 
+ 	return(fHitWall);
+ }
++#endif
+ 
+ /****************************************************************************************
+ 	CalcTranslucentWalls
+@@ -3645,10 +3721,13 @@ TILE_ELEMENT *TileElem;
+ ***************************************************************************************/
+ BOOLEAN CalcTranslucentWalls(INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    return RunWallPass(iX, iY, 1);
++#else
+ 	LIGHT_NODE *pLight;
+ 	UINT16 uiCount;
+ 	UINT16 usNodeIndex;
+-	if(pLightList[0]==NULL)
++	if (!pLightList[0] || (usRaySize[0] && !pLightRayList[0]))
+ 		return(FALSE);
+ 	for(uiCount=0; uiCount < usRaySize[0]; uiCount++)
+ 	{
+@@ -3656,6 +3735,7 @@ BOOLEAN CalcTranslucentWalls(INT16 iX, INT16 iY)
+ 
+ 		if(!(usNodeIndex&LIGHT_NEW_RAY))
+ 		{
++			if (!ValidWallGrid() || (usNodeIndex & ~LIGHT_BACKLIGHT) >= usTemplateSize[0]) return FALSE;
+ 			pLight=pLightList[0]+(usNodeIndex&(~LIGHT_BACKLIGHT));
+ 
+ 			//Kris:	added map boundary checking!!!
+@@ -3668,11 +3748,13 @@ BOOLEAN CalcTranslucentWalls(INT16 iX, INT16 iY)
+ 			{
+ 				uiCount=LightFindNextRay(0, uiCount);
+ 				SetRenderFlags(RENDER_FLAG_FULL);
++				if (uiCount == usRaySize[0]) break;
+ 			}
+ 		}
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ static BOOLEAN LightWhiteTile(INT16 sX, INT16 sY, INT16 sSrcX, INT16 sSrcY)
+@@ -3861,11 +3943,14 @@ TILE_ELEMENT *TileElem;
+ ***************************************************************************************/
+ BOOLEAN LightHideRays(INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    return RunWallPass(iX, iY, 2);
++#else
+ LIGHT_NODE *pLight;
+ UINT16 uiCount;
+ UINT16 usNodeIndex;
+ 
+-	if(pLightList[0]==NULL)
++	if (!pLightList[0] || (usRaySize[0] && !pLightRayList[0]))
+ 		return(FALSE);
+ 
+ 	for(uiCount=0; uiCount < usRaySize[0]; uiCount++)
+@@ -3874,17 +3959,23 @@ UINT16 usNodeIndex;
+ 
+ 		if(!(usNodeIndex&LIGHT_NEW_RAY))
+ 		{
++			if (!ValidWallGrid() || (usNodeIndex & ~LIGHT_BACKLIGHT) >= usTemplateSize[0]) return FALSE;
+ 			pLight=pLightList[0]+(usNodeIndex&(~LIGHT_BACKLIGHT));
+ 
+-			if(LightHideWall((INT16)(iX+pLight->iDX), (INT16)(iY+pLight->iDY), iX, iY))
++			const INT16 x = static_cast<INT16>(iX + pLight->iDX);
++            const INT16 y = static_cast<INT16>(iY + pLight->iDY);
++            if (x < 0 || y < 0 || x >= WORLD_COLS || y >= WORLD_ROWS) return FALSE;
++            if (LightHideWall(x, y, iX, iY))
+ 			{
+ 				uiCount=LightFindNextRay(0, uiCount);
+ 				SetRenderFlags(RENDER_FLAG_MARKED);
++				if (uiCount == usRaySize[0]) break;
+ 			}
+ 		}
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ /****************************************************************************************
+@@ -3895,11 +3986,14 @@ UINT16 usNodeIndex;
+ ***************************************************************************************/
+ BOOLEAN ApplyTranslucencyToWalls(INT16 iX, INT16 iY)
+ {
++#ifdef P710_RUST_PALETTE
++    return RunWallPass(iX, iY, 0);
++#else
+ LIGHT_NODE *pLight;
+ UINT16 uiCount;
+ UINT16 usNodeIndex;
+ 
+-	if(pLightList[0]==NULL)
++	if (!pLightList[0] || (usRaySize[0] && !pLightRayList[0]))
+ 		return(FALSE);
+ 
+ 	for(uiCount=0; uiCount < usRaySize[0]; uiCount++)
+@@ -3908,6 +4002,7 @@ UINT16 usNodeIndex;
+ 
+ 		if(!(usNodeIndex&LIGHT_NEW_RAY))
+ 		{
++			if (!ValidWallGrid() || (usNodeIndex & ~LIGHT_BACKLIGHT) >= usTemplateSize[0]) return FALSE;
+ 			pLight=pLightList[0]+(usNodeIndex&(~LIGHT_BACKLIGHT));
+ 			//Kris:	added map boundary checking!!!
+ 			if(LightHideWall(
+@@ -3919,11 +4014,13 @@ UINT16 usNodeIndex;
+ 			{
+ 				uiCount=LightFindNextRay(0, uiCount);
+ 				SetRenderFlags(RENDER_FLAG_FULL);
++				if (uiCount == usRaySize[0]) break;
+ 			}
+ 		}
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3a450e6..619b17c 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2768,6 +2768,28 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_wall_pass_tests "${P710_ENGINE_ROOT}/tests/native-core/native_wall_pass_tests.cpp")
++target_link_libraries(p710_native_wall_pass_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_wall_pass_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_wall_pass_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_wall_pass_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_wall_pass_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.wall_pass COMMAND p710_native_wall_pass_tests --matrix)
++add_test(NAME images.wall_pass_guards COMMAND p710_native_wall_pass_tests --guards)
++set_tests_properties(images.wall_pass images.wall_pass_guards PROPERTIES TIMEOUT 20)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_wall_pass_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_wall_pass_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_wall_pass_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_wall_pass_tests PRIVATE "LINKER:--wrap=ja2_palette_wall_pass")
++  add_test(NAME images.wall_pass_abi COMMAND p710_native_wall_pass_tests --abi)
++  add_test(NAME images.wall_pass_dispatch COMMAND p710_native_wall_pass_tests --dispatch)
++endif()
++
+ add_executable(p710_native_light_face_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_face_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/structure.cpp")
+ target_link_libraries(p710_native_light_face_tests PRIVATE p710_engine_contract)
+diff --git a/tests/native-core/native_wall_pass_tests.cpp b/tests/native-core/native_wall_pass_tests.cpp
+new file mode 100644
+index 0000000..4d463ff
+--- /dev/null
++++ b/tests/native-core/native_wall_pass_tests.cpp
+@@ -0,0 +1,618 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "native_crt.h"
++#include "Isometric Utils.h"
++#include "structure.h"
++#include "worlddef.h"
++
++namespace wall_test {
++using Word = std::uint32_t;
++static std::vector<Word> words;
++static unsigned cases;
++static bool trace;
++enum : Word { Map = 1, Fence, Render, Patch };
++
++void require(bool ok, const char* text, int line)
++{
++    if (!ok) {
++        std::fprintf(stderr, "Wandpass %u, Zeile %d: %s\n", cases, line, text);
++        std::exit(1);
++    }
++}
++#define REQUIRE(expr) ::wall_test::require(bool(expr), #expr, __LINE__)
++
++void emit(Word value)
++{
++    REQUIRE(words.size() < 2000000u / 4u - 1u);
++    words.push_back(value);
++}
++
++Word xy(INT32 x, INT32 y) { return Word(UINT16(x)) | (Word(UINT16(y)) << 16); }
++
++UINT32 mapIndex(INT32 y, INT32 x)
++{
++    REQUIRE(x >= 0 && x < guiWorldCols && y >= 0 && y < guiWorldRows);
++    const UINT32 grid = MAPROWCOLTOPOS(y, x);
++    REQUIRE(grid < UINT32(guiWorldCols * guiWorldRows));
++    if (trace) { emit(Map); emit(xy(x, y)); emit(grid); }
++    return grid;
++}
++}
++#undef MAPROWCOLTOPOS
++#define MAPROWCOLTOPOS(row, col) ::wall_test::mapIndex((row), (col))
++#include "lighting.cpp"
++#undef MAPROWCOLTOPOS
++
++INT32 guiWorldCols, guiWorldRows;
++MAP_ELEMENT* gpWorldLevelData;
++INT32 giNumberOfTiles;
++TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
++[[noreturn]] void _FailMessage(const char*, unsigned, const char*, const char*) { std::abort(); }
++
++namespace wall_test {
++static MAP_ELEMENT world[2001]{};
++static LEVELNODE nodes[3]{};
++// Nur die ersten drei Plätze sind freigegeben. Reserve für kontrollierte Fehldekodierungen.
++static LIGHT_NODE lights[1u << 16]{};
++static UINT16 rays[96]{};
++static unsigned used, rayCount;
++static INT32 fenceGrid;
++static bool patchOnRender;
++static std::size_t eventBegin, eventEnd;
++constexpr Word revealBit = LEVELNODE_REVEAL;
++constexpr Word other = revealBit == 1u ? 2u : 1u;
++constexpr Word marked = other | revealBit;
++constexpr UINT16 bad = LIGHT_BACKLIGHT - 1;
++constexpr UINT16 marker = LIGHT_NEW_RAY | LIGHT_BACKLIGHT | bad;
++}
++
++BOOLEAN IsFencePresentAtGridNo(INT32 grid)
++{
++    using namespace wall_test;
++    REQUIRE(trace && grid >= 0 && grid < guiWorldCols * guiWorldRows);
++    const bool answer = grid == fenceGrid;
++    emit(Fence); emit(Word(grid)); emit(answer);
++    return answer ? TRUE : FALSE;
++}
++
++void SetRenderFlags(UINT32 flags)
++{
++    using namespace wall_test;
++    REQUIRE(trace && (flags == RENDER_FLAG_FULL || flags == RENDER_FLAG_MARKED));
++    emit(Render); emit(flags);
++    for (unsigned i = 0; i < used; ++i) emit(nodes[i].uiFlags);
++    if (patchOnRender) {
++        patchOnRender = false;
++        REQUIRE(rayCount && !(rays[0] & LIGHT_NEW_RAY));
++        emit(Patch); emit(rays[0]);
++        rays[0] |= LIGHT_NEW_RAY;
++        emit(rays[0]);
++    }
++}
++
++namespace wall_test {
++void reset(INT32 cols = 7, INT32 rows = 5)
++{
++    guiWorldCols = cols; guiWorldRows = rows;
++    gpWorldLevelData = world;
++    for (auto& cell : world) cell.pStructHead = nullptr;
++    for (auto& node : nodes) node = {};
++    for (unsigned i = 0; i < 3; ++i) lights[i] = {};
++    used = rayCount = 0;
++    fenceGrid = -1;
++    giNumberOfTiles = 5;
++    gTileDatabase[0].usWallOrientation = NO_ORIENTATION;
++    gTileDatabase[1].usWallOrientation = INSIDE_TOP_RIGHT;
++    gTileDatabase[2].usWallOrientation = OUTSIDE_TOP_LEFT;
++    gTileDatabase[3].usWallOrientation = OUTSIDE_TOP_RIGHT;
++    gTileDatabase[4].usWallOrientation = INSIDE_TOP_LEFT;
++}
++
++void put(INT32 grid, std::initializer_list<UINT16> indices, Word flags)
++{
++    REQUIRE(grid >= 0 && grid < guiWorldCols * guiWorldRows);
++    auto** link = &world[grid].pStructHead;
++    REQUIRE(!*link);
++    for (UINT16 index : indices) {
++        REQUIRE(used < 3);
++        auto& node = nodes[used++];
++        node.usIndex = index;
++        node.uiFlags = flags;
++        *link = &node;
++        link = &node.pNext;
++    }
++}
++
++Word ref(const LEVELNODE* node)
++{
++    if (!node) return 0;
++    for (unsigned i = 0; i < used; ++i)
++        if (node == &nodes[i]) return i + 1;
++    REQUIRE(false);
++    return 0;
++}
++
++void state()
++{
++    for (INT32 grid = 0; grid < guiWorldCols * guiWorldRows; ++grid)
++        if (const Word head = ref(world[grid].pStructHead)) {
++            emit(Word(grid)); emit(head);
++        }
++    emit(~Word(0));
++    for (unsigned i = 0; i < used; ++i) {
++        emit(nodes[i].usIndex); emit(nodes[i].uiFlags); emit(ref(nodes[i].pNext));
++    }
++}
++
++void ray(UINT16 word)
++{
++    REQUIRE(rayCount < sizeof(rays) / sizeof(rays[0]));
++    rays[rayCount++] = word;
++}
++
++void run(bool reveal, INT16 x, INT16 y, bool present = true, bool patch = false, bool raw = false)
++{
++    ++cases;
++    pLightList[0] = present ? lights : nullptr;
++    usTemplateSize[0] = present && rayCount ? 3 : 0;
++    pLightRayList[0] = rayCount ? rays : nullptr;
++    usRaySize[0] = UINT16(rayCount);
++    patchOnRender = patch;
++    emit(raw ? 2 : reveal); emit(xy(x, y)); emit(guiWorldCols); emit(guiWorldRows);
++    emit(present); emit(patch); emit(Word(fenceGrid));
++    emit(giNumberOfTiles);
++    for (INT32 i = 0; i < giNumberOfTiles; ++i) emit(gTileDatabase[i].usWallOrientation);
++    emit(usTemplateSize[0]);
++    for (unsigned i = 0; i < usTemplateSize[0]; ++i) emit(xy(lights[i].iDX, lights[i].iDY));
++    emit(rayCount);
++    for (unsigned i = 0; i < rayCount; ++i) emit(rays[i]);
++    emit(used); state();
++    const auto length = words.size();
++    emit(0);
++    eventBegin = words.size();
++    trace = true;
++    const BOOLEAN result = reveal ? CalcTranslucentWalls(x, y) : raw ? LightHideRays(x, y) : ApplyTranslucencyToWalls(x, y);
++    trace = false;
++    eventEnd = words.size();
++    words[length] = Word(eventEnd - eventBegin);
++    emit(Word(result)); state();
++    REQUIRE(bool(result) == present && !patchOnRender);
++}
++
++void expect(std::initializer_list<Word> events)
++{
++    REQUIRE(eventEnd - eventBegin == events.size());
++    auto i = eventBegin;
++    for (Word word : events) REQUIRE(words[i++] == word);
++}
++
++void anchors()
++{
++    constexpr Word full = RENDER_FLAG_FULL;
++    for (INT16 size : {2000, 2001}) {
++        for (bool tall : {false, true}) {
++            for (unsigned mode = 0; mode < 3; ++mode) {
++                reset(tall ? 1 : size, tall ? size : 1);
++                const INT16 x = INT16(guiWorldCols - 1), y = INT16(guiWorldRows - 1);
++                const Word last = Word(size - 1);
++                put(INT32(last), {1}, mode == 1 ? other : marked);
++                ray(0);
++                run(mode == 1, x, y, true, false, mode == 2);
++                if (mode == 1)
++                    expect({Map, xy(x, y), last, Fence, last, 0, Render, full, marked, Render, full, marked});
++                else
++                    expect({Map, xy(x, y), last, Render, full, other,
++                            Render, mode == 2 ? RENDER_FLAG_MARKED : full, other});
++            }
++        }
++    }
++    for (bool reveal : {false, true}) {
++        reset(); ray(bad); run(reveal, 2, 2, false); expect({});
++        reset(); run(reveal, 2, 2); expect({});
++        reset(); put(16, {1}, reveal ? marked : other);
++        ray(marker); ray(LIGHT_BACKLIGHT);
++        for (unsigned i = 0; i < 73; ++i) ray(UINT16(bad - i));
++        run(reveal, 2, 2);
++        if (reveal) expect({Map, xy(2, 2), 16, Fence, 16, 0, Render, full, marked, Render, full, marked});
++        else expect({Map, xy(2, 2), 16, Render, full, other, Render, full, other});
++        REQUIRE(nodes[0].uiFlags == (reveal ? marked : other));
++
++        for (bool reverse : {false, true}) {
++            reset(); lights[0].iDX = -1;
++            if (reverse) put(15, {2, 1}, other);
++            else put(15, {1, 2}, other);
++            ray(0); run(reveal, 2, 2);
++            if (reveal) expect({Map, xy(1, 2), 15, Fence, 15, 0, Render, full, other, other});
++            else expect({Map, xy(1, 2), 15, Render, full, other, other});
++            REQUIRE(nodes[0].uiFlags == other && nodes[1].uiFlags == other);
++        }
++
++        reset(); put(16, {1}, marked); fenceGrid = 16;
++        ray(0); run(reveal, 2, 2);
++        if (reveal) expect({Map, xy(2, 2), 16, Fence, 16, 1});
++        else expect({Map, xy(2, 2), 16, Render, full, other, Render, full, other});
++        REQUIRE(nodes[0].uiFlags == (reveal ? marked : other));
++    }
++
++    reset(); put(16, {1}, marked); ray(0);
++    run(false, 2, 2, true, false, true);
++    expect({Map, xy(2, 2), 16, Render, full, other, Render, RENDER_FLAG_MARKED, other});
++    reset(); lights[0].iDX = -32768; put(14, {1}, marked); ray(0);
++    run(false, -32768, 2, true, false, true);
++    expect({Map, xy(0, 2), 14, Render, full, other, Render, RENDER_FLAG_MARKED, other});
++    reset(); put(16, {5, 65535, 1}, 0);
++    ray(0); run(true, 2, 2);
++    expect({Map, xy(2, 2), 16, Fence, 16, 0});
++    REQUIRE(nodes[2].uiFlags == 0 && nodes[1].pNext == &nodes[2]);
++
++    reset(4, 7); lights[0].iDX = -1; lights[0].iDY = 1;
++    put(24, {3}, 0); ray(0); run(true, -32768, 32767);
++    expect({Map, xy(0, 6), 24, Fence, 24, 0, Render, full, revealBit, Render, full, revealBit});
++    REQUIRE(nodes[0].uiFlags == revealBit);
++
++    reset(); lights[0].iDX = 1; lights[1].iDY = 1;
++    put(17, {1}, other); put(23, {2}, other);
++    ray(LIGHT_BACKLIGHT); ray(1);
++    for (unsigned i = 0; i < 73; ++i) ray(UINT16(bad - i));
++    ray(marker); ray(2);
++    run(true, 2, 2, true, true);
++    expect({Map, xy(3, 2), 17, Fence, 17, 0, Render, full, marked, other,
++            Patch, LIGHT_BACKLIGHT, LIGHT_BACKLIGHT | LIGHT_NEW_RAY,
++            Render, full, marked, other,
++            Map, xy(2, 3), 23, Fence, 23, 0, Render, full, marked, marked,
++            Render, full, marked, marked, Map, xy(2, 2), 16, Fence, 16, 0});
++    REQUIRE(nodes[0].uiFlags == marked && nodes[1].uiFlags == marked);
++}
++
++INT32 clamp(INT32 value, INT32 limit)
++{
++    return value < 0 ? 0 : value >= limit ? limit - 1 : value;
++}
++
++void matrix()
++{
++    constexpr INT16 sources[][2] = {
++        {2, 2}, {-3, -2}, {32767, 32767}, {-32768, -32768},
++        {32767, -32768}, {-32768, 32767}
++    };
++    constexpr INT16 offsets[][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {2, 1}, {-1, -1}};
++    for (bool reveal : {false, true})
++    for (bool tall : {false, true})
++    for (const auto& src : sources)
++    for (const auto& delta : offsets)
++    for (unsigned stack = 0; stack < 8; ++stack)
++    for (bool initial : {false, true}) {
++        reset(tall ? 4 : 7, tall ? 7 : 5);
++        lights[0].iDX = delta[0]; lights[0].iDY = delta[1];
++        const INT32 x = clamp(INT32(src[0]) + delta[0], guiWorldCols);
++        const INT32 y = clamp(INT32(src[1]) + delta[1], guiWorldRows);
++        const INT32 grid = y * guiWorldCols + x;
++        const UINT16 r = tall ? 3 : 1, l = tall ? 4 : 2;
++        const Word flags = (tall ? other : 0) | (initial ? revealBit : 0);
++        switch (stack) {
++            case 0: put(grid, {0}, flags); break;
++            case 1: put(grid, {r}, flags); break;
++            case 2: put(grid, {l}, flags); break;
++            case 3: put(grid, {r, l}, flags); break;
++            case 4: put(grid, {l, r}, flags); break;
++            case 5: put(grid, {5, 65535, r}, flags); break;
++            case 6: put(grid, {r, 65535, l}, flags); break;
++            case 7: put(grid, {r, l}, flags); fenceGrid = grid; break;
++        }
++        ray(marker); ray(initial ? LIGHT_BACKLIGHT : 0); ray(LIGHT_NEW_RAY);
++        run(reveal, src[0], src[1]);
++        if (!reveal && src[0] == 2 && src[1] == 2) {
++            for (unsigned i = 0; i < used; ++i) nodes[i].uiFlags = flags;
++            if (INT32(src[0]) + delta[0] < guiWorldCols)
++                run(false, src[0], src[1], true, false, true);
++        }
++    }
++}
++}
++
++namespace wall_test {
++void guards()
++{
++    unsigned checks = 0;
++    for (unsigned mode = 0; mode < 3; ++mode) {
++        const auto op = mode == 1 ? CalcTranslucentWalls :
++                        mode == 0 ? ApplyTranslucencyToWalls : LightHideRays;
++        const auto call = [&](bool ok, INT16 x = 0, INT16 y = 0) {
++            eventBegin = words.size();
++            trace = true;
++            const auto result = op(x, y);
++            trace = false;
++            eventEnd = words.size();
++            REQUIRE(result == (ok ? TRUE : FALSE));
++            ++checks;
++        };
++        reset();
++        usTemplateSize[0] = 3;
++        pLightList[0] = nullptr;
++        usRaySize[0] = 0;
++        pLightRayList[0] = nullptr;
++        call(false); expect({});
++        pLightList[0] = lights;
++        usRaySize[0] = 1;
++        call(false); expect({});
++        gpWorldLevelData = nullptr;
++        usRaySize[0] = 0;
++        call(true); expect({});
++        pLightRayList[0] = rays;
++        rays[0] = rays[1] = marker;
++        usRaySize[0] = 2;
++        call(true); expect({});
++        rays[1] = 0;
++        call(false); expect({});
++        for (INT32 size : {0, -1, 32769, INT32_MAX}) {
++            reset(size, 5);
++            call(false); expect({});
++            reset(7, size);
++            call(false); expect({});
++        }
++        reset();
++        for (UINT16 value : {UINT16(3), UINT16(LIGHT_BACKLIGHT | bad)}) {
++            rays[1] = value;
++            call(false); expect({});
++        }
++        rays[1] = 0;
++        usTemplateSize[0] = 0;
++        call(false); expect({});
++        usTemplateSize[0] = 3;
++        if (mode == 2) {
++            call(false, -1); expect({});
++            call(false, 7); expect({});
++            call(false, 1, -1); expect({});
++            call(false, 1, 5); expect({});
++        }
++
++        const Word before = mode == 1 ? other : marked;
++        const Word after = mode == 1 ? marked : other;
++        const Word outer = mode == 2 ? RENDER_FLAG_MARKED : RENDER_FLAG_FULL;
++        const auto hit = [&]() {
++            if (mode == 1)
++                expect({Map,0,0,Fence,0,0,Render,RENDER_FLAG_FULL,after,Render,outer,after});
++            else
++                expect({Map,0,0,Render,RENDER_FLAG_FULL,after,Render,outer,after});
++            REQUIRE(nodes[0].uiFlags == after);
++        };
++        put(0, {1}, before);
++        rays[0] = 0; rays[1] = bad; rays[2] = marker; rays[3] = bad;
++        usRaySize[0] = 4;
++        call(false); hit();
++        nodes[0].uiFlags = before;
++        std::vector<UINT16> longRay(UINT16_MAX, marker);
++        longRay.back() = 0;
++        pLightRayList[0] = longRay.data();
++        usRaySize[0] = UINT16_MAX;
++        call(true); hit();
++        nodes[0].uiFlags = before;
++        longRay.front() = 0;
++        for (unsigned i = 1; i < longRay.size(); ++i) longRay[i] = bad;
++        call(true); hit();
++        pLightRayList[0] = nullptr;
++    }
++    std::printf("PASS: %u wall pass guard checks\n", checks);
++}
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++extern "C" std::uint8_t __real_ja2_palette_wall_pass(Ja2WallPass, void*, Ja2WallStep);
++
++namespace wall_test {
++namespace wall_probe {
++enum : std::uint8_t { W, O, S, F, I, N, M, R };
++constexpr std::uint64_t end = std::uint64_t{1} << 32;
++struct Entry { std::uint8_t op; std::uint32_t arg; std::uint64_t reply; };
++struct Script {
++    const Entry* entries;
++    std::size_t limit, corrupt, seen = 0;
++};
++extern "C" std::uint64_t p710_wall_script_step(void* ctx, std::uint8_t op, std::uint32_t arg)
++{
++    REQUIRE(ctx);
++    auto& s = *static_cast<Script*>(ctx);
++    REQUIRE(s.seen < s.limit);
++    const auto at = s.seen++;
++    const auto& e = s.entries[at];
++    REQUIRE(op == e.op && arg == e.arg);
++    constexpr std::uint64_t malformed[] = {65536, end, 1, 2, end + 1, 65536, 1, 1};
++    return at == s.corrupt ? malformed[op] : e.reply;
++}
++
++struct Dispatch {
++    bool present;
++    UINT8 mode;
++    bool fail;
++    unsigned calls = 0, offsets = 0;
++    void* host = nullptr;
++    Ja2WallStep step = nullptr;
++};
++static Dispatch* active = nullptr;
++
++extern "C" std::uint64_t p710_wall_redirect_step(void* ctx, std::uint8_t op, std::uint32_t arg)
++{
++    auto& d = *static_cast<Dispatch*>(ctx);
++    const auto reply = d.step(d.host, op, arg);
++    if (op != O) return reply;
++    REQUIRE(++d.offsets == 1 && arg == 1 && reply == xy(1, 0));
++    return d.fail ? end : xy(0, 1);
++}
++}
++
++void abi()
++{
++    using namespace wall_probe;
++    unsigned checks = 0;
++    constexpr std::size_t intact = std::size_t(-1);
++    auto verify = [&](Ja2WallPass p, std::initializer_list<Entry> seq, std::uint8_t status,
++                      std::size_t corrupt, bool context = true, bool callback = true) {
++        Script s{seq.begin(), corrupt == intact ? seq.size() : corrupt + 1, corrupt};
++        REQUIRE(s.limit <= seq.size());
++        REQUIRE(ja2_palette_wall_pass(p, context ? &s : nullptr,
++                                     callback ? p710_wall_script_step : nullptr) == status);
++        REQUIRE(s.seen == s.limit);
++        ++checks;
++    };
++    const Ja2WallPass p{{32767, -32768}, 32768, 32768, 2, 7, 1, {0, 0, 0}};
++    constexpr UINT16 right = INSIDE_TOP_RIGHT, left = OUTSIDE_TOP_LEFT;
++    const std::initializer_list<Entry> seq = {
++        {W,0,marker},
++        // Eine gesperrte rechte Wand sperrt an der Ecke auch links.
++        {W,1,LIGHT_BACKLIGHT | 1}, {O,1,xy(-32768,32767)}, {S,xy(0,0),0}, {F,0,0},
++        {I,0,right}, {N,0,left}, {N,0,end}, {I,0,right}, {N,0,left}, {N,0,end},
++        {W,1,LIGHT_BACKLIGHT | 1}, {W,2,bad}, {W,3,marker}, {R,0,0},
++        {W,4,0}, {O,0,xy(32767,-32768)}, {S,xy(32767,0),0}, {F,0,0},
++        {I,0,left}, {N,0,right}, {N,0,end},
++        {I,0,left}, {M,1,0}, {N,0,right}, {M,1,0}, {N,0,end}, {R,0,0},
++        {W,4,0}, {W,5,marker}, {R,0,0},
++        {W,6,0}, {O,0,xy(-1,0)}, {S,xy(32766,0),0}, {F,0,1}
++    };
++    verify(p, seq, 0, intact);
++    bool tested[8]{};
++    std::size_t at = 0;
++    for (const auto& e : seq) {
++        tested[e.op] = true;
++        verify(p, seq, 3, at);
++        ++at;
++    }
++    for (bool covered : tested) REQUIRE(covered);
++
++    verify(p, {}, 1, intact, false);
++    verify(p, {}, 1, intact, true, false);
++    auto q = p;
++    for (unsigned i = 0; i < 3; ++i) {
++        q = p; q.reserved[i] = 0x80;
++        verify(q, {}, 1, intact);
++    }
++    q = p; q.mode = 3;
++    verify(q, {}, 1, intact);
++    for (const auto dim : {0, -1, 32769, INT32_MIN, INT32_MAX}) {
++        q = p; q.words = 1; q.cols = dim;
++        verify(q, {{W,0,0}}, 1, intact);
++        q.cols = p.cols; q.rows = dim;
++        verify(q, {{W,0,0}}, 1, intact);
++        verify(q, {{W,0,0xffff}}, 0, intact);
++    }
++    verify(p, {{W,0,LIGHT_BACKLIGHT | 2}}, 2, intact);
++    q = p; q.nodes = 0;
++    verify(q, {{W,0,0}}, 2, intact);
++    q.words = 0; q.cols = 0;
++    verify(q, {}, 0, intact);
++
++    q = p; q.origin = {-32768, 32767}; q.cols = 1; q.words = 1; q.mode = 0;
++    verify(q, {
++        {W,0,0}, {O,0,xy(-32768,32767)}, {S,xy(0,32767),0},
++        {I,0,65535}, {N,0,left}, {N,0,end},
++        {I,0,65535}, {N,0,left}, {M,0,0}, {N,0,end}, {R,0,0},
++        {W,0,0}, {R,0,0}
++    }, 0, intact);
++    std::printf("PASS: %u wall pass ABI checks\n", checks);
++}
++
++void dispatch()
++{
++    using namespace wall_probe;
++    unsigned checks = 0;
++    reset();
++    patchOnRender = false;
++    put(10, {1}, other); // Echter Offset (1,0) ab (2,1).
++    put(16, {1}, other); // Umgelenkter Offset (0,1).
++    lights[1].iDX = 1;
++    ray(1); ray(marker);
++    pLightRayList[0] = rays;
++    usRaySize[0] = 2;
++    usTemplateSize[0] = 3;
++    const auto base = words.size();
++    words.reserve(base + 16);
++    auto probe = [&](bool present, UINT8 mode, bool fail, Word want) {
++        Dispatch d{present, mode, fail};
++        pLightList[0] = present ? lights : nullptr;
++        REQUIRE(!active && !trace);
++        active = &d;
++        trace = true;
++        const auto rc = mode == 1 ? CalcTranslucentWalls(2, 1) :
++                        mode == 2 ? LightHideRays(2, 1) : ApplyTranslucencyToWalls(2, 1);
++        trace = false;
++        active = nullptr;
++        REQUIRE(rc == (present && !fail ? TRUE : FALSE));
++        REQUIRE(d.calls == unsigned(present) && d.offsets == unsigned(present));
++        REQUIRE(nodes[0].uiFlags == other && nodes[1].uiFlags == want);
++        auto events = [&](std::initializer_list<Word> expected) {
++            REQUIRE(words.size() == base + expected.size());
++            auto i = base;
++            for (Word w : expected) REQUIRE(words[i++] == w);
++        };
++        constexpr Word full = RENDER_FLAG_FULL;
++        if (!present || fail) events({});
++        else if (mode == 1)
++            events({Map,xy(2,2),16,Fence,16,0,Render,full,other,want,Render,full,other,want});
++        else
++            events({Map,xy(2,2),16,Render,full,other,want,Render,mode == 2 ? RENDER_FLAG_MARKED : full,other,want});
++        words.resize(base);
++        ++checks;
++    };
++    for (UINT8 mode : {0, 1, 2}) {
++        probe(false, mode, false, other);
++        probe(true, mode, true, other);
++    }
++    probe(true, 1, false, marked);
++    probe(true, 0, false, other);
++    probe(true, 1, false, marked);
++    probe(true, 2, false, other);
++    pLightList[0] = nullptr; pLightRayList[0] = nullptr;
++    usTemplateSize[0] = 0; usRaySize[0] = 0;
++    std::printf("PASS: %u wall pass dispatch checks\n", checks);
++}
++}
++
++extern "C" std::uint8_t __wrap_ja2_palette_wall_pass(Ja2WallPass p, void* ctx, Ja2WallStep step)
++{
++    using namespace wall_test::wall_probe;
++    if (!active) return __real_ja2_palette_wall_pass(p, ctx, step);
++    auto& d = *active;
++    REQUIRE(++d.calls == 1 && d.present && ctx && step);
++    REQUIRE(p.origin.x == 2 && p.origin.y == 1 && p.mode == d.mode);
++    REQUIRE(p.cols == 7 && p.rows == 5 && p.nodes == 3 && p.words == 2);
++    REQUIRE(!p.reserved[0] && !p.reserved[1] && !p.reserved[2]);
++    d.host = ctx; d.step = step;
++    const auto status = __real_ja2_palette_wall_pass(p, &d, p710_wall_redirect_step);
++    REQUIRE(status == (d.fail ? 3 : 0));
++    return status;
++}
++#endif
++
++
++int main(int argc, char** argv)
++{
++#ifdef P710_TEST_RUST_PALETTE
++    if (argc == 2 && !std::strcmp(argv[1], "--abi")) { wall_test::abi(); return 0; }
++    if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) { wall_test::dispatch(); return 0; }
++#endif
++    if (argc == 2 && !std::strcmp(argv[1], "--guards")) { wall_test::guards(); return 0; }
++    if (argc != 2 || (std::strcmp(argv[1], "--matrix") && std::strcmp(argv[1], "--record")))
++        return 2;
++    using namespace wall_test;
++    anchors();
++    matrix();
++    const bool record = std::strcmp(argv[1], "--record") == 0;
++    std::uint64_t hash = UINT64_C(14695981039346656037);
++    for (Word word : words)
++        for (unsigned shift = 0; shift < 32; shift += 8) {
++            const unsigned byte = (word >> shift) & 255u;
++            hash = (hash ^ byte) * UINT64_C(1099511628211);
++            if (record && std::fputc(int(byte), stdout) == EOF) return 1;
++        }
++    if (record) return std::fflush(stdout) == 0 ? 0 : 1;
++    std::printf("PASS: %u wall pass digest=0x%016llx bytes=%zu\n",
++                cases, static_cast<unsigned long long>(hash), words.size() * 4u);
++    return 0;
++}

@@ -8,7 +8,104 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from playtest import calls, drive, metrics, xml_post
+from playtest import calls, drive, late_load, metrics, xml_post
+
+
+class LateLoadTests(unittest.TestCase):
+    DATA = (b"town 0 0 0 1 0 1\n"
+            b"header 1 1000 800 0 1 1\n"
+            b"options 1 1000 20 800 1 1\n"
+            b"candidate 1 0 1 6 1 1\n"
+            b"town 0 0 0 0 1 1\n"
+            b"header 2 1000 800 0 1 1\n"
+            b"options 2 1000 20 800 1 1\n")
+
+    @staticmethod
+    def trace():
+        names = ("save_before", "save_return", "flags", "quick_load", "load_before", "load_return",
+                 "late_load_dialog", "late_dialog_input", "late_load_resumed", "late_game_input", "flags",
+                 "quick_load", "load_before", "load_return", "load_fade", "post_load")
+        result = []
+        for loop, name in enumerate(names, 1):
+            row = dict(name=name, slot=-1, rc=-1, town=0, mine=0, team=1, screen=2, loop=loop)
+            if name in {"save_before", "save_return", "load_before", "load_return"}:
+                row["slot"] = 0
+            if name in {"save_return", "quick_load", "load_fade"}:
+                row["rc"] = 1
+            if name == "load_return":
+                row["rc"] = 0 if loop == 6 else 1
+            if name in {"late_load_dialog", "late_dialog_input"}:
+                row["screen"] = 7
+            if loop >= 11:
+                row["town"] = 1
+            result.append(row)
+        return result
+
+    def test_semantic_rejection_and_preserved_game(self):
+        result = late_load.verify(self.DATA, self.trace(), dict(bytes=1000, unveraendert=True))
+        self.assertEqual(result["fortsetzung"], True)
+        self.assertEqual(result["neustart"], False)
+        self.assertEqual(result["erneut_geladen"], True)
+        for broken in (self.DATA.replace(b"candidate 1 0 1 6 1 1", b"candidate 1 0 0 6 1 1"),
+                       self.DATA + b"town 0 0 0 0 1 1\n"):
+            with self.assertRaises(RuntimeError):
+                late_load.verify(broken, self.trace(), dict(bytes=1000, unveraendert=True))
+        missing = [row for row in self.trace() if row["name"] != "late_dialog_input"]
+        with self.assertRaises(RuntimeError):
+            late_load.verify(self.DATA, missing, dict(bytes=1000, unveraendert=True))
+
+    def test_tactical_team_rejection_preserves_game_and_retry(self):
+        data = (b"town 0 0 0 1 0 1\n"
+                b"header 1 1000 800 0 1 1\n"
+                b"options 1 1000 20 800 1 1\n"
+                b"tactical 1 1000 180 820 1 1\n"
+                b"team 1 1000 100 824 1 327686\n"
+                b"team_result 1 6 1 0 1 0\n"
+                b"town 0 0 0 0 1 1\n"
+                b"header 2 1000 800 0 1 1\n"
+                b"options 2 1000 20 800 1 1\n"
+                b"tactical 2 1000 180 820 1 1\n"
+                b"team_result 2 0 0 0 1 1\n")
+        result = late_load.verify_team(data, self.trace(), dict(bytes=1000, unveraendert=True))
+        self.assertEqual((result["team"], result["maximum"], result["abgelehnte_anzahl"],
+                          result["preflight"], result["abbauten_vor_fehler"]),
+                         ("gegner", 5, 6, 6, 0))
+        for broken in (data.replace(b"team_result 1 6 1", b"team_result 1 5 1"),
+                       data.replace(b"team 1 1000 100 824 1 327686",
+                                    b"team 1 1000 100 824 1 327685")):
+            with self.assertRaises(RuntimeError):
+                late_load.verify_team(broken, self.trace(), dict(bytes=1000, unveraendert=True))
+
+    def test_clock_reader_failure_is_destructive_after_twelve_steps(self):
+        data = (b"town 0 0 0 1 0 1\n"
+                b"header 1 2000 800 0 1 1\n"
+                b"options 1 2000 20 800 1 1\n"
+                b"tactical 1 2000 823 820 1 1\n" +
+                b"".join(f"destroy 1 {step} 0 0 1 1\n".encode() for step in range(1, 13)) +
+                b"clock 1 2000 4 1581 1 0\n")
+        names = ("save_before", "save_return", "flags", "quick_load", "load_before",
+                 "load_return", "late_load_dialog", "late_dialog_input", "late_main_menu")
+        trace = []
+        for loop, name in enumerate(names, 1):
+            row = dict(name=name, slot=-1, rc=-1, town=0, mine=0, team=1, screen=2, loop=loop)
+            if name in {"save_before", "save_return", "load_before", "load_return"}:
+                row["slot"] = 0
+            if name in {"save_return", "quick_load"}:
+                row["rc"] = 1
+            if name == "load_return":
+                row["rc"] = 0
+            if name in {"late_load_dialog", "late_dialog_input"}:
+                row["screen"] = 7
+            if name == "late_main_menu":
+                row["screen"] = 15
+            trace.append(row)
+        result = late_load.verify_clock(data, trace, dict(bytes=2000, unveraendert=True))
+        self.assertEqual((result["uhrabschnitt"], result["abbauten"], result["zustand_erhalten"]),
+                         (62, 12, False))
+        for broken in (data.replace(b"destroy 1 7", b"destroy 1 8", 1),
+                       data.replace(b"clock 1 2000 4 1581 1 0", b"clock 1 2000 4 1581 1 1")):
+            with self.assertRaises(RuntimeError):
+                late_load.verify_clock(broken, trace, dict(bytes=2000, unveraendert=True))
 
 
 class IntroProfileTests(unittest.TestCase):

@@ -1,0 +1,904 @@
+diff --git a/TileEngine/worlddef.cpp b/TileEngine/worlddef.cpp
+index 4bfe2c0..ae10a7a 100644
+--- a/TileEngine/worlddef.cpp
++++ b/TileEngine/worlddef.cpp
+@@ -2,6 +2,13 @@
+ #include <vfs/Tools/vfs_property_container.h>
+ #include <vfs/Core/vfs.h>
+ #include <cstdio>
++#endif
++#include <cstdint>
++#include <cstring>
++#ifdef P710_RUST_PALETTE
++#include <cstddef>
++#include <exception>
++#include "ja2_palette.h"
+ #endif
+ 
+ 	#include "worlddef.h"
+@@ -657,135 +664,210 @@ BOOLEAN AddTileSurface( STR8  cFilename, UINT32 ubType, UINT8 ubTilesetID, BOOLE
+ 
+ extern BOOLEAN gfLoadShadeTablesFromTextFile;
+ 
+-void BuildTileShadeTables(  )
++namespace {
++std::uint32_t P710ShadeRGB()
+ {
+-	// BF
+-	//STRING512			DataDir;
+-	//STRING512			ShadeTableDir;
+-	UINT32				uiLoop;
+-	CHAR8 				cRootFile[ 128 ];
+-	BOOLEAN				fForceRebuildForSlot = FALSE;
++    const auto& c = gpLightColors[0];
++    return std::uint32_t(c.peRed) | (std::uint32_t(c.peGreen) << 8)
++        | (std::uint32_t(c.peBlue) << 16);
++}
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(sizeof(Ja2ShadeSurfaceRequest) == 12 &&
++              alignof(Ja2ShadeSurfaceRequest) == 4);
++static_assert(offsetof(Ja2ShadeSurfaceRequest, index) == 0 &&
++              offsetof(Ja2ShadeSurfaceRequest, value) == 4 &&
++              offsetof(Ja2ShadeSurfaceRequest, op) == 8 &&
++              offsetof(Ja2ShadeSurfaceRequest, flag) == 9 &&
++              offsetof(Ja2ShadeSurfaceRequest, reserved) == 10);
++static_assert(sizeof(Ja2ShadeSurfaceReply) == 44 &&
++              alignof(Ja2ShadeSurfaceReply) == 4);
++static_assert(offsetof(Ja2ShadeSurfaceReply, value) == 0 &&
++              offsetof(Ja2ShadeSurfaceReply, extra) == 4 &&
++              offsetof(Ja2ShadeSurfaceReply, name) == 8 &&
++              offsetof(Ja2ShadeSurfaceReply, flags) == 40 &&
++              offsetof(Ja2ShadeSurfaceReply, ok) == 41 &&
++              offsetof(Ja2ShadeSurfaceReply, reserved) == 42);
++static_assert(sizeof(TileSurfaceFilenames[0]) == 32);
++
++struct P710ShadeContext {
++    const std::uint32_t& previous;
++    std::exception_ptr error;
++};
++
++extern "C" {
++static Ja2ShadeSurfaceReply P710ShadeStep(
++    void* opaque, Ja2ShadeSurfaceRequest q) noexcept
++{
++    if (!opaque)
++        return {};
++    auto& ctx = *static_cast<P710ShadeContext*>(opaque);
++    try {
++        if (ctx.error || q.reserved || q.op < 1 || q.op > 9 ||
++            (q.op <= 3 && q.index != 0) ||
++            (q.op != 7 && q.value != 0) ||
++            ((q.op == 2 || q.op == 8) ? q.flag > 1 : q.flag != 0) ||
++            (q.op >= 5 && q.index >= NUMBEROFTILETYPES))
++            return {};
++
++        Ja2ShadeSurfaceReply r{};
++        const auto i = q.index;
++        switch (q.op) {
++        case 1:
++            r.flags = FileExists("ShadeTables\\IgnoreShadeTables.txt") ? 1 : 0;
++            r.value = P710ShadeRGB();
++            r.extra = ctx.previous;
++            break;
++        case 2:
++            gfForceBuildShadeTables = q.flag ? TRUE : FALSE;
++            r.flags = gfLoadShadeTablesFromTextFile ? 1 : 0;
++            break;
++        case 3:
++            std::memset(gbNewTileSurfaceLoaded, 1, sizeof gbNewTileSurfaceLoaded);
++            break;
++        case 4:
++            r.value = static_cast<UINT32>(giNumberOfTileTypes);
++            if (i < r.value && i < NUMBEROFTILETYPES && gTileSurfaceArray[i]) {
++                if (gbNewTileSurfaceLoaded[i])
++                    r.flags = 3;
++#ifdef JA2EDITOR
++                else if (gfEditorForceShadeTableRebuild)
++                    r.flags = 5;
++#endif
++                else
++                    r.flags = 1;
++            }
++            break;
++        case 5: {
++            const auto* name = TileSurfaceFilenames[i];
++            const auto* end = static_cast<const CHAR8*>(
++                std::memchr(name, '\0', sizeof r.name));
++            if (!end)
++                return {};
++            std::memcpy(r.name, name, static_cast<std::size_t>(end - name));
++            break;
++        }
++        case 6:
+ #ifdef JA2TESTVERSION
+-	UINT32				uiStartTime;
++            ++uiNumImagesReloaded;
+ #endif
+-	static UINT8 ubLastRed = 255, ubLastGreen = 255, ubLastBlue = 255;
+-
+-	#ifdef JA2TESTVERSION
+-		uiNumTablesLoaded = 0;
+-		uiNumTablesSaved = 0;
+-		uiNumImagesReloaded = 0;
+-		uiStartTime = GetJA2Clock();
+-	#endif
+-
+-	// BF : adjust filename, instead of changing current directory (doesn't make sence with a VFS)
+-	//////////////Set the directory to the shadetable directory
+-	////////////GetFileManCurrentDirectory( DataDir );
+-	////////////sprintf( ShadeTableDir, "%s\\ShadeTables", DataDir );
+-	////////////if( !SetFileManCurrentDirectory( ShadeTableDir ) )
+-	////////////{
+-	////////////	AssertMsg( 0, "Can't set the directory to Data\\ShadeTable.	Kris' big problem!" );
+-	////////////}
+-	CHAR8 sIgnoreShadeTables[50];
+-	sprintf( sIgnoreShadeTables, "%s\\%s", "ShadeTables", "IgnoreShadeTables.txt");
+-	//hfile = FileOpen( sIgnoreShadeTables, FILE_ACCESS_READ, FALSE );
+-	//if( hfile )
+-	//{
+-	//	FileClose( hfile );
+-	if(FileExists(sIgnoreShadeTables))
+-	{
+-		gfForceBuildShadeTables = TRUE;
+-	}
+-	else
+-	{
+-		gfForceBuildShadeTables = FALSE;
+-	}
+-	//now, determine if we are using specialized colors.
+-	if( gpLightColors[0].peRed || gpLightColors[0].peGreen ||	gpLightColors[0].peBlue )
+-	{ //we are, which basically means we force build the shadetables.	However, the one
+-		//exception is if we are loading another map and the colors are the same.
+-		if( gpLightColors[0].peRed != ubLastRed ||
+-				gpLightColors[0].peGreen != ubLastGreen ||
+-				gpLightColors[0].peBlue != ubLastBlue )
+-		{	//Same tileset, but colors are different, so set things up to regenerate the shadetables.
+-			gfForceBuildShadeTables = TRUE;
+-		}
+-		else
+-		{ //same colors, same tileset, so don't rebuild shadetables -- much faster!
+-			gfForceBuildShadeTables = FALSE;
+-		}
+-	}
+-
+-	if( gfLoadShadeTablesFromTextFile )
+-	{ //Because we're tweaking the RGB values in the text file, always force rebuild the shadetables
+-		//so that the user can tweak them in the same exe session.
+-		memset( gbNewTileSurfaceLoaded, 1, sizeof( gbNewTileSurfaceLoaded ) );
+-	}
+-
+-	for (uiLoop = 0; uiLoop < (UINT32)giNumberOfTileTypes; uiLoop++)
+-	{
+-		if ( gTileSurfaceArray[ uiLoop ] != NULL )
+-		{
+-			// Don't Create shade tables if default were already used once!
+-			#ifdef JA2EDITOR
+-				if( gbNewTileSurfaceLoaded[ uiLoop ] || gfEditorForceShadeTableRebuild )
+-			#else
+-				if( gbNewTileSurfaceLoaded[ uiLoop ]  )
+-			#endif
+-				{
+-					fForceRebuildForSlot = FALSE;
+-
+-					GetRootName( cRootFile, TileSurfaceFilenames[ uiLoop ] );
+-
+-					if ( strcmp( cRootFile, "grass2" ) == 0 )
+-					{
+-						fForceRebuildForSlot = TRUE;
+-					}
++            r.value = static_cast<UINT32>(giNumberOfTileTypes);
++            break;
++        case 7:
++            RenderProgressBar(0, q.value);
++            break;
++        case 8: {
++            const auto* s = gTileSurfaceArray[i];
++            if (!s)
++                return {};
++            (void)CreateTilePaletteTables(s->vo, i, q.flag ? TRUE : FALSE);
++            break;
++        }
++        case 9: {
++            const auto* s = gTileSurfaceArray[i];
++            if (!s)
++                return {};
++            (void)DestroyObjectPaletteTables(s->vo);
++            break;
++        }
++        }
++        r.ok = 1;
++        return r;
++    } catch (...) {
++        ctx.error = std::current_exception();
++        return {};
++    }
++}
++}
+ 
+-					#ifdef JA2TESTVERSION
+-						uiNumImagesReloaded++;
+-					#endif
+-					RenderProgressBar( 0, uiLoop * 100 / giNumberOfTileTypes );
+-					CreateTilePaletteTables( gTileSurfaceArray[ uiLoop ]->vo, uiLoop, fForceRebuildForSlot );
+-				}
+-		}
+-	}
++bool P710DispatchShade(std::uint8_t kind, const std::uint32_t& previous)
++{
++    P710ShadeContext ctx{previous, {}};
++    const auto result = ja2_palette_shade_surfaces(
++        &ctx, P710ShadeStep, kind, NUMBEROFTILETYPES);
++    if (ctx.error)
++        std::rethrow_exception(ctx.error);
++    return result == 1;
++}
++#endif
++}
+ 
+-	// BF : see above
+-	////Restore the data directory once we are finished.
+-	//SetFileManCurrentDirectory( DataDir );
++void BuildTileShadeTables()
++{
++    static std::uint32_t lastRGB = 0x00ffffffu;
++#ifdef JA2TESTVERSION
++    uiNumTablesLoaded = 0;
++    uiNumTablesSaved = 0;
++    uiNumImagesReloaded = 0;
++    const UINT32 startTime = GetJA2Clock();
++#endif
+ 
+-	ubLastRed = gpLightColors[0].peRed;
+-	ubLastGreen = gpLightColors[0].peGreen;
+-	ubLastBlue = gpLightColors[0].peBlue;
++#ifdef P710_RUST_PALETTE
++    if (!P710DispatchShade(0, lastRGB))
++        return;
++#else
++    gfForceBuildShadeTables =
++        FileExists("ShadeTables\\IgnoreShadeTables.txt") ? TRUE : FALSE;
++    const auto rgb = P710ShadeRGB();
++    if (rgb != 0)
++        gfForceBuildShadeTables = rgb != lastRGB ? TRUE : FALSE;
++
++    if (gfLoadShadeTablesFromTextFile)
++        std::memset(gbNewTileSurfaceLoaded, 1, sizeof gbNewTileSurfaceLoaded);
++
++    for (UINT32 i = 0; i < static_cast<UINT32>(giNumberOfTileTypes); ++i) {
++        if (i >= NUMBEROFTILETYPES)
++            return;
++        if (!gTileSurfaceArray[i] || (!gbNewTileSurfaceLoaded[i]
++#ifdef JA2EDITOR
++            && !gfEditorForceShadeTableRebuild
++#endif
++            ))
++            continue;
++
++        auto& name = TileSurfaceFilenames[i];
++        if (!std::memchr(name, '\0', sizeof name))
++            return;
++        CHAR8 root[128];
++        GetRootName(root, name);
++        const BOOLEAN force = std::strcmp(root, "grass2") == 0 ? TRUE : FALSE;
++#ifdef JA2TESTVERSION
++        ++uiNumImagesReloaded;
++#endif
++        const auto divisor = static_cast<UINT32>(giNumberOfTileTypes);
++        if (!divisor)
++            return;
++        RenderProgressBar(0, (i * UINT32{100}) / divisor);
++        const auto* s = gTileSurfaceArray[i];
++        if (!s)
++            return;
++        (void)CreateTilePaletteTables(s->vo, i, force);
++    }
++#endif
+ 
+-	#ifdef JA2TESTVERSION
+-		uiBuildShadeTableTime = GetJA2Clock() - uiStartTime;
+-	#endif
++    lastRGB = P710ShadeRGB();
++#ifdef JA2TESTVERSION
++    uiBuildShadeTableTime = GetJA2Clock() - startTime;
++#endif
+ }
+ 
+-void DestroyTileShadeTables( )
++void DestroyTileShadeTables()
+ {
+-	UINT32					uiLoop;
+-
+-	for (uiLoop = 0; uiLoop < (UINT32)giNumberOfTileTypes; uiLoop++)
+-	{
+-		if ( gTileSurfaceArray[ uiLoop ] != NULL )
+-		{
+-			// Don't Delete shade tables if default are still being used...
+-			#ifdef JA2EDITOR
+-				if( gbNewTileSurfaceLoaded[ uiLoop ] || gfEditorForceShadeTableRebuild )
+-				{
+-					DestroyObjectPaletteTables( gTileSurfaceArray[ uiLoop ]->vo );
+-				}
+-			#else
+-				if( gbNewTileSurfaceLoaded[ uiLoop ] )
+-				{
+-					DestroyObjectPaletteTables( gTileSurfaceArray[ uiLoop ]->vo );
+-				}
+-			#endif
+-		}
+-	}
++#ifdef P710_RUST_PALETTE
++    (void)P710DispatchShade(1, 0);
++#else
++    for (UINT32 i = 0; i < static_cast<UINT32>(giNumberOfTileTypes); ++i) {
++        if (i >= NUMBEROFTILETYPES)
++            return;
++        const auto* s = gTileSurfaceArray[i];
++        if (s && (gbNewTileSurfaceLoaded[i]
++#ifdef JA2EDITOR
++            || gfEditorForceShadeTableRebuild
++#endif
++            ))
++            (void)DestroyObjectPaletteTables(s->vo);
++    }
++#endif
+ }
+ 
+ void DestroyTileSurfaces( )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 17e31e0..93cc4c0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -284,6 +284,10 @@ if(P710_RUST_PALETTE)
+   add_dependencies(p710_engine_Tactical p710_rust_palette_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/Shade Table Util.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/Shade Table Util.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_palette_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/worlddef.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TileEngine>:P710_RUST_PALETTE>")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/worlddef.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TileEngine>:${_p710_palette_include}>")
+   add_dependencies(p710_engine_TileEngine p710_rust_palette_header)
+ endif()
+ if(P710_RUST_AUDIO)
+@@ -2773,6 +2777,28 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_shade_surfaces_tests "${P710_ENGINE_ROOT}/tests/native-core/native_shade_surfaces_tests.cpp")
++target_link_libraries(p710_native_shade_surfaces_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z10FileExistsPKc
++    _Z17RenderProgressBarhj
++    _Z23CreateTilePaletteTablesP12TAG_HVOBJECTjh
++    _Z26DestroyObjectPaletteTablesP12TAG_HVOBJECT)
++  target_link_options(p710_native_shade_surfaces_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME images.shade_surfaces COMMAND p710_native_shade_surfaces_tests --matrix)
++add_test(NAME images.shade_surfaces_guards COMMAND p710_native_shade_surfaces_tests --guards)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_shade_surfaces_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_shade_surfaces_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_shade_surfaces_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_shade_surfaces_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_shade_surfaces")
++  add_test(NAME images.shade_surfaces_abi COMMAND p710_native_shade_surfaces_tests --abi)
++  add_test(NAME images.shade_surfaces_dispatch COMMAND p710_native_shade_surfaces_tests --dispatch)
++endif()
++
+ add_executable(p710_native_rgb_distribution_tests "${P710_ENGINE_ROOT}/tests/native-core/native_rgb_distribution_tests.cpp")
+ target_link_libraries(p710_native_rgb_distribution_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+diff --git a/tests/native-core/native_shade_surfaces_tests.cpp b/tests/native-core/native_shade_surfaces_tests.cpp
+new file mode 100644
+index 0000000..8a30569
+--- /dev/null
++++ b/tests/native-core/native_shade_surfaces_tests.cpp
+@@ -0,0 +1,507 @@
++#include "native_crt.h"
++#include <cstdint>
++#include <cstddef>
++#include <cstdlib>
++#include <cstdio>
++#include <cstring>
++#include <initializer_list>
++#include "worlddef.h"
++#include "lighting.h"
++#include "Shade Table Util.h"
++#include "FileMan.h"
++#include "native_debug.h"
++#include "Tile Surface.h"
++#include "TileDat.h"
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++#endif
++
++#if defined(JA2TESTVERSION) || defined(JA2EDITOR)
++#error Dieser Test erwartet P710 ohne JA2TESTVERSION und JA2EDITOR.
++#endif
++
++extern CHAR8 TileSurfaceFilenames[NUMBEROFTILETYPES][32];
++extern INT8 gbNewTileSurfaceLoaded[NUMBEROFTILETYPES];
++extern BOOLEAN gfLoadShadeTablesFromTextFile;
++
++extern void BuildTileShadeTables();
++extern void DestroyTileShadeTables();
++
++namespace {
++constexpr unsigned N = NUMBEROFTILETYPES;
++static_assert(N > 12 && sizeof(INT8) == 1 && sizeof(UINT32) == 4);
++SGPVObject objects[8]{};
++TILE_IMAGERY images[8]{};
++struct Rgb { UINT8 r, g, b; };
++constexpr Rgb Black{0,0,0}, White{255,255,255}, A{17,31,63}, B{17,32,63}, C{17,32,64};
++constexpr char Marker[] = "ShadeTables\\IgnoreShadeTables.txt";
++
++enum Op { Exists = 1, Progress, Create, Destroy };
++enum Effect { Keep, Swap, Grow, Shrink, Recolor, Remove, Nested };
++struct Fault { Op op; unsigned ordinal; };
++struct Step { Op op; unsigned arg, value; INT32 limit; Effect effect; bool raises; };
++struct Probe {
++    Step steps[32]{};
++    unsigned size{}, pos{};
++    bool active{}, force{}, marker{}, tail{}, text{}, build{};
++    INT32 limit{};
++    Rgb rgb{};
++    INT8 flags[N]{};
++    TILE_IMAGERY* surfaces[N]{};
++} p;
++unsigned cases;
++bool recording;
++std::uint64_t total, digest = UINT64_C(14695981039346656037);
++
++[[noreturn]] void fail(int line) {
++    std::fprintf(stderr, "Fall %u, Schritt %u, Zeile %d\n", cases + 1, p.pos, line);
++    std::_Exit(1);
++}
++#define NEED(x) do { if (!(x)) fail(__LINE__); } while (false)
++
++void octet(unsigned n) {
++    const auto v = static_cast<unsigned char>(n);
++    if (recording) NEED(std::fwrite(&v, 1, 1, stdout) == 1);
++    digest = (digest ^ v) * UINT64_C(1099511628211);
++    ++total;
++}
++void u32(UINT32 v) { for (unsigned shift = 0; shift < 32; shift += 8) octet(v >> shift); }
++void color(Rgb c) {
++    gpLightColors[0].peRed = c.r; gpLightColors[0].peGreen = c.g; gpLightColors[0].peBlue = c.b;
++}
++Rgb rgb() { return {gpLightColors[0].peRed, gpLightColors[0].peGreen, gpLightColors[0].peBlue}; }
++unsigned objectId(HVOBJECT v) {
++    if (!v) return 0;
++    for (unsigned i = 0; i < 8; ++i) if (v == &objects[i]) return i + 1;
++    fail(__LINE__);
++}
++unsigned surfaceId(TILE_IMAGERY* s) {
++    if (!s) return 0;
++    for (unsigned i = 0; i < 8; ++i) if (s == &images[i]) return i + 1;
++    fail(__LINE__);
++}
++void reset(INT32 limit, Rgb c, bool marker = false, bool text = false, bool tail = false) {
++    NEED(!p.active);
++    p.size = p.pos = 0; p.marker = marker; p.text = text; p.tail = tail;
++    giNumberOfTileTypes = limit; gfForceBuildShadeTables = TRUE;
++    gfLoadShadeTablesFromTextFile = text ? TRUE : FALSE;
++    color(c);
++    for (unsigned i = 0; i < N; ++i) {
++        gTileSurfaceArray[i] = nullptr; gbNewTileSurfaceLoaded[i] = 0;
++    }
++    std::memset(TileSurfaceFilenames, 0, sizeof TileSurfaceFilenames);
++    for (unsigned i = 0; i < 8; ++i) images[i].vo = &objects[i];
++    images[3].vo = images[2].vo;
++    images[7].vo = nullptr;
++}
++void slot(unsigned i, unsigned image, INT8 flag, const char* name = "rock.sti") {
++    NEED(i < N && image <= 8 && std::strlen(name) < sizeof TileSurfaceFilenames[i]);
++    gTileSurfaceArray[i] = image ? &images[image - 1] : nullptr;
++    gbNewTileSurfaceLoaded[i] = flag;
++    if (p.tail) std::memset(TileSurfaceFilenames[i], 0x7f, sizeof TileSurfaceFilenames[i]);
++    std::strcpy(TileSurfaceFilenames[i], name);
++}
++void plan(bool build, bool force, bool textApplied = false) {
++    NEED(p.pos == p.size);
++    p.size = p.pos = 0;
++    p.build = build; p.force = force; p.limit = giNumberOfTileTypes; p.rgb = rgb();
++    for (unsigned i = 0; i < N; ++i) {
++        p.flags[i] = textApplied ? 1 : gbNewTileSurfaceLoaded[i];
++        p.surfaces[i] = gTileSurfaceArray[i];
++    }
++}
++void add(Op op, unsigned arg = 0, unsigned value = 0, Effect effect = Keep, bool raises = false) {
++    NEED(p.size < sizeof p.steps / sizeof p.steps[0]);
++    p.steps[p.size++] = {op, arg, value, p.limit, effect, raises};
++    switch (effect) {
++        case Swap: p.surfaces[1] = &images[2]; p.flags[1] = 0; p.limit = 4; break;
++        case Grow: p.limit = 6; break;
++        case Shrink: p.limit = op == Create ? 5 : 4; break;
++        case Recolor: p.rgb = C; break;
++        case Nested: break;
++        case Remove: p.surfaces[1] = nullptr; break;
++        case Keep: break;
++    }
++}
++void visit(unsigned i, UINT32 limit, unsigned id, bool grass = false, Effect effect = Keep) {
++    add(Progress, 0, 100u * i / limit);
++    add(Create, i, 2 * id + grass, effect);
++}
++Step take(Op op) {
++    NEED(p.active && p.pos < p.size && p.steps[p.pos].op == op);
++    const auto s = p.steps[p.pos++];
++    NEED(giNumberOfTileTypes == s.limit);
++    NEED(gfForceBuildShadeTables == ((op == Exists || p.force) ? TRUE : FALSE));
++    octet(op); u32(static_cast<UINT32>(giNumberOfTileTypes)); octet(gfForceBuildShadeTables);
++    return s;
++}
++void react(Step s) {
++    octet(s.effect); octet(s.raises);
++    if (s.raises) throw Fault{s.op, p.pos};
++    switch (s.effect) {
++        case Swap: gTileSurfaceArray[1] = &images[2]; gbNewTileSurfaceLoaded[1] = 0;
++                   giNumberOfTileTypes = 4; break;
++        case Grow: giNumberOfTileTypes = 6; break;
++        case Shrink: giNumberOfTileTypes = s.op == Create ? 5 : 4; break;
++        case Recolor: color(C); break;
++        case Nested:
++            NEED(s.op == Exists && p.pos == 1 && p.build);
++            BuildTileShadeTables();
++            NEED(gfForceBuildShadeTables == TRUE && p.pos == 2);
++            octet(gfForceBuildShadeTables);
++            break;
++        case Remove: gTileSurfaceArray[1] = nullptr; break;
++        case Keep: break;
++    }
++}
++#ifdef P710_TEST_RUST_PALETTE
++unsigned shadeEntries{};
++std::uint8_t shadeStatus{};
++#endif
++
++void run(bool raises = false, bool rustOk = true) {
++#ifdef P710_TEST_RUST_PALETTE
++    shadeEntries = 0;
++    shadeStatus = 0xff;
++#else
++    (void)rustOk;
++#endif
++    u32(cases + 1); octet(p.build); octet(p.tail); octet(p.text);
++    u32(static_cast<UINT32>(giNumberOfTileTypes));
++    const auto input = rgb(); octet(input.r); octet(input.g); octet(input.b);
++    bool caught = false;
++    p.active = true;
++    try {
++        if (p.build) BuildTileShadeTables(); else DestroyTileShadeTables();
++    } catch (const Fault& f) {
++        NEED(raises && p.size && p.pos == p.size && f.ordinal == p.size);
++        NEED(p.steps[p.size - 1].raises && f.op == p.steps[p.size - 1].op);
++        caught = true;
++    } catch (...) { fail(__LINE__); }
++    p.active = false;
++#ifdef P710_TEST_RUST_PALETTE
++    const auto expected = p.size && p.steps[0].effect == Nested ? 2u : 1u;
++    NEED(shadeEntries == expected && shadeStatus == (rustOk && !raises ? 1 : 0));
++#endif
++    NEED(caught == raises && p.pos == p.size && giNumberOfTileTypes == p.limit);
++    NEED(gfForceBuildShadeTables == (p.force ? TRUE : FALSE));
++    NEED(gfLoadShadeTablesFromTextFile == (p.text ? TRUE : FALSE));
++    const auto actual = rgb();
++    NEED(actual.r == p.rgb.r && actual.g == p.rgb.g && actual.b == p.rgb.b);
++    octet(caught); u32(static_cast<UINT32>(giNumberOfTileTypes));
++    octet(gfForceBuildShadeTables); octet(actual.r); octet(actual.g); octet(actual.b);
++    for (unsigned i = 0; i < N; ++i) {
++        NEED(gbNewTileSurfaceLoaded[i] == p.flags[i] && gTileSurfaceArray[i] == p.surfaces[i]);
++        octet(static_cast<unsigned char>(gbNewTileSurfaceLoaded[i]));
++        octet(surfaceId(gTileSurfaceArray[i]));
++        octet(gTileSurfaceArray[i] ? objectId(gTileSurfaceArray[i]->vo) : 0);
++    }
++    ++cases;
++}
++void probe(Rgb c, bool marker, bool force) {
++    reset(0, c, marker); plan(true, force); add(Exists); run();
++}
++} // namespace
++
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* s) {
++    const auto step = take(Exists);
++    NEED(s && std::strcmp(s, Marker) == 0);
++    for (unsigned i = 0; i < sizeof Marker; ++i) octet(static_cast<unsigned char>(s[i]));
++    octet(p.marker); react(step); return p.marker ? TRUE : FALSE;
++}
++extern "C" void __wrap__Z17RenderProgressBarhj(UINT8 id, UINT32 percent) {
++    const auto s = take(Progress);
++    NEED(id == s.arg && percent == s.value);
++    octet(id); u32(percent); react(s);
++}
++extern "C" UINT16 __wrap__Z23CreateTilePaletteTablesP12TAG_HVOBJECTjh(HVOBJECT v, UINT32 i, BOOLEAN force) {
++    const auto s = take(Create); const unsigned id = objectId(v);
++    NEED(i == s.arg && id == s.value / 2 && force == (s.value % 2 ? TRUE : FALSE));
++    const UINT16 result = i % 2 ? 0 : 0x710;
++    u32(i); octet(id); octet(force); u32(result); react(s); return result;
++}
++extern "C" BOOLEAN __wrap__Z26DestroyObjectPaletteTablesP12TAG_HVOBJECT(HVOBJECT v) {
++    const auto s = take(Destroy); const unsigned id = objectId(v);
++    NEED(id == s.arg);
++    const BOOLEAN result = id == 0 ? TRUE : FALSE;
++    octet(id); octet(result); react(s); return result;
++}
++
++namespace {
++#ifdef P710_TEST_RUST_PALETTE
++using ShadeQ = Ja2ShadeSurfaceRequest;
++using ShadeR = Ja2ShadeSurfaceReply;
++using ShadeStep = ShadeR (*)(void*, ShadeQ);
++constexpr std::uint8_t BuildKind = 0, DestroyKind = 1;
++
++static_assert(sizeof(ShadeQ) == 12 && alignof(ShadeQ) == 4 &&
++    offsetof(ShadeQ, index) == 0 && offsetof(ShadeQ, value) == 4 &&
++    offsetof(ShadeQ, op) == 8 && offsetof(ShadeQ, flag) == 9 &&
++    offsetof(ShadeQ, reserved) == 10);
++static_assert(sizeof(ShadeR) == 44 && alignof(ShadeR) == 4 &&
++    offsetof(ShadeR, value) == 0 && offsetof(ShadeR, extra) == 4 &&
++    offsetof(ShadeR, name) == 8 && offsetof(ShadeR, flags) == 40 &&
++    offsetof(ShadeR, ok) == 41 && offsetof(ShadeR, reserved) == 42);
++
++enum class Edit { None, Build, Destroy, Stop, Reject };
++Edit shadeEdit{};
++unsigned shadeEdits{};
++struct ShadeRoute { void* context; ShadeStep step; };
++
++extern "C" ShadeR testShadeRoute(void* opaque, ShadeQ q) noexcept {
++    const auto& route = *static_cast<const ShadeRoute*>(opaque);
++    auto r = route.step(route.context, q);
++    if (r.ok != 1) return r;
++    if (shadeEdit == Edit::Build && q.op == 1) r.extra = r.value;
++    else if ((shadeEdit == Edit::Build || shadeEdit == Edit::Destroy) &&
++             q.op == 4 && q.index == 0) {
++        NEED(r.flags == 3);
++        r.flags = 1;
++    } else if (shadeEdit == Edit::Build && q.op == 5 && q.index == 2) {
++        constexpr char name[] = "d.old\\grass2.one.two";
++        NEED(std::memcmp(r.name, "rock.sti", sizeof "rock.sti") == 0);
++        std::memset(r.name, 0, sizeof r.name);
++        std::memcpy(r.name, name, sizeof name);
++    } else if (shadeEdit == Edit::Build && q.op == 6 && q.index == 2) {
++        NEED(r.value == 5);
++        r.value = 4;
++    } else if (shadeEdit == Edit::Stop && q.op == 7 && q.index == 1) r.ok = 0;
++    else return r;
++    ++shadeEdits;
++    return r;
++}
++} // namespace
++
++extern "C" decltype(ja2_palette_shade_surfaces) __real_ja2_palette_shade_surfaces;
++extern "C" std::uint8_t __wrap_ja2_palette_shade_surfaces(
++    void* context, ShadeStep step, std::uint8_t kind, std::uint32_t capacity) {
++    NEED(p.active && context && step);
++    ++shadeEntries;
++    NEED(shadeEntries == (p.pos ? 2u : 1u));
++    NEED(kind == (p.build ? BuildKind : DestroyKind) && capacity == N);
++    ShadeRoute route{context, step};
++    shadeStatus = shadeEdit == Edit::None
++        ? __real_ja2_palette_shade_surfaces(context, step, kind, capacity)
++        : __real_ja2_palette_shade_surfaces(&route, testShadeRoute, kind, capacity);
++    if (shadeEdit == Edit::Reject) {
++        NEED(shadeStatus == 1); ++shadeEdits; shadeStatus = 0;
++    }
++    if (shadeEntries == 2) NEED(shadeStatus == 1);
++    return shadeStatus;
++}
++
++namespace {
++constexpr ShadeQ abiBuild[] = {
++    {0,0,1,0,0}, {0,0,2,1,0}, {0,0,3,0,0}, {0,0,4,0,0}, {1,0,4,0,0},
++    {1,0,5,0,0}, {1,0,6,0,0}, {1,25,7,0,0}, {1,0,8,1,0}, {2,0,4,0,0}
++};
++constexpr ShadeQ abiDestroy[] = {
++    {0,0,4,0,0}, {1,0,4,0,0}, {1,0,9,0,0}, {2,0,4,0,0}
++};
++enum class Bad { None, Abort, Ok, Reserved, Unused, LightFlags, LightValue,
++                 LightExtra, ForceFlags, SlotFlags, Endpoint, Overrun,
++                 WrongName, NoNul, Tail, Divisor };
++constexpr std::uint32_t Guard = UINT32_C(0xa5710b3d);
++struct AbiTrial {
++    std::uint32_t lo = Guard;
++    unsigned pos = 0, at;
++    Bad bad;
++    bool destroy;
++    std::uint32_t hi = ~Guard;
++};
++AbiTrial* expectedAbi{};
++
++extern "C" ShadeR testShadeAbi(void* opaque, ShadeQ q) noexcept {
++    NEED(opaque && opaque == expectedAbi);
++    auto& t = *static_cast<AbiTrial*>(opaque);
++    NEED(t.lo == Guard && t.hi == ~Guard);
++    NEED(t.pos < (t.destroy ? 4u : 10u));
++    auto want = t.destroy ? abiDestroy[t.pos] : abiBuild[t.pos];
++    ++t.pos;
++    if (t.bad == Bad::WrongName && q.op == 8) want.flag = 0;
++    NEED(q.op == want.op && q.index == want.index && q.value == want.value &&
++         q.flag == want.flag && q.reserved == 0);
++    ShadeR r{};
++    r.ok = 1;
++    switch (q.op) {
++        case 1: r.value = 0x003f1f11; break;
++        case 2: r.flags = 1; break;
++        case 4: r.value = 2; r.flags = q.index == 0 ? 1 : q.index == 1 ? 5 : 0; break;
++        case 5: std::memcpy(r.name, "d.old\\grass2.one.two", sizeof "d.old\\grass2.one.two"); break;
++        case 6: r.value = 4; break;
++    }
++    if (t.pos != t.at) return r;
++    switch (t.bad) {
++        case Bad::None: break;
++        case Bad::Abort: r.ok = 0; break;
++        case Bad::Ok: r.ok = 2; break;
++        case Bad::Reserved: r.reserved = 1; break;
++        case Bad::Unused:
++            if (q.op == 5 || q.op == 6) r.extra = 1; else r.name[31] = 1;
++            break;
++        case Bad::LightFlags: case Bad::ForceFlags: r.flags = 2; break;
++        case Bad::LightValue: r.value |= UINT32_C(0x01000000); break;
++        case Bad::LightExtra: r.extra = UINT32_C(0x01000000); break;
++        case Bad::SlotFlags: r.flags = 7; break;
++        case Bad::Endpoint: r.flags = 1; break;
++        case Bad::Overrun: r.value = 3; break;
++        case Bad::WrongName: r.name[6] = 'G'; break;
++        case Bad::NoNul: std::memset(r.name, 'x', sizeof r.name); break;
++        case Bad::Tail: r.name[31] = 1; break;
++        case Bad::Divisor: r.value = 0; break;
++    }
++    return r;
++}
++unsigned trials;
++void abiTrial(Bad bad = Bad::None, unsigned at = 0, bool destroy = false) {
++    ++trials;
++    AbiTrial t{Guard, 0, at, bad, destroy, ~Guard};
++    expectedAbi = &t;
++    const auto status = __real_ja2_palette_shade_surfaces(
++        &t, testShadeAbi, destroy ? DestroyKind : BuildKind, 2);
++    expectedAbi = nullptr;
++    const bool ok = bad == Bad::None || bad == Bad::WrongName;
++    NEED(status == (ok ? 1 : 0) && t.pos == (ok ? (destroy ? 4u : 10u) : at));
++    NEED(t.lo == Guard && t.hi == ~Guard);
++}
++void abi() {
++    abiTrial(); abiTrial(Bad::None, 0, true); abiTrial(Bad::WrongName, 6);
++    for (Bad bad : {Bad::Abort, Bad::Ok, Bad::Reserved, Bad::Unused}) {
++        for (unsigned at = 1; at <= 10; ++at) abiTrial(bad, at);
++        for (unsigned at = 1; at <= 4; ++at) abiTrial(bad, at, true);
++    }
++    for (Bad bad : {Bad::LightFlags, Bad::LightValue, Bad::LightExtra}) abiTrial(bad, 1);
++    abiTrial(Bad::ForceFlags, 2); abiTrial(Bad::SlotFlags, 5);
++    abiTrial(Bad::Endpoint, 10); abiTrial(Bad::Overrun, 10);
++    abiTrial(Bad::NoNul, 6); abiTrial(Bad::Tail, 6); abiTrial(Bad::Divisor, 7);
++    AbiTrial t{Guard, 0, 0, Bad::None, false, ~Guard};
++    NEED(__real_ja2_palette_shade_surfaces(nullptr, testShadeAbi, BuildKind, 2) == 0);
++    NEED(__real_ja2_palette_shade_surfaces(&t, nullptr, BuildKind, 2) == 0);
++    NEED(__real_ja2_palette_shade_surfaces(&t, testShadeAbi, 255, 2) == 0);
++    NEED(__real_ja2_palette_shade_surfaces(&t, testShadeAbi, BuildKind, 0) == 0);
++    NEED(t.pos == 0 && t.lo == Guard && t.hi == ~Guard && shadeEntries == 0);
++    NEED(trials == 69);
++    std::printf("PASS: %u shade surface ABI cases\n", trials + 4);
++}
++void dispatch() {
++    probe(A, false, true);
++    reset(5, B); slot(0, 1, 1); slot(2, 2, 1);
++    plan(true, false); add(Exists); visit(2, 4, 2, true);
++    shadeEdit = Edit::Build; shadeEdits = 0; run(); NEED(shadeEdits == 4);
++    reset(3, C); slot(0, 1, 1); slot(2, 2, 1);
++    plan(false, true); add(Destroy, 2);
++    shadeEdit = Edit::Destroy; shadeEdits = 0; run(); NEED(shadeEdits == 1);
++    reset(3, A); slot(1, 1, 1); slot(2, 2, 1);
++    plan(true, true); add(Exists); add(Progress, 0, 33, Recolor);
++    shadeEdit = Edit::Stop; shadeEdits = 0; run(false, false); NEED(shadeEdits == 1);
++    shadeEdit = Edit::None;
++    probe(B, false, false);
++    reset(1, A); slot(0, 1, 1); plan(true, true); add(Exists); visit(0, 1, 1);
++    shadeEdit = Edit::Reject; shadeEdits = 0; run(false, false); NEED(shadeEdits == 1);
++    shadeEdit = Edit::None;
++    probe(B, false, false);
++    NEED(cases == 7);
++    std::printf("PASS: 7 shade surface edits in %u runs\n", cases);
++}
++#endif
++
++void matrix() {
++    probe(White, true, false);
++    probe(Black, false, false); probe(Black, true, true);
++    probe(A, false, true); probe(A, true, false);
++    constexpr const char* names[] = {
++        "grass2", "d.old\\other\\grass2.one.two", "Grass2.sti", "d/grass2.sti",
++        "\xff\\grass2.sti", "grass2.\xff", "grass2.012345678901234567890123", "grass2\xff.sti"
++    };
++    constexpr bool grass[] = {true, true, false, false, true, true, true, false};
++    NEED(std::strlen(names[6]) == 31);
++    for (bool tail : {false, true}) for (bool textMode : {false, true}) {
++        reset(11, Black, true, textMode, tail);
++        for (unsigned i = 0; i < 8; ++i) slot(i, i + 1, i == 7 ? -7 : 2, names[i]);
++        slot(8, 1, 0); slot(9, 0, -1); slot(10, 2, 0); slot(N - 1, 4, -9);
++        plan(true, true, textMode); add(Exists);
++        for (unsigned i = 0; i < 8; ++i) visit(i, 11, i == 3 ? 3 : i == 7 ? 0 : i + 1, grass[i]);
++        if (textMode) { visit(8, 11, 1); visit(10, 11, 2); }
++        run();
++
++        reset(N, Black, false, false, tail);
++        slot(0, 1, 0); slot(1, 0, 1); slot(N - 1, 6, -1, "grass2");
++        plan(true, false); add(Exists); visit(N - 1, N, 6, true); run();
++        plan(false, false); add(Destroy, 6); run();
++    }
++    reset(2, B);
++    slot(1, 1, 1, "grass2"); slot(3, 4, -1); slot(4, 8, 1); slot(5, 5, 1);
++    plan(true, true); add(Exists);
++    add(Progress, 0, 50, Swap); add(Create, 1, 7, Grow);
++    visit(3, 6, 3, false, Shrink); visit(4, 5, 0, false, Recolor); run();
++    probe(C, true, false); probe(B, false, true);
++
++    reset(2, Black, false, false, true);
++    slot(0, 3, 1); slot(1, 6, 0); slot(2, 3, -1); slot(3, 8, 1); slot(4, 4, 1);
++    plan(false, true); add(Destroy, 3, 0, Grow); add(Destroy, 3, 0, Shrink); add(Destroy, 0); run();
++    reset(0, Black); plan(false, true); run();
++
++    probe(A, false, true);
++    for (Op fault : {Exists, Progress, Create, Destroy}) {
++        reset(4, B, false, fault != Destroy);
++        slot(1, 1, 1); slot(3, 2, 1); slot(N - 1, 3, -9);
++        plan(fault != Destroy, true, fault == Progress || fault == Create);
++        if (fault != Destroy) add(Exists, 0, 0, Keep, fault == Exists);
++        if (fault == Progress || fault == Create) add(Progress, 0, 25, Keep, fault == Progress);
++        if (fault == Create) add(Create, 1, 2, Keep, true);
++        if (fault == Destroy) add(Destroy, 1, 0, Keep, true);
++        run(true);
++        probe(A, true, false);
++    }
++    reset(0, B, true);
++    plan(true, false); add(Exists, 0, 0, Nested); add(Exists); run();
++}
++void guards() {
++    probe(A, false, true);
++    for (bool tail : {false, true}) {
++        reset(3, B, false, true, tail);
++        slot(0, 1, 0); slot(1, 2, 1); slot(2, 3, 1);
++        std::memset(TileSurfaceFilenames[1], 'x', sizeof TileSurfaceFilenames[1]);
++        plan(true, true, true); add(Exists); visit(0, 3, 1, false, Recolor); run(false, false);
++        probe(A, true, false);
++
++        reset(3, B, false, false, tail);
++        slot(0, 1, 1); slot(1, 2, 1); slot(2, 3, 1);
++        plan(true, true); add(Exists); visit(0, 3, 1, false, Recolor);
++        add(Progress, 0, 33, Remove); run(false, false);
++        probe(A, true, false);
++
++        for (INT32 limit : {static_cast<INT32>(N + 1), static_cast<INT32>(-1)}) {
++            reset(limit, B, false, false, tail); slot(N - 1, 6, -1);
++            plan(true, true); add(Exists);
++            visit(N - 1, static_cast<UINT32>(limit), 6, false, Recolor); run(false, false);
++            probe(A, true, false);
++
++            reset(limit, B, false, false, tail); slot(N - 1, 6, -1);
++            plan(false, true); add(Destroy, 6, 0, Recolor); run(false, false);
++            probe(A, true, false);
++        }
++    }
++}
++} // namespace
++
++int main(int argc, char** argv) {
++#ifdef P710_TEST_RUST_PALETTE
++    if (argc == 2 && std::strcmp(argv[1], "--abi") == 0) { abi(); return 0; }
++    if (argc == 2 && std::strcmp(argv[1], "--dispatch") == 0) { dispatch(); return 0; }
++#endif
++    bool useMatrix = false, useGuards = false;
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--matrix") == 0) useMatrix = true;
++        else if (std::strcmp(argv[i], "--record") == 0) recording = true;
++        else if (std::strcmp(argv[i], "--guards") == 0) useGuards = true;
++        else NEED(false);
++    }
++    NEED(!useGuards || (!useMatrix && !recording));
++    if (useGuards) guards(); else matrix();
++    if (!recording)
++        std::printf("PASS: %u shade surface cases bytes=%llu digest=0x%016llx\n",
++                    cases, static_cast<unsigned long long>(total),
++                    static_cast<unsigned long long>(digest));
++    NEED(std::fflush(stdout) == 0);
++}

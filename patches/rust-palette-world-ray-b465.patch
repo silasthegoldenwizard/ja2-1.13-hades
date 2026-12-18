@@ -1,0 +1,374 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 1998b67..5042ac5 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -1046,6 +1046,15 @@ struct LightTileCursor
+     Ja2LightRayLine line;
+ };
+ 
++static void TraceLightEdge(Ja2LightRayPoint from, Ja2LightRayPoint to) noexcept
++{
++    CHAR8 text[96];
++    sprintf(text, "BLOCK_SRC %d,%d->%d,%d edge N=%d E=%d",
++            from.x, from.y, to.x, to.y,
++            to.x == from.x && to.y < from.y, to.y == from.y && to.x > from.x);
++    LiveMessage(text);
++}
++
+ extern "C" {
+ static uint64_t ReadLightTile(void* context, UINT8 op, UINT32 value) noexcept
+ {
+@@ -1074,16 +1083,7 @@ static uint64_t ReadLightTile(void* context, UINT8 op, UINT32 value) noexcept
+             return UINT8(StructureHeight(cursor.list.current));
+         case 11:
+             if (value) return UINT64_MAX;
+-            if (LogRays)
+-            {
+-                const auto from = cursor.line.previous;
+-                const auto to = cursor.line.target;
+-                CHAR8 text[96];
+-                sprintf(text, "BLOCK_SRC %d,%d->%d,%d edge N=%d E=%d",
+-                        from.x, from.y, to.x, to.y,
+-                        to.x == from.x && to.y < from.y, to.y == from.y && to.x > from.x);
+-                LiveMessage(text);
+-            }
++            if (LogRays) TraceLightEdge(cursor.line.previous, cursor.line.target);
+             return 0;
+         default: return UINT64_MAX;
+     }
+@@ -3111,11 +3111,14 @@ static Ja2LightRayNode ReadLightNode(INT32 light, UINT16 index, UINT32 sprite) n
+     return {LightSprites[sprite].uiFlags, node.iDX, node.iDY, node.uiFlags, node.ubLight, {}};
+ }
+ 
++#ifdef P710_TEST_RUST_PALETTE
+ static UINT8 QueryLightRay(Ja2LightRayLine line) noexcept
+ {
+     return CheckLightTile(line, 4);
+ }
+ 
++#endif
++
+ static void PaintLightRay(Ja2LightRayHit hit) noexcept
+ {
+     const auto tile = hit.erase ? LightSubtractTile : LightAddTile;
+@@ -3125,7 +3128,7 @@ static void PaintLightRay(Ja2LightRayHit hit) noexcept
+     pLightList[hit.template_index][hit.node].uiFlags |= LIGHT_NODE_DRAWN;
+ }
+ 
+-static void TraceLightRay(UINT8 event, Ja2LightRayPoint delta) noexcept
++static void TraceLightRay(UINT8 event, Ja2LightRayPoint delta, Ja2LightRayPoint to) noexcept
+ {
+     CHAR8 text[96];
+     switch (event)
+@@ -3138,20 +3141,33 @@ static void TraceLightRay(UINT8 event, Ja2LightRayPoint delta) noexcept
+         case 2: LiveMessage("BLOCKED_RAY"); break;
+         case 3: LiveMessage("SOFTBLOCKED_RAY"); break;
+         case 4: LiveMessage("LIGHT_NEW_RAY"); break;
++        case 5: TraceLightEdge(delta, to); break;
+         default: std::abort();
+     }
+ }
+ 
++static_assert(sizeof(Ja2WorldRayHost) == 6 * sizeof(void*) && alignof(Ja2WorldRayHost) == alignof(void*));
++static_assert(offsetof(Ja2WorldRayHost, word) == 0 && offsetof(Ja2WorldRayHost, node) == sizeof(void*));
++static_assert(offsetof(Ja2WorldRayHost, context) == 2 * sizeof(void*));
++static_assert(offsetof(Ja2WorldRayHost, read) == 3 * sizeof(void*));
++static_assert(offsetof(Ja2WorldRayHost, paint) == 4 * sizeof(void*));
++static_assert(offsetof(Ja2WorldRayHost, trace) == 5 * sizeof(void*));
++
+ static BOOLEAN RunLightRay(UINT32 type, INT32 light, INT16 x, INT16 y, UINT32 sprite, UINT8 erase)
+ {
+     const Ja2LightRayInput input{type, light, sprite, x, y, usTemplateSize[light], usRaySize[light], erase, {}};
+-    Ja2LightRayHost host{};
++    constexpr LightFaceCursor empty{UINT32_MAX, nullptr, nullptr, false};
++    LightTileCursor cursor{empty, empty, {}};
++    Ja2WorldRayHost host{};
+     host.word = ReadLightWord;
+     host.node = ReadLightNode;
+-    host.block = QueryLightRay;
++    host.context = &cursor;
++    host.read = ReadLightTile;
+     host.paint = PaintLightRay;
+     if (LogRays) host.trace = TraceLightRay;
+-    return ja2_palette_light_ray(input, host) == 0;
++    const UINT8 status = ja2_palette_world_ray(input, host);
++    if (status >= 3) std::abort();
++    return status == 0;
+ }
+ #endif
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 5ec9688..3c58cd2 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2719,7 +2719,8 @@ if(P710_RUST_PALETTE)
+   target_link_options(p710_native_light_ray_tests PRIVATE
+     "LINKER:--wrap=ja2_palette_light_create"
+     "LINKER:--wrap=ja2_palette_light_template"
+-    "LINKER:--wrap=ja2_palette_light_ray")
++    "LINKER:--wrap=ja2_palette_world_line"
++    "LINKER:--wrap=ja2_palette_world_ray")
+   add_test(NAME images.light_ray_abi COMMAND p710_native_light_ray_tests --abi)
+   add_test(NAME images.light_templates_abi COMMAND p710_native_light_ray_tests --template-abi)
+   add_test(NAME images.light_templates_dispatch COMMAND p710_native_light_ray_tests --template-dispatch)
+diff --git a/tests/native-core/native_light_ray_tests.cpp b/tests/native-core/native_light_ray_tests.cpp
+index d4be121..828f730 100644
+--- a/tests/native-core/native_light_ray_tests.cpp
++++ b/tests/native-core/native_light_ray_tests.cpp
+@@ -164,7 +164,7 @@ struct Table {
+     bool drawn(int i) const { return !!(nodes[i].uiFlags & LIGHT_NODE_DRAWN); }
+ };
+ 
+-enum Edit { Pass, Break, Level, Audit };
++enum Edit { Pass, Break, Level, Audit, Raise };
+ Edit edit;
+ unsigned exports, paints, renders;
+ int activeT, activeS, reenter;
+@@ -200,7 +200,7 @@ void SetRenderFlags(UINT32 flags) {
+ #ifdef P710_TEST_RUST_PALETTE
+ using namespace raytest;
+ using In = Ja2LightRayInput;
+-using Host = Ja2LightRayHost;
++using Host = Ja2WorldRayHost;
+ using Hit = Ja2LightRayHit;
+ using Point = Ja2LightRayPoint;
+ using Line = Ja2LightRayLine;
+@@ -209,10 +209,27 @@ static_assert(sizeof(In) == 24 && offsetof(In, x) == 12 && offsetof(In, erase) =
+ static_assert(sizeof(Point) == 4 && sizeof(Line) == 12 && sizeof(Node) == 12);
+ static_assert(offsetof(Node, flags) == 8 && sizeof(Hit) == 32 &&
+               offsetof(Hit, node) == 24 && offsetof(Hit, reserved) == 29);
+-extern "C" B __real_ja2_palette_light_ray(In, Host);
++extern "C" B __real_ja2_palette_world_ray(In, Host);
+ 
+ namespace raytest {
+ Host original;
++static unsigned worldReads, raised;
++extern "C" B __real_ja2_palette_world_line(Line, B, void*, Ja2LightRead);
++extern "C" B __wrap_ja2_palette_world_line(Line line, B mode, void* context, Ja2LightRead read) {
++    CHECK(mode == 3);
++    return __real_ja2_palette_world_line(line, mode, context, read);
++}
++extern "C" uint64_t ray_field(void* context, B op, W arg) {
++    CHECK(context == original.context && op != 11);
++    ++worldReads;
++    const auto value = original.read(context, op, arg);
++    if (edit == Raise && op == 7 && arg == W(grid(1))) {
++        CHECK(value == 0);
++        ++raised;
++        return 1;
++    }
++    return value;
++}
+ bool at(Point p, int x, int y) { return p.x == x && p.y == y; }
+ extern "C" void ray_level(Hit h) { ++paints; h.level = 4; original.paint(h); }
+ extern "C" Node ray_audit_node(INT32 t, H i, W s) {
+@@ -239,20 +256,24 @@ extern "C" void ray_audit_paint(Hit h) {
+     ++paints;
+ }
+ }
+-extern "C" B __wrap_ja2_palette_light_ray(In in, Host host) {
++extern "C" B __wrap_ja2_palette_world_ray(In in, Host host) {
+     CHECK(active && ++exports == (nested ? 2 : 1));
+     CHECK(in.light_type == Type && in.template_index == activeT && in.sprite == (W(activeS) < MAX_LIGHT_SPRITES ? W(activeS) : 0u));
+     CHECK(in.x == X && in.y == Y && in.erase == activeErase);
+     CHECK(in.nodes == usTemplateSize[activeT] && in.words == usRaySize[activeT]);
+     CHECK(!in.reserved[0] && !in.reserved[1] && !in.reserved[2]);
+-    CHECK(host.word && host.node && host.block && host.paint && !host.trace);
++    CHECK(host.word && host.node && host.context && host.read == ReadLightTile && host.paint && !host.trace);
++    const Host saved = original;
++    CHECK(!nested || (saved.context && saved.context != host.context));
++    original = host;
++    host.read = ray_field;
+     for (unsigned i = 0; i < in.nodes; ++i) CHECK(!(pLightList[activeT][i].uiFlags & LIGHT_NODE_DRAWN));
+     if (edit == Audit || edit == Level) {
+-        original = host;
+         host.paint = edit == Audit ? ray_audit_paint : ray_level;
+         if (edit == Audit) host.node = ray_audit_node;
+     }
+-    const B result = __real_ja2_palette_light_ray(in, host);
++    const B result = __real_ja2_palette_world_ray(in, host);
++    original = saved;
+     if (edit == Break) { CHECK(result == 0); return 2; }
+     return result;
+ }
+@@ -449,49 +470,137 @@ void guards() {
+ unsigned events, hits, traces;
+ constexpr H script[] = {M,0,1,M,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,M,20};
+ constexpr B codes[] = {0,4,1,2,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,4,1};
++constexpr std::uint64_t End = 1ull << 32;
++constexpr W abiTree = STRUCTURE_TREE | STRUCTURE_PASSABLE;
++struct AbiQuery { B op; W arg; std::uint64_t result; };
++struct {
++    AbiQuery q[32];
++    unsigned pos, size;
++    bool failed, erase, badNode, move;
++    int failNode;
++} state;
+ unsigned lastNode;
+-bool badBlock;
++
++unsigned abi_expected_node() { return hits == 0 ? 0 : hits <= 17 ? hits+1 : 20; }
++int abi_previous(unsigned i) {
++    if (state.move && i == 3) return X + 30;
++    return i > 2 && i <= 18 ? X+i : X;
++}
++W abi_xy(int x) { return W(H(x)) | (W(H(Y)) << 16); }
++
+ extern "C" H abi_word(INT32 t, H i) {
+-    CHECK(t == T && i < sizeof script / sizeof *script); ++events; return script[i];
++    CHECK(!state.failed && t == T && i < sizeof script / sizeof *script);
++    ++events; return script[i];
+ }
+ extern "C" Node abi_node(INT32 t, H i, W s) {
+-    CHECK(t == T && s == S && i < 21 && i != 1 && i != 19);
+-    ++events; lastNode = i; return {0,INT16(i+1),0,0,15,{0,0}};
++    CHECK(!state.failed && t == T && s == S && i < 21 && i != 1 && i != 19);
++    ++events; lastNode = i;
++    // Simulate changing the offset after tracing and again after painting node 2.
++    const bool move = state.move && i == 2;
++    const int dx = move && traces == 5 ? 26 : move && hits == 2 ? 30 : int(i) + 1;
++    return {0,INT16(dx),0,0,15,{0,B(state.badNode && i == 2)}};
+ }
+-extern "C" B abi_block(Line l) {
++void abi_queries(unsigned i) {
++    const auto add = [](B op, W arg, std::uint64_t result = 0) {
++        CHECK(state.size < sizeof state.q / sizeof *state.q);
++        state.q[state.size++] = {op,arg,result};
++    };
++    const auto id = [](int x) { return W(Y*C+x); };
++    const int target = X+i+1, prev = abi_previous(i);
++    const W dst = id(target), src = id(prev), start = id(X);
++    const bool fail = int(i) == state.failNode;
++    add(6,abi_xy(target),dst); add(6,abi_xy(prev),src); add(6,abi_xy(X),start);
++    add(0,dst); add(0,src); add(0,start);
++    add(7,dst,fail ? 256 : i == 0 ? 1 : 0);
++    if (fail) return;
++    add(7,src);
++    if (i == 0) return;
++
++    if (i >= 3 && i <= 18 && target == prev+1) {
++        for (int x : {target, prev, target}) {
++            add(5,abi_xy(x),1);
++            add(2,0,End);
++        }
++    }
++    add(8,dst);
++    if (i <= 18) {
++        add(9,0,abiTree);
++        add(10,0,1);
++    }
++    add(9,0,End);
++    add(6,abi_xy(target),dst); add(6,abi_xy(X),start);
++    add(0,dst); add(0,start); add(8,dst);
++    add(9,0,i <= 18 ? abiTree : End);
++}
++extern "C" std::uint64_t abi_read(void* ctx, UINT8 op, UINT32 arg) {
++    CHECK(ctx == &state && !state.failed && hits < 19);
++    const unsigned i = abi_expected_node();
++    CHECK(lastNode == i);
++    if (!state.size) abi_queries(i);
++    CHECK(state.pos < state.size);
+     ++events;
+-    CHECK(at(l.origin,X,Y) && at(l.target,X+lastNode+1,Y));
+-    CHECK(at(l.previous,X+(lastNode > 2 && lastNode <= 18 ? lastNode : 0),Y));
+-    return badBlock ? 3 : lastNode == 0 ? 1 : lastNode <= 18 ? 2 : 0;
++    const auto q = state.q[state.pos];
++    CHECK(op == q.op && arg == q.arg);
++    ++state.pos;
++    if (op == 7 && q.result == 256) state.failed = true;
++    return q.result;
+ }
+ extern "C" void abi_paint(Hit h) {
+-    const unsigned i = hits == 0 ? 0 : hits <= 17 ? hits+1 : 20;
++    CHECK(!state.failed && hits < 19 && state.size && state.pos == state.size);
++    const unsigned i = abi_expected_node();
+     CHECK(h.node == i && h.node == lastNode && h.light_type == Type && h.template_index == T);
++    CHECK(at(h.line.origin,X,Y) && at(h.line.previous,abi_previous(i),Y) &&
++          at(h.line.target,X+i+1,Y));
+     CHECK(h.level == (i == 0 || i == 20 ? 15 : i == 18 ? 0 : 15*(100-6*(i-1))/100));
+-    CHECK(h.walls == (i == 0) && !h.flags && h.erase == 0);
+-    CHECK(!h.reserved[0] && !h.reserved[1] && !h.reserved[2]); ++hits; ++events;
++    CHECK(h.walls == (i == 0) && !h.flags && h.erase == state.erase);
++    CHECK(!h.reserved[0] && !h.reserved[1] && !h.reserved[2]);
++    state.pos = state.size = 0;
++    ++hits; ++events;
+ }
+-extern "C" void abi_trace(B code, Point p) {
+-    CHECK(traces < sizeof codes && code == codes[traces]);
+-    CHECK(at(p, code != 1 ? 0 : traces == 2 ? 1 : traces == 24 ? 21 : int(traces)-2,0));
++extern "C" void abi_trace(B code, Point p, Point to) {
++    CHECK(!state.failed && at(to,0,0) && traces < sizeof codes && code == codes[traces]);
++    CHECK(at(p, code != 1 ? 0 : traces == 2 ? 1 : traces == 24 ? 21 :
++          state.move && traces == 5 ? 26 : int(traces)-2,0));
+     ++traces; ++events;
+ }
+ void abi() {
+     const In in{Type,T,S,X,Y,21,H(sizeof script/sizeof *script),0,{0,0,0}};
+-    const Host host{abi_word,abi_node,abi_block,abi_paint,abi_trace};
+-    for (int i = 0; i < 8; ++i) {
++    const Host host{abi_word,abi_node,&state,abi_read,abi_paint,abi_trace};
++    const auto clear = [](int failNode) {
++        state = {}; state.failNode = failNode;
++        events = hits = traces = lastNode = 0;
++    };
++    clear(-1);
++    for (int i = 0; i < 9; ++i) {
+         auto h = host; auto v = in;
+         switch (i) {
+             case 0: h.word = nullptr; break; case 1: h.node = nullptr; break;
+-            case 2: h.block = nullptr; break; case 3: h.paint = nullptr; break;
+-            case 4: v.erase = 2; break; case 5: v.reserved[2] = 1; break;
+-            case 6: v.template_index = 32; break; case 7: v.sprite = 4096; break;
++            case 2: h.read = nullptr; break; case 3: h.paint = nullptr; break;
++            case 4: h.context = nullptr; break;
++            case 5: v.erase = 2; break; case 6: v.reserved[2] = 1; break;
++            case 7: v.template_index = 32; break; case 8: v.sprite = 4096; break;
+         }
+-        CHECK(__real_ja2_palette_light_ray(v,h) == 1 && !events);
++        CHECK(__real_ja2_palette_world_ray(v,h) == 1 && !events);
++    }
++    auto h = host; h.trace = nullptr;
++    for (const int failNode : {0,2}) {
++        clear(failNode);
++        CHECK(__real_ja2_palette_world_ray(in,h) == 3 && state.failed);
++        CHECK(hits == unsigned(failNode != 0) && !traces && state.pos == state.size);
+     }
+-    CHECK(__real_ja2_palette_light_ray(in,host) == 0 && hits == 19 && traces == sizeof codes);
+-    auto h = host; h.trace = nullptr; badBlock = true;
+-    CHECK(__real_ja2_palette_light_ray(in,h) == 3 && hits == 19);
++    clear(-1);
++    auto v = in; v.nodes = 2;
++    CHECK(__real_ja2_palette_world_ray(v,h) == 2 && hits == 1 && lastNode == 0);
++    clear(-1);
++    state.badNode = true;
++    CHECK(__real_ja2_palette_world_ray(in,h) == 1 && hits == 1 && lastNode == 2 && !state.size);
++    clear(-1);
++    v = in; v.erase = 1; state.erase = true;
++    CHECK(__real_ja2_palette_world_ray(v,host) == 0 && hits == 19 && !traces);
++    clear(-1);
++    state.move = true;
++    CHECK(__real_ja2_palette_world_ray(in,host) == 0 && hits == 19 && traces == sizeof codes);
++
+     reset(1); Table a(T); hard(a); edit = Audit;
+     call(false); CHECK(paints == 3); call(true); CHECK(paints == 3);
+     reset(); usTemplateSize[T] = 1; a.node(0,-X-1); a.ray({0});
+@@ -504,6 +613,19 @@ void dispatch() {
+     reset(); edit = Break; call(false,T,S,false); receiver(0,15,0,false);
+     reset(); edit = Level; call(false); CHECK(paints == 1); receiver(0,4,0,false);
+     edit = Pass; call(true); receiver(0,0,0,false);
++
++    a.node(0,1); a.node(1,2); a.ray({0,1});
++    worldReads = raised = 0;
++    reset(); call(false); CHECK(worldReads && !raised);
++    CHECK(a.drawn(0) && a.drawn(1));
++    receiver(1,15,0,false); receiver(2,15,0,false);
++    edit = Raise;
++    reset(); call(false); CHECK(raised == 1 && a.drawn(0) && !a.drawn(1));
++    receiver(1,0,0,false); receiver(2,0,0,false);
++    edit = Pass;
++    worldReads = 0;
++    reset(2); call(false); CHECK(!worldReads && a.drawn(0) && a.drawn(1));
++    receiver(1,15,0,true); receiver(2,15,0,true);
+ }
+ #endif
+ } // namespace raytest

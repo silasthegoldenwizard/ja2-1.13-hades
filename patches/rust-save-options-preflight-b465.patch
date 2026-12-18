@@ -1,0 +1,346 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index f3f7230..4063d7a 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6401,10 +6401,21 @@ private:
+ };
+ }
+ 
++namespace {
++BOOLEAN gLastLoadAttemptPreservedCurrentState = FALSE;
++}
++
++BOOLEAN LastLoadAttemptPreservedCurrentState()
++{
++	return gLastLoadAttemptPreservedCurrentState;
++}
++
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+ 	HWFILE	hFile;
+ 	SAVED_GAME_HEADER SaveGameHeader;
++	GAME_OPTIONS LoadedGameOptions{};
++	CHAR8* validatedBuffer = nullptr;
+ 	UINT32	uiNumBytesRead=0;
+ 
+ 	INT16 sLoadSectorX;
+@@ -6412,6 +6423,8 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	INT8 bLoadSectorZ;
+ 	CHAR8		zSaveGameName[ kSavePathBufferSize ];
+ 
++	gLastLoadAttemptPreservedCurrentState = TRUE;
++
+ 	#ifdef LOADSAVEGAME_LOGTIME
+ 		TimingLogInitialize("TimeLog_LoadSavedGame.txt");
+ 	#endif
+@@ -6483,6 +6496,16 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		return(FALSE);
+ 	}
+ 
++	validatedBuffer = fileBuffer;
++	if (SaveGameHeader.uiSavedGameVersion >= MOVED_GENERAL_INFO &&
++		!LoadDataFromBuffer(&LoadedGameOptions, validatedBuffer, sizeof(GAME_OPTIONS),
++			gpLoadBufferStart, giLoadBufferSize, "gGameOptions"))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading GAME_OPTIONS failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
+ 	uiRelStartPerc = 0;
+ 	uiRelEndPerc = 0;
+ 
+@@ -6490,6 +6513,8 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	gfDisplaySaveGamesNowInvalidatedMsg = FALSE;
+ #endif
+ 
++	gLastLoadAttemptPreservedCurrentState = FALSE;
++
+ 	TrashAllSoldiers( );
+ 
+ 	//Empty the dialogue Queue cause someone could still have a quote in waiting
+@@ -6576,12 +6601,8 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 
+ 	if(guiCurrentSaveGameVersion >= MOVED_GENERAL_INFO)
+ 	{
+-		if ( !LoadDataFromBuffer(&gGameOptions, fileBuffer, sizeof(GAME_OPTIONS), gpLoadBufferStart, giLoadBufferSize, "gGameOptions") )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading GAME_OPTIONS failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
++		gGameOptions = LoadedGameOptions;
++		fileBuffer = validatedBuffer;
+ 	#ifdef JA2BETAVERSION
+ 		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Game Options");
+ 	#endif
+diff --git a/Ja2/SaveLoadGame.h b/Ja2/SaveLoadGame.h
+index 94c1a93..be86074 100644
+--- a/Ja2/SaveLoadGame.h
++++ b/Ja2/SaveLoadGame.h
+@@ -84,6 +84,7 @@ inline BOOLEAN SaveGame(int ubSaveGameID, CHAR16 (&pGameDesc)[N])
+ }
+ #endif
+ BOOLEAN LoadSavedGame( int ubSavedGameID );
++BOOLEAN LastLoadAttemptPreservedCurrentState();
+ 
+ BOOLEAN CopySavedSoldierInfoToNewSoldier( SOLDIERTYPE *pDestSourceInfo, SOLDIERTYPE *pSourceInfo );
+ 
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+index 209dd04..60c9a69 100644
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -279,6 +279,7 @@ void		ConfirmSavedGameMessageBoxCallBack( UINT8 bExitValue );
+ void		ConfirmLoadSavedGameMessageBoxCallBack( UINT8 bExitValue );
+ void		SaveHeaderLoadFailedCallBack( UINT8 bExitValue );
+ void		FailedLoadingGameCallBack( UINT8 bExitValue );
++void		PreservedGameLoadFailureCallBack( UINT8 bExitValue );
+ void		SetSaveLoadExitScreen( UINT32 uiScreen );
+ void		NotEnoughHardDriveSpaceForQuickSaveMessageBoxCallBack( UINT8 bExitValue );
+ void		NotEnoughHardDriveSpaceForNormalSaveMessageBoxCallBack( UINT8 bExitValue );
+@@ -2613,7 +2614,14 @@ void DoneFadeOutForSaveLoadScreen( void )
+ {
+ 	if( !LoadSavedGame( VAL_SLOT_START + gbSelectedSaveLocation ) )
+ 	{
+-		if( guiBrokenSaveGameVersion < 95 && !gfSchedulesHosed )
++		if( LastLoadAttemptPreservedCurrentState() &&
++			(guiPreviousOptionScreen == MAP_SCREEN || guiPreviousOptionScreen == GAME_SCREEN) )
++		{
++			DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_LOAD_GAME_ERROR], SAVE_LOAD_SCREEN,
++				MSG_BOX_FLAG_OK, PreservedGameLoadFailureCallBack );
++			NextLoopCheckForEnoughFreeHardDriveSpace();
++		}
++		else if( guiBrokenSaveGameVersion < 95 && !gfSchedulesHosed )
+ 		{ //Hack problem with schedules getting misaligned.
+ 			gfSchedulesHosed = TRUE;
+ 			if( !LoadSavedGame( VAL_SLOT_START + gbSelectedSaveLocation ) )
+@@ -2847,6 +2855,21 @@ void FailedLoadingGameCallBack( UINT8 bExitValue )
+ 	}
+ }
+ 
++void PreservedGameLoadFailureCallBack( UINT8 bExitValue )
++{
++	if( bExitValue != MSG_BOX_RETURN_OK )
++		return;
++
++	gfDoingQuickLoad = FALSE;
++	gFadeInDoneCallback = DoneFadeInForSaveLoadScreen;
++	SetSaveLoadExitScreen( guiPreviousOptionScreen );
++	if( guiPreviousOptionScreen == MAP_SCREEN )
++		FadeInNextFrame();
++	else
++		FadeInGameScreen();
++	gfStartedFadingOut = TRUE;
++}
++
+ #ifdef _WIN32
+ BOOLEAN DoAutoSave( int ubSaveGameID, STR16 pGameDesc )
+ #else
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 6f854ed..f021f47 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -718,6 +718,7 @@ target_link_options(p710_native_save_input_tests PRIVATE
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+ add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
++add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
+diff --git a/tests/native-core/check_save_load_preflight_guards.py b/tests/native-core/check_save_load_preflight_guards.py
+index df00bd5..2da2366 100644
+--- a/tests/native-core/check_save_load_preflight_guards.py
++++ b/tests/native-core/check_save_load_preflight_guards.py
+@@ -29,6 +29,11 @@ def main() -> int:
+     failed_loading = function_body(
+         source,
+         "void FailedLoadingGameCallBack( UINT8 bExitValue )",
++        "void PreservedGameLoadFailureCallBack( UINT8 bExitValue )",
++    )
++    preserved_loading = function_body(
++        source,
++        "void PreservedGameLoadFailureCallBack( UINT8 bExitValue )",
+         "#ifdef _WIN32",
+     )
+ 
+@@ -79,6 +84,22 @@ def main() -> int:
+             and "ReStartingGame" in failed_loading
+             and source.count("FailedLoadingGameCallBack );") >= 5,
+         ),
++        (
++            "preserved-state failure selects its callback only for a running game",
++            "LastLoadAttemptPreservedCurrentState()" in source
++            and "guiPreviousOptionScreen == MAP_SCREEN" in source
++            and "guiPreviousOptionScreen == GAME_SCREEN" in source
++            and "PreservedGameLoadFailureCallBack );" in source,
++        ),
++        (
++            "preserved-state callback returns to the previous game without restart",
++            bool(preserved_loading)
++            and "SetSaveLoadExitScreen( guiPreviousOptionScreen )" in preserved_loading
++            and "FadeInNextFrame" in preserved_loading
++            and "FadeInGameScreen" in preserved_loading
++            and "ReStartingGame" not in preserved_loading
++            and "MAINMENU_SCREEN" not in preserved_loading,
++        ),
+     ]
+ 
+     failures = 0
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+index 00a3781..3ab776d 100644
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -64,7 +64,7 @@ enum Event : unsigned {
+     Allocate, AllocNull, ReadIn, BackendRead, ReadOut, ReadError, Release,
+     CloseIn, BackendClose, CloseOut, CloseError, Header, Options, UnexpectedBackend
+ };
+-enum Stop : unsigned { AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions };
++enum Stop : unsigned { AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions, AtCommit };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+     Case spec{};
+@@ -83,7 +83,7 @@ struct Probe {
+ };
+ Probe p;
+ unsigned mutation, totalCapacity, totalLength;
+-bool headerReturns, headerPasses;
++bool headerReturns, headerPasses, optionsPasses;
+ char sentinel;
+ STR16 messages[128]{};
+ wchar_t folder[] = L"---SavedGames", quick[] = L"QuickSave", extension[] = L"sav";
+@@ -110,12 +110,6 @@ bool gameStatePreserved() noexcept {
+         && gubSaveGameLoc == slotSentinel
+         && gTacticalStatus.uiFlags == tacticalSentinel;
+ }
+-bool gameStateCommitted() noexcept {
+-    return gfDontStartTransitionFromLaptop == TRUE
+-        && gpCustomizableTimerCallback == nullptr
+-        && gubSaveGameLoc == 0
+-        && gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME);
+-}
+ unsigned terminator() noexcept {
+     // Fehlendes Byte ergibt 0, ein anderes Byte 1 und NUL 2.
+     if (!p.buffer || !p.sizeOK || p.logical >= p.allocated) return 0;
+@@ -134,10 +128,14 @@ void mark(unsigned event) noexcept {
+         p.trace[p.used++] = {event, terminator()};
+     else check(false);
+ }
+-void world(unsigned event) noexcept {
++void world(unsigned event) {
+     if (!p.active) return;
+     check(++p.world == event);
+     mark(event);
++    if (optionsPasses && event == 1) {
++        check(LastLoadAttemptPreservedCurrentState() == FALSE);
++        throw AtCommit;
++    }
+ }
+ struct Forwarding {
+     Forwarding() noexcept { ++p.depth; }
+@@ -330,16 +328,20 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         advanced = enough ? static_cast<unsigned>(headerBytes) : 0u;
+         if (headerPasses) {
+             check(enough);
+-            for (unsigned event = 1; event <= 12; ++event) emit(event);
+             emit(Options);
+-            expectedOutcome = AtOptions;
++            if (optionsPasses) {
++                emit(1);
++                expectedOutcome = AtCommit;
++            } else {
++                expectedOutcome = AtOptions;
++            }
+         } else {
+             expectedOutcome = headerReturns ? 0u : AtHeader;
+         }
+         release();
+     }();
+ 
+-    check(p.used == pos && p.world == (headerPasses ? 12u : 0u) && !p.active && !p.depth);
++    check(p.used == pos && p.world == (optionsPasses ? 1u : 0u) && !p.active && !p.depth);
+     check(outcome == expectedOutcome && result == 0);
+     check((p.handle != 0) == opened && p.backendOwned == owned);
+     check(p.sizeOK == sizeOK && p.logical == logical && !p.armed);
+@@ -366,7 +368,8 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+               && gfBufferLoadFailed == (logical < headerBytes ? TRUE : FALSE));
+         check(!p.buffer && p.frees == 1);
+     }
+-    check(headerPasses ? gameStateCommitted() : gameStatePreserved());
++    check(gameStatePreserved());
++    check(LastLoadAttemptPreservedCurrentState() == (optionsPasses ? FALSE : TRUE));
+ }
+ }
+ 
+@@ -527,12 +530,20 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
+     void* destination, char*& cursor, int length, char* start, int size, const char* label) {
+     if (!p.active) throw InvalidBackend;
+     if (label && std::strcmp(label, "gGameOptions") == 0) {
+-        check(headerPasses && p.headerReached && p.world == 12 && gameStateCommitted()
+-              && destination == &gGameOptions && length == static_cast<int>(sizeof(GAME_OPTIONS))
++        check(headerPasses && p.headerReached && p.world == 0 && gameStatePreserved()
++              && LastLoadAttemptPreservedCurrentState() == TRUE
++              && destination && destination != &gGameOptions
++              && length == static_cast<int>(sizeof(GAME_OPTIONS))
+               && start == reinterpret_cast<char*>(p.buffer)
+               && cursor == start + headerBytes && p.advanced == headerBytes
+               && size == static_cast<int>(p.logical) && published());
+         mark(Options);
++        if (optionsPasses) {
++            const auto rc = __real__Z18LoadDataFromBufferPvRPciS0_iPKc(
++                destination, cursor, length, start, size, label);
++            check(rc == TRUE && cursor == start + headerBytes + sizeof(GAME_OPTIONS));
++            return rc;
++        }
+         throw AtOptions;
+     }
+     mark(Header);
+@@ -571,11 +582,13 @@ int main(int argc, char** argv) {
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
+     const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
++    const bool commit = argc == 2 && !std::strcmp(argv[1], "--commit");
+     const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+     headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
+-    headerPasses = preflight;
++    headerPasses = preflight || commit;
++    optionsPasses = commit;
+     if (argc != 1 && !record && !dispatch && !effects && !preflight
+-        && !invalidSlot && !headerReturns) return 2;
++        && !commit && !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+     if (dispatch || effects) return 2;
+ #endif
+@@ -611,10 +624,10 @@ int main(int argc, char** argv) {
+ 
+     bool allOK = true;
+     constexpr unsigned targets[] = {6, 6, 6, 31, 6, 6, 6, 33, 34, 35};
+-    const unsigned runs = headerReturns || preflight ? 1u :
++    const unsigned runs = headerReturns || preflight || commit ? 1u :
+         (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases);
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
+-        const unsigned id = preflight ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
++        const unsigned id = preflight || commit ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
+         mutation = effects ? iCase + 1 : 0;
+         p = Probe{};
+         p.spec = cases[id];
+@@ -636,7 +649,7 @@ int main(int argc, char** argv) {
+         catch (...) { outcome = 9; }
+         p.active = false;
+         verifyCase(id, outcome, result);
+-        check(p.headerReached == (outcome == AtHeader || outcome == AtOptions || headerReturns));
++        check(p.headerReached == (outcome == AtHeader || outcome == AtOptions || outcome == AtCommit || headerReturns));
+         if (record || !p.ok) {
+             // Die Spur hält den Besitz vor der Bereinigung durch den Prüfer fest.
+             std::printf("case=%u physical=%llu faults=%u header=%zu outcome=%u result=%u ok=%u"
+@@ -672,7 +685,9 @@ int main(int argc, char** argv) {
+     else if (effects)
+         std::printf("input: %u rejected substitutions\n", runs);
+     else if (preflight)
+-        std::printf("input: destructive state starts after the valid header\n");
++        std::printf("input: invalid game options preserve current state\n");
++    else if (commit)
++        std::printf("input: destructive state starts after valid game options\n");
+     else if (headerReturns)
+         std::printf("input: short header returned and released\n");
+     else

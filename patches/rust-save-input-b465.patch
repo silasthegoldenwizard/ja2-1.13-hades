@@ -1,0 +1,1495 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index 3f2acc2..d177af7 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6314,6 +6314,93 @@ static void ReportLoadProgress( STR16 strLabel, UINT32 uiPercentage, BOOLEAN bSe
+ 	uiRelStartPerc = uiRelEndPerc;
+ }
+ 
++namespace
++{
++UINT32 SaveInputCapacity(UINT32 bytes)
++{
++#ifdef P710_RUST_SAVE
++	const UINT32 capacity = ja2_save_input_capacity(bytes);
++	if (capacity == 0 || bytes > INT32_MAX || capacity - 1u != bytes)
++		return 0;
++	return capacity;
++#else
++	return bytes <= INT32_MAX ? bytes + 1u : 0u;
++#endif
++}
++
++INT32 SaveInputLength(UINT32 bytes, UINT32 actual, bool readOk)
++{
++#ifdef P710_RUST_SAVE
++	const INT32 length = ja2_save_input_length(bytes, actual, readOk ? 1u : 0u);
++	if (!readOk || actual != bytes || length < 0 || static_cast<UINT32>(length) != bytes)
++		return -1;
++	return length;
++#else
++	return readOk && actual == bytes && bytes <= INT32_MAX ? static_cast<INT32>(bytes) : -1;
++#endif
++}
++
++class SaveInputGuard
++{
++public:
++	explicit SaveInputGuard(HWFILE file) noexcept : file_(file) {}
++	SaveInputGuard(const SaveInputGuard&) = delete;
++	SaveInputGuard& operator=(const SaveInputGuard&) = delete;
++
++	~SaveInputGuard() noexcept
++	{
++		FreeBuffer();
++		if (file_)
++		{
++			try
++			{
++				Close();
++			}
++			catch (...)
++			{
++				// Die ursprüngliche Ausnahme nicht verdecken.
++			}
++		}
++	}
++
++	CHAR8* Allocate(UINT32 capacity)
++	{
++		buffer_ = static_cast<CHAR8*>(MemAlloc(capacity));
++		return buffer_;
++	}
++
++	void FreeBuffer() noexcept
++	{
++		if (!buffer_)
++			return;
++		CHAR8* const buffer = buffer_;
++		buffer_ = nullptr;
++		MemFree(buffer);
++		if (gpLoadBufferStart == buffer)
++		{
++			gpLoadBufferStart = nullptr;
++			giLoadBufferSize = 0;
++		}
++	}
++
++	void Close()
++	{
++		const HWFILE file = file_;
++		file_ = HWFILE{};
++		FileClose(file);
++	}
++
++	CHAR8* Buffer() const noexcept
++	{
++		return buffer_;
++	}
++
++private:
++	HWFILE file_;
++	CHAR8* buffer_ = nullptr;
++};
++}
++
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+ 	HWFILE	hFile;
+@@ -6428,27 +6515,38 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		return(FALSE);
+ 	}
+ 
++	SaveInputGuard saveInput(hFile);
++
+ 	#ifdef JA2BETAVERSION
+ 	LoadGameFilePosition( FileGetPos( hFile ), "Just Opened File" );
+ 	#endif
+ 
+-	UINT32 fileSize = FileGetSize(hFile);
+-	CHAR8* fileBuffer = (CHAR8*)MemAlloc(fileSize + 1);
+-	UINT32 uiBytesRead;
++	const UINT32 fileSize = FileGetSize(hFile);
++	const UINT32 capacity = SaveInputCapacity(fileSize);
++	CHAR8* fileBuffer = capacity ? saveInput.Allocate(capacity) : nullptr;
++	if (!fileBuffer)
++	{
++		saveInput.Close();
++		return(FALSE);
++	}
++
++	UINT32 uiBytesRead = 0;
+ 
+ 	//Read in block
+-	if ( !FileRead(hFile, fileBuffer, fileSize, &uiBytesRead) )
++	const bool readOk = FileRead(hFile, fileBuffer, fileSize, &uiBytesRead) != FALSE;
++	const INT32 length = SaveInputLength(fileSize, uiBytesRead, readOk);
++	if (length < 0)
+ 	{
+-		MemFree(fileBuffer);
+-		FileClose(hFile);
++		saveInput.FreeBuffer();
++		saveInput.Close();
+ 		return(FALSE);
+ 	}
+-	fileBuffer[fileSize] = 0; //add a null terminator
+-	FileClose(hFile);
++	fileBuffer[length] = 0; //add a null terminator
++	saveInput.Close();
+ 
+ 	// Update buffer load globals that are used in the subfunctions
+-	gpLoadBufferStart = fileBuffer;
+-	giLoadBufferSize = fileSize;
++	gpLoadBufferStart = saveInput.Buffer();
++	giLoadBufferSize = length;
+ 	gfBufferLoadFailed = FALSE;
+ 
+ 
+@@ -6456,7 +6554,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadDataFromBuffer(&SaveGameHeader, fileBuffer, sizeof(SAVED_GAME_HEADER), gpLoadBufferStart, giLoadBufferSize, "SaveGameHeader") )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading SAVED_GAME_HEADER failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 
+@@ -6477,7 +6575,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadDataFromBuffer(&gGameOptions, fileBuffer, sizeof(GAME_OPTIONS), gpLoadBufferStart, giLoadBufferSize, "gGameOptions") )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading GAME_OPTIONS failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 	#ifdef JA2BETAVERSION
+@@ -6500,7 +6598,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	{
+ 		if(IsNIVModeValid(true) == FALSE){
+ 			// Only load NewInv in higher screen res
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		InitInventoryNew();
+@@ -6512,7 +6610,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	{
+ 		if ( UsingNewAttachmentSystem() == true )
+ 		{
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 
+@@ -6525,7 +6623,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ((gGameOptions.ubSquadSize == 8 && iResolution < _800x600) || 
+ 		(gGameOptions.ubSquadSize == 10 && iResolution < _1280x720))
+ 	{
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 
+@@ -6536,7 +6634,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		gfDisplaySaveGamesNowInvalidatedMsg = TRUE;
+ #endif
+ 		//Fail loading the save
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 
+@@ -6549,7 +6647,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("LoadTacticalStatusFromSavedGame failed" ) );
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -6570,7 +6668,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadGameClock failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6651,7 +6749,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadStrategicEventsFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicEventsFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6671,7 +6769,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLaptopInfoFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6690,7 +6788,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadSavedMercProfiles(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSavedMercProfiles failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6708,7 +6806,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadSoldierStructure(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSoldierStructure failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6729,7 +6827,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadFilesFromSavedGame FINANCES_DATA_FILE failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6749,7 +6847,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadFilesFromSavedGame HISTORY_DATA_FILE failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6769,7 +6867,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadFilesFromSavedGame FILES_DATA_FILE failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6785,7 +6883,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadEmailFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadEmailFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6803,7 +6901,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicInfoFromSavedFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6844,7 +6942,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadUnderGroundSectorInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadUnderGroundSectorInfoFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6861,7 +6959,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadSquadInfoFromSavedGameFile(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSquadInfoFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6876,7 +6974,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadStrategicMovementGroupsFromSavedGameFile(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicMovementGroupsFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6897,7 +6995,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMapTempFilesFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6916,7 +7014,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ #ifdef JA2BETAVERSION
+@@ -6929,7 +7027,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ #ifdef JA2BETAVERSION
+@@ -6945,7 +7043,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLUAModderDataFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ #ifdef JA2BETAVERSION
+@@ -6965,7 +7063,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadOppListInfoFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -6983,7 +7081,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMapScreenMessagesFromSaveGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -7000,7 +7098,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNPCInfoFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -7017,7 +7115,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadKeyTableFromSaveedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -7033,7 +7131,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadTempNpcQuoteArrayToSaveGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ #ifdef JA2BETAVERSION
+@@ -7050,7 +7148,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPreRandomNumbersFromSaveGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7067,7 +7165,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadSmokeEffectsFromLoadGameFile(&fileBuffer) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSmokeEffectsFromLoadGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7084,7 +7182,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadArmsDealerInventoryFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7098,7 +7196,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadGeneralInfo failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7112,7 +7210,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMineStatusFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7133,7 +7231,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicTownLoyaltyFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7149,7 +7247,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadVehicleInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadVehicleInformationFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7162,7 +7260,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( !LoadMilitiaMovementInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMilitiaMovementInformationFromSavedGameFile failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7180,7 +7278,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadBulletStructureFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBulletStructureFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7202,7 +7300,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPhysicsTableFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7223,7 +7321,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadAirRaidInfoFromSaveGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7243,7 +7341,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadTeamTurnsFromTheSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7263,7 +7361,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadExplosionTableFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadExplosionTableFromSavedGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7285,7 +7383,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadCreatureDirectives failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7307,7 +7405,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicStatusFromSaveGameFile failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7327,7 +7425,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicAI failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7346,7 +7444,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadLightEffectsFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLightEffectsFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7366,7 +7464,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadWatchedLocsFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7385,7 +7483,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadItemCursorFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadItemCursorFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7405,7 +7503,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadCivQuotesFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7426,7 +7524,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBackupNPCInfoFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7446,7 +7544,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMeanwhileDefsFromSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7473,7 +7571,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSchedulesFromSave failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7494,7 +7592,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadVehicleMovementInfoFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7506,7 +7604,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !NewLoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewLoadVehicleMovementInfoFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7531,7 +7629,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadContractRenewalDataFromSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7545,7 +7643,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadLeaveItemList(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLeaveItemList failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7565,7 +7663,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !NewWayOfLoadingBobbyRMailOrdersToSaveGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewWayOfLoadingBobbyRMailOrdersToSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7586,7 +7684,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gPostalService.LoadShipmentListFromSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7604,7 +7702,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadJa25SaveInfoFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7618,7 +7716,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadJa25TacticalInfoFromSavedGame failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7636,7 +7734,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewMercsFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7654,7 +7752,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewSystemMercsFromSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7672,7 +7770,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLuaGlobalFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7691,7 +7789,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( !LoadNewVehiclesFromSaveGame(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewVehiclesFromSaveGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7709,7 +7807,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDataSaveFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7725,7 +7823,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewEmailDataFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7741,7 +7839,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadHiddenTownFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7757,7 +7855,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBriefingRoomFromSavedGame failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7772,7 +7870,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadEncyclopediaItemVisibility failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7792,7 +7890,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCampaignStats.Load failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7804,7 +7902,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCurrentIncident.Load failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7820,7 +7918,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDynamicDialogue failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7834,7 +7932,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPMC failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7849,7 +7947,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadASDData failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7878,7 +7976,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadIndividualMilitiaData failed"));
+-			MemFree(gpLoadBufferStart);
++			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ 		#ifdef JA2BETAVERSION
+@@ -7896,7 +7994,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	if ( gfBufferLoadFailed )
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("RebelCommand::Load failed"));
+-		MemFree(gpLoadBufferStart);
++		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+ 	#ifdef JA2BETAVERSION
+@@ -7910,7 +8008,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	//
+ 	//Close the saved game file
+ 	//
+-	MemFree(gpLoadBufferStart);
++	saveInput.FreeBuffer();
+ 
+ 	//CHRISL: To correct a problem with the MERC email, at this point we want to see if the email has been sent and force it if necessary
+ 	if(gGameExternalOptions.fAllMercsAvailable == TRUE && GetWorldDay() >= 3 )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 8a01004..23949a5 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -691,6 +691,41 @@ if(P710_RUST_SAVE)
+   add_test(NAME save.posting_dispatch COMMAND p710_native_save_header_tests --posting-dispatch)
+   add_test(NAME save.dossier_dispatch COMMAND p710_native_save_header_tests --dossier-dispatch)
+ endif()
++add_executable(p710_native_save_input_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp")
++target_link_libraries(p710_native_save_input_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z10TrashWorldv"
++  "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z16InitTacticalSaveh"
++  "LINKER:--wrap=_Z16TrashAllSoldiersv"
++  "LINKER:--wrap=_Z17ShutdownNPCQuotesv"
++  "LINKER:--wrap=_Z18EmptyDialogueQueuev"
++  "LINKER:--wrap=_Z18LoadDataFromBufferPvRPciS0_iPKc"
++  "LINKER:--wrap=_Z18SetFastForwardModeh"
++  "LINKER:--wrap=_Z20SetClockSpeedPercentf"
++  "LINKER:--wrap=_Z21FreeGlobalMessageListv"
++  "LINKER:--wrap=_Z21ZeroAnimSurfaceCountsv"
++  "LINKER:--wrap=_Z22ShutdownStrategicLayerv"
++  "LINKER:--wrap=_Z29StopAnyCurrentlyTalkingSpeechv"
++  "LINKER:--wrap=_Z8FileOpenPcjhS_"
++  "LINKER:--wrap=_Z8FileReadjPvjPj"
++  "LINKER:--wrap=_Z9FileClosej"
++  "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
++  "LINKER:--wrap=free"
++  "LINKER:--wrap=malloc")
++add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
++add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_save_input_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_save_input_tests PRIVATE
++    "LINKER:--wrap=ja2_save_input_capacity"
++    "LINKER:--wrap=ja2_save_input_length")
++  add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
++  add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
++endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+ target_link_libraries(p710_native_rebel_mission_selection_tests PRIVATE
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+new file mode 100644
+index 0000000..2601ffe
+--- /dev/null
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -0,0 +1,603 @@
++#include "types.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "SaveLoadScreen.h"
++#include "SaveLoadGame.h"
++#include "Timer Control.h"
++#include "Text.h"
++#include "FileMan.h"
++#include "FileManBackend.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++#include <stdexcept>
++#include <climits>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++extern bool is_networked;
++extern CHAR8* gpLoadBufferStart;
++extern INT32 giLoadBufferSize;
++extern BOOLEAN gfBufferLoadFailed;
++
++extern "C" {
++HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
++UINT32 __real__Z11FileGetSizej(HWFILE);
++BOOLEAN __real__Z8FileReadjPvjPj(HWFILE, PTR, UINT32, UINT32*);
++void __real__Z9FileClosej(HWFILE);
++BOOLEAN __real__Z18LoadDataFromBufferPvRPciS0_iPKc(void*, char*&, int, char*, int, const char*);
++void* __real_malloc(std::size_t) noexcept;
++void __real_free(void*) noexcept;
++}
++
++namespace {
++constexpr std::size_t headerBytes = sizeof(SAVED_GAME_HEADER);
++constexpr std::size_t allocationLimit = 65537;
++static_assert(CHAR_BIT == 8 && sizeof(std::size_t) == 8 && sizeof(UINT32) == 4);
++static_assert(headerBytes > 1 && headerBytes < allocationLimit - 1);
++enum Fault : unsigned { OpenFail = 1, Short = 2, SizeThrow = 4, ReadThrow = 8,
++                        CloseThrow = 16, NoMemory = 32, Excess = 64,
++                        UnderCount = 128, OverCount = 256, FalseRead = 512 };
++struct Case { std::uint64_t physical; unsigned faults; };
++constexpr Case cases[] = {
++    {7, OpenFail}, {0, 0}, {1, 0}, {7, 0},
++    {headerBytes - 1, 0}, {headerBytes, 0}, {headerBytes + 1, 0},
++    {4096, 0}, {65536, 0}, {7, Short}, {7, SizeThrow},
++    {7, ReadThrow}, {7, CloseThrow}, {7, Short | CloseThrow},
++    {7, ReadThrow | CloseThrow}, {7, NoMemory},
++    {INT32_MAX, NoMemory}, {std::uint64_t{INT32_MAX} + 1, NoMemory},
++    {UINT32_MAX, NoMemory}, {std::uint64_t{UINT32_MAX} + 1, 0},
++    {1, Short}, {UINT32_MAX-1u, NoMemory}, {INT32_MAX-1, NoMemory},
++    {7, SizeThrow|CloseThrow}, {7, NoMemory|CloseThrow}, {0, CloseThrow},
++    {9, Excess}, {65536, Short}, {UINT64_MAX, 0},
++    {0, NoMemory}, {std::uint64_t{UINT32_MAX} + 1, NoMemory},
++    {std::uint64_t{INT32_MAX} + 1, CloseThrow}, {7, Short | NoMemory},
++    {7, UnderCount}, {7, OverCount}, {7, FalseRead}
++};
++enum Event : unsigned {
++    OpenIn = 20, BackendOpen, OpenOut, SizeIn, BackendSize, SizeOut, SizeError,
++    Allocate, AllocNull, ReadIn, BackendRead, ReadOut, ReadError, Release,
++    CloseIn, BackendClose, CloseOut, CloseError, Header, UnexpectedBackend
++};
++enum Stop : unsigned { AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess };
++struct Tick { unsigned event, nul; };
++struct Probe {
++    Case spec{};
++    bool active{}, ok{true}, armed{}, backendOwned{}, sizeOK{}, readOK{}, closeOK{};
++    bool headerReached{}, allocationSeen{}, readSeen{}, countSeen{};
++    unsigned headerRead{}, advanced{};
++    unsigned capacityCalls{}, lengthCalls{}, injected{};
++    unsigned depth{}, world{}, used{}, backendCloses{}, allocations{}, frees{};
++    HWFILE handle{};
++    UINT32 logical{}, requested{}, published{};
++    std::uint64_t delivered{};
++    std::size_t allocated{};
++    unsigned char* buffer{};
++    unsigned char context{};
++    Tick trace[96]{};
++};
++Probe p;
++unsigned mutation, totalCapacity, totalLength;
++bool headerReturns;
++char sentinel;
++STR16 messages[128]{};
++wchar_t folder[] = L"---SavedGames", quick[] = L"QuickSave", extension[] = L"sav";
++
++void check(bool good) noexcept { if (!good) p.ok = false; }
++bool has(unsigned fault) noexcept { return (p.spec.faults & fault) != 0; }
++bool untouched() noexcept {
++    return gpLoadBufferStart == &sentinel && giLoadBufferSize == -217
++        && gfBufferLoadFailed == TRUE;
++}
++unsigned terminator() noexcept {
++    // Fehlendes Byte ergibt 0, ein anderes Byte 1 und NUL 2.
++    if (!p.buffer || !p.sizeOK || p.logical >= p.allocated) return 0;
++    return p.buffer[p.logical] == 0 ? 2u : 1u;
++}
++void mark(unsigned event) noexcept {
++    if (!p.active) return;
++    if (event == Release && p.headerReached) {
++        check(gpLoadBufferStart == reinterpret_cast<char*>(p.buffer)
++              && giLoadBufferSize == static_cast<INT32>(p.logical)
++              && terminator() == 2);
++    } else if (event != Header) {
++        check(untouched());
++    }
++    if (p.used < sizeof p.trace / sizeof *p.trace)
++        p.trace[p.used++] = {event, terminator()};
++    else check(false);
++}
++void world(unsigned event) noexcept {
++    if (!p.active) return;
++    check(++p.world == event);
++    mark(event);
++}
++struct Forwarding {
++    Forwarding() noexcept { ++p.depth; }
++    ~Forwarding() { --p.depth; }
++};
++unsigned char payload(std::uint64_t index) noexcept {
++    return static_cast<unsigned char>(1 + (index * 73 + 19) % 255);
++}
++void verifyContext(void* context) noexcept {
++    check(context == &p.context && p.backendOwned);
++}
++void backendClose(void* context) {
++    verifyContext(context);
++    // Der Fake gibt den Besitz auch beim simulierten Close-Fehler ab.
++    if (p.active) { ++p.backendCloses; mark(BackendClose); }
++    p.backendOwned = false;
++    if (p.active && has(CloseThrow)) throw AtClose;
++}
++std::uint64_t backendSize(void* context) {
++    verifyContext(context);
++    mark(BackendSize);
++    if (has(SizeThrow)) throw AtSize;
++    return p.spec.physical;
++}
++std::size_t backendRead(void* context, void* destination, UINT32 bytes) {
++    verifyContext(context);
++    mark(BackendRead);
++    const bool valid = destination && destination == p.buffer && bytes != 0
++        && bytes == p.requested && bytes < p.allocated;
++    check(valid);
++    if (!valid || has(ReadThrow)) throw AtRead;
++    const std::size_t count = has(Short) ? bytes - 1u : bytes;
++    auto* output = static_cast<unsigned char*>(destination);
++    for (std::size_t i = 0; i < count; ++i) output[i] = payload(i);
++    p.delivered += count;
++    return count + (has(Excess) ? 1u : 0u);
++}
++[[noreturn]] void unexpectedBackend() {
++    check(false);
++    mark(UnexpectedBackend);
++    throw InvalidBackend;
++}
++const fileman::Operations operations{
++    backendClose, backendSize,
++    [](void*, bool) -> std::uint64_t { unexpectedBackend(); },
++    [](void*, std::int64_t, fileman::Origin, bool) { unexpectedBackend(); },
++    backendRead,
++    [](void*, const void*, UINT32) -> std::size_t { unexpectedBackend(); },
++    [](void*, std::string&) -> bool { unexpectedBackend(); }
++};
++
++void verifyCase(unsigned id, unsigned outcome, unsigned result)
++{
++    constexpr std::size_t caseCount = sizeof cases / sizeof *cases;
++    static_assert(caseCount == 36);
++    if (id >= caseCount) { check(false); return; }
++
++    const Case spec = cases[id];
++    check(p.spec.physical == spec.physical && p.spec.faults == spec.faults);
++    const auto fault = [&](unsigned bit) { return (spec.faults & bit) != 0; };
++
++    unsigned pos = 0, nul = 0, expectedOutcome = 0;
++    unsigned closes = 0, allocations = 0, frees = 0;
++    unsigned headerRead = 0, advanced = 0;
++    UINT32 logical = 0, requested = 0, published = 0;
++    std::uint64_t delivered = 0;
++    std::size_t allocated = 0;
++    bool opened = false, owned = false, buffer = false;
++    bool sizeOK = false, readOK = false, closeOK = false;
++    bool allocationSeen = false, readSeen = false, countSeen = false;
++    bool headerReached = false;
++
++    const auto emit = [&](unsigned event) {
++        if (pos < sizeof p.trace / sizeof *p.trace && pos < p.used)
++            check(p.trace[pos].event == event && p.trace[pos].nul == nul);
++        else
++            check(false);
++        ++pos;
++    };
++    const auto release = [&] {
++        if (buffer) {
++            emit(Release);
++            ++frees;
++            buffer = false;
++            nul = 0;
++        }
++    };
++    const auto close = [&]() {
++        emit(CloseIn);
++        if (owned) {
++            emit(BackendClose);
++            ++closes;
++            owned = false;
++            if (fault(CloseThrow)) {
++                emit(CloseError);
++                return false;
++            }
++        }
++        if (opened) closeOK = true;
++        emit(CloseOut);
++        return true;
++    };
++
++    for (unsigned event = 1; event <= 12; ++event) emit(event);
++    emit(OpenIn);
++    emit(BackendOpen);
++    opened = !fault(OpenFail);
++    owned = opened;
++    emit(OpenOut);
++
++    [&] {
++        if (!opened) {
++            close();
++            return;
++        }
++
++        emit(SizeIn);
++        emit(BackendSize);
++        if (fault(SizeThrow)) {
++            emit(SizeError);
++            expectedOutcome = AtSize;
++            close();
++            return;
++        }
++
++        logical = spec.physical > UINT32_MAX
++                    ? 0u : static_cast<UINT32>(spec.physical);
++        sizeOK = true;
++        emit(SizeOut);
++
++        if (logical > static_cast<UINT32>(INT32_MAX) || (mutation >= 1 && mutation <= 3)) {
++            if (!close()) expectedOutcome = AtClose;
++            return;
++        }
++
++        allocationSeen = true;
++        ++allocations;
++        allocated = static_cast<std::size_t>(logical) + 1;
++        emit(Allocate);
++        if (fault(NoMemory) || allocated > allocationLimit) {
++            emit(AllocNull);
++            if (!close()) expectedOutcome = AtClose;
++            return;
++        }
++        buffer = true;
++        nul = 1;
++
++        readSeen = true;
++        requested = logical;
++        emit(ReadIn);
++        if (logical != 0) {
++            emit(BackendRead);
++            if (fault(ReadThrow) || fault(Excess)) {
++                if (fault(Excess) && !fault(ReadThrow))
++                    delivered = logical;
++                emit(BackendClose);     // FileMan failIO
++                ++closes;
++                owned = false;
++                emit(ReadError);
++                expectedOutcome = fault(ReadThrow) ? AtRead : AtExcess;
++                release();
++                close();
++                return;
++            }
++            delivered = fault(Short) ? logical - 1u : logical;
++        }
++
++        countSeen = true;
++        published = static_cast<UINT32>(delivered);
++        readOK = published == logical && !fault(FalseRead);
++        if (fault(UnderCount)) --published;
++        if (fault(OverCount)) ++published;
++        emit(ReadOut);
++        if (!readOK || published != logical || mutation >= 5) {
++            release();
++            if (!close()) expectedOutcome = AtClose;
++            return;
++        }
++
++        nul = 2;
++        if (!close()) {
++            expectedOutcome = AtClose;
++            release();
++            return;
++        }
++
++        emit(Header);
++        headerReached = true;
++        expectedOutcome = headerReturns ? 0u : AtHeader;
++        const bool enough = logical >= headerBytes;
++        headerRead = enough ? 2u : 1u;
++        advanced = enough ? static_cast<unsigned>(headerBytes) : 0u;
++        release();
++    }();
++
++    check(p.used == pos && p.world == 12 && !p.active && !p.depth);
++    check(outcome == expectedOutcome && result == 0);
++    check((p.handle != 0) == opened && p.backendOwned == owned);
++    check(p.sizeOK == sizeOK && p.logical == logical && !p.armed);
++    check(p.allocationSeen == allocationSeen && p.allocations == allocations
++          && p.allocated == allocated);
++    check(p.readSeen == readSeen && p.readOK == readOK
++          && p.requested == requested && p.countSeen == countSeen
++          && p.published == published && p.delivered == delivered);
++    check(p.backendCloses == closes && p.closeOK == closeOK
++          && p.frees == frees && (p.buffer != nullptr) == buffer);
++    check(p.headerReached == headerReached
++          && p.headerRead == headerRead && p.advanced == advanced);
++
++#ifdef P710_RUST_SAVE
++    check(p.capacityCalls == unsigned(sizeOK) && p.lengthCalls == unsigned(countSeen));
++    check(p.injected == unsigned(mutation != 0));
++#else
++    check(!p.capacityCalls && !p.lengthCalls && !p.injected);
++#endif
++    if (!headerReached) {
++        check(untouched());
++    } else {
++        check(gpLoadBufferStart == nullptr && giLoadBufferSize == 0
++              && gfBufferLoadFailed == (logical < headerBytes ? TRUE : FALSE));
++        check(!p.buffer && p.frees == 1);
++    }
++}
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" uint32_t __real_ja2_save_input_capacity(uint32_t);
++extern "C" int32_t __real_ja2_save_input_length(uint32_t, uint32_t, uint8_t);
++extern "C" uint32_t __wrap_ja2_save_input_capacity(uint32_t bytes) {
++    const auto value = __real_ja2_save_input_capacity(bytes);
++    check(p.active && p.sizeOK && p.backendOwned && !p.allocationSeen && p.armed
++          && bytes == p.logical && untouched());
++    check(value == (bytes > INT32_MAX ? 0u : bytes + 1u));
++    ++p.capacityCalls;
++    ++totalCapacity;
++    if (mutation >= 1 && mutation <= 4) {
++        ++p.injected;
++        if (mutation == 1) return 0;
++        if (mutation == 2) return bytes;
++        if (mutation == 3) return bytes + 2;
++        return bytes + 1;
++    }
++    return value;
++}
++extern "C" int32_t __wrap_ja2_save_input_length(uint32_t bytes, uint32_t actual, uint8_t readOk) {
++    const auto value = __real_ja2_save_input_length(bytes, actual, readOk);
++    check(p.active && p.capacityCalls == 1 && p.readSeen && p.countSeen && p.backendOwned
++          && p.buffer && terminator() == 1 && untouched());
++    check(bytes == p.logical && readOk == unsigned(p.readOK) && actual == p.published);
++    check(value == (readOk == 1 && actual == bytes && bytes <= INT32_MAX ? int32_t(bytes) : -1));
++    ++p.lengthCalls;
++    ++totalLength;
++    if (mutation >= 5) {
++        ++p.injected;
++        if (mutation == 5) return -1;
++        if (mutation == 6) return int32_t(bytes) - 1;
++        if (mutation == 7) return int32_t(bytes) + 1;
++        return int32_t(bytes);
++    }
++    return value;
++}
++#endif
++
++extern "C" void __wrap__Z16TrashAllSoldiersv() { world(1); }
++extern "C" void __wrap__Z18EmptyDialogueQueuev() { world(p.world == 1 ? 2 : 12); }
++extern "C" void __wrap__Z29StopAnyCurrentlyTalkingSpeechv() { world(3); }
++extern "C" void __wrap__Z21ZeroAnimSurfaceCountsv() { world(4); }
++extern "C" void __wrap__Z17ShutdownNPCQuotesv() { world(5); }
++extern "C" void __wrap__Z18SetFastForwardModeh(BOOLEAN enabled) {
++    if (p.active) check(enabled == FALSE);
++    world(6);
++}
++extern "C" void __wrap__Z20SetClockSpeedPercentf(FLOAT percent) {
++    if (p.active) check(percent == 81.5f);
++    world(7);
++}
++extern "C" void __wrap__Z10TrashWorldv() { world(8); }
++extern "C" void __wrap__Z22ShutdownStrategicLayerv() { world(9); }
++extern "C" void __wrap__Z21FreeGlobalMessageListv() { world(10); }
++extern "C" void __wrap__Z16InitTacticalSaveh(BOOLEAN create) {
++    if (p.active) check(create == TRUE);
++    world(11);
++}
++
++extern "C" fileman::BackendFile __wrap__ZN7fileman11OpenBackendERKNS_11OpenRequestE(
++    const fileman::OpenRequest& request) {
++    // Auch außerhalb der Messung nie einen echten Backend-Kanal öffnen.
++    if (!p.active) return {};
++    mark(BackendOpen);
++    check(!p.backendOwned && !request.write && !request.profile
++          && request.search == fileman::Search::Top);
++    const char* name = request.filename;
++    const bool pathOK = name && !std::strcmp(name, "SavedGames\\QuickSave.sav");
++    check(pathOK);
++    if (!pathOK || has(OpenFail)) return {};
++    p.backendOwned = true;
++    return {&p.context, &operations};
++}
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 options, BOOLEAN del, STR profile) {
++    if (!p.active) return __real__Z8FileOpenPcjhS_(name, options, del, profile);
++    check(p.world == 12 && options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del);
++    mark(OpenIn);
++    Forwarding guard;
++    p.handle = __real__Z8FileOpenPcjhS_(name, options, del, profile);
++    mark(OpenOut);
++    return p.handle;
++}
++extern "C" UINT32 __wrap__Z11FileGetSizej(HWFILE file) {
++    if (!p.active) return __real__Z11FileGetSizej(file);
++    check(file && file == p.handle && p.backendOwned);
++    mark(SizeIn);
++    Forwarding guard;
++    try {
++        p.logical = __real__Z11FileGetSizej(file);
++        p.sizeOK = true;
++        p.armed = true;
++        mark(SizeOut);
++        return p.logical;
++    } catch (...) { mark(SizeError); throw; }
++}
++extern "C" void* __wrap_malloc(std::size_t bytes) noexcept {
++    if (!p.active || p.depth || !p.armed) return __real_malloc(bytes);
++    p.armed = false;
++    p.allocationSeen = true;
++    ++p.allocations;
++    p.allocated = bytes;
++    mark(Allocate);
++    if (!has(NoMemory) && bytes <= allocationLimit) {
++        p.buffer = static_cast<unsigned char*>(__real_malloc(bytes));
++        if (p.buffer && bytes) std::memset(p.buffer, 0xa5, bytes);
++    }
++    if (!p.buffer) mark(AllocNull);
++    return p.buffer;
++}
++extern "C" void __wrap_free(void* address) noexcept {
++    if (p.active && address && address == p.buffer) {
++        ++p.frees;
++        mark(Release);
++        p.buffer = nullptr;
++    }
++    __real_free(address);
++}
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR dest, UINT32 bytes, UINT32* count) {
++    if (!p.active) return __real__Z8FileReadjPvjPj(file, dest, bytes, count);
++    check(file == p.handle && p.backendOwned && p.sizeOK && dest == p.buffer && count);
++    p.armed = false;
++    p.readSeen = true;
++    p.requested = bytes;
++    mark(ReadIn);
++    Forwarding guard;
++    try {
++        BOOLEAN result = __real__Z8FileReadjPvjPj(file, dest, bytes, count);
++        if (has(UnderCount) || has(OverCount) || has(FalseRead)) {
++            check(result && count && *count == 7 && bytes == 7);
++            if (count && has(UnderCount)) --*count;
++            if (count && has(OverCount)) ++*count;
++            if (has(FalseRead)) result = FALSE;
++        }
++        p.readOK = result != FALSE;
++        p.countSeen = count != nullptr;
++        if (count) p.published = *count;
++        mark(ReadOut);
++        return result;
++    } catch (...) { mark(ReadError); throw; }
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE file) {
++    if (!p.active) { __real__Z9FileClosej(file); return; }
++    check(file == p.handle);
++    p.armed = false;
++    mark(CloseIn);
++    Forwarding guard;
++    try {
++        __real__Z9FileClosej(file);
++        if (file) p.closeOK = true;
++        mark(CloseOut);
++    } catch (...) { mark(CloseError); throw; }
++}
++extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
++    void* destination, char*& cursor, int length, char* start, int size, const char* label) {
++    if (!p.active) throw InvalidBackend;
++    mark(Header);
++    p.headerReached = true;
++    const bool bounded = p.buffer && p.logical < p.allocated;
++    check(bounded && destination && length == static_cast<int>(headerBytes)
++          && label && std::strcmp(label, "SaveGameHeader") == 0);
++    check(p.sizeOK && p.readOK && p.countSeen && p.closeOK && !p.backendOwned
++          && p.requested == p.logical && p.published == p.logical && p.delivered == p.logical);
++    check(start == reinterpret_cast<char*>(p.buffer) && cursor == start
++          && gpLoadBufferStart == start && giLoadBufferSize == size
++          && size >= 0 && static_cast<UINT32>(size) == p.logical && gfBufferLoadFailed == FALSE);
++    check(terminator() == 2);
++    if (bounded)
++        for (UINT32 i = 0; i < p.logical; ++i) check(p.buffer[i] == payload(i));
++    if (bounded && p.ok) {
++        const auto rc = __real__Z18LoadDataFromBufferPvRPciS0_iPKc(destination, cursor, length, start, size, label);
++        const bool valid = p.logical >= headerBytes;
++        p.headerRead = rc ? 2 : 1;
++        p.advanced = valid && cursor == start + headerBytes ? unsigned(headerBytes) : 0;
++        check(bool(rc) == valid && gfBufferLoadFailed == !valid);
++        if (valid) check(p.advanced == headerBytes && std::memcmp(destination, start, headerBytes) == 0);
++        else check(cursor == start);
++        if (headerReturns && !rc) return rc;
++    }
++    throw AtHeader;
++}
++
++int main(int argc, char** argv) {
++    const bool record = argc == 2 && !std::strcmp(argv[1], "--input-record");
++    const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
++    const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
++    headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
++    if (argc != 1 && !record && !dispatch && !effects && !headerReturns) return 2;
++#ifndef P710_RUST_SAVE
++    if (dispatch || effects) return 2;
++#endif
++    is_networked = false;
++    pMessageStrings = messages;
++    messages[MSG_SAVEDIRECTORY] = folder;
++    messages[MSG_MPSAVEDIRECTORY] = folder;
++    messages[MSG_QUICKSAVE_NAME] = quick;
++    messages[MSG_SAVEEXTENSION] = extension;
++    if (!InitSaveDir()) { std::puts("setup=0"); return 1; }
++
++    bool allOK = true;
++    constexpr unsigned targets[] = {6, 6, 6, 31, 6, 6, 6, 33, 34, 35};
++    const unsigned runs = headerReturns ? 1u :
++        (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases);
++    for (unsigned iCase = 0; iCase < runs; ++iCase) {
++        const unsigned id = headerReturns ? 2u : (effects ? targets[iCase] : iCase);
++        mutation = effects ? iCase + 1 : 0;
++        p = Probe{};
++        p.spec = cases[id];
++        std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
++        gbSaveGameArray[0] = TRUE;
++        gGameExternalOptions.fClockSpeedPercent = 81.5f;
++        gTacticalStatus.uiFlags = 0;
++        gpLoadBufferStart = &sentinel;
++        giLoadBufferSize = -217;
++        gfBufferLoadFailed = TRUE;
++        unsigned outcome = 0, result = 0;
++        p.active = true;
++        try { result = LoadSavedGame(0) != FALSE; }
++        catch (Stop stop) { outcome = stop; }
++        catch (const std::runtime_error&) { outcome = AtExcess; }
++        catch (...) { outcome = 9; }
++        p.active = false;
++        verifyCase(id, outcome, result);
++        check(p.headerReached == (outcome == AtHeader || headerReturns));
++        if (record || !p.ok) {
++            // Die Spur hält den Besitz vor der Bereinigung durch den Prüfer fest.
++            std::printf("case=%u physical=%llu faults=%u header=%zu outcome=%u result=%u ok=%u"
++                        " size=%u:%u alloc=%u:%zu read=%u:%u count=%u:%u delivered=%llu"
++                        " closes=%u frees=%u owned=%u:%u field=%u:%u trace=",
++                        id, static_cast<unsigned long long>(p.spec.physical), p.spec.faults,
++                        headerBytes, outcome, result, unsigned(p.ok), unsigned(p.sizeOK), p.logical,
++                        unsigned(p.allocationSeen), p.allocated, unsigned(p.readSeen), p.requested,
++                        unsigned(p.countSeen), p.published, static_cast<unsigned long long>(p.delivered),
++                        p.backendCloses, p.frees, unsigned(p.backendOwned), unsigned(p.buffer != nullptr), p.headerRead, p.advanced);
++            for (unsigned i = 0; i < p.used; ++i)
++                std::printf("%s%u:%u", i ? "," : "", p.trace[i].event, p.trace[i].nul);
++            std::putchar('\n');
++        }
++
++        gpLoadBufferStart = &sentinel;
++        giLoadBufferSize = -217;
++        gfBufferLoadFailed = TRUE;
++        if (p.backendOwned && p.handle) {
++            try { __real__Z9FileClosej(p.handle); }
++            catch (...) { check(false); }
++        }
++        if (p.handle) check(FileGetPos(p.handle) == -1);
++        __real_free(p.buffer);
++        p.buffer = nullptr;
++        allOK = allOK && p.ok && !p.backendOwned && !p.depth
++             && p.allocations <= 1 && p.frees<=1 && p.backendCloses<=1;
++    }
++    if (!allOK) return 1;
++    if (record) return 0;
++    if (dispatch)
++        std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
++    else if (effects)
++        std::printf("input: %u rejected substitutions\n", runs);
++    else if (headerReturns)
++        std::printf("input: short header returned and released\n");
++    else
++        std::printf("input: %u cases verified\n", runs);
++    return 0;
++}

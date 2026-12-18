@@ -1,0 +1,454 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index d177af7..f3f7230 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6412,6 +6412,77 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	INT8 bLoadSectorZ;
+ 	CHAR8		zSaveGameName[ kSavePathBufferSize ];
+ 
++	#ifdef LOADSAVEGAME_LOGTIME
++		TimingLogInitialize("TimeLog_LoadSavedGame.txt");
++	#endif
++
++	//is it a valid save number
++	if( ubSavedGameID < 0 )
++		return( FALSE );
++
++	if( ubSavedGameID >=  SAVE__END_TURN_NUM ) //NUM_SLOT )
++	{
++		if( ubSavedGameID != SAVE__END_TURN_NUM )
++			return( FALSE );
++	}
++	else if( !gbSaveGameArray[ ubSavedGameID ] )
++		return( FALSE );
++
++	//Create the name of the file
++	CreateSavedGameFileNameFromNumber( ubSavedGameID, zSaveGameName );
++
++	// Open, read and validate the first bounded record before changing the running game.
++	hFile = FileOpen( zSaveGameName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE );
++	if( !hFile )
++	{
++		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("FileOpen failed" ) );
++		FileClose( hFile );
++		return(FALSE);
++	}
++
++	SaveInputGuard saveInput(hFile);
++
++	#ifdef JA2BETAVERSION
++		const INT32 iInitialFilePosition = FileGetPos( hFile );
++	#endif
++
++	const UINT32 fileSize = FileGetSize(hFile);
++	const UINT32 capacity = SaveInputCapacity(fileSize);
++	CHAR8* fileBuffer = capacity ? saveInput.Allocate(capacity) : nullptr;
++	if (!fileBuffer)
++	{
++		saveInput.Close();
++		return(FALSE);
++	}
++
++	UINT32 uiBytesRead = 0;
++
++	//Read in block
++	const bool readOk = FileRead(hFile, fileBuffer, fileSize, &uiBytesRead) != FALSE;
++	const INT32 length = SaveInputLength(fileSize, uiBytesRead, readOk);
++	if (length < 0)
++	{
++		saveInput.FreeBuffer();
++		saveInput.Close();
++		return(FALSE);
++	}
++	fileBuffer[length] = 0; //add a null terminator
++	saveInput.Close();
++
++	// Update buffer load globals that are used in the subfunctions
++	gpLoadBufferStart = saveInput.Buffer();
++	giLoadBufferSize = length;
++	gfBufferLoadFailed = FALSE;
++
++
++	//Load the Save Game header file
++	if ( !LoadDataFromBuffer(&SaveGameHeader, fileBuffer, sizeof(SAVED_GAME_HEADER), gpLoadBufferStart, giLoadBufferSize, "SaveGameHeader") )
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading SAVED_GAME_HEADER failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
+ 	uiRelStartPerc = 0;
+ 	uiRelEndPerc = 0;
+ 
+@@ -6419,10 +6490,6 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	gfDisplaySaveGamesNowInvalidatedMsg = FALSE;
+ #endif
+ 
+-#ifdef LOADSAVEGAME_LOGTIME
+-	TimingLogInitialize("TimeLog_LoadSavedGame.txt");
+-#endif
+-	
+ 	TrashAllSoldiers( );
+ 
+ 	//Empty the dialogue Queue cause someone could still have a quote in waiting
+@@ -6452,15 +6519,6 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	//AssertMsg( uiSizeOfGeneralInfo == 1024, String( "Saved General info is NOT 1024, it is %d.	DF 1.", uiSizeOfGeneralInfo ) );
+ #endif
+ 
+-	//is it a valid save number
+-	if( ubSavedGameID >=  SAVE__END_TURN_NUM ) //NUM_SLOT )
+-	{
+-		if( ubSavedGameID != SAVE__END_TURN_NUM )
+-			return( FALSE );
+-	}
+-	else if( !gbSaveGameArray[ ubSavedGameID ] )
+-		return( FALSE );
+-
+ 
+ 	#ifdef JA2BETAVERSION
+ 		InitShutDownMapTempFileTest( TRUE, "LoadMapTempFile", ubSavedGameID );
+@@ -6474,9 +6532,9 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	gpCustomizableTimerCallback = NULL;
+ 
+ 	gubSaveGameLoc = ubSavedGameID;
+-#ifdef JA2BETAVERSION
+-	InitLoadGameFilePosition();
+-#endif
++	#ifdef JA2BETAVERSION
++		InitLoadGameFilePosition();
++	#endif
+ 
+ 	//Set the fact that we are loading a saved game
+ 	gTacticalStatus.uiFlags |= LOADING_SAVED_GAME;
+@@ -6497,68 +6555,14 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 	// ATE; Added to empry dialogue q
+ 	EmptyDialogueQueue( );
+ 
+-	//Create the name of the file
+-	CreateSavedGameFileNameFromNumber( ubSavedGameID, zSaveGameName );
+-
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLogWrite("Load ");
+ 	TimingLogWrite(zSaveGameName);
+ 	TimingLog("\nShutdown stuff", 10);
+ #endif
+ 
+-	// open the save game file
+-	hFile = FileOpen( zSaveGameName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE );
+-	if( !hFile )
+-	{
+-		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("FileOpen failed" ) );
+-		FileClose( hFile );
+-		return(FALSE);
+-	}
+-
+-	SaveInputGuard saveInput(hFile);
+-
+-	#ifdef JA2BETAVERSION
+-	LoadGameFilePosition( FileGetPos( hFile ), "Just Opened File" );
+-	#endif
+-
+-	const UINT32 fileSize = FileGetSize(hFile);
+-	const UINT32 capacity = SaveInputCapacity(fileSize);
+-	CHAR8* fileBuffer = capacity ? saveInput.Allocate(capacity) : nullptr;
+-	if (!fileBuffer)
+-	{
+-		saveInput.Close();
+-		return(FALSE);
+-	}
+-
+-	UINT32 uiBytesRead = 0;
+-
+-	//Read in block
+-	const bool readOk = FileRead(hFile, fileBuffer, fileSize, &uiBytesRead) != FALSE;
+-	const INT32 length = SaveInputLength(fileSize, uiBytesRead, readOk);
+-	if (length < 0)
+-	{
+-		saveInput.FreeBuffer();
+-		saveInput.Close();
+-		return(FALSE);
+-	}
+-	fileBuffer[length] = 0; //add a null terminator
+-	saveInput.Close();
+-
+-	// Update buffer load globals that are used in the subfunctions
+-	gpLoadBufferStart = saveInput.Buffer();
+-	giLoadBufferSize = length;
+-	gfBufferLoadFailed = FALSE;
+-
+-
+-	//Load the Save Game header file
+-	if ( !LoadDataFromBuffer(&SaveGameHeader, fileBuffer, sizeof(SAVED_GAME_HEADER), gpLoadBufferStart, giLoadBufferSize, "SaveGameHeader") )
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading SAVED_GAME_HEADER failed"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-
+ #ifdef JA2BETAVERSION
++	LoadGameFilePosition( iInitialFilePosition, "Just Opened File" );
+ 	LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Save Game Header");
+ #endif
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 23949a5..6f854ed 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -717,6 +717,8 @@ target_link_options(p710_native_save_input_tests PRIVATE
+   "LINKER:--wrap=malloc")
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+ add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
++add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
++add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+index 2601ffe..00a3781 100644
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -1,6 +1,7 @@
+ #include "types.h"
+ #include "GameSettings.h"
+ #include "Overhead.h"
++#include "GameVersion.h"
+ #include "SaveLoadScreen.h"
+ #include "SaveLoadGame.h"
+ #include "Timer Control.h"
+@@ -21,6 +22,8 @@ extern bool is_networked;
+ extern CHAR8* gpLoadBufferStart;
+ extern INT32 giLoadBufferSize;
+ extern BOOLEAN gfBufferLoadFailed;
++extern BOOLEAN gfDontStartTransitionFromLaptop;
++extern UINT8 gubSaveGameLoc;
+ 
+ extern "C" {
+ HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
+@@ -59,9 +62,9 @@ constexpr Case cases[] = {
+ enum Event : unsigned {
+     OpenIn = 20, BackendOpen, OpenOut, SizeIn, BackendSize, SizeOut, SizeError,
+     Allocate, AllocNull, ReadIn, BackendRead, ReadOut, ReadError, Release,
+-    CloseIn, BackendClose, CloseOut, CloseError, Header, UnexpectedBackend
++    CloseIn, BackendClose, CloseOut, CloseError, Header, Options, UnexpectedBackend
+ };
+-enum Stop : unsigned { AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess };
++enum Stop : unsigned { AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+     Case spec{};
+@@ -80,10 +83,14 @@ struct Probe {
+ };
+ Probe p;
+ unsigned mutation, totalCapacity, totalLength;
+-bool headerReturns;
++bool headerReturns, headerPasses;
+ char sentinel;
+ STR16 messages[128]{};
+ wchar_t folder[] = L"---SavedGames", quick[] = L"QuickSave", extension[] = L"sav";
++constexpr UINT32 tacticalSentinel = 0x40000000u;
++constexpr UINT8 slotSentinel = 197;
++
++void timerSentinel() {}
+ 
+ void check(bool good) noexcept { if (!good) p.ok = false; }
+ bool has(unsigned fault) noexcept { return (p.spec.faults & fault) != 0; }
+@@ -91,6 +98,24 @@ bool untouched() noexcept {
+     return gpLoadBufferStart == &sentinel && giLoadBufferSize == -217
+         && gfBufferLoadFailed == TRUE;
+ }
++unsigned terminator() noexcept;
++bool published() noexcept {
++    return gpLoadBufferStart == reinterpret_cast<char*>(p.buffer)
++        && giLoadBufferSize == static_cast<INT32>(p.logical)
++        && terminator() == 2;
++}
++bool gameStatePreserved() noexcept {
++    return gfDontStartTransitionFromLaptop == FALSE
++        && gpCustomizableTimerCallback == timerSentinel
++        && gubSaveGameLoc == slotSentinel
++        && gTacticalStatus.uiFlags == tacticalSentinel;
++}
++bool gameStateCommitted() noexcept {
++    return gfDontStartTransitionFromLaptop == TRUE
++        && gpCustomizableTimerCallback == nullptr
++        && gubSaveGameLoc == 0
++        && gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME);
++}
+ unsigned terminator() noexcept {
+     // Fehlendes Byte ergibt 0, ein anderes Byte 1 und NUL 2.
+     if (!p.buffer || !p.sizeOK || p.logical >= p.allocated) return 0;
+@@ -98,12 +123,12 @@ unsigned terminator() noexcept {
+ }
+ void mark(unsigned event) noexcept {
+     if (!p.active) return;
+-    if (event == Release && p.headerReached) {
+-        check(gpLoadBufferStart == reinterpret_cast<char*>(p.buffer)
+-              && giLoadBufferSize == static_cast<INT32>(p.logical)
+-              && terminator() == 2);
++    if (p.headerReached) {
++        check(published());
+     } else if (event != Header) {
+         check(untouched());
++    } else {
++        check(published() && gameStatePreserved());
+     }
+     if (p.used < sizeof p.trace / sizeof *p.trace)
+         p.trace[p.used++] = {event, terminator()};
+@@ -216,7 +241,6 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         return true;
+     };
+ 
+-    for (unsigned event = 1; event <= 12; ++event) emit(event);
+     emit(OpenIn);
+     emit(BackendOpen);
+     opened = !fault(OpenFail);
+@@ -301,14 +325,21 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+ 
+         emit(Header);
+         headerReached = true;
+-        expectedOutcome = headerReturns ? 0u : AtHeader;
+         const bool enough = logical >= headerBytes;
+         headerRead = enough ? 2u : 1u;
+         advanced = enough ? static_cast<unsigned>(headerBytes) : 0u;
++        if (headerPasses) {
++            check(enough);
++            for (unsigned event = 1; event <= 12; ++event) emit(event);
++            emit(Options);
++            expectedOutcome = AtOptions;
++        } else {
++            expectedOutcome = headerReturns ? 0u : AtHeader;
++        }
+         release();
+     }();
+ 
+-    check(p.used == pos && p.world == 12 && !p.active && !p.depth);
++    check(p.used == pos && p.world == (headerPasses ? 12u : 0u) && !p.active && !p.depth);
+     check(outcome == expectedOutcome && result == 0);
+     check((p.handle != 0) == opened && p.backendOwned == owned);
+     check(p.sizeOK == sizeOK && p.logical == logical && !p.armed);
+@@ -335,6 +366,7 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+               && gfBufferLoadFailed == (logical < headerBytes ? TRUE : FALSE));
+         check(!p.buffer && p.frees == 1);
+     }
++    check(headerPasses ? gameStateCommitted() : gameStatePreserved());
+ }
+ }
+ 
+@@ -413,7 +445,8 @@ extern "C" fileman::BackendFile __wrap__ZN7fileman11OpenBackendERKNS_11OpenReque
+ }
+ extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 options, BOOLEAN del, STR profile) {
+     if (!p.active) return __real__Z8FileOpenPcjhS_(name, options, del, profile);
+-    check(p.world == 12 && options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del);
++    check(p.world == 0 && gameStatePreserved()
++          && options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del);
+     mark(OpenIn);
+     Forwarding guard;
+     p.handle = __real__Z8FileOpenPcjhS_(name, options, del, profile);
+@@ -493,6 +526,15 @@ extern "C" void __wrap__Z9FileClosej(HWFILE file) {
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
+     void* destination, char*& cursor, int length, char* start, int size, const char* label) {
+     if (!p.active) throw InvalidBackend;
++    if (label && std::strcmp(label, "gGameOptions") == 0) {
++        check(headerPasses && p.headerReached && p.world == 12 && gameStateCommitted()
++              && destination == &gGameOptions && length == static_cast<int>(sizeof(GAME_OPTIONS))
++              && start == reinterpret_cast<char*>(p.buffer)
++              && cursor == start + headerBytes && p.advanced == headerBytes
++              && size == static_cast<int>(p.logical) && published());
++        mark(Options);
++        throw AtOptions;
++    }
+     mark(Header);
+     p.headerReached = true;
+     const bool bounded = p.buffer && p.logical < p.allocated;
+@@ -515,6 +557,11 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
+         if (valid) check(p.advanced == headerBytes && std::memcmp(destination, start, headerBytes) == 0);
+         else check(cursor == start);
+         if (headerReturns && !rc) return rc;
++        if (headerPasses && rc) {
++            std::memset(destination, 0, headerBytes);
++            static_cast<SAVED_GAME_HEADER*>(destination)->uiSavedGameVersion = MOVED_GENERAL_INFO;
++            return TRUE;
++        }
+     }
+     throw AtHeader;
+ }
+@@ -523,8 +570,12 @@ int main(int argc, char** argv) {
+     const bool record = argc == 2 && !std::strcmp(argv[1], "--input-record");
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
++    const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
++    const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+     headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
+-    if (argc != 1 && !record && !dispatch && !effects && !headerReturns) return 2;
++    headerPasses = preflight;
++    if (argc != 1 && !record && !dispatch && !effects && !preflight
++        && !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+     if (dispatch || effects) return 2;
+ #endif
+@@ -536,19 +587,44 @@ int main(int argc, char** argv) {
+     messages[MSG_SAVEEXTENSION] = extension;
+     if (!InitSaveDir()) { std::puts("setup=0"); return 1; }
+ 
++    if (invalidSlot) {
++        p = Probe{};
++        std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
++        gfDontStartTransitionFromLaptop = FALSE;
++        gpCustomizableTimerCallback = timerSentinel;
++        gubSaveGameLoc = slotSentinel;
++        gTacticalStatus.uiFlags = tacticalSentinel;
++        gpLoadBufferStart = &sentinel;
++        giLoadBufferSize = -217;
++        gfBufferLoadFailed = TRUE;
++        p.active = true;
++        check(LoadSavedGame(-1) == FALSE);
++        check(LoadSavedGame(INT_MIN) == FALSE);
++        p.active = false;
++        check(p.used == 0 && p.world == 0 && !p.headerReached
++              && !p.backendOwned && !p.buffer && untouched()
++              && gameStatePreserved());
++        if (!p.ok) return 1;
++        std::puts("input: negative slots rejected before state access");
++        return 0;
++    }
++
+     bool allOK = true;
+     constexpr unsigned targets[] = {6, 6, 6, 31, 6, 6, 6, 33, 34, 35};
+-    const unsigned runs = headerReturns ? 1u :
++    const unsigned runs = headerReturns || preflight ? 1u :
+         (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases);
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
+-        const unsigned id = headerReturns ? 2u : (effects ? targets[iCase] : iCase);
++        const unsigned id = preflight ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
+         mutation = effects ? iCase + 1 : 0;
+         p = Probe{};
+         p.spec = cases[id];
+         std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
+         gbSaveGameArray[0] = TRUE;
+         gGameExternalOptions.fClockSpeedPercent = 81.5f;
+-        gTacticalStatus.uiFlags = 0;
++        gfDontStartTransitionFromLaptop = FALSE;
++        gpCustomizableTimerCallback = timerSentinel;
++        gubSaveGameLoc = slotSentinel;
++        gTacticalStatus.uiFlags = tacticalSentinel;
+         gpLoadBufferStart = &sentinel;
+         giLoadBufferSize = -217;
+         gfBufferLoadFailed = TRUE;
+@@ -560,7 +636,7 @@ int main(int argc, char** argv) {
+         catch (...) { outcome = 9; }
+         p.active = false;
+         verifyCase(id, outcome, result);
+-        check(p.headerReached == (outcome == AtHeader || headerReturns));
++        check(p.headerReached == (outcome == AtHeader || outcome == AtOptions || headerReturns));
+         if (record || !p.ok) {
+             // Die Spur hält den Besitz vor der Bereinigung durch den Prüfer fest.
+             std::printf("case=%u physical=%llu faults=%u header=%zu outcome=%u result=%u ok=%u"
+@@ -595,6 +671,8 @@ int main(int argc, char** argv) {
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
+     else if (effects)
+         std::printf("input: %u rejected substitutions\n", runs);
++    else if (preflight)
++        std::printf("input: destructive state starts after the valid header\n");
+     else if (headerReturns)
+         std::printf("input: short header returned and released\n");
+     else

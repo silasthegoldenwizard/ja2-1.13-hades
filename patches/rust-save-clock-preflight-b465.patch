@@ -1,0 +1,426 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index e3ff4867a01d46c22951983052545991d4deede9..220c8e1f9ba42c473c98476b82c20e10bdb7b363 100644
+GIT binary patch
+delta 82
+zcmX^4Ozy)oxrP?T7N!>FEi9LBNGfP6xI6l~#yk7?JA226dj`42J4J@L25U|?IM1Rv
+l{qGGHRldZ$6ovG}+*F0+oc!eMcEy`4K+L*b@g|$bEdc-C9*6({
+
+delta 43
+ycmezHOzz|}xrP?T7N!>FEi9LBFltUO{Kld=UGyf4YP;u679eKb?s=0<{T2YGTM~5u
+
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+index b71541f9787fc12dd166c2620f233c6ecef6d893..2549b604480c66adccd526d1c9a65460f6128eff 100644
+GIT binary patch
+delta 211
+zcmZ3|z`U}Nd4nJS<i;k^dQZO)V<SxkTU!Ma1vNE=;>@bl{4|YFps)p4)DTJ3$=~0{
+z)zJ?ku4&E7Ra}x-l9?QzSX`W1RH6~$>FXLF;OOGw>F4eg8R8lYGS$ccWPrOPP|DfI
+v-`P7p+%w2E9xlynW~8~<li#g)@`WY=QLM@)3pA@u{?){VU3RlTvxqGKZhJmE
+
+delta 108
+zcmZ44$h@S1d4nJS=2!fV#S+DtRjK)D8czQHKCX^_nhLhI3Wf@5Y6_Fr@ryHQT2Gd4
+uRxmI#0*OFXdL<gUmZj#EIOpUiXFFAvq!xoUA-EcvlLMO7Ht%kJX9ECHZzIeA
+
+diff --git a/Strategic/Game Clock.h b/Strategic/Game Clock.h
+index b73baa7aa8997b35bd0cd796e9f7b7ec740bb12c..01f5c7ac8b503b65f6f3aaf04d9b9571659d3d7a 100644
+GIT binary patch
+delta 120
+zcmezF@XT?8AZvDVeqM1&YDGbjf~Q}Iv5|tiqpxecvyZ>CcYL^KkZZhCWQc39f-Nr>
+zr-g!+LUCqQYJQpqSgEFhwt_K2EEFhc0TMGuh&lQD`?xy#fkcfAtT*$rW=R78%6B4H
+
+delta 12
+TcmaFn_}yWHAnWD^)--7VCJzMO
+
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 13fd14b..214c4e3 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -727,6 +727,8 @@ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --ta
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
+ add_test(NAME save.input_tactical_short COMMAND p710_native_save_input_tests --tactical-short)
+ add_test(NAME save.input_tactical_entry COMMAND p710_native_save_input_tests --tactical-entry)
++add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)
++add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+index 4baf571..d08114c 100644
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -6,6 +6,7 @@
+ #include "GameVersion.h"
+ #include "SaveLoadScreen.h"
+ #include "SaveLoadGame.h"
++#include "Game Clock.h"
+ #include "Timer Control.h"
+ #include "Text.h"
+ #include "FileMan.h"
+@@ -45,6 +46,24 @@ constexpr std::size_t headerBytes = sizeof(SAVED_GAME_HEADER);
+ constexpr std::size_t allocationLimit = 65537;
+ static_assert(CHAR_BIT == 8 && sizeof(std::size_t) == 8 && sizeof(UINT32) == 4);
+ static_assert(headerBytes > 1 && headerBytes < allocationLimit - 1);
++struct ClockPiece { const char* label; INT32 size; };
++constexpr ClockPiece clockPieces[] = {
++    {"TimeCompressMode", 4}, {"gubClockResolution", 1}, {"gfGamePaused", 1},
++    {"gfTimeInterrupt", 1}, {"fSuperCompression", 1}, {"guiGameClock", 4},
++    {"guiGameSecondsPerRealSecond", 4}, {"ubAmbientLightLevel", 1},
++    {"guiEnvTime", 4}, {"guiEnvDay", 4}, {"gubEnvLightValue", 1},
++    {"guiTimeOfLastEventQuery", 4}, {"gfLockPauseState", 1},
++    {"gfPauseDueToPlayerGamePause", 1}, {"gfResetAllPlayerKnowsEnemiesFlags", 1},
++    {"gfTimeCompressionOn", 1}, {"guiPreviousGameClock", 4},
++    {"guiLockPauseStateLastReasonId", 4}, {"gubUnusedTimePadding", 20},
++};
++constexpr INT32 clockBytes()
++{
++    INT32 bytes = 0;
++    for (const auto& piece : clockPieces) bytes += piece.size;
++    return bytes;
++}
++static_assert(clockBytes() == GAME_CLOCK_WIRE_BYTES);
+ enum Fault : unsigned { OpenFail = 1, Short = 2, SizeThrow = 4, ReadThrow = 8,
+                         CloseThrow = 16, NoMemory = 32, Excess = 64,
+                         UnderCount = 128, OverCount = 256, FalseRead = 512 };
+@@ -68,11 +87,11 @@ enum Event : unsigned {
+     OpenIn = 20, BackendOpen, OpenOut, SizeIn, BackendSize, SizeOut, SizeError,
+     Allocate, AllocNull, ReadIn, BackendRead, ReadOut, ReadError, Release,
+     CloseIn, BackendClose, CloseOut, CloseError, Header, Options, Profile, Tactical,
+-    TacticalReader, UnexpectedBackend
++    TacticalReader, ClockReader, UnexpectedBackend
+ };
+ enum Stop : unsigned {
+     AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions, AtCommit,
+-    AtTacticalReader
++    AtTacticalReader, AtClockReader
+ };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+@@ -81,7 +100,7 @@ struct Probe {
+     bool headerReached{}, allocationSeen{}, readSeen{}, countSeen{};
+     unsigned headerRead{}, advanced{};
+     unsigned capacityCalls{}, lengthCalls{}, injected{};
+-    unsigned depth{}, world{}, used{}, backendCloses{}, allocations{}, frees{};
++    unsigned depth{}, world{}, used{}, backendCloses{}, allocations{}, frees{}, clockFields{};
+     HWFILE handle{};
+     UINT32 logical{}, requested{}, published{};
+     std::uint64_t delivered{};
+@@ -93,7 +112,8 @@ struct Probe {
+ Probe p;
+ unsigned mutation, totalCapacity, totalLength;
+ enum class Scenario { Ordinary, InvalidOptions, Commit, Inventory, Attachment, Version, OldCommit,
+-                      TacticalReject, TacticalShort109, TacticalShort110, TacticalEntry };
++                      TacticalReject, TacticalShort109, TacticalShort110, TacticalEntry,
++                      ClockShort109, ClockShort110, ClockEntry };
+ Scenario scenario;
+ bool headerReturns, headerPasses, optionsPasses, semanticMutation;
+ unsigned preflightCalls, messageCalls, semanticInjections;
+@@ -152,9 +172,9 @@ void world(unsigned event) {
+     check(++p.world == event);
+     mark(event);
+     if ((scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+-         scenario == Scenario::TacticalEntry) && event == 1) {
++         scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry) && event == 1) {
+         check(LastLoadAttemptPreservedCurrentState() == FALSE);
+-        if (scenario != Scenario::TacticalEntry) throw AtCommit;
++        if (scenario != Scenario::TacticalEntry && scenario != Scenario::ClockEntry) throw AtCommit;
+     }
+ }
+ struct Forwarding {
+@@ -218,6 +238,12 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+     if (scenario == Scenario::TacticalShort110)
+         spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 1, 0};
++    if (scenario == Scenario::ClockShort109)
++        spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 4
++            + GAME_CLOCK_WIRE_BYTES - 1, 0};
++    if (scenario == Scenario::ClockShort110)
++        spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8)
++            + GAME_CLOCK_WIRE_BYTES - 1, 0};
+     check(p.spec.physical == spec.physical && p.spec.faults == spec.faults);
+     const auto fault = [&](unsigned bit) { return (spec.faults & bit) != 0; };
+ 
+@@ -353,14 +379,17 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         if (headerPasses) {
+             check(enough);
+             const bool noFrontOptions = scenario == Scenario::Version || scenario == Scenario::OldCommit ||
+-                scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110;
++                scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
++                scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110;
+             if (!noFrontOptions)
+                 emit(Options);
+             if (scenario == Scenario::Inventory)
+                 emit(Profile);
+             if (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+                 scenario == Scenario::TacticalReject || scenario == Scenario::TacticalShort109 ||
+-                scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry)
++                scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
++                scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
++                scenario == Scenario::ClockEntry)
+                 emit(Tactical);
+             if (scenario == Scenario::Commit || scenario == Scenario::OldCommit) {
+                 emit(1);
+@@ -369,6 +398,10 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+                 for (unsigned event = 1; event <= 12; ++event) emit(event);
+                 emit(TacticalReader);
+                 expectedOutcome = AtTacticalReader;
++            } else if (scenario == Scenario::ClockEntry) {
++                for (unsigned event = 1; event <= 12; ++event) emit(event);
++                emit(ClockReader);
++                expectedOutcome = AtClockReader;
+             } else if (scenario == Scenario::InvalidOptions) {
+                 expectedOutcome = AtOptions;
+             }
+@@ -379,8 +412,9 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+     }();
+ 
+     const bool committed = scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+-        scenario == Scenario::TacticalEntry;
+-    const unsigned expectedWorld = scenario == Scenario::TacticalEntry ? 12u : (committed ? 1u : 0u);
++        scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
++    const unsigned expectedWorld = scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry
++        ? 12u : (committed ? 1u : 0u);
+     check(p.used == pos && p.world == expectedWorld && !p.active && !p.depth);
+     check(outcome == expectedOutcome && result == 0);
+     check((p.handle != 0) == opened && p.backendOwned == owned);
+@@ -413,13 +447,22 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+               gubSaveGameLoc == 0 &&
+               gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME) &&
+               std::memcmp(&gGameOptions, &optionsSentinel, sizeof(gGameOptions)) == 0);
++    } else if (scenario == Scenario::ClockEntry) {
++        check(gfDontStartTransitionFromLaptop == TRUE && gpCustomizableTimerCallback == nullptr &&
++              gubSaveGameLoc == 0 &&
++              (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0 &&
++              std::memcmp(&gGameOptions, &optionsSentinel, sizeof(gGameOptions)) == 0);
+     } else {
+         check(gameStatePreserved());
+     }
++    check(p.clockFields == (scenario == Scenario::ClockEntry
++        ? sizeof clockPieces / sizeof *clockPieces : 0u));
+     check(LastLoadAttemptPreservedCurrentState() == (committed ? FALSE : TRUE));
+     const unsigned expectedTactical = scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+         scenario == Scenario::TacticalReject || scenario == Scenario::TacticalShort109 ||
+-        scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ? 1u : 0u;
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
++        scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
++        scenario == Scenario::ClockEntry ? 1u : 0u;
+     check(tacticalCalls == expectedTactical);
+ #ifdef P710_RUST_SAVE
+     check(tacticalRustCalls == expectedTactical);
+@@ -432,6 +475,8 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         if (scenario == Scenario::Version || scenario == Scenario::OldCommit) expectedVersion = 64;
+         if (scenario == Scenario::TacticalShort109) expectedVersion = 109;
+         if (scenario == Scenario::TacticalShort110) expectedVersion = 110;
++        if (scenario == Scenario::ClockShort109) expectedVersion = 109;
++        if (scenario == Scenario::ClockShort110) expectedVersion = 110;
+         check(attempt.fHeaderAvailable == TRUE && attempt.uiSavedGameVersion == expectedVersion);
+         check(attempt.fOptionsAvailable == (scenario == Scenario::InvalidOptions ? FALSE : TRUE));
+         if (attempt.fOptionsAvailable) {
+@@ -468,16 +513,18 @@ extern "C" uint32_t __wrap_ja2_save_read(
+     }
+     if (p.active) {
+         const bool oldVersion = scenario == Scenario::OldCommit ||
+-            scenario == Scenario::TacticalShort109;
++            scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+         const int expected = static_cast<int>(sizeof(TacticalStatusType) +
+             2 * sizeof(INT16) + sizeof(INT8) -
+-            (oldVersion ? 4 : 0));
++            (oldVersion ? 4 : 0) + GAME_CLOCK_WIRE_BYTES);
+         const bool optionsInFront = scenario == Scenario::Commit ||
+-            scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry;
++            scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry ||
++            scenario == Scenario::ClockEntry;
+         const uintptr_t offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
+         if (size == expected && current == start + offset) {
+             const bool shortBuffer = scenario == Scenario::TacticalShort109 ||
+-                scenario == Scenario::TacticalShort110;
++                scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort109 ||
++                scenario == Scenario::ClockShort110;
+             check(total == static_cast<int32_t>(p.logical) && hasDestination == 1 &&
+                   value == (shortBuffer ? 0u : 1u));
+             ++tacticalRustCalls;
+@@ -541,13 +588,15 @@ extern "C" uint32_t __wrap_ja2_save_load_preflight(
+         check(inventory == INVENTORY_OLD && attachment == ATTACHMENT_OLD && squad == 6
+               && version == 64 && resolution == _1024x768 && profile == 1
+               && cheat == (scenario == Scenario::OldCommit));
+-    else if (scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110)
++    else if (scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
++             scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110)
+         check(inventory == INVENTORY_OLD && attachment == ATTACHMENT_OLD && squad == 6
+-              && version == (scenario == Scenario::TacticalShort109 ? 109u : 110u)
++              && version == (scenario == Scenario::TacticalShort109 ||
++                              scenario == Scenario::ClockShort109 ? 109u : 110u)
+               && resolution == _1024x768 && profile == 1 && cheat == 0);
+     else
+         check((scenario == Scenario::Commit || scenario == Scenario::TacticalReject ||
+-               scenario == Scenario::TacticalEntry) &&
++               scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry) &&
+               inventory == INVENTORY_OLD
+               && attachment == ATTACHMENT_OLD && squad == 6
+               && version == MOVED_GENERAL_INFO && resolution == _1024x768
+@@ -576,19 +625,21 @@ extern "C" BOOLEAN __wrap__Z20ValidateDataInBufferPcS_ii(
+     if (!p.active)
+         return __real__Z20ValidateDataInBufferPcS_ii(cursor, start, total, size);
+     const bool oldVersion = scenario == Scenario::OldCommit ||
+-        scenario == Scenario::TacticalShort109;
++        scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+     const bool optionsInFront = scenario == Scenario::Commit ||
+-        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry;
++        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry ||
++        scenario == Scenario::ClockEntry;
+     const auto offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
+     const INT32 expected = sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) -
+-        (oldVersion ? 4 : 0);
++        (oldVersion ? 4 : 0) + GAME_CLOCK_WIRE_BYTES;
+     check(p.headerReached && p.world == 0 && gameStatePreserved() &&
+           LastLoadAttemptPreservedCurrentState() == TRUE && start == reinterpret_cast<CHAR8*>(p.buffer) &&
+           cursor == start + offset && total == static_cast<INT32>(p.logical) &&
+           size == expected);
+     const BOOLEAN result = __real__Z20ValidateDataInBufferPcS_ii(cursor, start, total, size);
+     const bool shortBuffer = scenario == Scenario::TacticalShort109 ||
+-        scenario == Scenario::TacticalShort110;
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort109 ||
++        scenario == Scenario::ClockShort110;
+     check(result == (shortBuffer ? FALSE : TRUE));
+     ++tacticalCalls;
+     mark(Tactical);
+@@ -735,6 +786,37 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+         mark(TacticalReader);
+         throw AtTacticalReader;
+     }
++    if (scenario == Scenario::ClockEntry && label &&
++        (p.clockFields != 0 || std::strcmp(label, clockPieces[0].label) == 0)) {
++        const auto count = sizeof clockPieces / sizeof *clockPieces;
++        check(p.clockFields < count);
++        const unsigned field = p.clockFields < count ? p.clockFields : 0;
++        INT32 clockOffset = 0;
++        for (unsigned i = 0; i < field; ++i) clockOffset += clockPieces[i].size;
++        const INT32 tacticalBytes = sizeof(TacticalStatusType) +
++            2 * sizeof(INT16) + sizeof(INT8);
++        const auto offset = headerBytes + sizeof(GAME_OPTIONS) + tacticalBytes + clockOffset;
++        check(p.headerReached && p.world == 12 && tacticalCalls == 1 &&
++              LastLoadAttemptPreservedCurrentState() == FALSE &&
++              std::strcmp(label, clockPieces[field].label) == 0 &&
++              destination != nullptr && length == clockPieces[field].size &&
++              gpLoadBufferStart == reinterpret_cast<char*>(p.buffer) &&
++              cursor == gpLoadBufferStart + offset &&
++              giLoadBufferSize == static_cast<int>(p.logical) &&
++              guiCurrentSaveGameVersion == MOVED_GENERAL_INFO &&
++              gfBufferLoadFailed == FALSE);
++        const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(
++            destination, cursor, length, label);
++        check(result == TRUE && cursor == gpLoadBufferStart + offset + length &&
++              gfBufferLoadFailed == FALSE);
++        ++p.clockFields;
++        if (p.clockFields == count) {
++            check(clockOffset + length == GAME_CLOCK_WIRE_BYTES);
++            mark(ClockReader);
++            throw AtClockReader;
++        }
++        return result;
++    }
+     return __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
+ }
+ 
+@@ -790,10 +872,12 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
+             std::memset(destination, 0, headerBytes);
+             auto* header = static_cast<SAVED_GAME_HEADER*>(destination);
+             header->uiSavedGameVersion = scenario == Scenario::Version || scenario == Scenario::OldCommit
+-                ? 64 : (scenario == Scenario::TacticalShort109 ? 109 :
+-                    (scenario == Scenario::TacticalShort110 ? 110 : MOVED_GENERAL_INFO));
++                ? 64 : (scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109
++                    ? 109 : (scenario == Scenario::TacticalShort110 ||
++                        scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO));
+             header->sInitialGameOptions.ubInventorySystem =
+-                scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110
++                scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
++                scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+                     ? INVENTORY_OLD : INVENTORY_NEW;
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
+             return TRUE;
+@@ -848,15 +932,18 @@ int main(int argc, char** argv) {
+     const bool tacticalReject = argc == 2 && !std::strcmp(argv[1], "--tactical-reject");
+     const bool tacticalShort = argc == 2 && !std::strcmp(argv[1], "--tactical-short");
+     const bool tacticalEntry = argc == 2 && !std::strcmp(argv[1], "--tactical-entry");
++    const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
++    const bool clockEntry = argc == 2 && !std::strcmp(argv[1], "--clock-entry");
+     const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+     headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
+     headerPasses = preflight || commit || semantic || semanticEffects || tacticalReject ||
+-        tacticalShort || tacticalEntry;
+-    optionsPasses = commit || semantic || semanticEffects || tacticalReject || tacticalEntry;
++        tacticalShort || tacticalEntry || clockShort || clockEntry;
++    optionsPasses = commit || semantic || semanticEffects || tacticalReject || tacticalEntry ||
++        clockEntry;
+     semanticMutation = semanticEffects;
+     if (argc != 1 && !record && !dispatch && !effects && !preflight
+         && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject &&
+-        !tacticalShort && !tacticalEntry &&
++        !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+     if (dispatch || effects || semanticEffects) return 2;
+@@ -909,18 +996,21 @@ int main(int argc, char** argv) {
+     };
+     const unsigned runs = semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (tacticalShort ? 2u : (headerReturns || preflight || commit || tacticalReject || tacticalEntry
++        : (tacticalShort || clockShort ? 2u :
++            (headerReturns || preflight || commit || tacticalReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
+         scenario = semantic || semanticEffects ? semanticScenarios[iCase] :
+             (tacticalShort ? (iCase ? Scenario::TacticalShort110 : Scenario::TacticalShort109) :
+-                (preflight ? Scenario::InvalidOptions : (commit ? Scenario::Commit :
+-                    (tacticalReject ? Scenario::TacticalReject :
+-                        (tacticalEntry ? Scenario::TacticalEntry : Scenario::Ordinary)))));
++                (clockShort ? (iCase ? Scenario::ClockShort110 : Scenario::ClockShort109) :
++                    (preflight ? Scenario::InvalidOptions : (commit ? Scenario::Commit :
++                        (tacticalReject ? Scenario::TacticalReject :
++                            (tacticalEntry ? Scenario::TacticalEntry :
++                                (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary)))))));
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject ||
+-            tacticalShort || tacticalEntry
++            tacticalShort || tacticalEntry || clockShort || clockEntry
+                 ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
+         mutation = effects ? iCase + 1 : 0;
+         preflightCalls = 0;
+@@ -934,6 +1024,12 @@ int main(int argc, char** argv) {
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+         if (scenario == Scenario::TacticalShort110)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 1, 0};
++        if (scenario == Scenario::ClockShort109)
++            p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 4
++                + GAME_CLOCK_WIRE_BYTES - 1, 0};
++        if (scenario == Scenario::ClockShort110)
++            p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8)
++                + GAME_CLOCK_WIRE_BYTES - 1, 0};
+         std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
+         gbSaveGameArray[0] = TRUE;
+         optionsSentinel = {};
+@@ -953,12 +1049,14 @@ int main(int argc, char** argv) {
+         giLoadBufferSize = -217;
+         gfBufferLoadFailed = TRUE;
+         unsigned outcome = 0, result = 0;
++        is_networked = scenario == Scenario::ClockEntry;
+         p.active = true;
+         try { result = LoadSavedGame(0) != FALSE; }
+         catch (Stop stop) { outcome = stop; }
+         catch (const std::runtime_error&) { outcome = AtExcess; }
+         catch (...) { outcome = 9; }
+         p.active = false;
++        is_networked = false;
+         verifyCase(id, outcome, result);
+         check(p.headerReached == (headerPasses || outcome == AtHeader || headerReturns));
+ #ifdef P710_RUST_SAVE
+@@ -1019,6 +1117,10 @@ int main(int argc, char** argv) {
+         std::printf("input: tactical status truncation rejected at versions 109 and 110\n");
+     else if (tacticalEntry)
+         std::printf("input: tactical status reader keeps validated bounds after teardown\n");
++    else if (clockShort)
++        std::printf("input: game clock truncation rejected at versions 109 and 110\n");
++    else if (clockEntry)
++        std::printf("input: game clock reader consumes the validated 62-byte span after teardown\n");
+     else if (headerReturns)
+         std::printf("input: short header returned and released\n");
+     else

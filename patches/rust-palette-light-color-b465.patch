@@ -1,0 +1,915 @@
+diff --git a/Tactical/Rotting Corpses.cpp b/Tactical/Rotting Corpses.cpp
+index 82d42a2..b3f8e01 100644
+--- a/Tactical/Rotting Corpses.cpp	
++++ b/Tactical/Rotting Corpses.cpp	
+@@ -8,6 +8,7 @@
+ 	#include "worlddef.h"
+ 	#include "worldman.h"
+ 	#include "Rotting Corpses.h"
++	#include "NativePaletteFormat.h"
+ 	#include "Tile Cache.h"
+ 	#include "Isometric Utils.h"
+ 	#include "Animation Control.h"
+@@ -1491,13 +1492,7 @@ UINT16 CreateCorpsePaletteTables( ROTTING_CORPSE *pCorpse )
+ 	SGPPaletteEntry LightPal[256];
+ 
+ 	// create the basic shade table
+-	for ( UINT32 uiCount = 0; uiCount < 256; ++uiCount )
+-	{
+-		// combine the rgb of the light color with the object's palette
+-		LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pCorpse->p8BPPPalette[uiCount].peRed+(UINT16)gpLightColors[0].peRed, 255));
+-		LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pCorpse->p8BPPPalette[uiCount].peGreen+(UINT16)gpLightColors[0].peGreen, 255));
+-		LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pCorpse->p8BPPPalette[uiCount].peBlue+(UINT16)gpLightColors[0].peBlue, 255));
+-	}
++	BuildLitPalette(LightPal, pCorpse->p8BPPPalette, gpLightColors[0]);
+ 
+ 	// build the shade tables
+ 	CreateCorpseShadedPalette( pCorpse, 0, LightPal );
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 71f8ea3..dd73fbb 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -31,8 +31,8 @@
+ #include "LOS.h"
+ #include "Debug Control.h"
+ 
++#include "NativePaletteFormat.h"
+ #ifdef P710_RUST_PALETTE
+-#include "ja2_palette.h"
+ #include <exception>
+ #include <cstddef>
+ #include <cstdlib>
+@@ -238,7 +238,7 @@ UINT32 uiCount;
+ // THIS MUST BE CALLED ONCE ALL SURFACE VIDEO OBJECTS HAVE BEEN LOADED!
+ BOOLEAN SetDefaultWorldLightingColors(void)
+ {
+-	SGPPaletteEntry pPal[2];
++	SGPPaletteEntry pPal[2]{};
+ 
+ 	pPal[0].peRed=0;
+ 	pPal[0].peGreen=0;
+@@ -4666,7 +4666,7 @@ INT32 iCount;
+ UINT8 LightGetColors(SGPPaletteEntry *pPal)
+ {
+ 	if(pPal!=NULL)
+-		memcpy(pPal, &gpOrigLights[0], sizeof(SGPPaletteEntry)*gubNumLightColors);
++		memmove(pPal, &gpOrigLights[0], sizeof(SGPPaletteEntry)*gubNumLightColors);
+ 
+ 	return(gubNumLightColors);
+ }
+@@ -4685,14 +4685,18 @@ extern void SetAllNewTileSurfacesLoaded( BOOLEAN fNew );
+ 
+ BOOLEAN LightSetColors(SGPPaletteEntry *pPal, UINT8 ubNumColors)
+ {
++	if (!pPal || ubNumColors < 1 || ubNumColors > 2) return FALSE;
++#ifdef P710_RUST_PALETTE
++	const auto change = ja2_palette_light_colors(LightRGB(gpLightColors[0]), LightRGB(pPal[0]),
++		ubNumColors == 2 ? LightRGB(pPal[1]) : 0, ubNumColors);
++	if (change.count != ubNumColors) return FALSE;
++	if (change.reload)
++#else
+ 	INT16 sRed, sGreen, sBlue;
+-
+-	Assert( ubNumColors >=1 && ubNumColors <=2 );
+-	Assert( pPal );
+-
+ 	if( pPal[0].peRed != gpLightColors[0].peRed ||
+ 			pPal[0].peGreen != gpLightColors[0].peGreen ||
+ 			pPal[0].peBlue != gpLightColors[0].peBlue )
++#endif
+ 	{	//Set the entire tileset database so that it reloads everything.	It has to because the
+ 		//colors have changed.
+ 		SetAllNewTileSurfacesLoaded( TRUE );
+@@ -4702,11 +4706,21 @@ BOOLEAN LightSetColors(SGPPaletteEntry *pPal, UINT8 ubNumColors)
+ 	DestroyTileShadeTables( );
+ 
+ 	// we will have at least one light color
+-	memcpy(&gpLightColors[0], &pPal[0], sizeof(SGPPaletteEntry));
+-	memcpy(&gpOrigLights[0], &pPal[0], sizeof(SGPPaletteEntry)*2);
+-
++	memmove(gpOrigLights, pPal, sizeof(SGPPaletteEntry) * ubNumColors);
++	memcpy(gpLightColors, gpOrigLights, sizeof(SGPPaletteEntry));
+ 	gubNumLightColors=ubNumColors;
+-
++#ifdef P710_RUST_PALETTE
++	SetLightRGB(gpLightColors[0], change.active[0]);
++	if (ubNumColors == 2)
++	{
++		SetLightRGB(gpLightColors[1], change.active[1]);
++		// Bei gemeinsamem Speicher sieht die zweite Mischung den ersten Schreibvorgang.
++		const auto last = pPal == gpLightColors || pPal == gpLightColors + 1
++			? ja2_palette_light_colors(change.active[0], LightRGB(pPal[0]), LightRGB(pPal[1]), 2).active[2]
++			: change.active[2];
++		SetLightRGB(gpLightColors[2], last);
++	}
++#else
+ 	// if there are two colors, calculate a third palette that is a mix of the two
+ 	if(ubNumColors==2)
+ 	{
+@@ -4728,6 +4742,7 @@ BOOLEAN LightSetColors(SGPPaletteEntry *pPal, UINT8 ubNumColors)
+ 
+ 	}
+ 
++#endif
+ 	BuildTileShadeTables( );
+ 
+ 	// Build all palettes for all soldiers in the world
+@@ -5499,7 +5514,6 @@ BOOLEAN CreateSoldierShadedPalette(SOLDIERTYPE* pSoldier, UINT32 uiBase, SGPPale
+ 
+ UINT16 CreateTilePaletteTables(HVOBJECT pObj, UINT32 uiTileIndex, BOOLEAN fForce )
+ {
+-		UINT32 uiCount;
+ 		SGPPaletteEntry LightPal[256];
+ 		BOOLEAN fLoaded = FALSE;
+ 
+@@ -5517,13 +5531,7 @@ UINT16 CreateTilePaletteTables(HVOBJECT pObj, UINT32 uiTileIndex, BOOLEAN fForce
+ 		}
+ 		if( !fLoaded )
+ 		{ //This is expensive as hell to call!
+-			for(uiCount=0; uiCount < 256; uiCount++)
+-			{
+-				// combine the rgb of the light color with the object's palette
+-				LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peRed+(UINT16)gpLightColors[0].peRed, 255));
+-				LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peGreen+(UINT16)gpLightColors[0].peGreen, 255));
+-				LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peBlue+(UINT16)gpLightColors[0].peBlue, 255));
+-			}
++			BuildLitPalette(LightPal, pObj->pPaletteEntry, gpLightColors[0]);
+ 			// build the shade tables
+ 			CreateObjectPalette(pObj, 0, LightPal);
+ 
+@@ -5543,21 +5551,11 @@ UINT16 CreateTilePaletteTables(HVOBJECT pObj, UINT32 uiTileIndex, BOOLEAN fForce
+ 		if(gubNumLightColors==2)
+ 		{
+ 			// build the second light's palette and table
+-			for(uiCount=0; uiCount < 256; uiCount++)
+-			{
+-				LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peRed+(UINT16)gpLightColors[1].peRed, 255));
+-				LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peGreen+(UINT16)gpLightColors[1].peGreen, 255));
+-				LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peBlue+(UINT16)gpLightColors[1].peBlue, 255));
+-			}
++			BuildLitPalette(LightPal, pObj->pPaletteEntry, gpLightColors[1]);
+ 			CreateObjectPalette(pObj, 16, LightPal);
+ 
+ 			// build a table that is a mix of the first two
+-			for(uiCount=0; uiCount < 256; uiCount++)
+-			{
+-				LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peRed+(UINT16)gpLightColors[2].peRed, 255));
+-				LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peGreen+(UINT16)gpLightColors[2].peGreen, 255));
+-				LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pObj->pPaletteEntry[uiCount].peBlue+(UINT16)gpLightColors[2].peBlue, 255));
+-			}
++			BuildLitPalette(LightPal, pObj->pPaletteEntry, gpLightColors[2]);
+ 			CreateObjectPalette(pObj, 32, LightPal);
+ 		}
+ 
+@@ -5573,16 +5571,9 @@ UINT16 CreateTilePaletteTables(HVOBJECT pObj, UINT32 uiTileIndex, BOOLEAN fForce
+ UINT16 CreateSoldierPaletteTables(SOLDIERTYPE *pSoldier, UINT32 uiType)
+ {
+ 	SGPPaletteEntry LightPal[256];
+-	UINT32 uiCount;
+ 
+ 	// create the basic shade table
+-	for(uiCount=0; uiCount < 256; uiCount++)
+-	{
+-		// combine the rgb of the light color with the object's palette
+-		LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peRed+(UINT16)gpLightColors[0].peRed, 255));
+-		LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peGreen+(UINT16)gpLightColors[0].peGreen, 255));
+-		LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peBlue+(UINT16)gpLightColors[0].peBlue, 255));
+-	}
++	BuildLitPalette(LightPal, pSoldier->p8BPPPalette, gpLightColors[0]);
+ 	// build the shade tables
+ 	CreateSoldierShadedPalette(pSoldier, 0, LightPal);
+ 
+@@ -5590,21 +5581,11 @@ UINT16 CreateSoldierPaletteTables(SOLDIERTYPE *pSoldier, UINT32 uiType)
+ 	if(gubNumLightColors==2)
+ 	{
+ 		// build the second light's palette and table
+-		for(uiCount=0; uiCount < 256; uiCount++)
+-		{
+-			LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peRed+(UINT16)gpLightColors[1].peRed, 255));
+-			LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peGreen+(UINT16)gpLightColors[1].peGreen, 255));
+-			LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peBlue+(UINT16)gpLightColors[1].peBlue, 255));
+-		}
++		BuildLitPalette(LightPal, pSoldier->p8BPPPalette, gpLightColors[1]);
+ 		CreateSoldierShadedPalette(pSoldier, 16, LightPal);
+ 
+ 		// build a table that is a mix of the first two
+-		for(uiCount=0; uiCount < 256; uiCount++)
+-		{
+-			LightPal[uiCount].peRed=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peRed+(UINT16)gpLightColors[2].peRed, 255));
+-			LightPal[uiCount].peGreen=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peGreen+(UINT16)gpLightColors[2].peGreen, 255));
+-			LightPal[uiCount].peBlue=(UINT8)(__min((UINT16)pSoldier->p8BPPPalette[uiCount].peBlue+(UINT16)gpLightColors[2].peBlue, 255));
+-		}
++		BuildLitPalette(LightPal, pSoldier->p8BPPPalette, gpLightColors[2]);
+ 		CreateSoldierShadedPalette(pSoldier, 32, LightPal);
+ 	}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 619b17c..314062b 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2768,6 +2768,33 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_color_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_color_tests.cpp")
++target_link_libraries(p710_native_light_color_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z14SetRenderFlagsj
++    _Z20BuildTileShadeTablesv
++    _Z22DestroyTileShadeTablesv
++    _Z27RebuildAllCorpseShadeTablesv
++    _Z27SetAllNewTileSurfacesLoadedh
++    _Z28RebuildAllSoldierShadeTablesv
++    _Z14LoadShadeTableP12TAG_HVOBJECTj
++    _Z14SaveShadeTableP12TAG_HVOBJECTj
++    Create16BPPPaletteShaded)
++  target_link_options(p710_native_light_color_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME images.light_color COMMAND p710_native_light_color_tests --matrix)
++add_test(NAME images.light_color_guards COMMAND p710_native_light_color_tests --guards)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_light_color_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_light_color_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_light_color_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_light_color_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_light_colors" "LINKER:--wrap=ja2_palette_lit_palette")
++  add_test(NAME images.light_color_abi COMMAND p710_native_light_color_tests --abi)
++  add_test(NAME images.light_color_dispatch COMMAND p710_native_light_color_tests --dispatch)
++endif()
++
+ add_executable(p710_native_wall_pass_tests "${P710_ENGINE_ROOT}/tests/native-core/native_wall_pass_tests.cpp")
+ target_link_libraries(p710_native_wall_pass_tests PRIVATE p710_engine_contract)
+ target_compile_options(p710_native_wall_pass_tests PRIVATE -ffunction-sections -fdata-sections)
+diff --git a/sgp/ImagePalette.cpp b/sgp/ImagePalette.cpp
+index 4018f47..202b41f 100644
+--- a/sgp/ImagePalette.cpp
++++ b/sgp/ImagePalette.cpp
+@@ -8,9 +8,7 @@
+ #include <type_traits>
+ #include "himage.h"
+ #include "vobject_types.h"
+-#ifdef P710_RUST_PALETTE
+ #include "NativePaletteFormat.h"
+-#endif
+ #ifdef _WIN32
+ #include "DEBUG.H"
+ #else
+@@ -41,11 +39,6 @@ static_assert(sizeof(SGPPaletteEntry) == 4 && offsetof(SGPPaletteEntry, peRed) =
+ 	offsetof(SGPPaletteEntry, peGreen) == 1 && offsetof(SGPPaletteEntry, peBlue) == 2 &&
+ 	offsetof(SGPPaletteEntry, peFlags) == 3);
+ 
+-static constexpr std::uint32_t RustRGBValue(UINT8 red, UINT8 green, UINT8 blue)
+-{
+-	return std::uint32_t{red} | (std::uint32_t{green} << 8) | (std::uint32_t{blue} << 16);
+-}
+-
+ static Ja2PaletteColors PackRustPalette(const SGPPaletteEntry *pPalette)
+ {
+ 	Ja2PaletteColors colors;
+@@ -53,13 +46,37 @@ static Ja2PaletteColors PackRustPalette(const SGPPaletteEntry *pPalette)
+ #pragma clang loop vectorize(disable) interleave(disable)
+ 	for (std::size_t index = 0; index < 256; ++index)
+ 	{
+-		const auto &entry = pPalette[index];
+-		colors.values[index] = RustRGBValue(entry.peRed, entry.peGreen, entry.peBlue);
++		colors.values[index] = LightRGB(pPalette[index]);
+ 	}
+ 	return colors;
+ }
+ #endif
+ 
++void BuildLitPalette(SGPPaletteEntry (&target)[256], const SGPPaletteEntry* source,
++                     const SGPPaletteEntry& light)
++{
++#ifdef P710_RUST_PALETTE
++    const auto palette = ja2_palette_lit_palette(PackRustPalette(source), LightRGB(light));
++    for (unsigned i = 0; i < 256; ++i)
++    {
++        SetLightRGB(target[i], palette.values[i]);
++        target[i].peFlags = 0;
++    }
++#else
++    const auto red = light.peRed, green = light.peGreen, blue = light.peBlue;
++    const auto add = [](UINT8 a, UINT8 b) -> UINT8 {
++        return static_cast<UINT8>(std::min<unsigned>(a + b, 255));
++    };
++    for (unsigned i = 0; i < 256; ++i)
++    {
++        target[i].peRed = add(source[i].peRed, red);
++        target[i].peGreen = add(source[i].peGreen, green);
++        target[i].peBlue = add(source[i].peBlue, blue);
++        target[i].peFlags = 0;
++    }
++#endif
++}
++
+ void ConfigureRGB565ImageFormat()
+ {
+     gusAlphaMask = 0;
+diff --git a/sgp/NativePaletteFormat.h b/sgp/NativePaletteFormat.h
+index 71b4dc8..2ea6ddd 100644
+--- a/sgp/NativePaletteFormat.h
++++ b/sgp/NativePaletteFormat.h
+@@ -3,8 +3,28 @@
+ #include "himage.h"
+ #ifdef P710_RUST_PALETTE
+ #include "ja2_palette.h"
++#include <cstddef>
++#include <cstdint>
++
++static_assert(sizeof(Ja2LightColors) == 16 && alignof(Ja2LightColors) == 4);
++static_assert(offsetof(Ja2LightColors, reload) == 12 && offsetof(Ja2LightColors, count) == 13);
++
++inline std::uint32_t LightRGB(const SGPPaletteEntry& entry)
++{
++    return std::uint32_t{entry.peRed} | (std::uint32_t{entry.peGreen} << 8) | (std::uint32_t{entry.peBlue} << 16);
++}
++
++inline void SetLightRGB(SGPPaletteEntry& entry, std::uint32_t value)
++{
++    entry.peRed = static_cast<UINT8>(value);
++    entry.peGreen = static_cast<UINT8>(value >> 8);
++    entry.peBlue = static_cast<UINT8>(value >> 16);
++}
+ #endif
+ 
++void BuildLitPalette(SGPPaletteEntry (&target)[256], const SGPPaletteEntry* source,
++                     const SGPPaletteEntry& light);
++
+ inline bool UseRustRGB565Palette()
+ {
+ 	return gusAlphaMask == 0 && gusRedMask == 0xf800 && gusGreenMask == 0x07e0 &&
+diff --git a/tests/native-core/native_light_color_tests.cpp b/tests/native-core/native_light_color_tests.cpp
+new file mode 100644
+index 0000000..8049955
+--- /dev/null
++++ b/tests/native-core/native_light_color_tests.cpp
+@@ -0,0 +1,567 @@
++#include "native_crt.h"
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstddef>
++#include <initializer_list>
++
++#include "worlddef.h"
++#include "renderworld.h"
++#include "Soldier Control.h"
++#include "Rotting Corpses.h"
++#include "lighting.h"
++#include "Overhead.h"
++#include "Shade Table Util.h"
++#include "MemMan.h"
++#include "himage.h"
++
++extern UINT16 gusShadeLevels[16][3];
++extern SGPPaletteEntry gpOrigLights[2];
++
++extern "C" UINT16* __real_Create16BPPPaletteShaded(
++    SGPPaletteEntry*, UINT32, UINT32, UINT32, BOOLEAN);
++
++namespace {
++[[noreturn]] void fail(int line, const char* expr) {
++    std::fprintf(stderr, "Zeile %d: %s\n", line, expr);
++    std::exit(1);
++}
++#define CHECK(e) do { if (!(e)) fail(__LINE__, #e); } while (false)
++
++SGPPaletteEntry rgb(unsigned r, unsigned g, unsigned b, unsigned f = 0) {
++    SGPPaletteEntry p{};
++    p.peRed = r; p.peGreen = g; p.peBlue = b; p.peFlags = f;
++    return p;
++}
++bool sameRGB(const SGPPaletteEntry& a, const SGPPaletteEntry& b) {
++    return a.peRed == b.peRed && a.peGreen == b.peGreen && a.peBlue == b.peBlue;
++}
++bool same(const SGPPaletteEntry& a, const SGPPaletteEntry& b) {
++    return sameRGB(a, b) && a.peFlags == b.peFlags;
++}
++
++char events[6];
++unsigned nEvents;
++bool setting;
++void event(char c) {
++    CHECK(setting && nEvents < sizeof events);
++    events[nEvents++] = c;
++}
++
++
++SGPPaletteEntry model[3];
++UINT16 scales[16][3];
++unsigned half[256], thirty[256], seventy[256];
++
++void weights(unsigned (&table)[256], unsigned step) {
++    // Überträge zählen, ohne die Division der Engine zu wiederholen.
++    unsigned whole = 0, remainder = 0;
++    for (auto& v : table) {
++        v = whole;
++        remainder += step;
++        if (remainder >= 100) { remainder -= 100; ++whole; }
++    }
++}
++SGPPaletteEntry mix(const SGPPaletteEntry& a, const SGPPaletteEntry& b,
++                    const unsigned* x, const unsigned* y, unsigned flags) {
++    return rgb(x[a.peRed] + y[b.peRed], x[a.peGreen] + y[b.peGreen],
++               x[a.peBlue] + y[b.peBlue], flags);
++}
++void recordByte(unsigned);
++void recordColor(const SGPPaletteEntry& p) {
++    recordByte(p.peRed); recordByte(p.peGreen); recordByte(p.peBlue); recordByte(p.peFlags);
++}
++void lights(SGPPaletteEntry a, SGPPaletteEntry b, UINT8 count) {
++    SGPPaletteEntry input[2]{a, b};
++    const char* order = sameRGB(a, model[0]) ? "DBSCR" : "NDBSCR";
++    nEvents = 0;
++    setting = true;
++    CHECK(LightSetColors(input, count) == TRUE);
++    setting = false;
++    CHECK(nEvents == std::strlen(order));
++    CHECK(std::memcmp(events, order, nEvents) == 0);
++    CHECK(same(input[0], a) && same(input[1], b));
++
++    model[0] = a;
++    if (count == 2) {
++        model[1] = mix(a, b, half, half, model[1].peFlags);
++        model[2] = mix(a, b, thirty, seventy, model[2].peFlags);
++    }
++    for (unsigned i = 0; i < 3; ++i) CHECK(same(gpLightColors[i], model[i]));
++    const auto untouched = rgb(61, 97, 131, 157);
++    SGPPaletteEntry out[2]{untouched, untouched};
++    CHECK(LightGetColors(nullptr) == count);
++    CHECK(LightGetColors(out) == count);
++    CHECK(same(out[0], a) && same(gpOrigLights[0], a));
++    if (count == 2) {
++        CHECK(same(out[1], b) && same(gpOrigLights[1], b));
++    } else {
++        CHECK(same(out[1], untouched));
++    }
++    recordByte(count);
++    for (unsigned i = 0; i < count; ++i) recordColor(out[i]);
++    for (const auto& color : gpLightColors) recordColor(color);
++
++}
++
++UINT16 cache[16][256], inactive[256];
++UINT16 cacheWord(unsigned level, unsigned i) {
++    return static_cast<UINT16>(0x8123u + 911u * level + 37u * i);
++}
++unsigned add(unsigned p, unsigned light) {
++    return p > 255u - light ? 255u : p + light;
++}
++
++struct TileIO {
++    HVOBJECT object = nullptr;
++    const char* order = "";
++    bool hit = false;
++};
++constexpr UINT32 tileIndex = 37;
++struct Probe {
++    SGPPaletteEntry input[3][256]{};
++    UINT16 snapshot[48][256]{};
++    UINT16* expected[48]{};
++    UINT16** slots = nullptr;
++    TileIO tile{};
++#ifdef P710_TEST_RUST_PALETTE
++    const SGPPaletteEntry* source = nullptr;
++    unsigned lit = 0;
++#endif
++    unsigned next = 0, end = 0, io = 0;
++    int failAt = -1;
++};
++Probe* active;
++
++bool recording;
++std::uint64_t digest = UINT64_C(14695981039346656037);
++unsigned byteCount, tableCount, caseCount;
++
++void recordByte(unsigned v) {
++    CHECK(v <= 255 && byteCount < 2u * 1024u * 1024u);
++    ++byteCount;
++    digest = (digest ^ v) * UINT64_C(1099511628211);
++    if (recording) CHECK(std::fputc(static_cast<int>(v), stdout) != EOF);
++}
++void table(const UINT16* p) {
++    ++tableCount;
++    for (unsigned i = 0; i < 256; ++i) {
++        recordByte(p[i] & 255u);
++        recordByte(p[i] >> 8);
++    }
++}
++Probe& tileEvent(char c, HVOBJECT obj, UINT32 index) {
++    CHECK(active && obj == active->tile.object && index == tileIndex);
++    auto& p = *active;
++    CHECK(p.tile.order[p.io] == c);
++    ++p.io;
++    return p;
++}
++}
++
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 flags) {
++    CHECK(flags == RENDER_FLAG_FULL);
++    event('R');
++}
++extern "C" void __wrap__Z20BuildTileShadeTablesv() {
++    event('B');
++}
++extern "C" void __wrap__Z22DestroyTileShadeTablesv() {
++    event('D');
++}
++extern "C" void __wrap__Z27RebuildAllCorpseShadeTablesv() {
++    event('C');
++}
++extern "C" void __wrap__Z27SetAllNewTileSurfacesLoadedh(BOOLEAN fresh) {
++    CHECK(fresh == TRUE);
++    event('N');
++}
++extern "C" void __wrap__Z28RebuildAllSoldierShadeTablesv() {
++    event('S');
++}
++extern "C" BOOLEAN __wrap__Z14LoadShadeTableP12TAG_HVOBJECTj(
++    HVOBJECT obj, UINT32 index) {
++    auto& p = tileEvent('L', obj, index);
++    CHECK(p.next == 0);
++    if (!p.tile.hit) return FALSE;
++    for (unsigned i = 0; i < 16; ++i) p.slots[i] = p.expected[i] = cache[i];
++    p.next = 16;
++    return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z14SaveShadeTableP12TAG_HVOBJECTj(
++    HVOBJECT obj, UINT32 index) {
++    const auto& p = tileEvent('S', obj, index);
++    CHECK(!p.tile.hit && p.next == 16);
++    for (unsigned i = 0; i < 16; ++i) CHECK(p.slots[i] == p.expected[i]);
++    return TRUE;
++}
++
++extern "C" UINT16* __wrap_Create16BPPPaletteShaded(
++    SGPPaletteEntry* pal, UINT32 r, UINT32 g, UINT32 b, BOOLEAN mono) {
++    CHECK(active && pal);
++    auto& p = *active;
++    CHECK(p.next < p.end && (!p.tile.hit || p.next >= 16));
++    const unsigned slot = p.next++, level = slot % 16;
++    auto* expected = p.input[slot / 16];
++    for (unsigned i = 0; i < 256; ++i) CHECK(sameRGB(pal[i], expected[i]));
++    const auto& s = scales[level];
++    CHECK(r == s[0] && g == s[1] && b == s[2]);
++    CHECK(mono == (level == 0 ? TRUE : FALSE));
++    if (static_cast<int>(slot) == p.failAt) return nullptr;
++
++    auto* result = __real_Create16BPPPaletteShaded(pal, r, g, b, mono);
++    CHECK(result != nullptr);
++    // Gleiche echte Konvertierung, aber mit unabhängig aufgebautem RGB-Eingang.
++    auto* reference = __real_Create16BPPPaletteShaded(
++        expected, s[0], s[1], s[2], level == 0 ? TRUE : FALSE);
++    CHECK(reference != nullptr);
++    for (unsigned i = 0; i < 256; ++i) {
++        CHECK(result[i] == reference[i]);
++        p.snapshot[slot][i] = result[i];
++    }
++    MemFree(reference);
++    p.expected[slot] = result;
++    return result;
++}
++
++namespace {
++template<std::size_t N, class Invoke>
++void exercise(UINT16* (&slots)[N], const SGPPaletteEntry (&palette)[256],
++              unsigned banks, bool log, int failAt, TileIO tile, Invoke invoke) {
++    Probe p{};
++    p.end = 16 * banks;
++    p.slots = slots;
++    p.tile = tile;
++    p.failAt = failAt;
++    CHECK(p.end <= N && N <= 48 && !active);
++    for (unsigned i = 0; i < N; ++i) {
++        slots[i] = p.expected[i] = i < p.end ? nullptr : inactive;
++    }
++    for (unsigned k = 0; k < banks; ++k) {
++        const auto& l = model[k];
++        for (unsigned i = 0; i < 256; ++i) {
++            const auto& a = palette[i];
++            p.input[k][i] = rgb(add(a.peRed, l.peRed), add(a.peGreen, l.peGreen),
++                                add(a.peBlue, l.peBlue));
++        }
++    }
++#ifdef P710_TEST_RUST_PALETTE
++    p.source = palette;
++#endif
++    active = &p;
++    CHECK(invoke() == TRUE);
++    active = nullptr;
++#ifdef P710_TEST_RUST_PALETTE
++    CHECK(p.lit == banks - unsigned(tile.hit));
++#endif
++    CHECK(p.next == p.end && p.io == std::strlen(tile.order));
++    for (unsigned i = 0; i < N; ++i) {
++        CHECK(slots[i] == p.expected[i]);
++        if (tile.hit && i < 16) {
++            if (log) table(slots[i]);
++            for (unsigned j = 0; j < 256; ++j) CHECK(slots[i][j] == cacheWord(i, j));
++        } else if (i < p.end && slots[i]) {
++            for (unsigned j = 0; j < 256; ++j) CHECK(slots[i][j] == p.snapshot[i][j]);
++            if (log) table(slots[i]);
++        }
++    }
++    for (unsigned i = 0; i < N; ++i) {
++        if (i < p.end && !(tile.hit && i < 16) && p.expected[i]) MemFree(p.expected[i]);
++        slots[i] = nullptr;
++    }
++}
++
++void anchors() {
++    for (unsigned a = 0; a < 256; ++a) {
++        for (unsigned b = 0; b < 256; ++b) {
++            lights(rgb(a, (a + 83) & 255, 255 - a, a ^ b),
++                   rgb(b, 255 - b, (b + 49) & 255, b ^ 0xA5), 2);
++        }
++    }
++
++    SGPPaletteEntry pal[256];
++    for (unsigned i = 0; i < 256; ++i)
++        pal[i] = rgb(i, (i + 73) & 255, 255 - i, i ^ 0xC3);
++    ROTTING_CORPSE corpse{};
++    corpse.p8BPPPalette = pal;
++    for (unsigned a = 0; a < 256; ++a) {
++        lights(rgb(a, 255 - a, (a + 31) & 255, a), rgb(17, 39, 81, 4), 1);
++        exercise(corpse.pShades, pal, 1, false, -1, {},
++                 [&] { return CreateCorpsePaletteTables(&corpse); });
++    }
++}
++
++void row(SGPPaletteEntry a, SGPPaletteEntry b, UINT8 count,
++         BOOLEAN force, BOOLEAN globalForce, bool hit, const char* io, bool fault = false) {
++    lights(a, b, count);
++    gfForceBuildShadeTables = globalForce;
++    SGPPaletteEntry pal[256];
++    for (unsigned i = 0; i < 256; ++i)
++        pal[i] = rgb((17 * i + 3) & 255, (31 * i + 7) & 255, 255 - i, i ^ 0x6D);
++    pal[0] = rgb(254, 252, 253, 0x11);
++    pal[255] = rgb(255, 255, 255, 0xE2);
++    const unsigned banks = count == 2 ? 3 : 1;
++    const int faultSlot = fault ? static_cast<int>(8 * banks) : -1;
++
++    SGPVObject obj{};
++    obj.pPaletteEntry = pal;
++    obj.pShadeCurrent = obj.pGlow = inactive;
++    exercise(obj.pShades, pal, banks, true, faultSlot, {&obj, io, hit}, [&] {
++        const auto ok = CreateTilePaletteTables(&obj, tileIndex, force);
++        CHECK(obj.pShadeCurrent == obj.pShades[4] && obj.pGlow == obj.pShades[0]);
++        return ok;
++    });
++    obj.pShadeCurrent = obj.pGlow = nullptr;
++
++    SOLDIERTYPE soldier{};
++    soldier.p8BPPPalette = pal;
++    soldier.pCurrentShade = inactive;
++    exercise(soldier.pShades, pal, banks, true, faultSlot, {}, [&] {
++        const auto ok = CreateSoldierPaletteTables(&soldier, 0);
++        CHECK(soldier.pCurrentShade == soldier.pShades[4]);
++        return ok;
++    });
++    soldier.pCurrentShade = nullptr;
++    soldier.p8BPPPalette = nullptr;
++
++    ROTTING_CORPSE corpse{};
++    corpse.p8BPPPalette = pal;
++    exercise(corpse.pShades, pal, 1, true, fault ? 8 : -1, {},
++             [&] { return CreateCorpsePaletteTables(&corpse); });
++    ++caseCount;
++}
++}
++
++namespace {
++void sharedColors(unsigned offset) {
++    gpLightColors[0] = rgb(49, 37, 127, 3);
++    gpLightColors[1] = rgb(199, 100, 91, 4);
++    gpLightColors[2] = rgb(25, 197, 8, 5);
++    auto* p = gpLightColors + offset;
++    const auto a = p[0], b = p[1];
++    const auto mid = mix(a, b, half, half, 4);
++    const auto last = mix(offset ? mid : a, offset ? b : mid, thirty, seventy, 5);
++    nEvents = 0;
++    setting = true;
++    CHECK(LightSetColors(p, 2) == TRUE);
++    setting = false;
++    CHECK(nEvents == (offset ? 6u : 5u));
++    CHECK(same(gpLightColors[0], a) && same(gpLightColors[1], mid) && same(gpLightColors[2], last));
++    CHECK(same(gpOrigLights[0], a) && same(gpOrigLights[1], b));
++    for (const auto& color : gpLightColors) recordColor(color);
++}
++
++int guards() {
++    SGPPaletteEntry single = rgb(19, 255, 0, 0xfe);
++    gpOrigLights[1] = rgb(17, 81, 93, 0xf0);
++    const auto dormant = gpOrigLights[1];
++    const auto old = gpLightColors[0];
++    CHECK(!LightSetColors(nullptr, 1));
++    CHECK(!LightSetColors(&single, 0));
++    CHECK(!LightSetColors(&single, 3));
++    CHECK(!LightSetColors(&single, 255));
++    CHECK(!nEvents && gubNumLightColors == 1 && same(old, gpLightColors[0]));
++    setting = true;
++    CHECK(LightSetColors(&single, 1));
++    CHECK(nEvents == 6 && same(gpOrigLights[0], single) && same(gpOrigLights[1], dormant));
++    nEvents = 0;
++    CHECK(SetDefaultWorldLightingColors());
++    CHECK(nEvents == 6 && same(gpOrigLights[0], rgb(0, 0, 0)));
++    CHECK(same(gpLightColors[0], gpOrigLights[0]) && same(gpOrigLights[1], dormant));
++    setting = false;
++    sharedColors(0);
++    const auto a = gpOrigLights[0], b = gpOrigLights[1];
++    CHECK(LightGetColors(gpOrigLights) == 2);
++    nEvents = 0;
++    setting = true;
++    CHECK(LightSetColors(gpOrigLights, 2));
++    setting = false;
++    CHECK(nEvents == 5 && same(gpOrigLights[0], a) && same(gpOrigLights[1], b));
++    CHECK(same(gpLightColors[1], mix(a, b, half, half, 4)));
++    CHECK(same(gpLightColors[2], mix(a, b, thirty, seventy, 5)));
++    std::puts("PASS: light color guards 4 rejections, single, default, shared");
++    return 0;
++}
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++
++extern "C" decltype(ja2_palette_light_colors) __real_ja2_palette_light_colors;
++extern "C" decltype(ja2_palette_lit_palette) __real_ja2_palette_lit_palette;
++
++namespace {
++static_assert(sizeof(Ja2LightColors) == 16 && offsetof(Ja2LightColors, reload) == 12 &&
++              offsetof(Ja2LightColors, count) == 13 && offsetof(Ja2LightColors, reserved) == 14);
++static_assert(sizeof(Ja2PaletteColors) == 256 * sizeof(uint32_t));
++constexpr uint32_t rgbMask = 0xffffffu, delta = 0x804021u;
++constexpr unsigned pixel = 173;
++constexpr uint32_t changed[3]{0x123456u, 0x2963a7u, 0xc51278u};
++uint32_t pack(const SGPPaletteEntry& p) {
++    return uint32_t(p.peRed) | (uint32_t(p.peGreen) << 8) | (uint32_t(p.peBlue) << 16);
++}
++unsigned channel(uint32_t p, unsigned shift) { return (p >> shift) & 255u; }
++SGPPaletteEntry unpack(uint32_t p) { return rgb(channel(p, 0), channel(p, 8), channel(p, 16)); }
++void status(const Ja2LightColors& r, uint32_t old, uint32_t first, unsigned count) {
++    CHECK(r.count == count && r.reload == (count && ((old ^ first) & rgbMask)));
++    CHECK(r.reserved[0] == 0 && r.reserved[1] == 0);
++}
++
++bool injecting;
++unsigned lightCalls, litCalls;
++int abi() {
++    for (unsigned n = 0; n < 256; ++n)
++        for (unsigned i = 0; i < 256; ++i) {
++            const uint32_t a = 0xa5000000u | pack(rgb(i, 255 - i, (i + 127) & 255));
++            const uint32_t b = 0xfe000000u | pack(rgb(255 - i, i, (i + 1) & 255));
++            for (unsigned diff = 0; diff < 2; ++diff) {
++                const uint32_t old = (a ^ diff) & rgbMask;
++                const auto r = __real_ja2_palette_light_colors(old, a, b, uint8_t(n));
++                const unsigned count = n == 1 || n == 2 ? n : 0;
++                status(r, old, a, count);
++                CHECK(r.active[0] == (count ? (a & rgbMask) : 0));
++                uint32_t x = 0, y = 0;
++                if (count == 2) for (unsigned s = 0; s < 24; s += 8) {
++                    const unsigned u = channel(a, s), v = channel(b, s);
++                    x |= (u / 2 + v / 2) << s;
++                    y |= (u * 30 / 100 + v * 70 / 100) << s;
++                }
++                CHECK(r.active[1] == x && r.active[2] == y);
++            }
++        }
++    Ja2PaletteColors p{};
++    for (unsigned i = 0; i < 256; ++i)
++        p.values[i] = (i << 24) | pack(rgb(i, (i + 1) & 255, 255 - i));
++    for (uint32_t l : {0xa5000000u, 0xffffffffu, 0x1201fe00u, 0x7ffe0001u, 0xbb0001feu}) {
++        const auto r = __real_ja2_palette_lit_palette(p, l);
++        for (unsigned i = 0; i < 256; ++i) {
++            uint32_t expected = 0;
++            for (unsigned s = 0; s < 24; s += 8)
++                expected |= add(channel(p.values[i], s), channel(l, s)) << s;
++            CHECK(r.values[i] == expected);
++        }
++    }
++    std::puts("PASS: 131072 light color inputs 1280 palette entries");
++    return 0;
++}
++}
++
++extern "C" Ja2LightColors __wrap_ja2_palette_light_colors(
++    uint32_t old, uint32_t first, uint32_t second, uint8_t count) {
++    CHECK(setting && !active && old == pack(gpLightColors[0]));
++    CHECK((count == 1 || count == 2) && !(first >> 24) && !(second >> 24));
++    CHECK(count == 2 || !second);
++    ++lightCalls;
++    auto r = __real_ja2_palette_light_colors(old, first, second, count);
++    status(r, old, first, count);
++    CHECK(r.active[0] == first && !(r.active[1] >> 24) && !(r.active[2] >> 24));
++    if (injecting) {
++        for (unsigned k = 0; k < 3; ++k) r.active[k] = changed[k];
++        r.reload = 0;
++    }
++    return r;
++}
++extern "C" Ja2PaletteColors __wrap_ja2_palette_lit_palette(Ja2PaletteColors colors, uint32_t light) {
++    CHECK(active && active->next < active->end && active->next % 16 == 0);
++    const auto bank = active->next / 16;
++    CHECK(light == pack(model[bank]) && active->lit == bank - unsigned(active->tile.hit));
++    for (unsigned i = 0; i < 256; ++i) CHECK(colors.values[i] == pack(active->source[i]));
++    auto r = __real_ja2_palette_lit_palette(colors, light);
++    if (injecting) r.values[pixel + bank] ^= delta;
++    for (unsigned i = 0; i < 256; ++i) CHECK(r.values[i] == pack(active->input[bank][i]));
++    ++active->lit; ++litCalls;
++    return r;
++}
++
++namespace {
++int dispatch() {
++    injecting = true;
++    ConfigureRGB565ImageFormat();
++    std::memcpy(scales, gusShadeLevels, sizeof scales);
++    gpLightColors[0] = rgb(0, 0, 0);
++    SGPPaletteEntry input[]{rgb(91, 42, 137), rgb(16, 202, 68)};
++    nEvents = 0; setting = true;
++    CHECK(LightSetColors(input, 2) == TRUE);
++    setting = false;
++    CHECK(lightCalls == 1 && nEvents == 5 && std::memcmp(events, "DBSCR", 5) == 0);
++    for (unsigned k = 0; k < 3; ++k) {
++        model[k] = unpack(changed[k]);
++        CHECK(sameRGB(gpLightColors[k], model[k]));
++    }
++
++    SGPPaletteEntry pal[256]{};
++    for (unsigned i = 0; i < 256; ++i) pal[i] = rgb(i, 255 - i, (i + 73) & 255);
++    auto expectChangedOutput = [] {
++        CHECK(active && active->next == 0);
++        for (unsigned bank = 0; bank < active->end / 16; ++bank) {
++            auto& p = active->input[bank][pixel + bank];
++            p = unpack(pack(p) ^ delta);
++        }
++    };
++    gfForceBuildShadeTables = FALSE;
++    SGPVObject tile{}; tile.pPaletteEntry = pal;
++    exercise(tile.pShades, pal, 3, false, -1, {&tile, "", false}, [&] {
++        expectChangedOutput(); return CreateTilePaletteTables(&tile, tileIndex, TRUE);
++    });
++    SOLDIERTYPE soldier{}; soldier.p8BPPPalette = pal;
++    exercise(soldier.pShades, pal, 3, false, -1, {}, [&] {
++        expectChangedOutput(); return CreateSoldierPaletteTables(&soldier, 0);
++    });
++    ROTTING_CORPSE corpse{}; corpse.p8BPPPalette = pal;
++    exercise(corpse.pShades, pal, 1, false, -1, {}, [&] {
++        expectChangedOutput(); return CreateCorpsePaletteTables(&corpse);
++    });
++    soldier.p8BPPPalette = nullptr;
++    soldier.pCurrentShade = nullptr;
++    CHECK(lightCalls == 1 && litCalls == 7);
++    std::puts("PASS: light color dispatch 1 change 7 altered banks 3 consumers");
++    return 0;
++}
++}
++#endif
++
++int main(int argc, char** argv) {
++    CHECK(argc == 2);
++    recording = std::strcmp(argv[1], "--record") == 0;
++    ConfigureRGB565ImageFormat();
++    std::memcpy(scales, gusShadeLevels, sizeof scales);
++    weights(half, 50); weights(thirty, 30); weights(seventy, 70);
++    if (!std::strcmp(argv[1], "--guards")) return guards();
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--abi")) return abi();
++    if (!std::strcmp(argv[1], "--dispatch")) return dispatch();
++#endif
++    CHECK(recording || std::strcmp(argv[1], "--matrix") == 0);
++    gpLightColors[1].peFlags = 0x56;
++    gpLightColors[2].peFlags = 0xA9;
++    for (unsigned i = 0; i < 3; ++i) model[i] = gpLightColors[i];
++    for (unsigned i = 0; i < 16; ++i)
++        for (unsigned j = 0; j < 256; ++j) cache[i][j] = cacheWord(i, j);
++    anchors();
++
++    const auto neutral = rgb(0, 0, 0, 0xB1), a = rgb(251, 37, 101, 0x24);
++    const auto b = rgb(17, 203, 69, 0x9B), c = rgb(199, 11, 237, 0x71);
++    const BOOLEAN oldForce = gfForceBuildShadeTables;
++    row(neutral, b, 1, FALSE, FALSE, false, "LS");
++    row(a, b, 1, FALSE, FALSE, false, "L");
++    row(a, b, 2, FALSE, FALSE, false, "L");
++    row(a, c, 2, FALSE, FALSE, false, "L");
++    row(a, c, 1, FALSE, FALSE, false, "L");
++    row(neutral, c, 2, FALSE, FALSE, true, "L");
++    row(neutral, b, 2, TRUE, FALSE, false, "S");
++    row(neutral, b, 2, FALSE, TRUE, false, "");
++    row(a, b, 2, FALSE, FALSE, false, "L", true);
++    gfForceBuildShadeTables = oldForce;
++    sharedColors(1);
++#ifdef P710_TEST_RUST_PALETTE
++    CHECK(lightCalls == 65803 && litCalls == 306);
++#endif
++
++    if (!recording)
++        CHECK(std::printf("PASS: 65536 color pairs 256 banks %u scenes tables=%u bytes=%u digest=0x%016llx\n",
++                          caseCount, tableCount, byteCount,
++                          static_cast<unsigned long long>(digest)) > 0);
++    CHECK(std::fflush(stdout) == 0);
++    return 0;
++}

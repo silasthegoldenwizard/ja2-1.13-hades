@@ -3,8 +3,8 @@ use crate::light_sprite::{Position, MERC_LIGHT, ON_ROOF};
 
 const DRAWN: u8 = 0x01;
 const ROOF_ONLY: u32 = 0x0000_1000;
-const BACKLIGHT: u16 = 0x4000;
-const NEW_RAY: u16 = 0x8000;
+pub(crate) const BACKLIGHT: u16 = 0x4000;
+pub(crate) const NEW_RAY: u16 = 0x8000;
 const FAKE: u32 = 0x1000_0000;
 const FULL_DIM: u8 = 100;
 const LIGHT_SOFTBLOCK_DIM: u8 = 6;
@@ -52,6 +52,8 @@ pub struct Hit {
 pub enum Block {
     Free,
     Hard,
+    /// Sperre an einer Kante mit eigener Diagnose vor dem Strahlwechsel.
+    Edge,
     Soft,
 }
 
@@ -59,6 +61,7 @@ pub enum Block {
 pub enum Trace {
     Start,
     Node(Position),
+    BlockedEdge(Position, Position),
     Blocked,
     SoftBlocked,
     NewRay,
@@ -102,12 +105,16 @@ fn read_node(host: &mut impl Host, pass: Pass, index: u16) -> Result<Node, Error
         .ok_or(Error::InvalidAbi)
 }
 
-fn find_next_ray(host: &mut impl Host, template_index: i32, mut cursor: u32, end: u32) -> u32 {
+pub(crate) fn find_next_ray<E>(
+    mut cursor: u32,
+    end: u32,
+    mut word: impl FnMut(u16) -> Result<u16, E>,
+) -> Result<u32, E> {
     // Wie LightFindNextRay ab dem aktuellen Wort nach einem Marker suchen.
-    while cursor < end && host.word(template_index, cursor as u16) & NEW_RAY == 0 {
+    while cursor < end && word(cursor as u16)? & NEW_RAY == 0 {
         cursor += 1;
     }
-    cursor
+    Ok(cursor)
 }
 
 /// Der Host besitzt die Tabellen und hält ihre Längen für diesen Aufruf stabil.
@@ -162,9 +169,14 @@ pub fn run(host: &mut impl Host, pass: Pass) -> Result<(), Error> {
         let mut walls = false;
         let mut stopped = false;
         if node.sprite_flags & ON_ROOF == 0 {
-            let stop_trace = match host.block(line(node)).ok_or(Error::InvalidBlock)? {
+            let segment = line(node);
+            let block = host.block(segment).ok_or(Error::InvalidBlock)?;
+            let stop_trace = match block {
                 Block::Free => None,
-                Block::Hard => {
+                Block::Hard | Block::Edge => {
+                    if block == Block::Edge {
+                        host.trace(Trace::BlockedEdge(segment.previous, segment.target));
+                    }
                     walls = true;
                     dim = FULL_DIM;
                     Some(Trace::Blocked)
@@ -177,7 +189,9 @@ pub fn run(host: &mut impl Host, pass: Pass) -> Result<(), Error> {
 
             if let Some(event) = stop_trace {
                 stopped = true;
-                cursor = find_next_ray(host, pass.template_index, cursor, end);
+                cursor = find_next_ray(cursor, end, |index| {
+                    Ok::<_, Error>(host.word(pass.template_index, index))
+                })?;
                 if !pass.erase {
                     host.trace(event);
                     if cursor < end {
@@ -314,6 +328,30 @@ mod tests {
             erase,
         };
         run(host, pass)
+    }
+
+    #[test]
+    fn edge_trace_precedes_the_jump_and_also_runs_on_erase() {
+        for erase in [false, true] {
+            let mut host = TestHost {
+                words: vec![0, 1, 999, NEW_RAY],
+                nodes: vec![node(1, 12), node(2, 13)],
+                blocks: vec![Block::Free, Block::Edge],
+                ..TestHost::default()
+            };
+            assert_eq!(execute(&mut host, erase), Ok(()));
+            let edge = Event::Trace(Trace::BlockedEdge(point(11, 20), point(12, 20)));
+            let mut events = vec![Event::Block, Event::Paint(0), Event::Block, edge];
+            if !erase {
+                events.insert(0, Event::Trace(Trace::Start));
+                events.insert(1, Event::Trace(Trace::Node(point(1, 0))));
+                events.insert(4, Event::Trace(Trace::Node(point(2, 0))));
+                events.extend([Event::Trace(Trace::Blocked), Event::Trace(Trace::NewRay)]);
+            }
+            events.push(Event::Paint(1));
+            assert_eq!(host.events, events);
+            assert!(host.hits[1].walls);
+        }
     }
 
     #[test]

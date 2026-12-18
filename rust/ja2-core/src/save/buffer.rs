@@ -52,6 +52,19 @@ pub fn field(count: u32, element: u32, size: u32) -> Option<Field> {
     })
 }
 
+/// Kapazität für einen Ladepuffer mit Abschlussbyte und vorzeichenbehafteter Nutzlänge.
+pub fn input_capacity(bytes: u32) -> Option<u32> {
+    i32::try_from(bytes).ok()?;
+    bytes.checked_add(1)
+}
+
+pub fn input_length(bytes: u32, actual: u32, read_ok: bool) -> Option<i32> {
+    if !read_ok || actual != bytes {
+        return None;
+    }
+    i32::try_from(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +141,31 @@ mod tests {
                 next: 6,
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::{input_capacity, input_length};
+
+    const MAX: u32 = i32::MAX as u32;
+
+    #[test]
+    fn capacity_bounds() {
+        assert_eq!(input_capacity(0), Some(1));
+        assert_eq!(input_capacity(MAX), Some(MAX + 1));
+        assert_eq!(input_capacity(MAX + 1), None);
+        assert_eq!(input_capacity(u32::MAX), None);
+    }
+
+    #[test]
+    fn length_requires_exact_success() {
+        assert_eq!(input_length(0, 0, true), Some(0));
+        assert_eq!(input_length(MAX, MAX, true), Some(i32::MAX));
+        assert_eq!(input_length(MAX + 1, MAX + 1, true), None);
+        assert_eq!(input_length(4, 3, true), None);
+        assert_eq!(input_length(4, 5, true), None);
+        assert_eq!(input_length(4, 4, false), None);
+        assert_eq!(input_length(0, 0, false), None);
     }
 }

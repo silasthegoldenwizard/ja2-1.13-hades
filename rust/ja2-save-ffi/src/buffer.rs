@@ -51,6 +51,16 @@ pub extern "C" fn ja2_save_field(count: u32, element: u32, size: u32) -> Ja2Save
     }
 }
 
+#[no_mangle]
+pub extern "C" fn ja2_save_input_capacity(bytes: u32) -> u32 {
+    buffer::input_capacity(bytes).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_input_length(bytes: u32, actual: u32, read_ok: u8) -> i32 {
+    buffer::input_length(bytes, actual, read_ok == 1).unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +93,34 @@ mod tests {
             [valid.ok, valid.padding, valid.aligned, valid.next],
             [1, 1, 3, 7]
         );
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::{ja2_save_input_capacity, ja2_save_input_length};
+
+    #[test]
+    fn capacity_abi() {
+        let max = i32::MAX as u32;
+        assert_eq!(ja2_save_input_capacity(0), 1);
+        assert_eq!(ja2_save_input_capacity(max), max + 1);
+        assert_eq!(ja2_save_input_capacity(max + 1), 0);
+        assert_eq!(ja2_save_input_capacity(u32::MAX), 0);
+    }
+
+    #[test]
+    fn length_abi() {
+        let max = i32::MAX as u32;
+        assert_eq!(ja2_save_input_length(0, 0, 1), 0);
+        assert_eq!(ja2_save_input_length(max, max, 1), i32::MAX);
+        assert_eq!(ja2_save_input_length(max + 1, max + 1, 1), -1);
+        assert_eq!(ja2_save_input_length(8, 7, 1), -1);
+        assert_eq!(ja2_save_input_length(8, 9, 1), -1);
+        assert_eq!(ja2_save_input_length(8, 8, 0), -1);
+        for flag in 0..=u8::MAX {
+            let expected = if flag == 1 { 8 } else { -1 };
+            assert_eq!(ja2_save_input_length(8, 8, flag), expected);
+        }
     }
 }

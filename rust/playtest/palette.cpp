@@ -1,12 +1,8 @@
-#include "himage.h"
+#include "NativePaletteFormat.h"
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
-
-#ifdef P710_RUST_PALETTE
-#include "ja2_palette.h"
-#endif
 
 namespace {
 bool reject;
@@ -72,6 +68,16 @@ extern "C" Ja2PaletteWords ja2_palette_rgb565_shaded_palette(
     if (red != 0xffffffffu || green != 0x80000000u || blue != 7 || mono != 2) std::abort();
     return inspect(input, 0xaa00);
 }
+
+extern "C" Ja2PaletteColors ja2_palette_lit_palette(Ja2PaletteColors input, UINT32 light)
+{
+    if (light != 0x03ff01u || ++calls != 3) std::abort();
+    for (unsigned i = 0; i < entries.size(); ++i) {
+        if (input.values[i] != ((i + 1u) % 256u | ((255u - i) << 8) | (3u << 16))) std::abort();
+        input.values[i] = i | (19u << 8) | ((255u - i) << 16);
+    }
+    return input;
+}
 #endif
 
 int main()
@@ -112,5 +118,20 @@ int main()
 #else
     if (!valid(0x1106)) return 9;
 #endif
-    std::puts("PASS: 2 allocation failures, 7 isolated format fallbacks and 2 standard palettes");
+    SGPPaletteEntry shared[256];
+    for (unsigned i = 0; i < 256; ++i)
+        shared[i] = {static_cast<UINT8>(i + 1), static_cast<UINT8>(255 - i), 3, 0xab};
+    gusAlphaMask = 0x8000;
+    BuildLitPalette(shared, shared, shared[0]);
+    for (unsigned i = 0; i < 256; ++i) {
+        const auto& p = shared[i];
+        if (p.peFlags) return 11;
+#ifdef P710_RUST_PALETTE
+        if (calls != 3 || p.peRed != i || p.peGreen != 19 || p.peBlue != 255 - i) return 12;
+#else
+        const unsigned red = i == 255 ? 1 : (i == 254 ? 255 : i + 2);
+        if (calls || p.peRed != red || p.peGreen != 255 || p.peBlue != 6) return 12;
+#endif
+    }
+    std::puts("PASS: 2 allocation failures, 7 isolated format fallbacks, 2 standard palettes and shared light");
 }

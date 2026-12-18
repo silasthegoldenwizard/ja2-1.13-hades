@@ -1,0 +1,610 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index a201e0e..6e7fe5d 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -765,6 +765,7 @@ static BOOLEAN LightStepWallBlocked(INT16 iPrevX, INT16 iPrevY, INT16 iX, INT16
+ #endif
+ }
+ 
++#ifndef P710_RUST_PALETTE
+ // TRUE if both orientation values describe the same wall edge: the inside/outside bit only says
+ // which side of the boundary the piece sits on, so an open door structure and the art tile it moved
+ // onto can disagree in that bit while guarding the same edge.
+@@ -781,6 +782,9 @@ static BOOLEAN LightSameWallEdge(UINT16 usA, UINT16 usB)
+     return( (bAL && bBL) || (bAR && bBR) );
+ }
+ 
++#endif
++
++#if !defined(P710_RUST_PALETTE) || defined(P710_TEST_RUST_PALETTE)
+ // TRUE if a straight march from the light origin into (iX,iY) crosses no wall edge. Deliberately
+ // origin-based, never the ray's previous tile, so the add pass (LightAddTile) and the erase pass
+ // (LightSubtractTile) make identical decisions and shades cannot leak.
+@@ -836,6 +840,7 @@ static BOOLEAN LightMarchClear(INT16 iStartX, INT16 iStartY, INT16 iX, INT16 iY)
+     return(TRUE);
+ #endif
+ }
++#endif
+ 
+ /****************************************************************************************
+  LightTileBlocked
+@@ -1060,6 +1065,58 @@ static BOOLEAN LightTileHasWall( INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY)
+ }
+ 
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(sizeof(Ja2LightFace) == 20 && alignof(Ja2LightFace) == 4);
++static_assert(offsetof(Ja2LightFace, target) == 0 && offsetof(Ja2LightFace, origin) == 4);
++static_assert(offsetof(Ja2LightFace, tile) == 8 && offsetof(Ja2LightFace, source) == 12);
++static_assert(offsetof(Ja2LightFace, start) == 16);
++static_assert(STRUCTURE_OPEN == 2 && STRUCTURE_PASSABLE == 0x20 && STRUCTURE_TREE == 0x200);
++static_assert(STRUCTURE_WIREFENCE == 0x800 && STRUCTURE_PERSON == 0x80000000u);
++static_assert(STRUCTURE_ROOF == 0x07000000 && STRUCTURE_ANYDOOR == 0x00cc0000);
++static_assert(STRUCTURE_WALLSTUFF == 0x00cf0000 && STRUCTURE_BLOCKSMOVES == 0x00208f00);
++static_assert(LIGHT_TREE_HEIGHT_CUTOFF == 3 && LIGHT_STRUCT_HEIGHT_CUTOFF == 2);
++static_assert(NO_ORIENTATION == 0 && INSIDE_TOP_LEFT == 1 && INSIDE_TOP_RIGHT == 2);
++static_assert(OUTSIDE_TOP_LEFT == 3 && OUTSIDE_TOP_RIGHT == 4);
++static_assert(INSIDE_BOTTOM_CORNER == 5 && OUTSIDE_BOTTOM_CORNER == 6);
++
++struct LightFaceCursor
++{
++    UINT32 tile;
++    const LEVELNODE* node;
++    STRUCTURE* current;
++    bool started;
++};
++
++extern "C" {
++static uint64_t ReadLightFace(void* context, UINT8 op, UINT32 tile) noexcept
++{
++    constexpr uint64_t absent = uint64_t{1} << 32;
++    if (!context || (op && tile)) return UINT64_MAX;
++    auto& cursor = *static_cast<LightFaceCursor*>(context);
++    switch (op)
++    {
++        case 0: return TileIsOutOfBounds(tile);
++        case 1:
++            if (!cursor.node || cursor.node->usIndex >= giNumberOfTiles) return absent;
++            return gTileDatabase[cursor.node->usIndex].usWallOrientation;
++        case 2:
++            if (!cursor.started)
++            {
++                if (TileIsOutOfBounds(cursor.tile)) return UINT64_MAX;
++                cursor.current = gpWorldLevelData[cursor.tile].pStructureHead;
++                cursor.started = true;
++            }
++            else if (cursor.current)
++                cursor.current = cursor.current->pNext;
++            return cursor.current ? cursor.current->fFlags : absent;
++        case 3: return cursor.current ? UINT8(StructureHeight(cursor.current)) : UINT64_MAX;
++        case 4: return cursor.current ? cursor.current->ubWallOrientation : UINT64_MAX;
++        default: return UINT64_MAX;
++    }
++}
++}
++#endif
++
+ // Decides whether the given wall or structure levelnode on tile (iX,iY) catches the light coming from
+ // (iSrcX,iSrcY).  Only the face the camera sees may be lit
+ static bool DetermineIfStructureShouldBeLit(INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY, INT16 iStartX, INT16 iStartY, LEVELNODE* pNode)
+@@ -1070,6 +1127,13 @@ static bool DetermineIfStructureShouldBeLit(INT16 iSrcX, INT16 iSrcY, INT16 iX,
+     const UINT32 uiSrcTileNo = MAPROWCOLTOPOS(iSrcY, iSrcX);
+     const UINT32 uiStartTileNo = MAPROWCOLTOPOS(iStartY, iStartX);
+ 
++#ifdef P710_RUST_PALETTE
++    LightFaceCursor cursor{uiTileNo, pNode, nullptr, false};
++    const Ja2LightFace face{{iX, iY}, {iStartX, iStartY}, uiTileNo, uiSrcTileNo, uiStartTileNo};
++    const UINT8 result = ja2_palette_light_face(face, &cursor, ReadLightFace, QueryLightBoundary);
++    if (result > 1) std::abort();
++    return result != 0;
++#else
+     // The centre node hands its own tile in as both src and target. That is not a blocker for the
+     // tile the light stands on: an open door whose art sits on the light's own tile must still be
+     // face-tested (its face points into that tile), so only the ray's previous tile is rejected.
+@@ -1214,6 +1278,7 @@ static bool DetermineIfStructureShouldBeLit(INT16 iSrcX, INT16 iSrcY, INT16 iX,
+         bMarch = LightMarchClear(iStartX, iStartY, iFrontX, iFrontY);
+ 
+     return( bPlane && bMarch );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c5ccbd7..4af0c96 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2748,6 +2748,27 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_light_face_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_face_tests.cpp"
++  "${P710_ENGINE_ROOT}/TileEngine/structure.cpp")
++target_link_libraries(p710_native_light_face_tests PRIVATE p710_engine_contract)
++target_compile_options(p710_native_light_face_tests PRIVATE -ffunction-sections -fdata-sections)
++target_link_options(p710_native_light_face_tests PRIVATE -Wl,--gc-sections)
++if(P710_SANITIZERS)
++  target_compile_options(p710_native_light_face_tests PRIVATE
++    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
++  target_link_options(p710_native_light_face_tests PRIVATE
++    -fsanitize=address,undefined -fno-sanitize-recover=all)
++endif()
++add_test(NAME images.light_face COMMAND p710_native_light_face_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_light_face_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_light_face_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_light_face_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_light_face_tests PRIVATE "LINKER:--wrap=ja2_palette_light_face")
++  add_test(NAME images.light_face_abi COMMAND p710_native_light_face_tests --abi)
++  add_test(NAME images.light_face_dispatch COMMAND p710_native_light_face_tests --dispatch)
++endif()
++
+ add_executable(p710_native_ambient_tests "${P710_ENGINE_ROOT}/tests/native-core/native_ambient_tests.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/Ambient Control.cpp"
+   "${P710_ENGINE_ROOT}/TileEngine/environment.cpp")
+diff --git a/tests/native-core/native_light_face_tests.cpp b/tests/native-core/native_light_face_tests.cpp
+new file mode 100644
+index 0000000..9ef5e1e
+--- /dev/null
++++ b/tests/native-core/native_light_face_tests.cpp
+@@ -0,0 +1,461 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#ifdef P710_TEST_RUST_PALETTE
++#define P710_RUST_PALETTE
++#endif
++#include "native_crt.h"
++#include "Isometric Utils.h"
++#include "structure.h"
++
++namespace face_test {
++static std::vector<std::uint32_t> words;
++static bool trace;
++static unsigned cases;
++
++void require(bool ok, const char* text, int line)
++{
++    if (!ok) {
++        std::fprintf(stderr, "Strukturlicht %u, Zeile %d: %s\n", cases, line, text);
++        std::exit(1);
++    }
++}
++#define REQUIRE(expr) ::face_test::require(bool(expr), #expr, __LINE__)
++
++void emit(std::uint32_t value)
++{
++    REQUIRE(words.size() < 3u * 1024u * 1024u / sizeof(value));
++    words.push_back(value);
++}
++
++UINT32 mapIndex(INT32 y, INT32 x)
++{
++    if (trace) emit(UINT16(x) | (UINT32(UINT16(y)) << 16));
++    return MAPROWCOLTOPOS(y, x);
++}
++static PROFILE profiles[16]{};
++
++void shape(STRUCTURE& item, unsigned height, unsigned index)
++{
++    REQUIRE(height <= PROFILE_Z_SIZE && index < 16);
++    auto& p = profiles[index];
++    std::memset(p, 0, sizeof p);
++    if (height) p[4][3] = UINT8(1u << (height - 1));
++    item.pShape = &p;
++    item.ubStructureHeight = 0;
++}
++
++INT8 height(STRUCTURE* item)
++{
++    const UINT8 before = item->ubStructureHeight;
++    const auto value = StructureHeight(item);
++    if (trace) {
++        emit(0x48474954u);
++        emit(item->usStructureID);
++        emit(item->fFlags);
++        emit(before);
++        emit(UINT8(value));
++        emit(item->ubStructureHeight);
++    }
++    return value;
++}
++}
++#undef MAPROWCOLTOPOS
++#define MAPROWCOLTOPOS(row, col) ::face_test::mapIndex((row), (col))
++#define StructureHeight(item) ::face_test::height(item)
++#include "lighting.cpp"
++#undef StructureHeight
++#undef MAPROWCOLTOPOS
++
++INT32 guiWorldCols, guiWorldRows;
++MAP_ELEMENT* gpWorldLevelData;
++INT32 giNumberOfTiles;
++TILE_ELEMENT gTileDatabase[NUMBEROFTILES];
++[[noreturn]] void _FailMessage(const char*, unsigned, const char*, const char*) { std::abort(); }
++
++
++namespace face_test {
++void matrix()
++{
++    constexpr int n = 17, c = 8;
++    struct P { INT16 x, y; };
++    constexpr P mid{c,c}, west{c-1,c}, east{c+1,c},
++                north{c,c-1}, south{c,c+1}, se{c+1,c+1};
++    constexpr int noNode = -1, unknown = 65535;
++    constexpr int none = NO_ORIENTATION, il = INSIDE_TOP_LEFT,
++                  ir = INSIDE_TOP_RIGHT, ol = OUTSIDE_TOP_LEFT,
++                  or_ = OUTSIDE_TOP_RIGHT, ic = INSIDE_BOTTOM_CORNER,
++                  oc = OUTSIDE_BOTTOM_CORNER;
++    constexpr uint32_t full = STRUCTURE_WALL | STRUCTURE_CAVEWALL;
++    constexpr uint32_t door = STRUCTURE_DOOR | STRUCTURE_OPEN;
++    constexpr uint32_t base = STRUCTURE_BASE_TILE;
++
++    MAP_ELEMENT world[n*n]{};
++    STRUCTURE items[16]{};
++    P places[16]{};
++    unsigned used = 0;
++    LEVELNODE node{};
++    struct Restore {
++        MAP_ELEMENT* world;
++        INT32 rows, cols, tiles;
++        UINT16 orient;
++        bool tracing;
++        ~Restore() {
++            gpWorldLevelData = world;
++            guiWorldRows = rows;
++            guiWorldCols = cols;
++            giNumberOfTiles = tiles;
++            gTileDatabase[1].usWallOrientation = orient;
++            trace = tracing;
++        }
++    } restore{gpWorldLevelData, guiWorldRows, guiWorldCols, giNumberOfTiles,
++              gTileDatabase[1].usWallOrientation, trace};
++    gpWorldLevelData = world;
++    guiWorldRows = guiWorldCols = n;
++    giNumberOfTiles = 2;
++    trace = false;
++
++    auto cell = [&](P p) -> MAP_ELEMENT& { return world[p.y*n + p.x]; };
++    auto clear = [&] {
++        for (unsigned i = 0; i < used; ++i) cell(places[i]).pStructureHead = nullptr;
++        used = 0;
++    };
++    auto put = [&](P p, uint32_t flags, int orient = NO_ORIENTATION, int h = -1,
++                   unsigned cache = 0, unsigned id = 0) -> STRUCTURE& {
++        REQUIRE(used < 16);
++        REQUIRE(p.x >= 0 && p.x < n && p.y >= 0 && p.y < n);
++        REQUIRE(h >= -1 && h <= 4);
++        auto& s = items[used];
++        s = STRUCTURE{};
++        s.fFlags = flags;
++        s.ubWallOrientation = static_cast<decltype(s.ubWallOrientation)>(orient);
++        s.usStructureID = static_cast<decltype(s.usStructureID)>(id);
++        if (h >= 0) shape(s, unsigned(h), used);
++        s.ubStructureHeight = static_cast<decltype(s.ubStructureHeight)>(cache);
++        s.pNext = cell(p).pStructureHead;
++        cell(p).pStructureHead = &s;
++        places[used++] = p;
++        return s;
++    };
++    auto point = [&](P p) { emit(uint32_t(p.x)); emit(uint32_t(p.y)); };
++    auto run = [&](int art, P src, P dst, P origin, int index, int want = -1) {
++        gTileDatabase[1].usWallOrientation = static_cast<UINT16>(art);
++        node.usIndex = static_cast<decltype(node.usIndex)>(index < 0 ? 0 : index);
++        emit(++cases);
++        emit(art); point(src); point(dst); point(origin); emit(uint32_t(index));
++        emit(giNumberOfTiles); emit(used);
++        for (unsigned i = 0; i < used; ++i) {
++            const auto& s = items[i];
++            point(places[i]); emit(s.fFlags); emit(s.ubWallOrientation);
++            emit(s.usStructureID); emit(s.pShape ? (*s.pShape)[4][3] : 256u); emit(s.ubStructureHeight);
++        }
++        trace = true;
++        const bool got = DetermineIfStructureShouldBeLit(
++            src.x, src.y, dst.x, dst.y, origin.x, origin.y,
++            index == noNode ? nullptr : &node);
++        trace = false;
++        emit(0x454E4421u); emit(got);
++        for (unsigned i = 0; i < used; ++i) emit(items[i].ubStructureHeight);
++        if (want >= 0) REQUIRE(got == (want != 0));
++    };
++    auto face = [&](int art, P origin, int want = -1) {
++        run(art, west, mid, origin, 1, want);
++    };
++
++    // Frühe Ausgänge dürfen weder Strukturen lesen noch den Cache füllen.
++    auto& pending = put(mid, STRUCTURE_GENERIC, none, 4);
++    constexpr P below{c,n}, above{c,-1};
++    for (int index : {noNode, 2, unknown}) {
++        run(il, mid, mid, south, index, 0);
++        run(il, mid, mid, mid, index, 1);
++        run(il, above, mid, south, index, 0);
++        run(il, west, below, south, index, 0);
++        run(il, below, below, below, index, 0);
++        run(il, west, mid, above, index, 1);
++    }
++    giNumberOfTiles = 1;
++    run(il, west, mid, south, 1, 1);
++    giNumberOfTiles = 2;
++    REQUIRE(pending.ubStructureHeight == 0);
++    clear();
++    static_assert(NUMBEROFTILES > UINT16_MAX);
++    const auto saved = gTileDatabase[UINT16_MAX].usWallOrientation;
++    gTileDatabase[UINT16_MAX].usWallOrientation = il;
++    giNumberOfTiles = 65536;
++    run(il, west, mid, north, UINT16_MAX, 0);
++    run(il, west, mid, south, UINT16_MAX, 1);
++    giNumberOfTiles = 65535;
++    run(il, west, mid, north, UINT16_MAX, 1);
++    giNumberOfTiles = 2;
++    gTileDatabase[UINT16_MAX].usWallOrientation = saved;
++    run(none, west, mid, above, 1, 1);
++    run(il, west, mid, above, 1, 0);
++    run(il, west, mid, below, 1);
++    run(none, P{n,c-1}, mid, mid, 1, 0);
++    run(none, P{n,c-1}, mid, south, 1, 0);
++
++    constexpr P origins[]{mid, west, east, north, south,
++                          {c-1,c-1}, {c+1,c-1}, {c-1,c+1}, se};
++    constexpr unsigned yFace = 0x190u, xFace = 0x144u;
++    const struct { int art; unsigned mask; } sides[]{
++        {none,0x1ffu}, {il,yFace}, {ol,yFace}, {ir,xFace}, {or_,xFace},
++        {ic,xFace | yFace}, {oc,xFace | yFace}, {unknown,0x1ffu}
++    };
++    for (const auto& row : sides)
++        for (unsigned i = 0; i < 9; ++i)
++            run(row.art, i == 0 ? mid : west, mid, origins[i], 1,
++                (row.mask >> i) & 1u);
++    put(mid, STRUCTURE_WALL, ir);
++    face(il, south, 1);
++    face(il, east, 0);
++    clear();
++
++    // Das Ursprungsfeld entscheidet auch bei seitlichem Vorgänger.
++    run(il, north, mid, {c-2,c+2}, 1, 1);
++    run(ir, west, mid, {c+2,c-2}, 1, 1);
++    run(il, south, mid, {c+2,c-2}, 1, 0);
++    run(ir, east, mid, {c-2,c+2}, 1, 0);
++
++    // Blatt und Bild dürfen verschiedene Orientierungen haben.
++    const struct { int in, out, other; P back, offset; } leaves[]{
++        {il,ol,ir,west,south}, {ir,or_,il,north,east}
++    };
++    for (const auto& l : leaves) {
++        for (int orient : {l.in, l.out})
++            for (uint32_t b : {0u, base}) {
++                clear();
++                put(mid, door | b, orient, -1, 0, 17);
++                for (int art : {l.in, l.out}) {
++                    run(art, mid, mid, mid, 1, 1);
++                    run(art, mid, mid, l.offset, 1, 0);
++                    face(art, l.back, 0);
++                }
++                run(l.other, mid, mid, mid, 1, 0);
++                for (P origin : origins) face(l.in, origin);
++            }
++        for (bool outsideLast : {false, true}) {
++            clear();
++            put(mid, door, outsideLast ? l.out : l.in, -1, 0, 41);
++            put(mid, door | base, l.other, -1, 0, 42);
++            put(mid, door, outsideLast ? l.in : l.out, -1, 0, 43);
++            put(l.offset, full);
++            for (int art : {l.in, l.out})
++                run(art, mid, mid, mid, 1, !outsideLast);
++        }
++
++        // Schwenkkante auf dem Lichtweg, nicht am Zielbild.
++        const bool left = l.in == il;
++        const P guard = left ? P{c-2,c+1} : P{c+1,c-2};
++        const P origin = left ? P{c-4,c+1} : P{c+1,c-4};
++        for (int orient : {l.in, l.out})
++            for (uint32_t b : {0u, base}) {
++                clear();
++                put(guard, door | b, orient);
++                put(guard, door | b, orient);
++                put(guard, door | b, l.other);
++                face(l.in, origin, orient == l.in ? b == 0 : b != 0);
++            }
++    }
++
++    clear();
++    put(mid, UINT32_MAX, il);
++    run(il, mid, mid, mid, 1, 1);
++    clear();
++    put(mid, STRUCTURE_GENERIC, none, 2, 255);
++    face(none, north, 1);
++    for (UINT32 special : {0u, UINT32(STRUCTURE_SPECIAL)}) {
++        clear();
++        put(P{c,c+2}, STRUCTURE_WALLNWINDOW | special, il);
++        put(P{c+2,c}, STRUCTURE_WALLNWINDOW | special, ir);
++        face(il, P{c,c+3}, !special);
++        face(ir, P{c+3,c}, !special);
++    }
++    // Beide frei, nur Ost frei, nur Süd frei, beide zu.
++    for (unsigned mask = 0; mask < 4; ++mask) {
++        clear();
++        put(mid, full);
++        if (mask & 1) put(south, full);
++        if (mask & 2) put(east, full);
++        for (int art : {ic, oc, none, unknown}) face(art, se, mask != 3);
++    }
++    clear();
++    constexpr P farSouth{c,c+5}, farEast{c+5,c}, farSE{c+5,c+5};
++    face(il, farSouth, 1);
++    put(P{c,c+3}, full);
++    face(il, farSouth, 0);
++    face(ir, farEast, 1);
++    put(P{c+3,c}, full);
++    face(ir, farEast, 0);
++    for (int d = 1; d <= 5; ++d) {
++        put(P{INT16(c+2),INT16(c+d)}, full);
++        put(P{INT16(c+d),INT16(c+2)}, full);
++    }
++    face(ic, farSE, 0);
++    face(oc, farSE, 0);
++    clear();
++
++    constexpr uint32_t kinds[]{
++        STRUCTURE_GENERIC, STRUCTURE_TREE, STRUCTURE_PERSON,
++        STRUCTURE_NORMAL_ROOF, STRUCTURE_TALL_ROOF, STRUCTURE_PASSABLE,
++        STRUCTURE_WIREFENCE, STRUCTURE_CORPSE, STRUCTURE_SWITCH,
++        STRUCTURE_TREE | STRUCTURE_PASSABLE, STRUCTURE_TREE | STRUCTURE_PERSON
++    };
++    for (uint32_t flags : kinds)
++        for (int h = -1; h <= 4; ++h) {
++            clear();
++            put(mid, flags, none, h);
++            emit(uint32_t(h));
++            face(none, north);
++            face(unknown, north);
++            face(none, se);
++        }
++    const struct { uint32_t flags; int h; unsigned cache; int want; } heights[]{
++        {STRUCTURE_TREE,4,0,0}, {STRUCTURE_GENERIC,4,0,0},
++        {STRUCTURE_PERSON,4,0,1}, {STRUCTURE_NORMAL_ROOF,4,0,1},
++        {STRUCTURE_PASSABLE,4,0,1}, {STRUCTURE_WIREFENCE,4,0,1},
++        {STRUCTURE_CORPSE,4,0,0}, {STRUCTURE_TREE | STRUCTURE_PASSABLE,4,0,1},
++        {STRUCTURE_GENERIC,0,4,0}, {STRUCTURE_GENERIC,-1,4,1}
++    };
++    for (const auto& row : heights) {
++        clear();
++        auto& s = put(mid, row.flags, none, row.h, row.cache);
++        emit(uint32_t(row.h));
++        face(none, north, row.want);
++        REQUIRE(s.ubStructureHeight == 4);
++        face(unknown, north, row.want);
++    }
++    for (bool reverse : {false, true}) {
++        clear();
++        put(mid, reverse ? STRUCTURE_TREE : STRUCTURE_PERSON, none, 4, 0, 51);
++        put(mid, full, none, -1, 0, 52);
++        put(mid, reverse ? STRUCTURE_PERSON : STRUCTURE_TREE, none, 4, 0, 53);
++        face(unknown, north, 0);
++        face(unknown, se, 1);
++    }
++}
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++namespace face_test {
++using Face = Ja2LightFace;
++extern "C" UINT8 __real_ja2_palette_light_face(Face, void*, Ja2LightFaceRead, Ja2LightPathQuery);
++static int armed = -1;
++static unsigned calls, stopAt;
++static uint64_t fault;
++
++extern "C" UINT8 __wrap_ja2_palette_light_face(Face f, void* context, Ja2LightFaceRead read,
++                                              Ja2LightPathQuery query)
++{
++    if (armed == -1) return __real_ja2_palette_light_face(f, context, read, query);
++    REQUIRE(context && read == ReadLightFace && query == QueryLightBoundary);
++    REQUIRE(f.tile == 5 && f.source == 4 && f.target.x == 1 && f.target.y == 1);
++    REQUIRE(f.start == (armed ? 13u : 1u) && f.origin.x == 1 && f.origin.y == (armed ? 3 : 0));
++    const auto rc = __real_ja2_palette_light_face(f, context, read, query);
++    REQUIRE(rc == armed);
++    armed = -1;
++    return UINT8(!rc);
++}
++
++extern "C" uint64_t field(void* context, UINT8 op, UINT32 tile)
++{
++    static constexpr uint64_t expected[][3] = {
++        {0, 5, 0}, {0, 4, 0}, {1, 0, INSIDE_TOP_LEFT},
++        {2, 0, STRUCTURE_TREE}, {3, 0, 3}, {3, 0, 3},
++        {2, 0, STRUCTURE_DOOR | STRUCTURE_OPEN}, {4, 0, OUTSIDE_TOP_LEFT},
++        {2, 0, uint64_t{1} << 32}
++    };
++    REQUIRE(context == &calls && calls < 9);
++    const auto& row = expected[calls++];
++    REQUIRE(op == row[0] && tile == row[1]);
++    return calls == stopAt ? fault : row[2];
++}
++
++extern "C" UINT8 boundary(UINT8 kind, INT16 x, INT16 y, UINT8 windows)
++{
++    REQUIRE((calls == 9 || calls == 10) && kind == calls - 9);
++    REQUIRE(x == 1 && y == 2 && !windows);
++    return ++calls == stopAt ? UINT8(fault) : 0;
++}
++
++void abi()
++{
++    const Face f{{1,1}, {1,3}, 5, 4, 13};
++    REQUIRE(__real_ja2_palette_light_face(f, nullptr, field, boundary) == 2);
++    REQUIRE(__real_ja2_palette_light_face(f, &calls, nullptr, boundary) == 2);
++    REQUIRE(__real_ja2_palette_light_face(f, &calls, field, nullptr) == 2);
++    REQUIRE(!calls);
++    REQUIRE(__real_ja2_palette_light_face(f, &calls, field, boundary) == 1 && calls == 11);
++    cases += 4;
++
++    constexpr uint64_t invalid[] = {2, 2, 65536, 0x100000001ull, 256, 256,
++                                    0x100000001ull, 256, 0x100000001ull, 2, 2};
++    for (stopAt = 1; stopAt <= 11; ++stopAt) {
++        for (auto value : {invalid[stopAt - 1], UINT64_MAX}) {
++            calls = 0;
++            fault = value;
++            REQUIRE(__real_ja2_palette_light_face(f, &calls, field, boundary) == 2);
++            REQUIRE(calls == stopAt);
++            ++cases;
++        }
++    }
++    LightFaceCursor cursor{UINT32_MAX, nullptr, nullptr, false};
++    for (UINT8 op : {2, 3, 4, 5, 255}) {
++        REQUIRE(ReadLightFace(&cursor, op, 0) == UINT64_MAX);
++        ++cases;
++    }
++    REQUIRE(ReadLightFace(nullptr, 0, 0) == UINT64_MAX);
++    REQUIRE(ReadLightFace(&cursor, 1, 1) == UINT64_MAX);
++    cases += 2;
++    std::printf("PASS: %u light face ABI checks\n", cases);
++}
++
++void dispatch()
++{
++    MAP_ELEMENT world[16]{};
++    guiWorldCols = guiWorldRows = 4;
++    gpWorldLevelData = world;
++    giNumberOfTiles = 2;
++    LEVELNODE node{};
++    node.usIndex = 1;
++    gTileDatabase[1].usWallOrientation = INSIDE_TOP_LEFT;
++    for (int lit : {0, 1}) {
++        armed = lit;
++        const auto result = DetermineIfStructureShouldBeLit(0, 1, 1, 1, 1, lit ? 3 : 0, &node);
++        REQUIRE(armed == -1 && result == !lit);
++        ++cases;
++    }
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: %u light face dispatch checks\n", cases);
++}
++}
++#endif
++
++
++int main(int argc, char** argv)
++{
++    using namespace face_test;
++    REQUIRE(argc == 2);
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--abi")) { abi(); return 0; }
++    if (!std::strcmp(argv[1], "--dispatch")) { dispatch(); return 0; }
++#endif
++    const bool record = !std::strcmp(argv[1], "--record");
++    REQUIRE(record || !std::strcmp(argv[1], "--matrix"));
++    matrix();
++    const auto bytes = words.size() * sizeof(words[0]);
++    if (record) {
++        REQUIRE(std::fwrite(words.data(), 1, bytes, stdout) == bytes);
++    } else {
++        std::uint64_t digest = 14695981039346656037ull;
++        for (auto v : words)
++            for (int k = 0; k < 32; k += 8)
++                digest = (digest ^ UINT8(v >> k)) * 1099511628211ull;
++        std::printf("PASS: %u light faces digest=0x%016llx bytes=%zu\n",
++                    cases, static_cast<unsigned long long>(digest), bytes);
++    }
++    return 0;
++}

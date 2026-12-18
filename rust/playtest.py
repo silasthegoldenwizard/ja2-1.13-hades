@@ -14,7 +14,7 @@ from statistics import median
 from game_probe import DISPLAY, build_window, digest, observer_link
 from parity import PROFILES, Run, check_adapter, check_game, cmake_build
 from parity_cache import CACHE, RUST, SWITCHES, directory, engine_options, locked, require, write_atomic
-from playtest import bink, intro, levels, loading, menu, player, playlist, position, progress, smkaudio, smkplay, splash, xml_post
+from playtest import bink, intro, late_load, levels, loading, menu, player, playlist, position, progress, smkaudio, smkplay, splash, xml_post
 from playtest.backends import all_adapters, check_pair
 from playtest.calls import (LIGHTING, XML_LIST, XML_LOAD, XML_MAP, XML_PAIR, XML_RECORD, XML_TABLE, check_list_rows,
                             check_ambient_rows, check_audio_rows, check_cache_rows, check_voice_rows, check_music_rows,
@@ -60,7 +60,9 @@ def build_pair(run, work):
                              flower_gallery=run.args.flower_gallery, sector_cross=run.args.sector_cross,
                              sector_scroll=run.args.sector_scroll, xml_post=run.args.rust_calls,
                              audio_sources=run.args.audio_sources,
-                             fade=run.args.rust_calls)
+                             fade=run.args.rust_calls,
+                             late_load=run.args.late_load_failure or run.args.late_reader_failure or
+                             run.args.late_team_failure or run.args.late_clock_failure)
         games[side] = (game, original, window)
         run.info["spiele"][side] = dict(original_sha256=digest(original), probe_sha256=digest(game),
                                        optionen=run.info["konfiguration"][variant])
@@ -76,6 +78,14 @@ def launch(run, games, side, name, extra):
         extra = [*extra, "--mail"]
     if run.args.sound:
         extra = [*extra, "--sound"]
+    if run.args.late_load_failure:
+        extra = [*extra, "--late-load-failure"]
+    if run.args.late_reader_failure:
+        extra = [*extra, "--late-reader-failure"]
+    if run.args.late_team_failure:
+        extra = [*extra, "--late-team-failure"]
+    if run.args.late_clock_failure:
+        extra = [*extra, "--late-clock-failure"]
     if run.args.laptop_clip:
         extra = [*extra, "--laptop-clip"]
     extra = [*extra, *ledger_options(run.args)]
@@ -132,6 +142,8 @@ def launch(run, games, side, name, extra):
         strip = buffer("ja2-a9-strip") if run.args.sector_scroll and "--seed" not in extra else None
         pictures = buffer("ja2-loading") if run.args.rust_calls else None
         tables = buffer("ja2-xml-post") if run.args.rust_calls else None
+        late = buffer("ja2-late-load") if (run.args.late_load_failure or run.args.late_reader_failure or
+                                             run.args.late_team_failure or run.args.late_clock_failure) else None
         if strip is not None:
             command.extend(("--sector-scroll", strip.fileno()))
             if run.args.audio_points:
@@ -142,8 +154,28 @@ def launch(run, games, side, name, extra):
             command.extend(("--xml-post", tables.fileno()))
         if pictures is not None:
             command.extend(("--loading", pictures.fileno()))
-        run(name, command, pass_fds=tuple(f.fileno() for f in (strip, tables, pictures) if f is not None))
+        if late is not None:
+            command.extend(("--late-load-fd", late.fileno()))
+        run(name, command, pass_fds=tuple(f.fileno() for f in (strip, tables, pictures, late) if f is not None))
         trace = json.loads(raw.read_bytes())
+        if late is not None:
+            late.seek(0)
+            data = late.read(4097)
+            details = (late_load.verify_clock(data, trace["events"], trace["late_load"])
+                       if run.args.late_clock_failure else
+                       late_load.verify_team(data, trace["events"], trace["late_load"])
+                       if run.args.late_team_failure else
+                       late_load.verify_reader(data, trace["events"], trace["late_load"])
+                       if run.args.late_reader_failure else
+                       late_load.verify(data, trace["events"], trace["late_load"]))
+            key = ("uhr_ladefehler" if run.args.late_clock_failure else
+                   "team_ladefehler" if run.args.late_team_failure else
+                   "taktischer_ladefehler" if run.args.late_reader_failure else "spaeter_ladefehler")
+            require(details == run.info.setdefault(key, details),
+                    "Später Ladefehler weicht zwischen C++ und Rust ab")
+            run.info.setdefault(key + "_dateien", {})[name] = {
+                key: trace["late_load"][key] for key in ("bytes", "sha256")
+            }
         if pictures is not None:
             pictures.seek(0)
             data = pictures.read(loading.LIMIT + 1)
@@ -646,6 +678,7 @@ def launch(run, games, side, name, extra):
         if "--seed" in extra and run.args.sector_save:
             required.update(("ja2_save_movement_decode", "ja2_save_movement_layout", "ja2_save_group_mark",
                              "ja2_event_record_decode", "ja2_event_clock_decode",
+                             "ja2_save_input_capacity", "ja2_save_input_length",
                              "ja2_save_read", "ja2_save_field", "ja2_text_utf16le_to_native_wide"))
             require(counts["ja2_save_squad_decode"]["aufrufe"] == 40 and
                     counts["ja2_save_squad_encode"]["aufrufe"] == 0, "Falsche Truppzeilenzahl beim Kaltladen in A9")
@@ -668,7 +701,8 @@ def launch(run, games, side, name, extra):
                 loads = 1 if "--seed" in extra else 3
                 require(counts["ja2_save_movement_layout"]["aufrufe"] == trace["contract"]["gruppen"] * loads,
                         "Anzahl gelesener Gruppenköpfe weicht ab")
-            required.update(("ja2_save_filename", "ja2_save_read", "ja2_save_field", "ja2_text_utf16le_to_native_wide",
+            required.update(("ja2_save_filename", "ja2_save_input_capacity", "ja2_save_input_length",
+                             "ja2_save_read", "ja2_save_field", "ja2_text_utf16le_to_native_wide",
                              "ja2_save_mail_count", "ja2_save_mail_subject", "ja2_save_mail_decode",
                              "ja2_save_message_length", "ja2_save_message_range",
                              "ja2_save_message_scroll"))
@@ -709,7 +743,10 @@ def round_trip(run, games, side, trial, measure):
         if trial == 1 and measure == run.args.measure:
             extra.extend(["--export", games[side][0].parent / "second.sav"])
     trace = launch(run, games, side, name, extra)
-    metrics = summarize(trace, measure, run.args.save, sector_save=run.args.sector_save)
+    metrics = summarize(trace, measure, run.args.save, sector_save=run.args.sector_save,
+                        late_load="destructive" if run.args.late_clock_failure else
+                        run.args.late_load_failure or run.args.late_reader_failure or
+                        run.args.late_team_failure)
     info = run.info
     entry = dict(name=name, seite=side, paar=trial, messung=measure, **metrics)
     info["laeufe"].append(entry)
@@ -759,7 +796,11 @@ def write_history(run):
 
 def execute(run):
     args, info = run.args, run.info
-    scene = "world-clock" if args.world_clock else "mail" if args.mail else "save" if args.save else "map"
+    scene = ("late-clock-failure" if args.late_clock_failure else
+             "late-team-failure" if args.late_team_failure else
+             "late-reader-failure" if args.late_reader_failure else
+             "late-load-failure" if args.late_load_failure else "world-clock" if args.world_clock else
+             "mail" if args.mail else "save" if args.save else "map")
     if args.midnight:
         scene = "midnight"
     if args.player_pause:
@@ -913,6 +954,23 @@ def report(info):
                   "Hauptmenü geladen. Alle 400 Plätze und 40 Bewegungsgruppen stimmen vor dem "
                   "Speichern, im Ladepuffer und im angezeigten Sektor überein. "
                   "SHA-256 der 841 Vergleichsbytes einschließlich Profilkennung `" + info["a9_trupp_sha256"] + "`.", ""]
+    if "spaeter_ladefehler" in info:
+        values = info["spaeter_ladefehler"]
+        lines += ["## Semantisch abgelehnter Ladeversuch", "",
+                  f"Der echte Leser übernahm nach einer geprüften Kopfkopie von {values['kopfbytes']} Bytes "
+                  f"alle {values['optionsbytes']} `gGameOptions`-Bytes in einen lokalen Kandidaten. "
+                  "Nur beim ersten Versuch wurde darin die unzulässige Kombination aus altem Inventar und "
+                  "neuem Anhangsystem gesetzt; die semantische Vorprüfung lehnte sie vor dem Zustandsabbau ab. "
+                  "Die vollständige Länge jedes getrennt erzeugten Spielstands stimmte mit dem "
+                  "jeweiligen Ladepuffer überein.", "",
+                  "Die erste Folgeeingabe erreichte nur den Fehlerdialog. Danach blendete das Spiel in die "
+                  "unveränderte laufende Partie zurück; ein zweiter echter Stadtfilter-Handler änderte dort "
+                  "den erwarteten Kartenstatus. Derselbe unveränderte Slot ließ sich anschließend im selben "
+                  "Prozess erneut laden. Damit ist auch diese semantische F02-Grenze geschützt; spätere Leser bleiben "
+                  "gesondert zu prüfen.", ""]
+        for name, saved in info["spaeter_ladefehler_dateien"].items():
+            lines += [f"- {name}: {saved['bytes']} Bytes · SHA-256 `{saved['sha256']}`"]
+        lines += [""]
     if "weltuhr" in info:
         values = info["weltuhr"]
         if info["szene"].startswith("player-pause+"):
@@ -1106,6 +1164,14 @@ def main():
     parser.add_argument("--world-clock", action="store_true",
                         help="aktive Weltuhr und anschließende Pause auf der Karte mit Rust-Aufrufnachweis")
     parser.add_argument("--save", action="store_true", help="drei Speicherzyklen und Kaltladen in beide Richtungen")
+    parser.add_argument("--late-load-failure", action="store_true",
+                        help="lokalen Optionskandidaten semantisch ablehnen und den Folgezustand prüfen")
+    parser.add_argument("--late-reader-failure", action="store_true",
+                        help="ersten taktischen Statusleser gezielt ablehnen und den Folgezustand prüfen")
+    parser.add_argument("--late-team-failure", action="store_true",
+                        help="lokalen taktischen Teamkandidaten überbelegen und den Folgezustand prüfen")
+    parser.add_argument("--late-clock-failure", action="store_true",
+                        help="ersten Uhrleser nach dem Abbau gezielt ablehnen und den Hauptmenüpfad prüfen")
     parser.add_argument("--mail", action="store_true",
                         help="Spielstandprobe mit zwei Postfachbesuchen und Kaltladen ohne Zeitmessung")
     parser.add_argument("--flower-gallery", action="store_true",
@@ -1126,6 +1192,16 @@ def main():
     mode.add_argument("--overhead", action="store_true", help="Rust zusätzlich ohne interne Zeitmessung spielen")
     parser.set_defaults(mode="spieltest")
     args = parser.parse_args()
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+        incompatible = (args.profile != "gesamt" or args.save or args.mail or args.ledger or args.world_clock or
+                        args.first_sector or args.team or args.messages or args.intro or args.overhead or
+                        args.rust_calls or args.sound)
+        if incompatible:
+            parser.error("Die Ladefehlerprobe benötigt gesamt als eigenen Spieltest")
+        if sum((args.late_load_failure, args.late_reader_failure,
+                args.late_team_failure, args.late_clock_failure)) != 1:
+            parser.error("Nur eine Ladefehlerprobe gleichzeitig auswählen")
+        args.measure = False
     if args.arrival_delay:
         args.hire = args.save = True
     if args.fixed_loading or args.loading_stretch is not None or args.hint_mod:
