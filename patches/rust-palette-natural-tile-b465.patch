@@ -1,0 +1,614 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 5042ac5..3b557dc 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -1973,13 +1973,90 @@ INT32 uiTile;
+ 	return(TRUE);
+ }
+ 
++#ifdef P710_RUST_PALETTE
++static_assert(sizeof(Ja2NaturalCommand) == 8 && sizeof(Ja2NaturalNode) == 4);
++static_assert(alignof(Ja2NaturalCommand) == 1 && alignof(Ja2NaturalNode) == 1);
++static_assert(offsetof(Ja2NaturalCommand, flags) == 6 && offsetof(Ja2NaturalNode, natural) == 2);
++struct NaturalCursor
++{
++    UINT32 tile;
++    bool reset;
++    UINT8 layer;
++    LEVELNODE* current;
++};
++
++static LEVELNODE* LightLayerHead(UINT32 index, UINT8 layer) noexcept
++{
++    const auto& tile = gpWorldLevelData[index];
++    switch (layer)
++    {
++        case 0: return tile.pLandHead;
++        case 1: return tile.pStructHead;
++        case 2: return tile.pObjectHead;
++        case 3: return tile.pRoofHead;
++        case 4: return tile.pOnRoofHead;
++        case 5: return tile.pTopmostHead;
++        case 6: return tile.pMercHead;
++        default: std::abort();
++    }
++}
++
++extern "C" {
++static Ja2NaturalNode StepNaturalTile(void* context, Ja2NaturalCommand cmd) noexcept
++{
++    auto& cursor = *static_cast<NaturalCursor*>(context);
++    if (cmd.reserved) std::abort();
++    if (cmd.op == 0)
++    {
++        if (cursor.current || cmd.sum || cmd.maximum || cmd.natural || cmd.shade || cmd.flags)
++            std::abort();
++        cursor.layer = cmd.layer;
++        cursor.current = LightLayerHead(cursor.tile, cmd.layer);
++    }
++    else
++    {
++        auto* node = cursor.current;
++        constexpr UINT8 Natural = 1, Shade = 2, ClearFake = 4;
++        if (cmd.op != 1 || !node || cursor.layer != cmd.layer ||
++            (cmd.flags & ~Shade) != (cursor.reset ? ClearFake : Natural))
++            std::abort();
++        node->ubSumLights = cmd.sum;
++        node->ubMaxLights = cmd.maximum;
++        if (cmd.flags & Natural) node->ubNaturalShadeLevel = cmd.natural;
++        if (cmd.flags & Shade)
++        {
++            node->ubShadeLevel = cmd.shade;
++            if (!gfEditMode) SetRenderFlags(RENDER_FLAG_MARKED);
++        }
++        // Der Renderaufruf kann den Knoten und seinen Nachfolger ver�ndern.
++        if (cmd.flags & ClearFake) node->ubFakeShadeLevel = 0;
++        cursor.current = node->pNext;
++    }
++    if (!cursor.current) return {};
++    Ja2NaturalNode next{};
++    next.present = 1;
++    next.shade = cursor.current->ubShadeLevel;
++    if (cursor.reset) next.natural = cursor.current->ubNaturalShadeLevel;
++    return next;
++}
++}
++
++static void ApplyNaturalTile(UINT32 tile, bool reset, UINT8 shade)
++{
++    NaturalCursor cursor{tile, reset, 0, nullptr};
++    if (ja2_palette_natural_tile(&cursor, StepNaturalTile, reset, shade) || cursor.current)
++        std::abort();
++}
++#endif
++
++
+ /****************************************************************************************
+ 	LightSetNaturalTileNode
+ 
+ 		Sets the natural light level (as well as the current) on individual LEVELNODEs.
+ 
+ ***************************************************************************************/
+-static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
++[[maybe_unused]] static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
+ {
+ 		Assert(pNode!=NULL);
+ #ifdef P710_RUST_PALETTE
+@@ -2009,7 +2086,9 @@ static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
+ ***************************************************************************************/
+ static BOOLEAN LightSetNaturalTile(INT16 iX, INT16 iY, UINT8 ubShade)
+ {
++#ifndef P710_RUST_PALETTE
+ LEVELNODE *pLand, *pStruct, *pObject, *pRoof, *pOnRoof, *pTopmost, *pMerc;
++#endif
+ UINT32 uiIndex;
+ 
+ 	CHECKF(gpWorldLevelData!=NULL);
+@@ -2026,6 +2105,9 @@ UINT32 uiIndex;
+ 	// land gradient: neighbouring grids corner-sample this one, so flag all four
+ 	LightMarkGradDirty(iX, iY);
+ 
++#ifdef P710_RUST_PALETTE
++    ApplyNaturalTile(uiIndex, false, ubShade);
++#else
+ 	pLand = gpWorldLevelData[ uiIndex ].pLandHead;
+ 
+ 	while(pLand!=NULL)
+@@ -2076,6 +2158,7 @@ UINT32 uiIndex;
+ 		LightSetNaturalTileNode(pMerc, ubShade);
+ 		pMerc=pMerc->pNext;
+ 	}
++#endif
+ 	return(TRUE);
+ }
+ 
+@@ -2086,7 +2169,7 @@ UINT32 uiIndex;
+ 	natural light level.
+ 
+ ***************************************************************************************/
+-static void LightResetTileNode(LEVELNODE *pNode)
++[[maybe_unused]] static void LightResetTileNode(LEVELNODE *pNode)
+ {
+ #ifdef P710_RUST_PALETTE
+     ApplyTileLight(pNode, TileLightOp::Reset, 0, FALSE);
+@@ -2113,7 +2196,9 @@ static void LightResetTileNode(LEVELNODE *pNode)
+ ***************************************************************************************/
+ static BOOLEAN LightResetTile(INT16 iX, INT16 iY)
+ {
++#ifndef P710_RUST_PALETTE
+ LEVELNODE *pLand, *pStruct, *pObject, *pRoof, *pOnRoof, *pTopmost, *pMerc;
++#endif
+ UINT32 uiTile;
+ 
+ 	CHECKF(gpWorldLevelData!=NULL);
+@@ -2125,6 +2210,9 @@ UINT32 uiTile;
+ 	// land gradient: neighbouring grids corner-sample this one, so flag all four
+ 	LightMarkGradDirty(iX, iY);
+ 
++#ifdef P710_RUST_PALETTE
++    ApplyNaturalTile(uiTile, true, 0);
++#else
+ 	pLand = gpWorldLevelData[uiTile].pLandHead;
+ 
+ 	while(pLand!=NULL)
+@@ -2176,6 +2264,7 @@ UINT32 uiTile;
+ 		pMerc=pMerc->pNext;
+ 	}
+ 
++#endif
+ 	return(TRUE);
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 3c58cd2..dc56bc9 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2640,6 +2640,7 @@ if(P710_SANITIZERS)
+     -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
+ add_test(NAME images.base_light COMMAND p710_native_base_light_tests --matrix)
++add_test(NAME images.natural_tile COMMAND p710_native_base_light_tests --layers)
+ if(P710_RUST_PALETTE)
+   add_dependencies(p710_native_base_light_tests p710_rust_palette_header)
+   target_compile_definitions(p710_native_base_light_tests PRIVATE P710_TEST_RUST_PALETTE)
+@@ -2648,7 +2649,10 @@ if(P710_RUST_PALETTE)
+     "LINKER:--wrap=ja2_palette_base_light"
+     "LINKER:--wrap=ja2_palette_shadows"
+     "LINKER:--wrap=ja2_palette_true_light"
+-    "LINKER:--wrap=ja2_palette_light_bounds")
++    "LINKER:--wrap=ja2_palette_light_bounds"
++    "LINKER:--wrap=ja2_palette_natural_tile")
++  add_test(NAME images.natural_tile_abi COMMAND p710_native_base_light_tests --layers-abi)
++  add_test(NAME images.natural_tile_dispatch COMMAND p710_native_base_light_tests --layers-dispatch)
+   add_test(NAME images.base_light_abi COMMAND p710_native_base_light_tests --abi)
+   add_test(NAME images.base_light_dispatch COMMAND p710_native_base_light_tests --dispatch)
+ endif()
+diff --git a/tests/native-core/native_base_light_tests.cpp b/tests/native-core/native_base_light_tests.cpp
+index 6412485..603afa9 100644
+--- a/tests/native-core/native_base_light_tests.cpp
++++ b/tests/native-core/native_base_light_tests.cpp
+@@ -161,8 +161,10 @@ void touch()
+     std::fprintf(stderr, "Engine assertion at line %u\n", line);
+     fail("engine assertion");
+ }
++namespace natural_probe { bool on_render(UINT32); }
+ void SetRenderFlags(UINT32 flags)
+ {
++    if (natural_probe::on_render(flags)) return;
+ #ifdef P710_TEST_RUST_PALETTE
+     if (probe == Base) need(baseCalls == 1 && shadowCalls == 0, "base/render order");
+ #endif
+@@ -472,10 +474,413 @@ void matrix()
+ }
+ } // namespace
+ 
++namespace natural_probe {
++namespace {
++constexpr int layers = 7, nodes = 19, outer = 9, inner = 13;
++constexpr B done = 20;
++constexpr int heads[] = {0, 3, 2, 6, 7, 8, 5};
++
++struct State {
++    B natural, shade, sum, maximum, fake, next;
++};
++struct Cursor {
++    int tile;
++    bool reset;
++    B amount;
++    int layer = 0;
++    B node = 0;
++    bool marked = false, pending = false;
++};
++
++LEVELNODE live[nodes + 1];
++State model[nodes + 1];
++B head[17][layers];
++W dirty[17], render;
++B ambient;
++bool editor, improved, writing, recording;
++Cursor* active;
++unsigned cases;
++Q bytes, hash;
++
++LEVELNODE* ptr(B id) { return id ? &live[id] : nullptr; }
++
++void put_head(int tile, int layer, B id)
++{
++    head[tile][layer] = id;
++    map[tile].pLevelNodes[heads[layer]] = ptr(id);
++}
++
++void put_next(B id, B next)
++{
++    model[id].next = next;
++    live[id].pNext = ptr(next);
++}
++
++void put_light(B id, B nat, B shade, B sum, B max, B fake)
++{
++    auto& n = live[id];
++    model[id] = {nat, shade, sum, max, fake, model[id].next};
++    n.ubNaturalShadeLevel = nat;
++    n.ubShadeLevel = shade;
++    n.ubSumLights = sum;
++    n.ubMaxLights = max;
++    n.ubFakeShadeLevel = fake;
++}
++
++void emit(B event)
++{
++    ++bytes;
++    hash = (hash ^ event) * 1099511628211ull;
++    if (recording) need(std::fputc(event, stdout) != EOF, "layers: record write");
++}
++
++void checkState()
++{
++    need(gpWorldLevelData == map + 1 && guiWorldCols == 3 && guiWorldRows == 5 &&
++         !!gfEditMode == editor &&
++         !!gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] == improved &&
++         !gGameExternalOptions.fStaticShadowsDecreaseBrightness &&
++         ubAmbientLightLevel == ambient && gRenderFlags == render && renders == 0,
++         "layers: global state");
++    for (int j = 0; j < 17; ++j) {
++        need(map[j].uiFlags == dirty[j] && map[j].pShadowHead == &shadow,
++             "layers: map state");
++        int k = 0;
++        for (auto member : heads)
++            need(map[j].pLevelNodes[member] == ptr(head[j][k++]), "layers: head identity");
++    }
++    for (B j = 1; j <= nodes; ++j) {
++        const auto& n = live[j];
++        const auto& m = model[j];
++        need(n.ubNaturalShadeLevel == m.natural && n.ubShadeLevel == m.shade &&
++             n.ubSumLights == m.sum && n.ubMaxLights == m.maximum &&
++             n.ubFakeShadeLevel == m.fake && n.pNext == ptr(m.next) &&
++             n.usIndex == (j == 1 ? UINT16_MAX : j) && n.uiFlags == (0x100u | j),
++             "layers: node state or identity");
++    }
++}
++
++// Bis zum nächsten beobachtbaren Rückruf oder bis zum Ende.
++B advance(Cursor& c)
++{
++    if (!c.marked) {
++        c.marked = true;
++        for (int j = 1; j <= 15; ++j) {
++            const int dx = (j - 1) % 3 - (c.tile - 1) % 3;
++            const int dy = (j - 1) / 3 - (c.tile - 1) / 3;
++            if (improved ? dx >= -2 && dx <= 1 && dy >= -2 && dy <= 1
++                         : dx == 0 && dy == 0)
++                dirty[j] |= MAPELEMENT_REDRAW;
++        }
++        if (!editor) return 0;
++    }
++    for (;;) {
++        if (c.pending) {
++            auto& m = model[c.node];
++            if (c.reset) m.fake = 0;
++            c.node = m.next;
++            c.pending = false;
++        }
++        while (!c.node && c.layer < layers) c.node = head[c.tile][c.layer++];
++        if (!c.node) return done;
++        auto& m = model[c.node];
++        const B target = c.reset ? m.natural : c.amount;
++        const bool changed = m.shade != target;
++        m.sum = m.maximum = 0;
++        if (!c.reset) m.natural = target;
++        if (changed) m.shade = target;
++        c.pending = true;
++        if (changed && !editor) return c.node;
++    }
++}
++
++void call(int tile, bool reset, B amount)
++{
++    Cursor cursor{tile, reset, amount};
++    Cursor* const parent = active;
++    active = &cursor;
++    checkState();
++    const INT16 x = INT16((tile - 1) % 3), y = INT16((tile - 1) / 3);
++    const BOOLEAN ok = reset ? LightResetTile(x, y) : LightSetNaturalTile(x, y, amount);
++    need(ok == TRUE && advance(cursor) == done, "layers: return or missing callback");
++    checkState();
++    emit(done);
++    for (B j = 1; j <= nodes; ++j) {
++        const auto& n = live[j];
++        emit(n.ubNaturalShadeLevel); emit(n.ubShadeLevel); emit(n.ubSumLights);
++        emit(n.ubMaxLights); emit(n.ubFakeShadeLevel); emit(model[j].next);
++    }
++    for (int j = 0; j < 17; ++j) {
++        for (int k = 0; k < layers; ++k) emit(head[j][k]);
++        for (int shift = 0; shift < 32; shift += 8)
++            emit(B(W(map[j].uiFlags) >> shift));
++    }
++    emit(ubAmbientLightLevel);
++    for (int shift = 0; shift < 32; shift += 8) emit(B(gRenderFlags >> shift));
++    active = parent;
++}
++
++void test(bool reset, B amount, B nat, B shade, bool e, bool i, bool empty, bool hook)
++{
++    step = ++cases;
++    editor = e; improved = i; writing = hook;
++    init(3, 5, editor, improved);
++    ubAmbientLightLevel = ambient = 103;
++    gRenderFlags = render = RENDER_FLAG_SHADOWS;
++    for (int j = 0; j < 17; ++j) {
++        dirty[j] = map[j].uiFlags |= (j % 5 == 0 ? MAPELEMENT_REDRAW : 0);
++        map[j].pShadowHead = &shadow;
++        for (int k = 0; k < layers; ++k) put_head(j, k, 0);
++    }
++    for (B j = 1; j <= nodes; ++j) {
++        live[j] = {};
++        model[j] = {};
++        live[j].usIndex = j == 1 ? UINT16_MAX : j;
++        live[j].uiFlags = 0x100u | j;
++        put_light(j, B(nat + 17 * (j - 1)), B(shade + 29 * (j - 1)),
++                  B(31 + j), B(93 + j), B(157 + j));
++    }
++    if (!empty) {
++        const B ids[layers] = {B(hook ? 19 : 1), 3, 4, 7, 8, 10, 11};
++        for (int k = 0; k < layers; ++k) put_head(outer, k, ids[k]);
++        put_next(1, 2); put_next(4, 5); put_next(5, 6);
++        put_next(8, 9); put_next(11, 12); put_next(12, 9);
++        put_head(inner, 0, 16); put_next(16, 17);
++        put_head(inner, 6, 9);
++    }
++    call(outer, reset, amount);
++}
++} // namespace
++
++bool on_render(UINT32 flags)
++{
++    if (!active) return false;
++    Cursor& c = *active;
++    const B id = advance(c);
++    need(id != done && flags == RENDER_FLAG_MARKED, "layers: unexpected render callback");
++    checkState();
++    emit(id);
++    gRenderFlags = (render |= flags);
++    ubAmbientLightLevel = (ambient = B(ambient + id + 1));
++    if (!writing) return true;
++
++    if (id == 0 && c.tile == outer) {
++        map[outer].uiFlags = (dirty[outer] &= ~W(MAPELEMENT_REDRAW));
++        put_head(outer, 0, 1);
++    } else if (id == 1 && c.tile == outer) {
++        put_head(outer, 0, 13);
++        put_head(outer, 1, 15);
++        put_next(1, 14);
++        put_light(1, 211, 199, 197, 193, 191);
++        call(inner, !c.reset, 7);
++        need(active == &c, "layers: outer cursor not restored");
++    } else if (id == 16 && c.tile == inner) {
++        put_next(16, 18);
++        put_head(outer, 2, 19);
++    } else if (id == 12 && c.tile == outer) {
++        const auto m = model[9];
++        const B target = c.reset ? m.natural : c.amount;
++        put_light(9, m.natural, B(target ^ 0xffu), 231, 232, 233);
++    }
++    return true;
++}
++
++void run(bool binary)
++{
++    recording = binary;
++    cases = 0; bytes = 0; hash = 14695981039346656037ull;
++    for (bool reset : {false, true}) {
++        for (bool e : {false, true})
++            for (bool i : {false, true})
++                test(reset, 7, 255, 0, e, i, true, false);
++        for (bool i : {false, true})
++            test(reset, 15, 255, 0, false, i, false, true);
++    }
++    for (unsigned s = 0; s < 256; ++s) {
++        const bool e = (s & 1) != 0, i = (s & 2) != 0;
++        test(false, B(1 + s % 15), B(255 - s), B(s), e, i, false, false);
++        test(true, 0, B(255 - s), B(s), e, i, false, false);
++        test(true, 0, B(s), B(s), !e, i, false, false);
++    }
++    for (B n = 1; n <= 15; ++n)
++        test(false, n, B(n + 1), n, false, true, false, false);
++
++    if (binary) need(std::fflush(stdout) == 0, "layers: record flush");
++    else std::printf(
++                 "PASS: %u natural tile cases digest=0x%016llx bytes=%llu\n",
++                 cases, static_cast<unsigned long long>(hash),
++                 static_cast<unsigned long long>(bytes));
++}
++} // namespace natural_probe
++
++
++#ifdef P710_TEST_RUST_PALETTE
++extern "C" decltype(ja2_palette_natural_tile) __real_ja2_palette_natural_tile;
++
++namespace layer_abi {
++static_assert(sizeof(Ja2NaturalCommand) == 8 && sizeof(Ja2NaturalNode) == 4);
++
++struct Script {
++    B reset, amount;
++    unsigned stride, limit, calls;
++    Ja2NaturalNode bad;
++};
++static Script* script;
++
++extern "C" Ja2NaturalNode layer_abi_step(void* context, Ja2NaturalCommand cmd) noexcept
++{
++    need(script && context == script && script->calls < script->limit, "layer ABI context/count");
++    auto& s = *script;
++    const unsigned i = s.calls++, slot = i % s.stride;
++    const B layer = B(i / s.stride);
++    const B target = s.reset ? s.amount :
++        s.amount < SHADE_MAX ? SHADE_MAX : s.amount > SHADE_MIN ? SHADE_MIN : s.amount;
++    const B different = target == 0 ? 1 : 0;
++    Ja2NaturalCommand expected{};
++    expected.layer = layer;
++    if (slot) {
++        expected.op = 1;
++        expected.flags = s.reset ? 4 : 1;
++        expected.natural = s.reset ? 0 : target;
++        if (slot == 2) { expected.flags |= 2; expected.shade = target; }
++    }
++    need(std::memcmp(&cmd, &expected, sizeof cmd) == 0, "layer ABI command");
++    if (s.calls == s.limit && (s.bad.present || s.bad.shade || s.bad.natural || s.bad.reserved))
++        return s.bad;
++    if (s.stride == 1 || slot == 2) return {};
++    return {1, slot ? different : target, s.reset ? target : B(0), 0};
++}
++
++void abi()
++{
++    unsigned cases = 0;
++    const auto run = [&](B reset, B amount, unsigned stride, unsigned count,
++                         Ja2NaturalNode bad, B status) {
++        Script s{reset, amount, stride, count, 0, bad};
++        script = &s;
++        need(__real_ja2_palette_natural_tile(&s, layer_abi_step, reset, reset == 1 ? B(0) : amount) == status &&
++             s.calls == count, "layer ABI status/count");
++        script = nullptr;
++        ++cases;
++    };
++    for (B reset : {B(0), B(1)}) {
++        run(reset, 8, 1, 7, {}, 0);
++        for (unsigned n = 0; n < 256; ++n) run(reset, B(n), 3, 21, {}, 0);
++        for (Ja2NaturalNode bad : {Ja2NaturalNode{0,1,0,0}, {0,0,1,0}, {0,0,0,1},
++                                   {1,0,0,1}, {2,0,0,0}}) {
++            run(reset, 8, 3, 1, bad, 2);
++            run(reset, 8, 3, 9, bad, 2);
++        }
++    }
++    run(0, 8, 3, 2, {1,0,1,0}, 2);
++    for (B mode : {B(2), B(255)}) run(mode, 8, 1, 0, {}, 1);
++    int cookie = 0;
++    need(__real_ja2_palette_natural_tile(&cookie, layer_abi_step, 1, 8) == 1, "layer ABI invalid reset");
++    ++cases;
++    need(__real_ja2_palette_natural_tile(nullptr, layer_abi_step, 0, 8) == 1, "layer ABI null context");
++    ++cases;
++    need(__real_ja2_palette_natural_tile(&cookie, nullptr, 0, 8) == 1, "layer ABI null callback");
++    ++cases;
++    std::printf("PASS: %u natural tile ABI checks\n", cases);
++}
++
++static int dispatchMode = -1;
++static unsigned entries;
++struct Bridge { void* context; Ja2NaturalStep next; B reset; unsigned writes; };
++
++extern "C" Ja2NaturalNode layer_abi_bridge(void* context, Ja2NaturalCommand cmd) noexcept
++{
++    auto& b = *static_cast<Bridge*>(context);
++    if (cmd.op == 0) return b.next(b.context, cmd);
++    need(cmd.op == 1 && cmd.layer == 0 && b.writes < 2 &&
++         cmd.flags == (b.reset ? 6 : 3) && !cmd.reserved && !cmd.sum && !cmd.maximum &&
++         cmd.natural == (b.reset ? 0 : 9) &&
++         cmd.shade == (b.reset ? 11 + b.writes : 9), "layer dispatch Rust write");
++    const unsigned i = b.writes++;
++    auto& n = land[i];
++    need(renders == 1 + int(i) && n.ubShadeLevel == 4 + i &&
++         n.ubNaturalShadeLevel == 11 + i && n.ubSumLights == 2 && n.ubMaxLights == 3 && n.ubFakeShadeLevel == 7,
++         "layer dispatch before C++ write");
++    n.ubFakeShadeLevel = 13;
++    if (i == 0) cmd.shade = 6;
++    else { cmd.flags &= ~2u; cmd.shade = 0; }
++    const auto reply = b.next(b.context, cmd);
++    need(renders == 2 && n.ubShadeLevel == (i ? 5 : 6) &&
++         n.ubFakeShadeLevel == (b.reset ? 0 : 13), "layer dispatch after C++ write");
++    return reply;
++}
++
++void dispatch()
++{
++    const auto priorSink = sink;
++    const auto priorDigest = digest;
++    const bool priorRecord = record;
++    sink = Direct;
++    record = false;
++    unsigned cases = 0;
++    for (int reset : {0, 1}) {
++        init(1, 1, false, false);
++        map[1].pLandHead = land;
++        land[0].pNext = &land[1];
++        for (unsigned i = 0; i < 2; ++i) {
++            auto& n = land[i];
++            n.ubNaturalShadeLevel = B(11 + i); n.ubShadeLevel = B(4 + i);
++            n.ubSumLights = 2; n.ubMaxLights = 3; n.ubFakeShadeLevel = 7;
++        }
++        entries = 0;
++        dispatchMode = reset;
++        need((reset ? LightResetTile(0, 0) : LightSetNaturalTile(0, 0, 7)) == TRUE, "layer success");
++        dispatchMode = -1;
++        need(entries == 1 && renders == 2 && map[1].uiFlags == MAPELEMENT_REDRAW &&
++             gRenderFlags == RENDER_FLAG_MARKED, "layer dispatch product effects");
++        for (unsigned i = 0; i < 2; ++i) {
++            const auto& n = land[i];
++            need(n.ubNaturalShadeLevel == (reset ? 11 + i : 9) &&
++                 n.ubShadeLevel == (i ? 5 : 6) && n.ubFakeShadeLevel == (reset ? 0 : 13) &&
++                 !n.ubSumLights && !n.ubMaxLights, "layer dispatch final node");
++        }
++        ++cases;
++    }
++    sink = priorSink;
++    digest = priorDigest;
++    record = priorRecord;
++    std::printf("PASS: %u natural tile dispatch checks\n", cases);
++}
++} // namespace layer_abi
++
++extern "C" B __wrap_ja2_palette_natural_tile(void* context, Ja2NaturalStep next, B reset, B amount)
++{
++    using namespace layer_abi;
++    if (dispatchMode < 0) return __real_ja2_palette_natural_tile(context, next, reset, amount);
++    need(++entries == 1 && context && next && reset == dispatchMode && amount == (reset ? 0 : 7) &&
++         gpWorldLevelData == map + 1 && map[1].uiFlags == MAPELEMENT_REDRAW &&
++         renders == 1 && gRenderFlags == RENDER_FLAG_MARKED && land[0].ubShadeLevel == 4 &&
++         land[1].ubShadeLevel == 5, "layer dispatch after marking, before writes");
++    for (unsigned i = 0; i < 2; ++i) {
++        const auto& n = land[i];
++        need(n.ubNaturalShadeLevel == 11 + i && n.ubSumLights == 2 &&
++             n.ubMaxLights == 3 && n.ubFakeShadeLevel == 7, "layer dispatch early write");
++    }
++    Bridge b{context, next, reset, 0};
++    const B status = __real_ja2_palette_natural_tile(&b, layer_abi_bridge, reset, reset ? amount : B(9));
++    need(status == 0 && b.writes == 2, "layer dispatch status/count");
++    return status;
++}
++#endif
++
++
+ int main(int argc, char** argv)
+ {
+     need(argc <= 2, "expected at most one mode");
+     const char* mode = argc == 2 ? argv[1] : "--matrix";
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(mode, "--layers-abi")) { layer_abi::abi(); return 0; }
++    if (!std::strcmp(mode, "--layers-dispatch")) { layer_abi::dispatch(); return 0; }
++#endif
++    if (!std::strcmp(mode, "--layers") || !std::strcmp(mode, "--layers-record")) {
++        natural_probe::run(!std::strcmp(mode, "--layers-record"));
++        return 0;
++    }
+     record = std::strcmp(mode, "--record") == 0;
+     if (record || std::strcmp(mode, "--matrix") == 0) matrix();
+ #ifdef P710_TEST_RUST_PALETTE

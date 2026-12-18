@@ -1,0 +1,459 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 081bbd1..8a01004 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2781,17 +2781,22 @@ add_executable(p710_native_object_palette_tests "${P710_ENGINE_ROOT}/tests/nativ
+ target_link_libraries(p710_native_object_palette_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_object_palette_tests PRIVATE
+-  "LINKER:--wrap=free" "LINKER:--wrap=Create16BPPPalette")
++  "LINKER:--wrap=free" "LINKER:--wrap=Create16BPPPalette"
++  "LINKER:--wrap=Create16BPPPaletteShaded")
+ add_test(NAME images.object_palette COMMAND p710_native_object_palette_tests --matrix)
++add_test(NAME images.object_palette_create COMMAND p710_native_object_palette_tests --create-matrix)
+ if(P710_RUST_PALETTE)
+   add_dependencies(p710_native_object_palette_tests p710_rust_palette_header)
+   target_compile_definitions(p710_native_object_palette_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_object_palette_tests PRIVATE ja2_palette_ffi)
+   target_link_options(p710_native_object_palette_tests PRIVATE
+     "LINKER:--wrap=ja2_palette_object_palette"
++    "LINKER:--wrap=ja2_palette_object_palette_recipe"
+     "LINKER:--wrap=_ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt")
+   add_test(NAME images.object_palette_abi COMMAND p710_native_object_palette_tests --abi)
+   add_test(NAME images.object_palette_dispatch COMMAND p710_native_object_palette_tests --dispatch)
++  add_test(NAME images.object_palette_create_abi COMMAND p710_native_object_palette_tests --create-abi)
++  add_test(NAME images.object_palette_create_dispatch COMMAND p710_native_object_palette_tests --create-dispatch)
+ endif()
+ 
+ add_executable(p710_native_shade_surfaces_tests "${P710_ENGINE_ROOT}/tests/native-core/native_shade_surfaces_tests.cpp")
+diff --git a/sgp/NativePaletteFormat.h b/sgp/NativePaletteFormat.h
+index 2ea6ddd..0feac20 100644
+--- a/sgp/NativePaletteFormat.h
++++ b/sgp/NativePaletteFormat.h
+@@ -8,6 +8,10 @@
+ 
+ static_assert(sizeof(Ja2LightColors) == 16 && alignof(Ja2LightColors) == 4);
+ static_assert(offsetof(Ja2LightColors, reload) == 12 && offsetof(Ja2LightColors, count) == 13);
++static_assert(sizeof(Ja2ObjectPaletteRecipe) == 36 && alignof(Ja2ObjectPaletteRecipe) == 2);
++static_assert(offsetof(Ja2ObjectPaletteRecipe, scales) == 0 &&
++              offsetof(Ja2ObjectPaletteRecipe, glow) == 32 &&
++              offsetof(Ja2ObjectPaletteRecipe, tag) == 35);
+ 
+ inline std::uint32_t LightRGB(const SGPPaletteEntry& entry)
+ {
+diff --git a/sgp/VideoObjectCore.cpp b/sgp/VideoObjectCore.cpp
+index 70ce71d..61b786b 100644
+--- a/sgp/VideoObjectCore.cpp
++++ b/sgp/VideoObjectCore.cpp
+@@ -2,6 +2,9 @@
+ 
+ #include "video_object_core.h"
+ #include "shading.h"
++#ifdef P710_RUST_PALETTE
++#include "NativePaletteFormat.h"
++#endif
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+@@ -248,11 +251,32 @@ UINT16 CreateObjectPaletteTables(HVOBJECT object, UINT32 type)
+     UINT16* tables[16]{};
+     const UINT32 glow[4][3] = {{0,255,0},{0,0,255},{255,255,0},{255,0,0}};
+     const UINT32 scales[16] = {0,293,281,268,255,195,165,135,105,75,45,36,27,18,9,0};
++#ifdef P710_RUST_PALETTE
++    static_assert(HVOBJECT_GLOW_GREEN == 0 && HVOBJECT_GLOW_BLUE == 1 &&
++                  HVOBJECT_GLOW_YELLOW == 2 && HVOBJECT_GLOW_RED == 3);
++    const auto recipe = ja2_palette_object_palette_recipe(static_cast<std::uint8_t>(type));
++    bool useRecipe = recipe.tag == 1;
++    for (unsigned i = 0; i < 16; ++i)
++        useRecipe = useRecipe && recipe.scales[i] == scales[i];
++    for (unsigned i = 0; i < 3; ++i)
++        useRecipe = useRecipe && recipe.glow[i] == glow[type][i];
++    const auto glowValue = [&](unsigned i) -> UINT32 {
++        return useRecipe ? recipe.glow[i] : glow[type][i];
++    };
++    const auto shadeValue = [&](unsigned i) -> UINT32 {
++        return useRecipe ? recipe.scales[i] : scales[i];
++    };
++#else
++    const auto glowValue = [&](unsigned i) -> UINT32 { return glow[type][i]; };
++    const auto shadeValue = [&](unsigned i) -> UINT32 { return scales[i]; };
++#endif
+     for (unsigned i = 0; i < 16; ++i)
+     {
+         tables[i] = i == 4 && object->p16BPPPalette ? object->p16BPPPalette :
+-            (i == 0 ? Create16BPPPaletteShaded(object->pPaletteEntry, glow[type][0], glow[type][1], glow[type][2], TRUE) :
+-                      Create16BPPPaletteShaded(object->pPaletteEntry, scales[i], scales[i], scales[i], FALSE));
++            (i == 0 ? Create16BPPPaletteShaded(object->pPaletteEntry, glowValue(0),
++                                               glowValue(1), glowValue(2), TRUE) :
++                      Create16BPPPaletteShaded(object->pPaletteEntry, shadeValue(i),
++                                               shadeValue(i), shadeValue(i), FALSE));
+         if (!tables[i])
+         {
+             for (auto* table : tables) if (table != object->p16BPPPalette) release(table);
+diff --git a/tests/native-core/native_object_palette_tests.cpp b/tests/native-core/native_object_palette_tests.cpp
+index a49f4df..6f08dfd 100644
+--- a/tests/native-core/native_object_palette_tests.cpp
++++ b/tests/native-core/native_object_palette_tests.cpp
+@@ -271,6 +271,270 @@ void matrix()
+ }
+ } // namespace
+ 
++namespace creation {
++using Byte = std::uint8_t;
++constexpr unsigned Slots = 48;
++constexpr unsigned PaletteCount = 128;
++constexpr std::array<UINT16, 16> Scales{{0,293,281,268,255,195,165,135,105,75,45,36,27,18,9,0}};
++constexpr std::array<std::array<UINT16, 3>, 4> Glows{{
++    {{0,255,0}}, {{0,0,255}}, {{255,255,0}}, {{255,0,0}}
++}};
++std::vector<Byte> trace;
++unsigned cases;
++
++void put(unsigned value) { trace.push_back(static_cast<Byte>(value)); }
++void put16(unsigned value) { put(value); put(value >> 8); }
++
++struct Fixture;
++Fixture* active = nullptr;
++
++struct Fixture {
++    SGPVObject obj{};
++    std::array<std::array<SGPPaletteEntry, 256>, 2> entries{};
++    std::array<std::array<UINT16, 256>, PaletteCount> palettes{};
++    std::array<bool, PaletteCount> released{};
++    std::vector<Byte> releases;
++    UINT32 type = HVOBJECT_GLOW_GREEN;
++    unsigned nextSlot = 0;
++    unsigned shadeCalls = 0;
++    unsigned recipeCalls = 0;
++    int failSlot = -1;
++    int switchEntriesAfter = -1;
++    int installBaseAfter = -1;
++    int recipeFault = -1;
++    Byte installedBase = 4;
++
++    Fixture() {
++        ++cases;
++        obj.pPaletteEntry = entries[0].data();
++        for (unsigned i = 0; i < entries[0].size(); ++i) {
++            entries[0][i].peRed = static_cast<UINT8>(i);
++            entries[1][i].peBlue = static_cast<UINT8>(255 - i);
++        }
++    }
++
++    UINT16* palette(unsigned id) {
++        check(id < PaletteCount, "creation palette ID");
++        return id ? palettes[id].data() : nullptr;
++    }
++    Byte paletteId(const UINT16* pointer) const {
++        if (!pointer) return 0;
++        for (unsigned id = 1; id < palettes.size(); ++id)
++            if (pointer == palettes[id].data()) return static_cast<Byte>(id);
++        check(false, "unknown creation palette pointer");
++        return 0;
++    }
++    Byte entryId() const {
++        if (!obj.pPaletteEntry) return 0;
++        if (obj.pPaletteEntry == entries[0].data()) return 1;
++        if (obj.pPaletteEntry == entries[1].data()) return 2;
++        check(false, "unknown creation palette source");
++        return 0;
++    }
++    void set(const State& state) {
++        for (unsigned i = 0; i < Slots; ++i) obj.pShades[i] = palette(state.slots[i]);
++        obj.p16BPPPalette = palette(state.base);
++        obj.pShadeCurrent = palette(state.current);
++        obj.pGlow = palette(state.glow);
++    }
++    State state() const {
++        State result{};
++        for (unsigned i = 0; i < Slots; ++i) result.slots[i] = paletteId(obj.pShades[i]);
++        result.base = paletteId(obj.p16BPPPalette);
++        result.current = paletteId(obj.pShadeCurrent);
++        result.glow = paletteId(obj.pGlow);
++        return result;
++    }
++    void snapshot() const {
++        const auto value = state();
++        put(entryId());
++        for (const auto slot : value.slots) put(slot);
++        put(value.base); put(value.current); put(value.glow);
++    }
++    bool release(void* pointer) {
++        if (!pointer) return false;
++        const auto id = paletteId(static_cast<UINT16*>(pointer));
++        check(id && !released[id], "creation double release");
++        released[id] = true;
++        releases.push_back(id);
++        put(0xc2); put(id); snapshot();
++        return true;
++    }
++    UINT16* shade(SGPPaletteEntry* source, UINT32 red, UINT32 green, UINT32 blue, BOOLEAN mono) {
++        while (nextSlot == 4 && obj.p16BPPPalette) ++nextSlot;
++        check(nextSlot < 16, "creation shade slot");
++        const unsigned slot = nextSlot++;
++        ++shadeCalls;
++        check(source == obj.pPaletteEntry, "creation source is read live");
++        const auto expected = slot == 0 ? Glows[type] : std::array<UINT16, 3>{{Scales[slot], Scales[slot], Scales[slot]}};
++        check(red == expected[0] && green == expected[1] && blue == expected[2], "creation recipe values");
++        check(mono == (slot == 0 ? TRUE : FALSE), "creation monochrome flag");
++        put(0xc1); put(slot); put(entryId()); put16(red); put16(green); put16(blue); put(mono); snapshot();
++        if (static_cast<int>(slot) == switchEntriesAfter) obj.pPaletteEntry = entries[1].data();
++        if (static_cast<int>(slot) == installBaseAfter) obj.p16BPPPalette = palette(installedBase);
++        if (static_cast<int>(slot) == failSlot) return nullptr;
++        return palette(64 + slot);
++    }
++    bool call(HVOBJECT target, UINT32 requested, unsigned expectedRecipeCalls) {
++        check(!active, "nested creation fixture");
++        type = requested;
++        put(0xc0); put(requested); snapshot();
++        active = this;
++        const bool result = CreateObjectPaletteTables(target, requested) != FALSE;
++        active = nullptr;
++#ifdef P710_TEST_RUST_PALETTE
++        check(recipeCalls == expectedRecipeCalls, "creation recipe call count");
++#else
++        (void)expectedRecipeCalls;
++        check(recipeCalls == 0, "C++ reference recipe count");
++#endif
++        put(0xc3); put(result); put(shadeCalls); put(releases.size()); snapshot();
++        return result;
++    }
++};
++
++void expectState(const Fixture& fixture, const State& expected) {
++    check(fixture.state().slots == expected.slots, "creation final slots");
++    check(fixture.state().base == expected.base, "creation final base");
++    check(fixture.state().current == expected.current, "creation final current");
++    check(fixture.state().glow == expected.glow, "creation final glow");
++}
++
++State emptySuccess(bool fullTail, Byte base = 0) {
++    State expected{};
++    for (unsigned i = 0; i < 16; ++i) expected.slots[i] = i == 4 && base ? base : 64 + i;
++    if (fullTail) for (unsigned i = 16; i < Slots; ++i) expected.slots[i] = i;
++    expected.base = expected.current = expected.slots[4];
++    return expected;
++}
++
++void guards() {
++    {
++        Fixture f;
++        check(!f.call(nullptr, HVOBJECT_GLOW_GREEN, 0), "creation null object guard");
++        check(!f.shadeCalls && f.releases.empty(), "creation null object effects");
++    }
++    for (unsigned mode = 0; mode < 4; ++mode) {
++        Fixture f;
++        if (mode == 0) f.obj.pPaletteEntry = nullptr;
++        if (mode == 1) f.obj.fFlags = VOBJECT_FLAG_SHADETABLE_SHARED;
++        const UINT32 kind = mode == 2 ? 4u : mode == 3 ? UINT32_MAX : HVOBJECT_GLOW_GREEN;
++        check(!f.call(&f.obj, kind, 0), "creation input guard");
++        check(!f.shadeCalls && f.releases.empty(), "creation guard effects");
++    }
++}
++
++void successCases() {
++    for (unsigned kind = 0; kind < 4; ++kind) {
++        Fixture f;
++        check(!f.call(&f.obj, kind, 1), "creation short 48-slot result");
++        expectState(f, emptySuccess(false));
++        check(f.shadeCalls == 16 && f.releases.empty(), "creation empty success calls");
++    }
++
++    for (Byte glow : {Byte{1}, Byte{4}, Byte{60}, Byte{36}}) {
++        Fixture f;
++        State initial{};
++        initial.slots[0] = initial.slots[2] = 1;
++        initial.slots[1] = 2; initial.slots[3] = 3; initial.slots[4] = 4;
++        initial.slots[5] = 5; initial.slots[15] = 6;
++        for (unsigned i = 16; i < Slots; ++i) initial.slots[i] = i;
++        initial.base = initial.current = 4; initial.glow = glow;
++        f.set(initial);
++        check(f.call(&f.obj, HVOBJECT_GLOW_YELLOW, 1), "creation complete 48-slot result");
++        auto expected = emptySuccess(true, 4);
++        expected.glow = glow == 1 ? 64 : glow;
++        expectState(f, expected);
++        check(f.shadeCalls == 15, "creation keeps live base at slot four");
++        check(f.releases == std::vector<Byte>({1,2,3,5,6}), "creation old release order");
++    }
++
++    Fixture live;
++    live.switchEntriesAfter = 2;
++    live.installBaseAfter = 1;
++    check(!live.call(&live.obj, HVOBJECT_GLOW_RED, 1), "creation live changes retain short result");
++    expectState(live, emptySuccess(false, live.installedBase));
++    check(live.shadeCalls == 15 && live.obj.pPaletteEntry == live.entries[1].data(),
++          "creation rereads entries and base");
++}
++
++void failureCases() {
++    for (unsigned slot = 0; slot < 16; ++slot) {
++        Fixture f;
++        f.failSlot = slot;
++        const State initial{};
++        f.set(initial);
++        check(!f.call(&f.obj, HVOBJECT_GLOW_BLUE, 1), "creation allocation failure");
++        expectState(f, initial);
++        check(f.shadeCalls == slot + 1, "creation failed shade count");
++        std::vector<Byte> expected;
++        for (unsigned i = 0; i < slot; ++i) expected.push_back(64 + i);
++        check(f.releases == expected, "creation failure cleanup order");
++    }
++
++    for (unsigned failed : {0u, 3u, 5u, 15u}) {
++        Fixture f;
++        State initial{};
++        initial.slots[4] = initial.base = initial.current = 4;
++        f.set(initial);
++        f.failSlot = failed == 5 ? 5 : failed;
++        check(!f.call(&f.obj, HVOBJECT_GLOW_GREEN, 1), "creation failure with base");
++        expectState(f, initial);
++        std::vector<Byte> expected;
++        for (unsigned slot = 0; slot < failed; ++slot)
++            if (slot != 4) expected.push_back(64 + slot);
++        check(f.releases == expected, "creation base cleanup order");
++    }
++}
++
++void matrix() {
++    guards();
++    successCases();
++    failureCases();
++}
++
++#ifdef P710_TEST_RUST_PALETTE
++using Recipe = Ja2ObjectPaletteRecipe;
++extern "C" decltype(ja2_palette_object_palette_recipe) __real_ja2_palette_object_palette_recipe;
++
++Recipe expectedRecipe(Byte kind) {
++    Recipe result{};
++    if (kind >= Glows.size()) return result;
++    std::copy(Scales.begin(), Scales.end(), result.scales);
++    for (unsigned i = 0; i < 3; ++i) result.glow[i] = static_cast<Byte>(Glows[kind][i]);
++    result.tag = 1;
++    return result;
++}
++
++void abi() {
++    for (unsigned kind = 0; kind < 256; ++kind) {
++        const auto actual = __real_ja2_palette_object_palette_recipe(static_cast<Byte>(kind));
++        const auto expected = expectedRecipe(static_cast<Byte>(kind));
++        check(std::memcmp(&actual, &expected, sizeof actual) == 0, "creation recipe ABI bytes");
++    }
++}
++
++std::vector<Byte> dispatchRun(int fault) {
++    trace.clear();
++    Fixture f;
++    f.recipeFault = fault;
++    State initial{};
++    initial.slots[4] = initial.base = initial.current = 4;
++    for (unsigned i = 16; i < Slots; ++i) initial.slots[i] = i;
++    f.set(initial);
++    check(f.call(&f.obj, HVOBJECT_GLOW_YELLOW, 1), "creation dispatch result");
++    check(f.shadeCalls == 15, "creation dispatch allocations once");
++    return trace;
++}
++
++void dispatch() {
++    const auto baseline = dispatchRun(-1);
++    for (int fault = 0; fault < 20; ++fault)
++        check(dispatchRun(fault) == baseline, "creation recipe fallback before allocation");
++}
++#endif
++} // namespace creation
++
+ #ifdef P710_TEST_RUST_PALETTE
+ namespace {
+ using In = Ja2ObjectPaletteInput;
+@@ -432,6 +696,24 @@ extern "C" Plan __wrap_ja2_palette_object_palette(Byte k, In in)
+     return p;
+ }
+ 
++extern "C" creation::Recipe __wrap_ja2_palette_object_palette_recipe(std::uint8_t kind)
++{
++    auto* fixture = creation::active;
++    check(fixture != nullptr, "creation recipe outside caller");
++    check(++fixture->recipeCalls == 1 && fixture->shadeCalls == 0 &&
++          fixture->releases.empty() && kind == fixture->type,
++          "creation recipe arguments/timing");
++    auto recipe = creation::__real_ja2_palette_object_palette_recipe(kind);
++    const auto expected = creation::expectedRecipe(kind);
++    check(std::memcmp(&recipe, &expected, sizeof recipe) == 0, "real creation recipe");
++    if (fixture->recipeFault == 0) recipe.tag = 0;
++    else if (fixture->recipeFault >= 1 && fixture->recipeFault <= 16)
++        recipe.scales[fixture->recipeFault - 1] ^= 1;
++    else if (fixture->recipeFault >= 17 && fixture->recipeFault < 20)
++        recipe.glow[fixture->recipeFault - 17] ^= 1;
++    return recipe;
++}
++
+ extern "C" bool __wrap__ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt(HVOBJECT obj, UINT16* pal)
+ {
+     check(active && !active->inAdapter, "adapter outside caller or recursive");
+@@ -465,6 +747,7 @@ extern "C" bool __wrap__ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt(HVOBJECT ob
+ 
+ extern "C" void __wrap_free(void* p) noexcept
+ {
++    if (creation::active && creation::active->release(p)) return;
+ #ifdef P710_TEST_RUST_PALETTE
+     check(!active || !active->inAdapter || active->fault == Fault::none,
+           "free attempted before fallback");
+@@ -476,9 +759,26 @@ extern "C" UINT16* __wrap_Create16BPPPalette(SGPPaletteEntry* p)
+     check(active != nullptr, "Create outside test phase");
+     return active->create(p);
+ }
++extern "C" UINT16* __wrap_Create16BPPPaletteShaded(
++    SGPPaletteEntry* source, UINT32 red, UINT32 green, UINT32 blue, BOOLEAN mono)
++{
++    check(creation::active != nullptr, "Create shaded outside creation test");
++    return creation::active->shade(source, red, green, blue, mono);
++}
+ int main(int argc, char** argv)
+ {
+ #ifdef P710_TEST_RUST_PALETTE
++    if (argc == 2 && std::strcmp(argv[1], "--create-dispatch") == 0) {
++        creation::dispatch();
++        check(creation::cases == 21, "creation dispatch count");
++        std::printf("PASS: %u rejected object palette recipes\n", 20u);
++        return 0;
++    }
++    if (argc == 2 && std::strcmp(argv[1], "--create-abi") == 0) {
++        creation::abi();
++        std::printf("PASS: %u object palette recipe ABI cases\n", 256u);
++        return 0;
++    }
+     if (argc == 2 && std::strcmp(argv[1], "--dispatch") == 0) {
+         dispatch();
+         check(caseNo == 20, "dispatch count");
+@@ -492,8 +792,30 @@ int main(int argc, char** argv)
+         return 0;
+     }
+ #endif
++    if (argc == 2 && (!std::strcmp(argv[1], "--create-matrix") ||
++                      !std::strcmp(argv[1], "--create-record"))) {
++        const bool binary = std::strcmp(argv[1], "--create-record") == 0;
++        creation::trace.reserve(200000);
++        creation::matrix();
++        check(creation::cases == 34, "creation matrix count");
++        std::uint64_t hash = UINT64_C(14695981039346656037);
++        for (const auto byte : creation::trace)
++            hash = (hash ^ byte) * UINT64_C(1099511628211);
++        if (binary) {
++            check(std::fwrite(creation::trace.data(), 1, creation::trace.size(), stdout) ==
++                  creation::trace.size(), "creation record write");
++            check(std::fflush(stdout) == 0, "creation record flush");
++        } else {
++            std::printf("PASS: %u object palette creation cases bytes=%zu digest=0x%016llx\n",
++                        creation::cases, creation::trace.size(),
++                        static_cast<unsigned long long>(hash));
++        }
++        return 0;
++    }
+     if (argc != 2 || (std::strcmp(argv[1], "--matrix") && std::strcmp(argv[1], "--record"))) {
+-        std::fprintf(stderr, "usage: %s --matrix | --record\n", argv[0]); return 2;
++        std::fprintf(stderr, "usage: %s --matrix | --record | --create-matrix | --create-record\n",
++                     argv[0]);
++        return 2;
+     }
+     const bool binary = std::strcmp(argv[1], "--record") == 0;
+     record.reserve(200000);

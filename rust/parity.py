@@ -16,6 +16,7 @@ from pathlib import Path
 
 from game_probe import check_exports, fixed_names_probe, host_format_probe, palette_probe, timer_probe, timer_wait_probe
 from playtest.backends import SHARED_ADAPTERS, SURFACE_ETRLE, adapter_symbols, cpp_symbols, shared_symbols
+from playtest.calls import declarations
 from playtest.image_probe import image_probe
 from playtest.ini_vfs import ini_probe
 from playtest.raster_vfs import RASTER_CALLERS
@@ -54,7 +55,10 @@ AUDIO_AMBIENT = {"ja2_audio_ambient_file", "ja2_audio_ambient_record", "ja2_audi
 FILE_IO = {"ja2_file_open", "ja2_file_begin_io", "ja2_file_finish_io", "ja2_file_query", "ja2_file_query_result",
            "ja2_file_publish", "ja2_file_remove", "ja2_file_contains", "ja2_file_invalidate", "ja2_file_pop"}
 FILE_PATHS = {"ja2_file_size", "ja2_file_find", "ja2_file_sound_search", "ja2_file_join", "ja2_file_date"}
-SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read", "ja2_save_mail_count", "ja2_save_mail_subject",
+SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
+           "ja2_save_input_capacity", "ja2_save_input_length",
+           "ja2_save_load_preflight", "ja2_save_load_failure_message", "ja2_save_tactical_teams",
+           "ja2_save_mail_count", "ja2_save_mail_subject",
            "ja2_save_mail_decode", "ja2_save_mail_body"}
 SAVE_BUFFER = {"ja2_save_read", "ja2_save_elements"}
 SAVE_MESSAGES = {"ja2_save_message_" + op for op in (
@@ -442,7 +446,9 @@ PROFILES = {
                            "Tactical Save.cpp": "p710_engine_Tactical",
                            "Map Screen Interface Bottom.cpp": "p710_engine_Strategic"},
         "test": "native_save_header_tests.cpp",
-        "extra_tests": {"native_email_save_tests.cpp": "p710_native_email_save_tests",
+        "extra_tests": {"native_save_input_tests.cpp": "p710_native_save_input_tests",
+                        "native_save_tactical_team_tests.cpp": "p710_native_save_tactical_team_tests",
+                        "native_email_save_tests.cpp": "p710_native_email_save_tests",
                         "native_map_message_save_tests.cpp": "p710_native_map_message_save_tests",
                         "native_strategic_movement_save_tests.cpp": "p710_native_strategic_movement_save_tests",
                         "native_squad_save_tests.cpp": "p710_native_squad_save_tests",
@@ -464,7 +470,22 @@ PROFILES = {
                                "Scheduling.cpp": SAVE_SCHEDULE,
                                "Queen Command.cpp": SAVE_SECTOR_LIST,
                                "Tactical Save.cpp": SAVE_SECTOR_FLAGS},
-        "common": {"save.movement_matrix": "PASS: 17287 movement checks digest=0xd4211334df56bb02",
+        "common": {"save.input_matrix": "input: 36 cases verified",
+                   "save.input_return": "input: short header returned and released",
+                   "save.input_preflight": "input: invalid game options preserve current state",
+                   "save.input_commit": "input: destructive state starts after valid game options",
+                   "save.input_semantic": "input: 4 semantic preflight cases",
+                   "save.input_tactical_span": "input: tactical status spans verified without global effects",
+                   "save.input_tactical_reject": "input: tactical status rejection preserves current state",
+                   "save.input_tactical_team_reject": "input: tactical team rejection preserves current state",
+                   "save.input_event_preflight": "input: short event count and queue rejected before teardown; real reader consumes complete queue",
+                   "save.input_tactical_short": "input: tactical status truncation rejected at versions 109 and 110",
+                   "save.input_tactical_entry": "input: tactical status reader keeps validated bounds after teardown",
+                   "save.input_clock_short": "input: game clock truncation rejected at versions 109 and 110",
+                   "save.input_clock_entry": "input: game clock reader consumes the validated 62-byte span after teardown",
+                   "save.input_slot": "input: negative slots rejected before state access",
+                   "save.tactical_team_matrix": "save tactical teams: 4102 cases",
+                   "save.movement_matrix": "PASS: 17287 movement checks digest=0xd4211334df56bb02",
                    "save.squads_matrix": "PASS: 26704 squads checks digest=0xbf964860ab7bd956",
                    "save.roster_matrix": "PASS: 37865 roster checks digest=0x14e9afca7239fcd4",
                    "save.vehicle_matrix": "PASS: 29438 vehicle checks digest=0xfee7666ebe1a197f",
@@ -486,7 +507,11 @@ PROFILES = {
                    "save.mail_matrix": "PASS: 364 mail checks digest=0xdca19874e3160807",
                    "save.buffer_matrix": "PASS: 33463 buffer checks digest=0x8411b60ef5787b50",
                    "save.header_matrix": "PASS: 8994 header checks digest=0xbe4077c335c101d2"},
-        "dispatch": {"save.movement_dispatch": "PASS: 119 movement dispatch checks",
+        "dispatch": {"save.input_dispatch": "input: 33 capacity and 19 length calls",
+                     "save.input_effects": "input: 10 rejected substitutions",
+                     "save.input_semantic_effects": "input: 7 rejected semantic substitutions",
+                     "save.tactical_team_effects": "save tactical teams: 4102 rejected Rust substitutions",
+                     "save.movement_dispatch": "PASS: 119 movement dispatch checks",
                      "save.squads_dispatch": "PASS: 2040 squads dispatch checks",
                      "save.roster_dispatch": "PASS: 35 roster dispatch checks",
                      "save.vehicle_dispatch": "PASS: 86 vehicle dispatch checks",
@@ -507,7 +532,7 @@ PROFILES = {
                      "save.mail_dispatch": "PASS: 21 mail dispatch checks",
                      "save.buffer_dispatch": "PASS: 18 buffer dispatch checks",
                      "save.header_dispatch": "PASS: 15 header dispatch checks"},
-        "scope": "Spielstandnamen, Kopfprüfung, Lesebereiche, Feldausrichtung, E-Mails, Lesen und Schreiben von Kartenmeldungen und deren Anzeige, Meldungsfilter, Taktikanzeige, Laptop-Datensätze, strategische Gruppenkennungen, Gruppenformat, Trupps, Sektorabfragen, Fahrzeuge, Patrouillenwege, Tagespläne und Sektormarkierungen.",
+        "scope": "Spielstandnamen, Kopfprüfung, vollständiger Eingabepuffer und dessen Lebensdauer, Lesebereiche, Feldausrichtung, E-Mails, Lesen und Schreiben von Kartenmeldungen und deren Anzeige, Meldungsfilter, Taktikanzeige, Laptop-Datensätze, strategische Gruppenkennungen, Gruppenformat, Trupps, Sektorabfragen, Fahrzeuge, Patrouillenwege, Tagespläne und Sektormarkierungen.",
         "limit": "Lokalisierung, Formatierung, Dateizugriff und Bildschirmzustand bleiben in C++.",
     },
     "fileman": {
@@ -1112,7 +1137,11 @@ PROFILES = {
     "palette": {
         "switch": "PALETTE",
         "target": "p710_native_palette_tests",
-        "adapters": ("ImagePalette.cpp", "ShadingTables.cpp", "lighting.cpp"),
+        "adapters": ("ImagePalette.cpp", "ShadingTables.cpp", "VideoObjectCore.cpp", "lighting.cpp", "Shade Table Util.cpp", "worlddef.cpp"),
+        "engine_targets": {"Shade Table Util.cpp": "p710_engine_TileEngine",
+                           "worlddef.cpp": "p710_engine_TileEngine"},
+        "cpp_callers": {"Rotting Corpses.cpp": ("sgp::shades", {"BuildCorpse", "DirectCorpse"}),
+                        "VideoObjectCore.cpp": ("sgp", {"ApplyObjectPalette"})},
         "additional_targets": ("p710_engine_TileEngine",),
         "test": "native_palette_tests.cpp",
         "extra_tests": {"native_lighting_tests.cpp": "p710_native_lighting_tests",
@@ -1121,24 +1150,41 @@ PROFILES = {
                         "native_light_sprite_tests.cpp": "p710_native_light_sprite_tests",
                         "native_light_pass_tests.cpp": "p710_native_light_pass_tests",
                         "native_light_ray_tests.cpp": "p710_native_light_ray_tests",
-                        "native_light_path_tests.cpp": "p710_native_light_path_tests"},
+                        "native_light_path_tests.cpp": "p710_native_light_path_tests",
+                        "native_light_face_tests.cpp": "p710_native_light_face_tests",
+                        "native_wall_pass_tests.cpp": "p710_native_wall_pass_tests",
+                        "native_light_color_tests.cpp": "p710_native_light_color_tests",
+                        "native_shade_cache_tests.cpp": "p710_native_shade_cache_tests",
+                        "native_rgb_distribution_tests.cpp": "p710_native_rgb_distribution_tests",
+                        "native_shade_surfaces_tests.cpp": "p710_native_shade_surfaces_tests",
+                        "native_object_palette_tests.cpp": "p710_native_object_palette_tests"},
         "test_define": "P710_TEST_RUST_PALETTE",
         "crate": "ja2_palette_ffi",
         "exclusive_header": "ja2_palette",
         "symbols": {"ja2_palette_rgb565_palette", "ja2_palette_rgb565_shaded_palette",
-                    "ja2_palette_rgb565_lighting_block", "ja2_palette_tile_light",
+                    "ja2_palette_light_colors", "ja2_palette_lit_palette", "ja2_palette_shade_step",
+                    "ja2_palette_shade_path", "ja2_palette_shade_cache",
+                    "ja2_palette_rgb_distribution", "ja2_palette_shade_surfaces", "ja2_palette_object_palette",
+                    "ja2_palette_object_palette_recipe",
+                    "ja2_palette_rgb565_lighting_block", "ja2_palette_light_transfer",
                     "ja2_palette_base_light", "ja2_palette_shadows", "ja2_palette_true_light",
-                    "ja2_palette_light_bounds", "ja2_palette_light_sprite", "ja2_palette_light_pass", "ja2_palette_light_ray",
-                    "ja2_palette_light_template",
-                    "ja2_palette_light_create", "ja2_palette_light_path"},
+                    "ja2_palette_light_bounds", "ja2_palette_light_sprite", "ja2_palette_light_pass", "ja2_palette_world_ray",
+                    "ja2_palette_light_template", "ja2_palette_natural_tile",
+                    "ja2_palette_light_create", "ja2_palette_world_line", "ja2_palette_world_face", "ja2_palette_wall_pass"},
         "symbols_by_adapter": {
-            "ImagePalette.cpp": {"ja2_palette_rgb565_palette", "ja2_palette_rgb565_shaded_palette"},
-            "ShadingTables.cpp": {"ja2_palette_rgb565_lighting_block"},
-            "lighting.cpp": {"ja2_palette_tile_light", "ja2_palette_base_light",
+            "ImagePalette.cpp": {"ja2_palette_rgb565_palette", "ja2_palette_rgb565_shaded_palette",
+                                 "ja2_palette_lit_palette"},
+            "ShadingTables.cpp": {"ja2_palette_rgb565_lighting_block", "ja2_palette_object_palette"},
+            "VideoObjectCore.cpp": {"ja2_palette_object_palette_recipe"},
+            "Shade Table Util.cpp": {"ja2_palette_shade_path", "ja2_palette_shade_cache",
+                                     "ja2_palette_rgb_distribution"},
+            "worlddef.cpp": {"ja2_palette_shade_surfaces"},
+            "lighting.cpp": {"ja2_palette_shade_step", "ja2_palette_light_colors",
+                             "ja2_palette_light_transfer", "ja2_palette_base_light",
                              "ja2_palette_shadows", "ja2_palette_true_light",
-                             "ja2_palette_light_bounds", "ja2_palette_light_sprite", "ja2_palette_light_pass", "ja2_palette_light_ray",
-                             "ja2_palette_light_template",
-                             "ja2_palette_light_create", "ja2_palette_light_path"},
+                             "ja2_palette_light_bounds", "ja2_palette_light_sprite", "ja2_palette_light_pass", "ja2_palette_world_ray",
+                             "ja2_palette_light_template", "ja2_palette_natural_tile",
+                             "ja2_palette_light_create", "ja2_palette_world_line", "ja2_palette_world_face", "ja2_palette_wall_pass"},
         },
         "common": {
             "images.palette_matrix":
@@ -1146,6 +1192,7 @@ PROFILES = {
             "images.palette_throughput":
                 "PASS: palette throughput palettes=400000 values=102400000 digest=0xb59785777cf04b71",
             "images.tile_light": "PASS: 2117 tile light checks digest=0xf9141855f765b7e2",
+            "images.natural_tile": "PASS: 795 natural tile cases digest=0x016f823cbd1f9ca5 bytes=250403",
             "images.base_light": "PASS: 1664 base light checks digest=0x7ef453c3e084aab3",
             "images.light_sprite": "PASS: 7726 light sprite checks digest=0x063d58bfeaf7b12d",
             "images.light_pass": "PASS: 34 light pass checks digest=0x85706c5547d6a105",
@@ -1156,6 +1203,26 @@ PROFILES = {
             "images.light_creation": "PASS: 12 light creation cases digest=0x0c2ae1d2929be226 bytes=5352",
             "images.light_creation_guards": "PASS: light creation null name and maximum dimensions",
             "images.light_path": "PASS: 336 light paths digest=0x1f829bc67a9349bc bytes=546424",
+            "images.light_transfer": "PASS: 3596 light transfer digest=0xf684c1e62dbf3c7f bytes=1376120",
+            "images.light_color":
+                "PASS: 65536 color pairs 256 banks 9 scenes tables=813 bytes=1797053 digest=0x23f379c337e824e1",
+            "images.light_color_guards": "PASS: light color guards 4 rejections, single, default, shared",
+            "images.shade_bank": "PASS: 11 shade sequences tables=466 bytes=451782 digest=0xbd0663eba9399e32",
+            "images.shade_bank_guards": "PASS: 21 rejected shade targets and ranges",
+            "images.object_palette": "PASS: 65 object palette cases bytes=40711 digest=0x3e428a0f81a20057",
+            "images.object_palette_create":
+                "PASS: 34 object palette creation cases bytes=31034 digest=0x56324e269978b394",
+            "images.shade_surfaces": "PASS: 32 shade surface cases bytes=19440 digest=0x53450cd2f8a5b8a5",
+            "images.shade_surfaces_guards": "PASS: 25 shade surface cases bytes=14392 digest=0xbc1faf9b8eb1024c",
+            "images.rgb_distribution": "PASS: 148 rgb distribution cases bytes=44092 digest=0x92556a0ab404bf55",
+            "images.rgb_distribution_guards": "PASS: 24 rgb distribution cases bytes=4740 digest=0x9091c160b1aef35d",
+            "images.shade_cache": "PASS: 167 shade cache cases bytes=969052 digest=0x012f5b2413e8d346",
+            "images.shade_cache_guards": "PASS: 8 shade cache cases bytes=728 digest=0x4b60582f11b0dc65",
+            "images.wall_pass": "PASS: 2925 wall pass digest=0x312fb1c8fdf635d8 bytes=593220",
+            "images.wall_pass_guards": "PASS: 61 wall pass guard checks",
+            "images.light_face": "PASS: 499 light faces digest=0x9564244795c617d6 bytes=57000",
+            "images.light_structures": "PASS: 7190 light structures digest=0xc3b06e7d6255837c bytes=549176",
+            "images.light_tiles": "PASS: 11586 light tiles digest=0xa23068f7eb5ddab4 bytes=1496624",
             "images.lighting_tables":
                 "PASS: 33 RGB565 lighting tables, 2162688 words; digest=0xf864464468592c61",
         },
@@ -1164,6 +1231,8 @@ PROFILES = {
                 "PASS: 2 allocation failures, 7 format fallbacks and 2 observed Rust batches",
             "images.tile_light_abi": "PASS: 65541 tile light ABI checks",
             "images.tile_light_dispatch": "PASS: 7 tile light dispatch checks",
+            "images.natural_tile_abi": "PASS: 540 natural tile ABI checks",
+            "images.natural_tile_dispatch": "PASS: 2 natural tile dispatch checks",
             "images.base_light_abi": "PASS: 273096 base light ABI checks",
             "images.base_light_dispatch": "PASS: 11 base light dispatch checks",
             "images.light_sprite_abi": "PASS: 12 light sprite ABI checks",
@@ -1171,17 +1240,39 @@ PROFILES = {
             "images.light_pass_abi": "PASS: 21 light pass ABI checks",
             "images.light_pass_dispatch": "PASS: 3 light pass dispatch checks",
             "images.light_ray_abi": "PASS: 4 light ray ABI calls 25 traces",
-            "images.light_ray_dispatch": "PASS: 4 light ray dispatch checks",
+            "images.light_ray_dispatch": "PASS: 7 light ray dispatch checks",
             "images.light_templates_abi": "PASS: 35 light template ABI checks",
             "images.light_templates_dispatch": "PASS: 3 light template dispatch checks",
             "images.light_creation_abi": "PASS: 19 light creation ABI checks",
             "images.light_creation_dispatch": "PASS: 7 light creation dispatch checks",
-            "images.light_path_abi": "PASS: 74 light path ABI checks",
+            "images.light_path_abi": "PASS: 145 light path ABI checks",
             "images.light_path_dispatch": "PASS: 3 light path dispatch checks",
+            "images.light_transfer_abi": "PASS: 406 light transfer ABI checks",
+            "images.light_transfer_dispatch": "PASS: 2 light transfer dispatch checks",
+            "images.light_color_abi": "PASS: 131072 light color inputs 1280 palette entries",
+            "images.light_color_dispatch": "PASS: light color dispatch 1 change 7 altered banks 3 consumers",
+            "images.shade_bank_abi": "PASS: 971776 shade plans of 52 bytes",
+            "images.shade_bank_dispatch": "PASS: 33 shade steps in 5 dispatch cases",
+            "images.object_palette_abi": "PASS: 2663628 object palette ABI cases",
+            "images.object_palette_dispatch": "PASS: 20 rejected object palette plans",
+            "images.object_palette_create_abi": "PASS: 256 object palette recipe ABI cases",
+            "images.object_palette_create_dispatch": "PASS: 20 rejected object palette recipes",
+            "images.shade_surfaces_abi": "PASS: 73 shade surface ABI cases",
+            "images.shade_surfaces_dispatch": "PASS: 7 shade surface edits in 7 runs",
+            "images.rgb_distribution_abi": "PASS: 66004 rgb distribution checks",
+            "images.rgb_distribution_dispatch": "PASS: 11 rgb edits 22 runs 57 steps",
+            "images.shade_cache_abi": "PASS: 7344128 shade cache steps 1223 paths",
+            "images.shade_cache_dispatch": "PASS: 7 shade cache edits 83 steps",
+            "images.wall_pass_abi": "PASS: 61 wall pass ABI checks",
+            "images.wall_pass_dispatch": "PASS: 10 wall pass dispatch checks",
+            "images.light_tile_abi": "PASS: 427 light tile ABI checks",
+            "images.light_tile_dispatch": "PASS: 3 light tile dispatch checks",
+            "images.light_face_abi": "PASS: 40 light face ABI checks",
+            "images.light_face_dispatch": "PASS: 2 light face dispatch checks",
             "images.lighting_rust_dispatch":
                 "PASS: 512 substituted blocks consumed by shade and intensity tables",
         },
-        "scope": "RGB565-Paletten, Schatten- und Intensitätstabellen sowie Knoten, Grundlicht, Kartenränder und Lichtquellen einschließlich Neuzeichnen, Türwechsel, Strahlverlauf, Lichtvorlagen, Anlage und Lichtwege. C++ verwaltet die Puffer und Listen.",
+        "scope": "RGB565-Paletten, Schatten- und Intensitätstabellen sowie Knoten, Grundlicht, sieben Lichtschichten, Aufhellen und Abdunkeln, Kartenränder und Lichtquellen einschließlich Neuzeichnen, Türwechsel, Strahlverlauf, Lichtvorlagen, Anlage, Lichtwege, Strukturbeleuchtung, Wandkanten, direkter Lichtdurchlass, Wandtransluzenz, Lichtfarben, Aufbau und Dateicache der Schattentabellen, RGB-Masken, Geländedurchlauf sowie Besitz und Erzeugungsrezept der Objektpaletten. C++ verwaltet die Puffer und Listen.",
         "limit": "Sonderformate bleiben in C++. Die Tabellen verwenden Rust bei Standardrundung und Faktoren von 0 bis 1.",
     },
     "timer": {
@@ -1308,7 +1399,7 @@ SURFACE_CONSUMERS = {
 }
 RASTER_CONSUMERS = {name: SURFACE_CONSUMERS[name] for name in
                     ("rendering.menu_surface_resources", "images.generate_fixtures", "png.generate_fixtures")}
-SAVE_SHA256 = "184bdd1231c6899fe27a51e2c61871447954aa5960d8d0d575536ac351d86b8f"
+SAVE_SHA256 = "32346245274fed32fa7a326f2c36c522e2894061eeb579fee7dbbd6f8d87aeb9"
 
 
 def save_tests(cmake):
@@ -1521,11 +1612,15 @@ def check_cpp_callers(run, build, commands, profile, enabled):
                 f"Falsche Instrumentierung bei {source}")
         obj = Path(entry["directory"]) / entry["output"]
         data = run(build.name + "-aufrufer-" + Path(source).stem, ["nm", "-uC", obj]).decode()
-        direct = SURFACE_ETRLE if source == "NativeSurface.cpp" and "-DP710_RUST_ETRLE_BLIT" in flags else ()
+        direct = set()
+        if enabled and source in profile.get("adapters", ()):
+            direct.update(adapter_symbols(profile, source))
+        if source == "NativeSurface.cpp" and "-DP710_RUST_ETRLE_BLIT" in flags:
+            direct.update(SURFACE_ETRLE)
         if source == "Cinematics.cpp" and "-DP710_RUST_PLATFORM" in flags:
-            direct = PLATFORM_SMKAUDIO | PLATFORM_SMKPLAY
+            direct.update(PLATFORM_SMKAUDIO | PLATFORM_SMKPLAY)
         if source == "NativeCinematicsBink.cpp" and "-DP710_RUST_PLATFORM" in flags:
-            direct = PLATFORM_BINK
+            direct.update(PLATFORM_BINK)
         names = cpp_symbols(data, namespace, expected if enabled else set(), source, direct)
         run.info.setdefault("cpp_aufrufe", {}).setdefault(build.name, {})[source] = names
 
@@ -1559,6 +1654,17 @@ def check_adapter(run, build, profile, enabled, *, game_only=False):
         run.info["adapter"].setdefault(build.name, {})[name] = sorted(actual)
 
 
+def header_functions(path):
+    text = path.read_text()
+    functions = set(re.findall(r"\b(ja2_\w+)\s*\(", text))
+    require(functions, f"Keine ABI-Deklarationen in {path}")
+    parsed = [name for name, _ in declarations(text)]
+    missing = functions - set(parsed)
+    require(not missing, f"Aufrufzähler erkennt in {path} diese Funktionen nicht {sorted(missing)}")
+    require(len(parsed) == len(functions), f"Doppelte ABI-Deklaration in {path}")
+    return functions
+
+
 def header_symbols(build, options):
     if all(options.get("P710_RUST_" + switch) == "OFF" for switch in SWITCHES):
         return set()
@@ -1574,8 +1680,7 @@ def header_symbols(build, options):
                 # Bei einem Schalterwechsel kann die nicht verwendete Datei im Build bleiben.
                 continue
             require(path.stem not in headers, f"Doppelter ABI-Header {path.stem}")
-            functions = set(re.findall(r"\b(ja2_\w+)\s*\(", path.read_text()))
-            require(functions, f"Keine ABI-Deklarationen in {path}")
+            functions = header_functions(path)
             if path.stem in optional:
                 require(functions == optional[path.stem]["symbols"], f"Falsche ABI in {path}")
             names.update(functions)
@@ -1629,6 +1734,8 @@ def check_game(run, build):
 
 
 SAVE_RECORDS = (
+    ("input", "save_input", "lesepuffer", 8211,
+     "432a314e127dec54a54d156bf791d4cb7ea1dc172569f3ddfafcb06587f2f1dc"),
     ("sector", "underground_sector_save", "sektormarkierungen", 40520,
      "1bd0110c05be84d7d4f900a6028c69ab7da8d4e2e260851751afc142b92e82b1"),
     ("schedule", "schedule_save", "tagesplaene", 289892,
@@ -2317,6 +2424,9 @@ def native(run, variant):
         compare_records(run, build, (("tile_light", "--record", "knotenlicht", 204744,
                                       "4893f2bc9603d41dee0fc040c5668d941bf43edae6d652c8927456b3e4c73ac8"),),
                         target=focus["extra_tests"]["native_tile_light_tests.cpp"])
+        compare_records(run, build, (("natural_tile", "--layers-record", "lichtschichten", 250403,
+                                      "86dea57aba7783d07521d05401162f969262ca706115a1d21d639da59fa7e598"),),
+                        target=focus["extra_tests"]["native_base_light_tests.cpp"])
         compare_records(run, build, (("base_light", "--record", "grundlicht", 936072,
                                       "62f4595ed9d7730e0d2a6d6ae413558c80cb2f0144fd9432fcdd193289bafede"),),
                         target=focus["extra_tests"]["native_base_light_tests.cpp"])
@@ -2338,6 +2448,41 @@ def native(run, variant):
         compare_records(run, build, (("light_path", "--record", "lichtweg", 546424,
                                       "0e45b1bc17d845e40f0632b74f1d60820b1e29f921a3af9c01cf7f43731622c2"),),
                         target=focus["extra_tests"]["native_light_path_tests.cpp"])
+        compare_records(run, build, (("light_structures", "--structures-record", "lichtkanten", 549176,
+                                      "a22bde904f0e2f3ff2f3ae771a45e9238c75d15eeb1f423de2b2b0859be91b2c"),),
+                        target=focus["extra_tests"]["native_light_path_tests.cpp"])
+        compare_records(run, build, (("light_transfer", "--transfer-record", "lichtuebertrag", 1376120,
+                                      "434fe4c83c9792465484cd629fcab6606a7914eb72901135cac0d30d79c379aa"),),
+                        target=focus["extra_tests"]["native_light_face_tests.cpp"])
+        compare_records(run, build, (("object_palette", "--record", "objektpaletten", 40711,
+                                      "f8bf173026f9d30ed1a1a0ade782785a4ea626a0244ec18963a247cb9eb338ba"),),
+                        target=focus["extra_tests"]["native_object_palette_tests.cpp"])
+        compare_records(run, build, (("object_palette_create", "--create-record", "objektpaletten-aufbau", 31034,
+                                      "c35300cc791c4956a3420d3ac2ab8bfa02d89a32e6d2ca2d96e717f3b01e0a5d"),),
+                        target=focus["extra_tests"]["native_object_palette_tests.cpp"])
+        compare_records(run, build, (("shade_surfaces", "--record", "gelaendetabellen", 19440,
+                                      "42d6eee1afb13860217a27ffa6cbfd93d5d62832e88b511b708c49599b7ca872"),),
+                        target=focus["extra_tests"]["native_shade_surfaces_tests.cpp"])
+        compare_records(run, build, (("rgb_distribution", "--record", "rgbmasken", 44092,
+                                      "3c4b58ea5a863ab0567194ef21a6e8b015e479d41a97c6c3de2be4bba49779d3"),),
+                        target=focus["extra_tests"]["native_rgb_distribution_tests.cpp"])
+        compare_records(run, build, (("shade_cache", "--record", "schattencache", 969052,
+                                      "26ba4d25f859a81798ad591d462583546ee9a4d5c413e0e77fbd6046223e8722"),),
+                        target=focus["extra_tests"]["native_shade_cache_tests.cpp"])
+        compare_records(run, build, (("light_color", "--record", "lichtfarben", 1797053,
+                                      "1238ce4ae98cd98529a4a4535f56b2d6cb1bc870b945d9cefa4b142f33af7a36"),
+                                     ("shade_bank", "--shade-record", "schattentabellen", 451782,
+                                      "d17b5bd0521c15075fa512054ee0383706dfdc19c8ff7f83ac8a40263f12bf85")),
+                        target=focus["extra_tests"]["native_light_color_tests.cpp"])
+        compare_records(run, build, (("wall_pass", "--record", "wandtransluzenz", 593220,
+                                      "e9a278a1395f7807fff4bb8f33324992392564c2966533e9faa8666b1154ae0d"),),
+                        target=focus["extra_tests"]["native_wall_pass_tests.cpp"])
+        compare_records(run, build, (("light_tiles", "--tiles-record", "lichtfelder", 1496624,
+                                      "84a326f851a0d842d085ab4d94afa641141376f12e58d9ea4a7ffd8a4b52f1b7"),),
+                        target=focus["extra_tests"]["native_light_face_tests.cpp"])
+        compare_records(run, build, (("light_face", "--record", "strukturlicht", 57000,
+                                      "107df2588a8e6a51b066fd26dd30b1b3359aa5b6df3befafe3a613159dcb6b10"),),
+                        target=focus["extra_tests"]["native_light_face_tests.cpp"])
     results = ctest(run, build, expected, candidates)
     if run.args.profile == "events":
         compare_records(run, build, EVENT_RECORDS)

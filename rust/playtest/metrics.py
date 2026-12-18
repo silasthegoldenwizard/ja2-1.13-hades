@@ -151,7 +151,7 @@ def verify_mail(events, *, cold, delete=False):
             require(event["slot"] == 4, "Unerwartete Nachrichten-ID im Postfach")
 
 
-def summarize(data, measure, save, *, sector_save=False):
+def summarize(data, measure, save, *, sector_save=False, late_load=False):
     events = data["events"]
     times = data["frames_ns"]
     require(events[0]["name"] == "start" and events[-1]["name"] == "end" and
@@ -179,8 +179,18 @@ def summarize(data, measure, save, *, sector_save=False):
             result[scene] = frames(samples)
             result[scene]["cpu_ms"] = (end["cpu_ns"] - start["cpu_ns"]) / 1e6
     cycles = 1 if sector_save else 3 if save else 0
-    for name in ("save_before", "save_return", "quick_load", "load_before", "load_return", "load_fade", "post_load"):
-        require(len(all_events(name)) == cycles, f"Unerwartete Anzahl {name}")
+    expected = {name: cycles for name in
+                ("save_before", "save_return", "quick_load", "load_before", "load_return", "load_fade", "post_load")}
+    if late_load:
+        require(not save and not sector_save, "Späte Ladeprobe darf keinen regulären Speicherzyklus vortäuschen")
+        if late_load == "destructive":
+            expected.update(save_before=1, save_return=1, quick_load=1, load_before=1,
+                            load_return=1, load_fade=0, post_load=0)
+        else:
+            expected.update(save_before=1, save_return=1, quick_load=2, load_before=2,
+                            load_return=2, load_fade=1, post_load=1)
+    for name, count in expected.items():
+        require(len(all_events(name)) == count, f"Unerwartete Anzahl {name}")
     if not measure:
         require(all(e["ns"] == e["cpu_ns"] == e["rss_kib"] == 0 for e in events),
                 "Abgeschaltete Messung hat Messwerte geliefert")

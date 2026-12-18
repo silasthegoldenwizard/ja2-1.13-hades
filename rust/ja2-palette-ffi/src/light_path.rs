@@ -1,120 +1,57 @@
-use crate::light_ray::Ja2LightRayPoint;
-use ja2_core::light_path::{march_clear, step_wall_blocked, Query};
+use crate::light_ray::Ja2LightRayLine;
+use crate::light_world::{position, Cursor, Ja2LightRead};
+use ja2_core::light_path::{self, Query};
 use ja2_core::light_sprite::Position;
+use ja2_core::light_structure::boundary;
+use ja2_core::{light_ray::Block, light_tile};
+use std::ffi::c_void;
 
-pub type Ja2LightPathQuery = Option<extern "C" fn(u8, i16, i16, u8) -> u8>;
-
-/// Modi 0 und 1 melden blockierte Schritte ohne bzw. mit Fenstern.
-/// Modus 2 meldet einen freien Weg. Der Wert 2 bezeichnet einen Fehler.
-/// Der Aufrufer stellt den synchronen Rückruf für die gesamte Dauer bereit.
-#[allow(unsafe_code)]
-#[no_mangle]
-pub extern "C" fn ja2_palette_light_path(
-    from: Ja2LightRayPoint,
-    to: Ja2LightRayPoint,
+pub(super) fn path(
+    from: Position,
+    to: Position,
     mode: u8,
-    query: Ja2LightPathQuery,
-) -> u8 {
-    let Some(query) = query else {
-        return 2;
-    };
-
-    let from = Position {
-        x: from.x,
-        y: from.y,
-    };
-    let to = Position { x: to.x, y: to.y };
-    let probe = |kind, Position { x, y }| {
-        let (slot, windows) = match kind {
-            Query::Solid => (0, 0),
-            Query::South(windows) => (1, u8::from(windows)),
-            Query::East(windows) => (2, u8::from(windows)),
-        };
-        match query(slot, x, y, windows) {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        }
-    };
-
-    let result = match mode {
-        0 | 1 => step_wall_blocked(from, to, mode == 1, probe),
-        2 => march_clear(from, to, probe),
-        _ => return 2,
-    };
-    result.map_or(2, u8::from)
+    probe: impl FnMut(Query, Position) -> Option<bool>,
+) -> Option<bool> {
+    match mode {
+        0 | 1 => light_path::step_wall_blocked(from, to, mode == 1, probe),
+        2 => light_path::march_clear(from, to, probe),
+        _ => None,
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FROM: Ja2LightRayPoint = Ja2LightRayPoint { x: 4, y: 5 };
-    const SOUTH: Ja2LightRayPoint = Ja2LightRayPoint { x: 4, y: 6 };
-    const EAST: Ja2LightRayPoint = Ja2LightRayPoint { x: 5, y: 5 };
-
-    extern "C" fn walls(slot: u8, x: i16, y: i16, windows: u8) -> u8 {
-        match (slot, x, y, windows) {
-            (0, 4, 6, 0) | (0, 5, 5, 0) => 0,
-            (1, 4, 5, 0 | 1) => windows,
-            (2, 4, 5, 0 | 1) => 1 - windows,
-            _ => u8::MAX,
-        }
+/// Modi 0 und 1 melden eine Sperre ohne bzw. mit Fensterprüfung. Modus 2
+/// meldet eine freie Sichtlinie, Modus 3 eine Wandfläche. In Modus 4
+/// bedeuten 0, 1 und 2 freien, gesperrten und gedämpften Lichtdurchgang.
+/// Ein Vertragsfehler liefert 255. Der Leser arbeitet synchron und
+/// verwendet für Kanten einen vom Feld getrennten Cursor.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ja2_palette_world_line(
+    line: Ja2LightRayLine,
+    mode: u8,
+    context: *mut c_void,
+    read: Ja2LightRead,
+) -> u8 {
+    let Some(mut host) = Cursor::new(context, read) else {
+        return u8::MAX;
+    };
+    let from = position(line.previous);
+    let to = position(line.target);
+    match mode {
+        0..=2 => path(from, to, mode, |kind, point| {
+            boundary(&mut host, kind, point)
+        })
+        .map(u8::from),
+        3 => light_tile::has_wall(from, to, &mut host).map(u8::from),
+        4 => light_tile::classify(from, to, position(line.origin), &mut host).and_then(|result| {
+            match result {
+                Block::Free => Some(0),
+                Block::Hard => Some(1),
+                Block::Edge => host.blocked_edge(),
+                Block::Soft => Some(2),
+            }
+        }),
+        _ => None,
     }
-
-    extern "C" fn invalid_solid(_: u8, _: i16, _: i16, _: u8) -> u8 {
-        2
-    }
-
-    extern "C" fn invalid_edge(slot: u8, _: i16, _: i16, _: u8) -> u8 {
-        if slot == 0 {
-            0
-        } else {
-            u8::MAX
-        }
-    }
-
-    #[test]
-    fn modi_slots_fenster_und_wahrheitswerte() {
-        for (mode, south, east) in [(0, 0, 1), (1, 1, 0), (2, 1, 0)] {
-            assert_eq!(
-                ja2_palette_light_path(FROM, SOUTH, mode, Some(walls)),
-                south
-            );
-            assert_eq!(ja2_palette_light_path(FROM, EAST, mode, Some(walls)), east);
-        }
-        assert_eq!(
-            ja2_palette_light_path(FROM, FROM, 0, Some(invalid_solid)),
-            0
-        );
-        assert_eq!(
-            ja2_palette_light_path(FROM, FROM, 2, Some(invalid_solid)),
-            1
-        );
-    }
-
-    #[test]
-    fn fehlender_callback_auch_auf_nullweg() {
-        for mode in 0..=2 {
-            assert_eq!(ja2_palette_light_path(FROM, FROM, mode, None), 2);
-            assert_eq!(ja2_palette_light_path(FROM, SOUTH, mode, None), 2);
-        }
-    }
-
-    #[test]
-    fn ungueltige_callbackwerte_und_modi() {
-        for mode in 0..=2 {
-            assert_eq!(
-                ja2_palette_light_path(FROM, SOUTH, mode, Some(invalid_solid)),
-                2
-            );
-            assert_eq!(
-                ja2_palette_light_path(FROM, EAST, mode, Some(invalid_edge)),
-                2
-            );
-        }
-        for mode in [3, u8::MAX] {
-            assert_eq!(ja2_palette_light_path(FROM, SOUTH, mode, Some(walls)), 2);
-        }
-    }
+    .unwrap_or(u8::MAX)
 }

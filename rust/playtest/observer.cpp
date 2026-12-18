@@ -225,6 +225,10 @@ extern "C" void __wrap__Z33HandleDisplayOfSelectedMercArrowsv()
 }
 #endif
 
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+void RecordLateLoadResult(BOOLEAN result);
+#endif
+
 namespace {
 using Ns = unsigned long long;
 std::FILE* events;
@@ -249,6 +253,9 @@ bool helpBefore, readyBefore;
 bool laptopEscape;
 bool inLoadFade;
 unsigned unlocks, unpauses;
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+bool lateLoadFailed, lateDialogSeen, lateResumed, lateMenuSeen;
+#endif
 
 Ns now(clockid_t clock)
 {
@@ -921,6 +928,17 @@ void ledgerVisit(Ns time)
 
 void visible(Ns time)
 {
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+    if (lateLoadFailed && guiCurrentScreen == MSG_BOX_SCREEN && !lateDialogSeen) {
+        lateDialogSeen = true;
+        event("late_load_dialog", time);
+    }
+    if (lateLoadFailed && lateDialogSeen && !lateResumed &&
+        (guiCurrentScreen == MAP_SCREEN || guiCurrentScreen == GAME_SCREEN)) {
+        lateResumed = true;
+        event("late_load_resumed", time);
+    }
+#endif
 #ifdef JA2_TEST_LEDGER
     if (arrivalPending && guiCurrentScreen == MSG_BOX_SCREEN &&
         LaptopSaveInfo.sLastHiredMerc.fHaveDisplayedPopUpInLaptop) {
@@ -933,6 +951,12 @@ void visible(Ns time)
     static unsigned laptopFrames, mapFrames;
     const bool help = (gHelpScreen.uiFlags & 1) != 0;
     if (drawn == Screen::menu && guiCurrentScreen == MAINMENU_SCREEN) {
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+        if (lateLoadFailed && !lateMenuSeen) {
+            lateMenuSeen = true;
+            event("late_main_menu", time);
+        }
+#endif
         if (!menu.seen) {
 #ifdef JA2_TEST_FADE
             if (const char* action = std::getenv("JA2_TEST_MENU_CLICK")) {
@@ -1188,6 +1212,14 @@ void visible(Ns time)
 
 void input(const InputAtom& key)
 {
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+    if (lateLoadFailed && key.usEvent == KEY_DOWN && key.usParam == 'w') {
+        if (guiCurrentScreen == MSG_BOX_SCREEN)
+            event("late_dialog_input");
+        else if (lateResumed)
+            event("late_game_input");
+    }
+#endif
 #ifdef JA2_TEST_LEDGER
     aim_input::input(key, loops);
 #endif
@@ -2232,11 +2264,17 @@ extern "C" BOOLEAN __wrap__Z13LoadSavedGamei(int slot)
 #endif
 #endif
     const auto rc = __real__Z13LoadSavedGamei(slot);
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+    RecordLateLoadResult(rc);
+#endif
 #ifdef JA2_TEST_RUST_CALLS
     const auto messages = message_calls::current.finish();
     if (rc) std::fprintf(fieldLog, "load %llu %u\n", utf16Writes[1] - before, messages);
 #endif
     if (rc) ++loaded;
+#ifdef JA2_TEST_LATE_LOAD_FAILURE
+    if (!rc) lateLoadFailed = true;
+#endif
 #ifdef JA2_TEST_LEDGER
     if (rc && sectorSeed) {
         sectorLoaded = gfWorldLoaded && gbWorldSectorZ == 0 && sectorPosition() == 901;

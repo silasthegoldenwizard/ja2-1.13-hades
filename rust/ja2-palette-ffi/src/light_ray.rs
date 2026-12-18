@@ -1,5 +1,7 @@
+use crate::light_world::{Cursor, Ja2LightRead};
 use ja2_core::light_ray::{self, Block, Error, Hit, Host, Line, Node, Pass, Trace};
 use ja2_core::light_sprite::Position;
+use std::ffi::c_void;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -57,12 +59,13 @@ pub struct Ja2LightRayHit {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Ja2LightRayHost {
+pub struct Ja2WorldRayHost {
     pub word: Option<extern "C" fn(i32, u16) -> u16>,
     pub node: Option<extern "C" fn(i32, u16, u32) -> Ja2LightRayNode>,
-    pub block: Option<extern "C" fn(Ja2LightRayLine) -> u8>,
+    pub context: *mut c_void,
+    pub read: Ja2LightRead,
     pub paint: Option<extern "C" fn(Ja2LightRayHit)>,
-    pub trace: Option<extern "C" fn(u8, Ja2LightRayPoint)>,
+    pub trace: Option<extern "C" fn(u8, Ja2LightRayPoint, Ja2LightRayPoint)>,
 }
 
 const _: () = {
@@ -78,23 +81,31 @@ const _: () = {
     assert!(size_of::<Ja2LightRayHit>() == 32);
     assert!(offset_of!(Ja2LightRayHit, node) == 24);
     assert!(offset_of!(Ja2LightRayHit, erase) == 28);
-    assert!(size_of::<Ja2LightRayHost>() == 5 * size_of::<extern "C" fn()>());
+    let word = size_of::<extern "C" fn()>();
+    assert!(size_of::<Ja2WorldRayHost>() == 6 * word);
+    assert!(align_of::<Ja2WorldRayHost>() == align_of::<*mut c_void>());
+    assert!(offset_of!(Ja2WorldRayHost, word) == 0);
+    assert!(offset_of!(Ja2WorldRayHost, node) == word);
+    assert!(offset_of!(Ja2WorldRayHost, context) == 2 * word);
+    assert!(offset_of!(Ja2WorldRayHost, read) == 3 * word);
+    assert!(offset_of!(Ja2WorldRayHost, paint) == 4 * word);
+    assert!(offset_of!(Ja2WorldRayHost, trace) == 5 * word);
 };
 
 struct Callbacks {
     word: extern "C" fn(i32, u16) -> u16,
     node: extern "C" fn(i32, u16, u32) -> Ja2LightRayNode,
-    block: extern "C" fn(Ja2LightRayLine) -> u8,
+    world: Cursor,
     paint: extern "C" fn(Ja2LightRayHit),
-    trace: Option<extern "C" fn(u8, Ja2LightRayPoint)>,
+    trace: Option<extern "C" fn(u8, Ja2LightRayPoint, Ja2LightRayPoint)>,
 }
 
-impl Ja2LightRayHost {
+impl Ja2WorldRayHost {
     fn callbacks(self) -> Option<Callbacks> {
         Some(Callbacks {
             word: self.word?,
             node: self.node?,
-            block: self.block?,
+            world: Cursor::new(self.context, self.read)?,
             paint: self.paint?,
             trace: self.trace,
         })
@@ -141,12 +152,7 @@ impl Host for Callbacks {
     }
 
     fn block(&mut self, line: Line) -> Option<Block> {
-        match (self.block)(line.into()) {
-            0 => Some(Block::Free),
-            1 => Some(Block::Hard),
-            2 => Some(Block::Soft),
-            _ => None,
-        }
+        ja2_core::light_tile::classify(line.previous, line.target, line.origin, &mut self.world)
     }
 
     fn paint(&mut self, hit: Hit) {
@@ -168,25 +174,29 @@ impl Host for Callbacks {
             return false;
         };
         let zero = Ja2LightRayPoint::default();
-        let (tag, point) = match event {
-            Trace::Start => (0, zero),
-            Trace::Node(offset) => (1, offset.into()),
-            Trace::Blocked => (2, zero),
-            Trace::SoftBlocked => (3, zero),
-            Trace::NewRay => (4, zero),
+        let (tag, first, second) = match event {
+            Trace::Start => (0, zero, zero),
+            Trace::Node(offset) => (1, offset.into(), zero),
+            Trace::Blocked => (2, zero, zero),
+            Trace::SoftBlocked => (3, zero, zero),
+            Trace::NewRay => (4, zero, zero),
+            Trace::BlockedEdge(from, to) => (5, from.into(), to.into()),
         };
-        trace(tag, point);
+        trace(tag, first, second);
         true
     }
 }
 
 /// C++ prüft die Tabellen und löscht DRAWN vor dem Aufruf. Der Host
 /// liefert Werte synchron. Er darf keine Ausnahmen über die ABI tragen.
+/// Jeder Aufruf hat einen eigenen Lesekontext für Kartenfeld und Kanten.
+/// Rust bewahrt den Kontext nur für diesen Aufruf auf. Diagnose 5 meldet
+/// beide Endpunkte einer gesperrten Kante, auch beim Entfernen des Lichts.
 /// Die Rückgabewerte sind 0 für Erfolg, 1 für fehlerhafte Übergaben,
 /// 2 für einen erreichten ungültigen Knoten und 3 für eine ungültige Weltabfrage.
 #[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ja2_palette_light_ray(input: Ja2LightRayInput, host: Ja2LightRayHost) -> u8 {
+pub extern "C" fn ja2_palette_world_ray(input: Ja2LightRayInput, host: Ja2WorldRayHost) -> u8 {
     if input.erase > 1
         || input.reserved != [0; 3]
         || !(0..32).contains(&input.template_index)

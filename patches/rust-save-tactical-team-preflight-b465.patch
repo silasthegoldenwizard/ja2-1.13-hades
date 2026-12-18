@@ -1,0 +1,803 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+index 220c8e1..e18edd5 100644
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -3,6 +3,7 @@
+ #include <cstdint>
+ #include <memory>
+ #include <new>
++#include <type_traits>
+ #if !defined(_WIN32)
+ #include "native_profile101.h"
+ #include "native_soldiercreate101.h"
+@@ -6347,6 +6348,7 @@ enum : UINT32
+ 	LOAD_PREFLIGHT_ATTACHMENT = 2,
+ 	LOAD_PREFLIGHT_SQUAD = 3,
+ 	LOAD_PREFLIGHT_VERSION = 4,
++	LOAD_PREFLIGHT_TACTICAL_TEAM = 5,
+ };
+ 
+ enum : UINT32
+@@ -6400,6 +6402,117 @@ UINT32 ValidateSavedGamePreflight(const GAME_OPTIONS& options, UINT32 version,
+ #endif
+ }
+ 
++constexpr std::size_t savedTacticalTeamCount = CIV_TEAM + 1;
++static_assert(OUR_TEAM == 0);
++static_assert(ENEMY_TEAM == OUR_TEAM + 1);
++static_assert(CREATURE_TEAM == ENEMY_TEAM + 1);
++static_assert(MILITIA_TEAM == CREATURE_TEAM + 1);
++static_assert(CIV_TEAM == MILITIA_TEAM + 1);
++static_assert(savedTacticalTeamCount == 5 && MAXTEAMS >= savedTacticalTeamCount);
++static_assert(sizeof(SoldierID) == sizeof(UINT16));
++static_assert(offsetof(SoldierID, i) == 0);
++static_assert(std::is_standard_layout<SoldierID>::value);
++static_assert(std::is_trivially_copyable<SoldierID>::value);
++static_assert(std::is_trivially_copyable<TacticalTeamType>::value);
++static_assert(offsetof(TacticalStatusType, Team) == sizeof(UINT32));
++static_assert(offsetof(TacticalStatusType, ubCurrentTeam) ==
++	sizeof(UINT32) + sizeof(TacticalTeamType) * MAXTEAMS);
++#ifdef P710_RUST_SAVE
++static_assert(JA2_SAVE_TACTICAL_TEAM_COUNT == savedTacticalTeamCount);
++static_assert(sizeof(Ja2SaveTacticalTeams) == 44);
++static_assert(offsetof(Ja2SaveTacticalTeams, first) == 0);
++static_assert(offsetof(Ja2SaveTacticalTeams, last) == 10);
++static_assert(offsetof(Ja2SaveTacticalTeams, maximum) == 20);
++static_assert(offsetof(Ja2SaveTacticalTeams, total_soldiers) == 40);
++static_assert(offsetof(Ja2SaveTacticalTeams, networked) == 42);
++static_assert(offsetof(Ja2SaveTacticalTeams, reserved) == 43);
++static_assert(sizeof(Ja2SaveTacticalTeamPlan) == 16);
++static_assert(offsetof(Ja2SaveTacticalTeamPlan, status) == 0);
++static_assert(offsetof(Ja2SaveTacticalTeamPlan, last) == 4);
++static_assert(offsetof(Ja2SaveTacticalTeamPlan, reserved) == 14);
++#endif
++
++struct TacticalTeamPlan
++{
++	UINT32 status = LOAD_PREFLIGHT_ACCEPTED;
++	UINT16 last[savedTacticalTeamCount]{};
++};
++
++void GetTacticalTeamMaximums(UINT32 (&maximum)[savedTacticalTeamCount])
++{
++	maximum[OUR_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs +
++		gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles;
++	maximum[ENEMY_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfEnemies;
++	maximum[CREATURE_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfCreatures;
++	maximum[MILITIA_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfRebels;
++	maximum[CIV_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfCivilians;
++}
++
++TacticalTeamPlan PlanTacticalTeamsCpp(const TacticalStatusType& status,
++	const UINT32 (&maximum)[savedTacticalTeamCount], bool networked)
++{
++	TacticalTeamPlan plan{};
++	for (std::size_t team = 0; team < savedTacticalTeamCount; ++team)
++		plan.last[team] = status.Team[team].bLastID.i;
++	if (networked)
++		return plan;
++
++	bool grow = false;
++	for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
++	{
++		const int count = status.Team[team].bLastID - status.Team[team].bFirstID + 1;
++		const int configured = static_cast<int>(maximum[team]);
++		if (team != OUR_TEAM && count < configured)
++			grow = true;
++		else if (count > configured)
++		{
++			plan.status = static_cast<UINT32>(team + 1);
++			return plan;
++		}
++	}
++	if (grow)
++	{
++		for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
++			plan.last[team] = (status.Team[team].bFirstID + maximum[team] - 1).i;
++	}
++	return plan;
++}
++
++TacticalTeamPlan PlanTacticalTeams(const TacticalStatusType& status)
++{
++	UINT32 maximum[savedTacticalTeamCount]{};
++	GetTacticalTeamMaximums(maximum);
++	const TacticalTeamPlan expected = PlanTacticalTeamsCpp(status, maximum, is_networked);
++#ifdef P710_RUST_SAVE
++	Ja2SaveTacticalTeams input{};
++	for (std::size_t team = 0; team < savedTacticalTeamCount; ++team)
++	{
++		input.first[team] = status.Team[team].bFirstID.i;
++		input.last[team] = status.Team[team].bLastID.i;
++		input.maximum[team] = maximum[team];
++	}
++	input.total_soldiers = static_cast<UINT16>(TOTAL_SOLDIERS);
++	input.networked = is_networked ? 1u : 0u;
++	const Ja2SaveTacticalTeamPlan actual = ja2_save_tactical_teams(input);
++	if (actual.status == expected.status &&
++		memcmp(actual.last, expected.last, sizeof(expected.last)) == 0 &&
++		actual.reserved[0] == 0 && actual.reserved[1] == 0)
++	{
++		TacticalTeamPlan plan{};
++		plan.status = actual.status;
++		memcpy(plan.last, actual.last, sizeof(plan.last));
++		return plan;
++	}
++#endif
++	return expected;
++}
++
++void ApplyTacticalTeamPlan(TacticalStatusType& status, const TacticalTeamPlan& plan)
++{
++	for (std::size_t team = 0; team < savedTacticalTeamCount; ++team)
++		status.Team[team].bLastID.i = plan.last[team];
++}
++
+ UINT32 ClassifySavedGameLoadFailureMessageCpp(UINT8 inventory, UINT8 squad,
+ 	INT32 resolution, bool profileAvailable)
+ {
+@@ -6473,6 +6586,18 @@ private:
+ };
+ }
+ 
++#if defined(P710_NATIVE_HOST)
++UINT32 NativeTestPlanTacticalTeams(const TacticalStatusType& status,
++	UINT16* plannedLast, std::size_t capacity)
++{
++	if (!plannedLast || capacity < savedTacticalTeamCount)
++		return UINT32_MAX;
++	const TacticalTeamPlan plan = PlanTacticalTeams(status);
++	memcpy(plannedLast, plan.last, sizeof(plan.last));
++	return plan.status;
++}
++#endif
++
+ namespace {
+ LOAD_SAVED_GAME_ATTEMPT gLastLoadAttempt{};
+ }
+@@ -6652,6 +6777,32 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 		return(FALSE);
+ 	}
+ 
++	TacticalStatusType tacticalCandidate{};
++	CHAR8* tacticalCandidateBuffer = validatedBuffer;
++	UINT32 tacticalCandidateBytes = 0;
++	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
++		&tacticalCandidate.uiFlags, sizeof(tacticalCandidate.uiFlags), sizeof(UINT32),
++		tacticalCandidateBytes);
++	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
++		&tacticalCandidate.Team, sizeof(tacticalCandidate.Team), sizeof(UINT8),
++		tacticalCandidateBytes);
++	if (gfBufferLoadFailed || tacticalCandidateBytes !=
++		static_cast<UINT32>(offsetof(TacticalStatusType, ubCurrentTeam)))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++			String("Loading tactical team candidate failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	const TacticalTeamPlan tacticalTeamPlan = PlanTacticalTeams(tacticalCandidate);
++	if (tacticalTeamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
++	{
++		gLastLoadAttempt.uiPreflightResult = LOAD_PREFLIGHT_TACTICAL_TEAM +
++			tacticalTeamPlan.status - 1;
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+ 
+ 	TrashAllSoldiers( );
+@@ -6774,8 +6925,7 @@ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ 
+ 
+ 	//Load the gtactical status structure plus the current sector x,y,z
+-	LoadTacticalStatusFromSavedGame(&fileBuffer);
+-	if( gfBufferLoadFailed )
++	if (!LoadTacticalStatusFromSavedGame(&fileBuffer) || gfBufferLoadFailed)
+ 	{
+ 		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("LoadTacticalStatusFromSavedGame failed" ) );
+ 		saveInput.FreeBuffer();
+@@ -9741,80 +9891,28 @@ BOOLEAN LoadTacticalStatusFromSavedGame(CHAR8** ppBuffer)
+ 		return(FALSE);
+ 	}
+ 
+-	// WDS - make number of mercenaries, etc. be configurable
+-	// Check that the team lists match what we expect given the .ini settings
+-	// WANNE: In a MP game the merc counts are different than in a SP game, so disable check in a MP game
+-	if ( !is_networked ) {
+-		AssertEQ(OUR_TEAM, 0);
+-		AssertEQ(OUR_TEAM + 1, ENEMY_TEAM);
+-		AssertEQ(ENEMY_TEAM + 1, CREATURE_TEAM);
+-		AssertEQ(CREATURE_TEAM + 1, MILITIA_TEAM);
+-		AssertEQ(MILITIA_TEAM + 1, CIV_TEAM);
+-
+-		int cntFromFile[CIV_TEAM + 1];
+-		for ( int idx = OUR_TEAM; idx <= CIV_TEAM; ++idx ) {
+-			cntFromFile[idx] = gTacticalStatus.Team[idx].bLastID - gTacticalStatus.Team[idx].bFirstID + 1;
+-		}
+-		int cntFromIni[] = { static_cast<int>(gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs + gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles),
+-									  static_cast<int>(gGameExternalOptions.ubGameMaximumNumberOfEnemies), static_cast<int>(gGameExternalOptions.ubGameMaximumNumberOfCreatures),
+-									  static_cast<int>(gGameExternalOptions.ubGameMaximumNumberOfRebels), static_cast<int>(gGameExternalOptions.ubGameMaximumNumberOfCivilians) };
+-
+-		CHAR16* errMsgTxt[] = { L"Mercenary / Vehicle", L"Enemy", L"Creature", L"Militia", L"Civilian" };
+-		errMsgTxt[0] = Additional113Text[ERROR_MAX_MERCSVEHICLES];
+-		errMsgTxt[1] = Additional113Text[ERROR_MAX_ENEMIES];
+-		errMsgTxt[2] = Additional113Text[ERROR_MAX_CREATURES];
+-		errMsgTxt[3] = Additional113Text[ERROR_MAX_MILITIA];
+-		errMsgTxt[4] = Additional113Text[ERROR_MAX_CIVILIANS];
+-
+-		bool needToRejigger = false;
+-		for ( int idx = OUR_TEAM; idx <= CIV_TEAM; ++idx )
+-		{
+-			// Flugente: for OUR_TEAM, from no on we use (gTacticalStatus.Team[ OUR_TEAM ].bLastID - gTacticalStatus.Team[ OUR_TEAM ].bFirstID + 1) instead of
+-			// gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs + gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles (defined in OUR_TEAM_SIZE_NO_VEHICLE).
+-			// As a result, this check isn't needed anymore, as the number stays fixed (it always stayed fixed, as one couldn't continue the game if one altered it, 
+-			// which raises the question of why we even checked that...)
+-			if ( idx != OUR_TEAM && cntFromFile[idx] < cntFromIni[idx] )
+-			{
+-				needToRejigger = true;
+-			}
+-			else if ( cntFromFile[idx] > cntFromIni[idx] )
+-			{
+-				CHAR16 errorMessage[512];
+-				swprintf(errorMessage, Additional113Text[ADDTEXT_WRONG_TEAM_SIZE], errMsgTxt[idx], cntFromFile[idx], cntFromIni[idx]);
+-				DoScreenIndependantMessageBox(errorMessage, MSG_BOX_FLAG_OK, FailedLoadingGameCallBack);
+-				return FALSE;
+-			}
+-		}
+-
+-		if ( needToRejigger ) {
+-			// The .ini file asked for more slots than were in the save file, so expand the slots
+-			for ( int teamIdx = OUR_TEAM; teamIdx <= CIV_TEAM; ++teamIdx ) {
+-				unsigned max = 0;
+-				switch ( teamIdx ) {
+-					case OUR_TEAM:
+-						max = gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs + gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles;
+-						break;
+-					case ENEMY_TEAM:
+-						max = gGameExternalOptions.ubGameMaximumNumberOfEnemies;
+-						break;
+-					case CREATURE_TEAM:
+-						max = gGameExternalOptions.ubGameMaximumNumberOfCreatures;
+-						break;
+-					case MILITIA_TEAM:
+-						max = gGameExternalOptions.ubGameMaximumNumberOfRebels;
+-						break;
+-					case CIV_TEAM:
+-						max = gGameExternalOptions.ubGameMaximumNumberOfCivilians;
+-						break;
+-						// Don't worry about the others
+-					default:
+-						//
+-						break;
+-				}
+-				gTacticalStatus.Team[teamIdx].bLastID = gTacticalStatus.Team[teamIdx].bFirstID + max - 1;
+-			}
+-		}
++	const TacticalTeamPlan teamPlan = PlanTacticalTeams(gTacticalStatus);
++	if (teamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
++	{
++		const int team = static_cast<int>(teamPlan.status - 1);
++		UINT32 maximum[savedTacticalTeamCount]{};
++		GetTacticalTeamMaximums(maximum);
++		const int count = gTacticalStatus.Team[team].bLastID -
++			gTacticalStatus.Team[team].bFirstID + 1;
++		CHAR16* errorTypes[savedTacticalTeamCount] = {
++			Additional113Text[ERROR_MAX_MERCSVEHICLES],
++			Additional113Text[ERROR_MAX_ENEMIES],
++			Additional113Text[ERROR_MAX_CREATURES],
++			Additional113Text[ERROR_MAX_MILITIA],
++			Additional113Text[ERROR_MAX_CIVILIANS]
++		};
++		CHAR16 errorMessage[512];
++		swprintf(errorMessage, Additional113Text[ADDTEXT_WRONG_TEAM_SIZE],
++			errorTypes[team], count, static_cast<int>(maximum[team]));
++		DoScreenIndependantMessageBox(errorMessage, MSG_BOX_FLAG_OK, FailedLoadingGameCallBack);
++		return FALSE;
+ 	}
++	ApplyTacticalTeamPlan(gTacticalStatus, teamPlan);
+ 
+ 	//
+ 	//Load the current sector location to the saved game file
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 214c4e3..c01b6fb 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -725,6 +725,7 @@ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
+ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --tactical-span)
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
++add_test(NAME save.input_tactical_team_reject COMMAND p710_native_save_input_tests --tactical-team-reject)
+ add_test(NAME save.input_tactical_short COMMAND p710_native_save_input_tests --tactical-short)
+ add_test(NAME save.input_tactical_entry COMMAND p710_native_save_input_tests --tactical-entry)
+ add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)
+@@ -737,12 +738,26 @@ if(P710_RUST_SAVE)
+     "LINKER:--wrap=ja2_save_input_capacity"
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
++    "LINKER:--wrap=ja2_save_tactical_teams"
+     "LINKER:--wrap=ja2_save_load_preflight"
+     "LINKER:--wrap=ja2_save_load_failure_message")
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
+ endif()
++add_executable(p710_native_save_tactical_team_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_tactical_team_tests.cpp")
++target_link_libraries(p710_native_save_tactical_team_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.tactical_team_matrix COMMAND p710_native_save_tactical_team_tests)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_save_tactical_team_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_save_tactical_team_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_save_tactical_team_tests PRIVATE
++    "LINKER:--wrap=ja2_save_tactical_teams")
++  add_test(NAME save.tactical_team_effects
++    COMMAND p710_native_save_tactical_team_tests --effects)
++endif()
+ add_executable(p710_native_rebel_mission_selection_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_mission_selection_tests.cpp")
+ target_link_libraries(p710_native_rebel_mission_selection_tests PRIVATE
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+index d08114c..070c7e9 100644
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -112,13 +112,14 @@ struct Probe {
+ Probe p;
+ unsigned mutation, totalCapacity, totalLength;
+ enum class Scenario { Ordinary, InvalidOptions, Commit, Inventory, Attachment, Version, OldCommit,
+-                      TacticalReject, TacticalShort109, TacticalShort110, TacticalEntry,
++                      TacticalReject, TacticalTeamReject, TacticalShort109, TacticalShort110, TacticalEntry,
+                       ClockShort109, ClockShort110, ClockEntry };
+ Scenario scenario;
+ bool headerReturns, headerPasses, optionsPasses, semanticMutation;
+ unsigned preflightCalls, messageCalls, semanticInjections;
+ unsigned totalSemanticInjections;
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
++unsigned teamRustCalls;
+ bool directTactical;
+ char sentinel;
+ STR16 messages[128]{};
+@@ -127,6 +128,30 @@ constexpr UINT32 tacticalSentinel = 0x40000000u;
+ constexpr UINT8 slotSentinel = 197;
+ GAME_OPTIONS optionsSentinel{};
+ 
++void writeTacticalTeamPrefix(unsigned char* output, std::size_t count)
++{
++    const bool oldVersion = scenario == Scenario::OldCommit;
++    const bool needed = scenario == Scenario::Commit || oldVersion ||
++        scenario == Scenario::TacticalTeamReject || scenario == Scenario::TacticalEntry ||
++        scenario == Scenario::ClockEntry;
++    if (!needed) return;
++    const std::size_t offset = headerBytes + (oldVersion ? 0 : sizeof(GAME_OPTIONS));
++    const std::size_t bytes = offsetof(TacticalStatusType, ubCurrentTeam);
++    if (!output || offset > count || bytes > count - offset) return;
++
++    TacticalStatusType saved{};
++    saved.uiFlags = tacticalSentinel;
++    constexpr UINT16 first[] = {0, 20, 40, 60, 80};
++    constexpr UINT16 last[] = {4, 24, 44, 64, 84};
++    for (int team = OUR_TEAM; team <= CIV_TEAM; ++team) {
++        saved.Team[team].bFirstID.i = first[team];
++        saved.Team[team].bLastID.i = last[team];
++    }
++    if (scenario == Scenario::TacticalTeamReject)
++        saved.Team[ENEMY_TEAM].bLastID.i = 25;
++    std::memcpy(output + offset, &saved, bytes);
++}
++
+ void timerSentinel() {}
+ 
+ void check(bool good) noexcept { if (!good) p.ok = false; }
+@@ -386,7 +411,8 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+             if (scenario == Scenario::Inventory)
+                 emit(Profile);
+             if (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+-                scenario == Scenario::TacticalReject || scenario == Scenario::TacticalShort109 ||
++                scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
++                scenario == Scenario::TacticalShort109 ||
+                 scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+                 scenario == Scenario::ClockEntry)
+@@ -452,6 +478,9 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+               gubSaveGameLoc == 0 &&
+               (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0 &&
+               std::memcmp(&gGameOptions, &optionsSentinel, sizeof(gGameOptions)) == 0);
++        constexpr UINT16 expectedLast[] = {4, 25, 44, 64, 84};
++        for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
++            check(gTacticalStatus.Team[team].bLastID.i == expectedLast[team]);
+     } else {
+         check(gameStatePreserved());
+     }
+@@ -459,7 +488,8 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+         ? sizeof clockPieces / sizeof *clockPieces : 0u));
+     check(LastLoadAttemptPreservedCurrentState() == (committed ? FALSE : TRUE));
+     const unsigned expectedTactical = scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+-        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalShort109 ||
++        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
++        scenario == Scenario::TacticalShort109 ||
+         scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
+         scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+         scenario == Scenario::ClockEntry ? 1u : 0u;
+@@ -468,6 +498,14 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+     check(tacticalRustCalls == expectedTactical);
+ #else
+     check(tacticalRustCalls == 0);
++#endif
++#ifdef P710_RUST_SAVE
++    const unsigned expectedTeamCalls = scenario == Scenario::ClockEntry ? 2u :
++        (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
++         scenario == Scenario::TacticalTeamReject || scenario == Scenario::TacticalEntry ? 1u : 0u);
++    check(teamRustCalls == expectedTeamCalls);
++#else
++    check(teamRustCalls == 0);
+ #endif
+     if (headerPasses) {
+         const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+@@ -485,6 +523,7 @@ void verifyCase(unsigned id, unsigned outcome, unsigned result)
+             if (scenario == Scenario::Inventory) { inventory = INVENTORY_NEW; squad = 10; result = 1; }
+             if (scenario == Scenario::Attachment) { squad = 8; result = 2; }
+             if (scenario == Scenario::Version) result = 4;
++            if (scenario == Scenario::TacticalTeamReject) result = 6;
+             check(attempt.ubInventorySystem == inventory && attempt.ubSquadSize == squad
+                   && attempt.uiPreflightResult == result);
+             if (scenario == Scenario::Inventory)
+@@ -518,7 +557,8 @@ extern "C" uint32_t __wrap_ja2_save_read(
+             2 * sizeof(INT16) + sizeof(INT8) -
+             (oldVersion ? 4 : 0) + GAME_CLOCK_WIRE_BYTES);
+         const bool optionsInFront = scenario == Scenario::Commit ||
+-            scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry ||
++            scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
++            scenario == Scenario::TacticalEntry ||
+             scenario == Scenario::ClockEntry;
+         const uintptr_t offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
+         if (size == expected && current == start + offset) {
+@@ -596,6 +636,7 @@ extern "C" uint32_t __wrap_ja2_save_load_preflight(
+               && resolution == _1024x768 && profile == 1 && cheat == 0);
+     else
+         check((scenario == Scenario::Commit || scenario == Scenario::TacticalReject ||
++               scenario == Scenario::TacticalTeamReject ||
+                scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry) &&
+               inventory == INVENTORY_OLD
+               && attachment == ATTACHMENT_OLD && squad == 6
+@@ -617,6 +658,24 @@ extern "C" uint32_t __wrap_ja2_save_load_failure_message(
+     if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 4; }
+     return value;
+ }
++extern "C" Ja2SaveTacticalTeamPlan __real_ja2_save_tactical_teams(Ja2SaveTacticalTeams);
++extern "C" Ja2SaveTacticalTeamPlan __wrap_ja2_save_tactical_teams(Ja2SaveTacticalTeams input) {
++    check(p.active && p.headerReached && input.total_soldiers == TOTAL_SOLDIERS
++          && input.networked == 0 && input.reserved == 0);
++    constexpr UINT16 first[] = {0, 20, 40, 60, 80};
++    constexpr UINT16 last[] = {4, 24, 44, 64, 84};
++    for (int team = OUR_TEAM; team <= CIV_TEAM; ++team) {
++        check(input.first[team] == first[team]);
++        const UINT16 expectedLast = scenario == Scenario::TacticalTeamReject &&
++            team == ENEMY_TEAM ? 25 : last[team];
++        check(input.last[team] == expectedLast);
++        const UINT32 expectedMaximum = scenario == Scenario::ClockEntry &&
++            team == ENEMY_TEAM ? 6u : 5u;
++        check(input.maximum[team] == expectedMaximum);
++    }
++    ++teamRustCalls;
++    return __real_ja2_save_tactical_teams(input);
++}
+ #endif
+ 
+ extern "C" BOOLEAN __real__Z20ValidateDataInBufferPcS_ii(CHAR8*, CHAR8*, INT32, INT32);
+@@ -627,7 +686,8 @@ extern "C" BOOLEAN __wrap__Z20ValidateDataInBufferPcS_ii(
+     const bool oldVersion = scenario == Scenario::OldCommit ||
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+     const bool optionsInFront = scenario == Scenario::Commit ||
+-        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalEntry ||
++        scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
++        scenario == Scenario::TacticalEntry ||
+         scenario == Scenario::ClockEntry;
+     const auto offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
+     const INT32 expected = sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) -
+@@ -772,7 +832,8 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
+     if (!p.active)
+         return __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
+-    if (scenario == Scenario::TacticalEntry && label &&
++    if (scenario == Scenario::TacticalEntry &&
++        destination == &gTacticalStatus.uiFlags && label &&
+         std::strcmp(label, "field by field data") == 0) {
+         const auto offset = headerBytes + sizeof(GAME_OPTIONS);
+         check(p.headerReached && p.world == 12 && tacticalCalls == 1 &&
+@@ -880,6 +941,7 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+                     ? INVENTORY_OLD : INVENTORY_NEW;
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
++            writeTacticalTeamPrefix(p.buffer, p.logical);
+             return TRUE;
+         }
+     }
+@@ -930,19 +992,20 @@ int main(int argc, char** argv) {
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+     const bool tacticalSpan = argc == 2 && !std::strcmp(argv[1], "--tactical-span");
+     const bool tacticalReject = argc == 2 && !std::strcmp(argv[1], "--tactical-reject");
++    const bool tacticalTeamReject = argc == 2 && !std::strcmp(argv[1], "--tactical-team-reject");
+     const bool tacticalShort = argc == 2 && !std::strcmp(argv[1], "--tactical-short");
+     const bool tacticalEntry = argc == 2 && !std::strcmp(argv[1], "--tactical-entry");
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+     const bool clockEntry = argc == 2 && !std::strcmp(argv[1], "--clock-entry");
+     const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+     headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
+-    headerPasses = preflight || commit || semantic || semanticEffects || tacticalReject ||
++    headerPasses = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+         tacticalShort || tacticalEntry || clockShort || clockEntry;
+-    optionsPasses = commit || semantic || semanticEffects || tacticalReject || tacticalEntry ||
++    optionsPasses = commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject || tacticalEntry ||
+         clockEntry;
+     semanticMutation = semanticEffects;
+     if (argc != 1 && !record && !dispatch && !effects && !preflight
+-        && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject &&
++        && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject && !tacticalTeamReject &&
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+@@ -997,7 +1060,7 @@ int main(int argc, char** argv) {
+     const unsigned runs = semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (tacticalShort || clockShort ? 2u :
+-            (headerReturns || preflight || commit || tacticalReject || tacticalEntry || clockEntry
++            (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
+@@ -1006,10 +1069,11 @@ int main(int argc, char** argv) {
+                 (clockShort ? (iCase ? Scenario::ClockShort110 : Scenario::ClockShort109) :
+                     (preflight ? Scenario::InvalidOptions : (commit ? Scenario::Commit :
+                         (tacticalReject ? Scenario::TacticalReject :
++                            (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+-                                (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary)))))));
++                                (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
+         optionsPasses = scenario != Scenario::InvalidOptions;
+-        const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject ||
++        const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+             tacticalShort || tacticalEntry || clockShort || clockEntry
+                 ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
+         mutation = effects ? iCase + 1 : 0;
+@@ -1018,6 +1082,7 @@ int main(int argc, char** argv) {
+         semanticInjections = 0;
+         tacticalCalls = 0;
+         tacticalRustCalls = 0;
++        teamRustCalls = 0;
+         p = Probe{};
+         p.spec = cases[id];
+         if (scenario == Scenario::TacticalShort109)
+@@ -1049,7 +1114,13 @@ int main(int argc, char** argv) {
+         giLoadBufferSize = -217;
+         gfBufferLoadFailed = TRUE;
+         unsigned outcome = 0, result = 0;
+-        is_networked = scenario == Scenario::ClockEntry;
++        gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs = 5;
++        gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles = 0;
++        gGameExternalOptions.ubGameMaximumNumberOfEnemies = scenario == Scenario::ClockEntry ? 6 : 5;
++        gGameExternalOptions.ubGameMaximumNumberOfCreatures = 5;
++        gGameExternalOptions.ubGameMaximumNumberOfRebels = 5;
++        gGameExternalOptions.ubGameMaximumNumberOfCivilians = 5;
++        is_networked = false;
+         p.active = true;
+         try { result = LoadSavedGame(0) != FALSE; }
+         catch (Stop stop) { outcome = stop; }
+@@ -1113,6 +1184,8 @@ int main(int argc, char** argv) {
+         std::printf("input: %u rejected semantic substitutions\n", totalSemanticInjections);
+     else if (tacticalReject)
+         std::printf("input: tactical status rejection preserves current state\n");
++    else if (tacticalTeamReject)
++        std::printf("input: tactical team rejection preserves current state\n");
+     else if (tacticalShort)
+         std::printf("input: tactical status truncation rejected at versions 109 and 110\n");
+     else if (tacticalEntry)
+diff --git a/tests/native-core/native_save_tactical_team_tests.cpp b/tests/native-core/native_save_tactical_team_tests.cpp
+new file mode 100644
+index 0000000..230bb03
+--- /dev/null
++++ b/tests/native-core/native_save_tactical_team_tests.cpp
+@@ -0,0 +1,202 @@
++#include "types.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++#include <array>
++#include <climits>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++extern bool is_networked;
++UINT32 NativeTestPlanTacticalTeams(const TacticalStatusType&, UINT16*, std::size_t);
++#ifdef P710_RUST_SAVE
++extern "C" Ja2SaveTacticalTeamPlan __real_ja2_save_tactical_teams(Ja2SaveTacticalTeams);
++#endif
++
++namespace {
++constexpr std::size_t teamCount = CIV_TEAM + 1;
++static_assert(teamCount == 5 && TOTAL_SOLDIERS <= UINT16_MAX);
++
++struct Plan
++{
++	UINT32 status{};
++	std::array<UINT16, teamCount> last{};
++};
++
++unsigned rustCalls;
++bool ok = true;
++#ifdef P710_RUST_SAVE
++bool mutate;
++#endif
++
++void check(bool value)
++{
++	if (!value)
++		ok = false;
++}
++
++Plan reference(const TacticalStatusType& status,
++	const std::array<UINT32, teamCount>& maximum, bool networked)
++{
++	Plan plan{};
++	for (std::size_t team = 0; team < teamCount; ++team)
++		plan.last[team] = status.Team[team].bLastID.i;
++	if (networked)
++		return plan;
++
++	bool grow = false;
++	for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
++	{
++		const int count = status.Team[team].bLastID - status.Team[team].bFirstID + 1;
++		const int configured = static_cast<int>(maximum[team]);
++		if (team != OUR_TEAM && count < configured)
++			grow = true;
++		else if (count > configured)
++		{
++			plan.status = static_cast<UINT32>(team + 1);
++			return plan;
++		}
++	}
++	if (grow)
++	{
++		for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
++			plan.last[team] = (status.Team[team].bFirstID + maximum[team] - 1).i;
++	}
++	return plan;
++}
++
++void setMaximums(const std::array<UINT32, teamCount>& maximum)
++{
++	gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs = maximum[OUR_TEAM];
++	gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles = 0;
++	gGameExternalOptions.ubGameMaximumNumberOfEnemies = maximum[ENEMY_TEAM];
++	gGameExternalOptions.ubGameMaximumNumberOfCreatures = maximum[CREATURE_TEAM];
++	gGameExternalOptions.ubGameMaximumNumberOfRebels = maximum[MILITIA_TEAM];
++	gGameExternalOptions.ubGameMaximumNumberOfCivilians = maximum[CIV_TEAM];
++}
++
++void one(const std::array<UINT16, teamCount>& first,
++	const std::array<UINT16, teamCount>& last,
++	const std::array<UINT32, teamCount>& maximum, bool networked)
++{
++	TacticalStatusType status{};
++	for (std::size_t team = 0; team < teamCount; ++team)
++	{
++		status.Team[team].bFirstID.i = first[team];
++		status.Team[team].bLastID.i = last[team];
++	}
++	setMaximums(maximum);
++	is_networked = networked;
++	const Plan expected = reference(status, maximum, networked);
++#ifdef P710_RUST_SAVE
++	Ja2SaveTacticalTeams input{};
++	for (std::size_t team = 0; team < teamCount; ++team)
++	{
++		input.first[team] = first[team];
++		input.last[team] = last[team];
++		input.maximum[team] = maximum[team];
++	}
++	input.total_soldiers = TOTAL_SOLDIERS;
++	input.networked = networked ? 1u : 0u;
++	const Ja2SaveTacticalTeamPlan rust = __real_ja2_save_tactical_teams(input);
++	check(rust.status == expected.status);
++	check(!std::memcmp(rust.last, expected.last.data(), sizeof(rust.last)));
++	check(rust.reserved[0] == 0 && rust.reserved[1] == 0);
++#endif
++	std::array<UINT16, teamCount> actual{};
++	const UINT32 result = NativeTestPlanTacticalTeams(status, actual.data(), actual.size());
++	check(result == expected.status);
++	check(actual == expected.last);
++
++	std::array<UINT16, teamCount> guard{1, 2, 3, 4, 5};
++	check(NativeTestPlanTacticalTeams(status, nullptr, guard.size()) == UINT32_MAX);
++	check(NativeTestPlanTacticalTeams(status, guard.data(), guard.size() - 1) == UINT32_MAX);
++	check(guard == std::array<UINT16, teamCount>{1, 2, 3, 4, 5});
++}
++
++std::uint64_t next(std::uint64_t& state)
++{
++	state ^= state << 13;
++	state ^= state >> 7;
++	state ^= state << 17;
++	return state;
++}
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" Ja2SaveTacticalTeamPlan __wrap_ja2_save_tactical_teams(Ja2SaveTacticalTeams input)
++{
++	check(input.total_soldiers == TOTAL_SOLDIERS);
++	check(input.networked <= 1 && input.reserved == 0);
++	++rustCalls;
++	Ja2SaveTacticalTeamPlan plan = __real_ja2_save_tactical_teams(input);
++	if (mutate)
++	{
++		plan.status = plan.status == 0 ? 6 : 0;
++		plan.last[0] ^= 0x55aa;
++		plan.reserved[0] = 1;
++	}
++	return plan;
++}
++#endif
++
++int main(int argc, char** argv)
++{
++	const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
++	if (argc != 1 && !effects)
++		return 2;
++#ifndef P710_RUST_SAVE
++	if (effects)
++		return 2;
++#else
++	mutate = effects;
++#endif
++
++	one({0, 20, 40, 60, 80}, {4, 24, 44, 64, 84}, {8, 5, 5, 5, 5}, false);
++	one({0, 20, 40, 60, 80}, {4, 24, 44, 64, 84}, {8, 6, 5, 5, 5}, false);
++	one({0, 20, 40, 60, 80}, {4, 24, 44, 64, 84}, {4, 4, 4, 4, 4}, false);
++	one({0, 20, 40, 60, 80}, {4, 24, 44, 64, 84}, {5, 6, 4, 4, 4}, false);
++	one({UINT16_MAX, 0, 1, TOTAL_SOLDIERS, 17},
++		{0, UINT16_MAX, TOTAL_SOLDIERS, 0, 16},
++		{0, 1, UINT32_MAX, static_cast<UINT32>(INT_MAX) + 1u, TOTAL_SOLDIERS}, false);
++	one({UINT16_MAX, 0, 1, TOTAL_SOLDIERS, 17},
++		{0, UINT16_MAX, TOTAL_SOLDIERS, 0, 16},
++		{0, 1, UINT32_MAX, static_cast<UINT32>(INT_MAX) + 1u, TOTAL_SOLDIERS}, true);
++
++	std::uint64_t state = 0x7d6e5f4a39281706ULL;
++	constexpr std::array<UINT32, 8> maxima = {
++		0, 1, 2, TOTAL_SOLDIERS, TOTAL_SOLDIERS + 1u,
++		static_cast<UINT32>(INT_MAX), static_cast<UINT32>(INT_MAX) + 1u, UINT32_MAX
++	};
++	for (unsigned run = 0; run < 4096; ++run)
++	{
++		std::array<UINT16, teamCount> first{}, last{};
++		std::array<UINT32, teamCount> maximum{};
++		for (std::size_t team = 0; team < teamCount; ++team)
++		{
++			first[team] = static_cast<UINT16>(next(state));
++			last[team] = static_cast<UINT16>(next(state));
++			maximum[team] = maxima[next(state) % maxima.size()];
++		}
++		one(first, last, maximum, (run % 17) == 0);
++	}
++	is_networked = false;
++
++#ifdef P710_RUST_SAVE
++	check(rustCalls == 4102);
++#else
++	check(rustCalls == 0);
++#endif
++	if (!ok)
++		return 1;
++	if (effects)
++		std::printf("save tactical teams: 4102 rejected Rust substitutions\n");
++	else
++		std::printf("save tactical teams: 4102 cases\n");
++	return 0;
++}

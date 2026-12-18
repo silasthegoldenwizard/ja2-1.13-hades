@@ -1600,6 +1600,20 @@ class WholeGameTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             list(calls.declarations("uint32_t ja2_format(const char *fmt, ...);"))
 
+    def test_counter_signatures_are_checked_before_the_game_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "ja2_palette.h"
+            name = "ja2_palette_shade_surfaces"
+            header.write_text(f"uint8_t {name}(void *context, int (*step)(int));\n")
+            with self.assertRaisesRegex(RuntimeError, f"Aufrufzähler.*{name}"):
+                parity.header_functions(header)
+            declaration = f"uint8_t {name}(void *context, Ja2ShadeSurfaceStep step);\n"
+            header.write_text(declaration)
+            self.assertEqual(parity.header_functions(header), {name})
+            header.write_text(declaration * 2)
+            with self.assertRaisesRegex(RuntimeError, "Doppelte ABI"):
+                parity.header_functions(header)
+
     def test_size_queries_do_not_replace_utf16_writes_in_any_cycle(self):
         pair = "save 7 2\nload 7 2\n"
         self.assertEqual(len(calls.field_cycles(pair * 3, save=True, cold=False)), 6)
@@ -1916,7 +1930,10 @@ class WholeGameTests(unittest.TestCase):
 
     def test_save_backends(self):
         adapters = backends.all_adapters(parity.PROFILES)
-        names = {"ja2_save_filename", "ja2_save_field", "ja2_save_read"}
+        names = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
+                 "ja2_save_input_capacity", "ja2_save_input_length",
+                 "ja2_save_load_preflight", "ja2_save_load_failure_message",
+                 "ja2_save_tactical_teams"}
         names.update("ja2_save_mail_" + op for op in ("count", "subject", "decode", "body"))
         buffers = {"ja2_save_read", "ja2_save_elements"}
         headers = {"ja2_save_slot", "ja2_save_header", "ja2_save_version"}
@@ -4103,11 +4120,25 @@ class EvidenceTests(unittest.TestCase):
                 leftover.write_text("".join(f"void {s}(void);\n" for s in symbols))
                 self.assertEqual(parity.header_symbols(build, on), expected | symbols)
 
-    def test_only_palette_profile_permits_fourteen_new_game_exports(self):
+    def test_world_lighting_rejects_the_previous_callback_signatures(self):
+        profile = parity.PROFILES["palette"]
+        cpp = ({"ja2_shared"}, b"usage", b"ok")
+        for old, new in (("ja2_palette_light_ray", "ja2_palette_world_ray"),
+                         ("ja2_palette_tile_light", "ja2_palette_light_transfer"),
+                         ("ja2_palette_light_face", "ja2_palette_world_face"),
+                         ("ja2_palette_light_path", "ja2_palette_world_line"),
+                         ("ja2_palette_world_path", "ja2_palette_world_line")):
+            self.assertIn(new, profile["symbols_by_adapter"]["lighting.cpp"])
+            self.assertNotIn(old, profile["symbols"])
+            symbols = (cpp[0] | profile["symbols"] | {old}) - {new}
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                parity.compare_games(profile, cpp, (symbols, *cpp[1:]))
+
+    def test_only_palette_profile_permits_twenty_seven_new_game_exports(self):
         profile = parity.PROFILES["palette"]
         cpp = ({"ja2_shared"}, b"usage", b"ok")
         rust = (cpp[0] | profile["symbols"], *cpp[1:])
-        self.assertEqual(parity.compare_games(profile, cpp, rust)["abi_rust"], 15)
+        self.assertEqual(parity.compare_games(profile, cpp, rust)["abi_rust"], 27)
         for focus, other in ((profile, cpp), (self.profile, rust),
                              *((profile, (rust[0] - {name}, *cpp[1:])) for name in profile["symbols"]),
                              (profile, (rust[0] | {"ja2_extra"}, *cpp[1:])),
@@ -4121,12 +4152,24 @@ class EvidenceTests(unittest.TestCase):
         db = self.build / "compile_commands.json"
         def symbols(label, command):
             name = command[-1].stem
+            if name == "VideoObjectCore.cpp":
+                return (b" U sgp::ApplyObjectPalette()\n"
+                        b" U ja2_palette_object_palette_recipe\n")
+            if name == "Rotting Corpses.cpp":
+                return b" U sgp::shades::BuildCorpse()\n U sgp::shades::DirectCorpse()\n"
             return b"".join(f" U {s}\n".encode() for s in p["symbols_by_adapter"][name])
         self.run.side_effect = symbols
-        files = (*p["adapters"], p["test"], *p["extra_tests"])
-        entries = [dict(file=f, output=f + ".o", directory=str(self.build),
-                        command="clang++ -D" + ("P710_RUST_PALETTE" if f in p["adapters"] else p["test_define"]))
+        files = tuple(dict.fromkeys((*p["cpp_callers"], *p["adapters"], p["test"], *p["extra_tests"])))
+        def output(name):
+            target = p["engine_targets"].get(name)
+            return (f"CMakeFiles/{target}.dir/" if target else "") + name + ".o"
+        entries = [dict(file=f, output=output(f), directory=str(self.build),
+                        command="clang++ -D" + ("P710_RUST_PALETTE" if f in p["adapters"] or f in p["cpp_callers"]
+                                                else p["test_define"]))
                    for f in files]
+        entries.insert(0, dict(file="Shade Table Util.cpp", directory=str(self.build),
+                               output="CMakeFiles/p710_engine_renderer_completion_compile.dir/probe.o",
+                               command="clang++ -DP710_RUST_PALETTE"))
         db.write_text(json.dumps(entries))
         parity.check_adapter(self.run, self.build, p, True)
         entries[-1]["command"] = entries[0]["command"]
@@ -4135,8 +4178,17 @@ class EvidenceTests(unittest.TestCase):
             parity.check_adapter(self.run, self.build, p, True)
         entries[-1]["command"] = entries[-2]["command"]
         db.write_text(json.dumps(entries))
-        self.run.side_effect = None
-        self.run.return_value = b" U ja2_palette_rgb565_lighting_block\n"
+        self.run.side_effect = [b" U sgp::shades::BuildCorpse()\n"]
+        with self.assertRaisesRegex(RuntimeError, "Falsche Adapteraufrufe in Rotting Corpses"):
+            parity.check_adapter(self.run, self.build, p, True)
+        self.run.side_effect = [b" U sgp::shades::BuildCorpse()\n U sgp::shades::DirectCorpse()\n",
+                                b""]
+        with self.assertRaisesRegex(RuntimeError, "Falsche Adapteraufrufe in VideoObjectCore"):
+            parity.check_adapter(self.run, self.build, p, True)
+        self.run.side_effect = [b" U sgp::shades::BuildCorpse()\n U sgp::shades::DirectCorpse()\n",
+                                (b" U sgp::ApplyObjectPalette()\n"
+                                 b" U ja2_palette_object_palette_recipe\n"),
+                                b" U ja2_palette_rgb565_lighting_block\n"]
         with self.assertRaisesRegex(RuntimeError, "Rust-Verweise in ImagePalette"):
             parity.check_adapter(self.run, self.build, p, True)
 

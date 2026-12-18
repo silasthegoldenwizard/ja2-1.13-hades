@@ -1,0 +1,1126 @@
+diff --git a/TileEngine/Shade Table Util.cpp b/TileEngine/Shade Table Util.cpp
+index 45359c7..7943303 100644
+--- a/TileEngine/Shade Table Util.cpp	
++++ b/TileEngine/Shade Table Util.cpp	
+@@ -1,5 +1,11 @@
+ 
+ 	#include <stdio.h>
++#include <cstring>
++#ifdef P710_RUST_PALETTE
++#include <cstddef>
++#include <cstdint>
++#include "ja2_palette.h"
++#endif
+ 	#include "types.h"
+ #if defined(P710_NATIVE_HOST)
+ #include "DEBUG.H"
+@@ -114,36 +120,196 @@ void DetermineRGBDistributionSettings()
+ 	//SetFileManCurrentDirectory( DataDir );
+ }
+ 
+-BOOLEAN LoadShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
++static bool ShadeFileNameFor(UINT32 index, CHAR8 (&path)[100], bool save)
+ {
+-	HWFILE hfile;
+-	INT32 i;
+-	UINT32 uiNumBytesRead;
+-	CHAR8 ShadeFileName[ 100 ];
+-	CHAR8 *ptr;
+-	UINT16 *loadedShades[ 16 ] = { NULL };
+-	BOOLEAN loaded = TRUE;
+-	//ASSUMPTIONS:
+-	//We are assuming that the uiTileTypeIndex is referring to the correct file
+-	//stored in the TileSurfaceFilenames[].	If it isn't, then that is a huge problem
+-	//and should be fixed.	Also assumes that the directory is set to Data\ShadeTables.
+-	
+-	//BF
+-	//strcpy( ShadeFileName, TileSurfaceFilenames[ uiTileTypeIndex ] );
+-	sprintf( ShadeFileName, "%s\\%s", SHADE_TABLE_DIR, TileSurfaceFilenames[ uiTileTypeIndex ] );
+-	
+-	ptr = strstr( ShadeFileName, "." );
+-	if( !ptr )
+-	{
+-		return FALSE;
+-	}
+-	ptr++;
+-	sprintf( ptr, "sha" );
++    static_assert(sizeof(TileSurfaceFilenames[0]) == 32);
++    if (index >= NUMBEROFTILETYPES) return false;
++    CHAR8 name[32]{};
++    unsigned i = 0;
++    for (; i < sizeof name; ++i)
++    {
++        name[i] = TileSurfaceFilenames[index][i];
++        if (!name[i]) break;
++    }
++    if (i == sizeof name) return false;
++
++#ifdef P710_RUST_PALETTE
++    (void)save;
++    Ja2ShadeName source{};
++    static_assert(sizeof source.bytes == sizeof name);
++    std::memcpy(source.bytes, name, sizeof name);
++    const auto result = ja2_palette_shade_path(source);
++    static_assert(sizeof result.bytes == 48 && sizeof path >= 48);
++    if (!result.bytes[0] || result.bytes[47]) return false;
++    std::memcpy(path, result.bytes, sizeof result.bytes);
++#else
++    if (save)
++        sprintf_s(path, "%s\\%s", SHADE_TABLE_DIR, name);
++    else
++        sprintf(path, "%s\\%s", SHADE_TABLE_DIR, name);
++    auto* const dot = std::strchr(path, '.');
++    if (!dot) return false;
++    sprintf(dot + 1, "sha");
++#endif
++    return true;
++}
++
++#ifdef P710_RUST_PALETTE
++enum class ShadeCacheResult { Failed, Complete, FailedCreate };
++
++static ShadeCacheResult RunShadeCache(HVOBJECT obj, CHAR8* path, bool save)
++{
++    enum class Action : std::uint8_t
++    {
++        Start = 0, Exists = 1, Open = 2, Read = 3, Write = 4,
++        Close = 5, CloseFail = 6, Publish = 7, Discard = 8,
++        Reject = 9, FailedCreate = 10, Saved = 11
++    };
++    constexpr unsigned slots = 16;
++    constexpr UINT32 tableBytes = 512;
++
++    static_assert(sizeof(Ja2ShadeCacheStep) == 4 && offsetof(Ja2ShadeCacheStep, bytes) == 2);
++    static_assert(sizeof(obj->pShades) / sizeof(obj->pShades[0]) >= slots);
++    struct Resources
++    {
++        HWFILE file = 0;
++        UINT16* shades[slots]{};
++        bool ownsShades = false;
++
++        void Close()
++        {
++            const HWFILE handle = file;
++            file = 0;
++            FileClose(handle);
++        }
++
++        ~Resources()
++        {
++            if (file)
++            {
++                try { Close(); }
++                catch (...) {}
++            }
++            if (ownsShades)
++                for (auto* shade : shades) MemFree(shade);
++        }
++    } cache;
++
++    unsigned ready = 0;
++    bool closed = false;
++    Action previous = Action::Start;
++    std::uint8_t slot = 0, status = 0;
++    UINT32 count = 0;
++    // Suche, Start, bis zu 16 Transfers, Dateiende und Abschluss.
++    for (unsigned n = 0; n < slots + 4; ++n)
++    {
++        const auto step = ja2_palette_shade_cache(
++            save ? 1 : 0, static_cast<std::uint8_t>(previous), slot, status, count);
++        const auto action = static_cast<Action>(step.action);
++        const bool transfer = action == Action::Read || action == Action::Write;
++        if (transfer ? (step.slot >= slots || step.bytes != tableBytes)
++                     : (step.slot != 0 || step.bytes != 0))
++            return ShadeCacheResult::Failed;
++
++        previous = action;
++        slot = step.slot;
++        status = 0;
++        count = 0;
++        switch (action)
++        {
++        case Action::Exists:
++            if (save || cache.file) return ShadeCacheResult::Failed;
++            status = FileExists(path) ? 1 : 0;
++            break;
++
++        case Action::Open:
++            if (cache.file || cache.ownsShades || closed) return ShadeCacheResult::Failed;
++            cache.file = FileOpen(path, save ? (FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS)
++                                             : FILE_ACCESS_READ, FALSE);
++            status = cache.file ? 1 : 0;
++            cache.ownsShades = !save && cache.file != 0;
++            break;
++
++        case Action::Read:
++        {
++            if (save || !cache.file || cache.shades[slot]) return ShadeCacheResult::Failed;
++            auto& shade = cache.shades[slot];
++            try
++            {
++                shade = static_cast<UINT16*>(MemAlloc(step.bytes));
++                if (shade)
++                    status = FileRead(cache.file, shade, step.bytes, &count) ? 1 : 0;
++            }
++            catch (...) { status = 0; count = 0; }
++            if (status && count == tableBytes) ++ready;
++            break;
++        }
++
++        case Action::Write:
++        {
++            if (!save || !cache.file) return ShadeCacheResult::Failed;
++            UINT32 ignored = 0;
++            try { FileWrite(cache.file, obj->pShades[slot], step.bytes, &ignored); }
++            catch (...)
++            {
++                // FileWrite hat das Handle bereits invalidiert.
++                cache.file = 0;
++                throw;
++            }
++            break;
++        }
+ 
+-	//hfile = FileOpen( ShadeFileName, FILE_ACCESS_READ, FALSE );
+-	//if( !hfile )
+-	//{ //File doesn't exist, so generate it
+-	//	FileClose( hfile );
++        case Action::Close:
++        case Action::CloseFail:
++            if (!cache.file || (save && action == Action::CloseFail)) return ShadeCacheResult::Failed;
++            try
++            {
++                cache.Close();
++                closed = action == Action::Close;
++                status = 1;
++            }
++            catch (...) { if (save) throw; }
++            break;
++
++        case Action::Publish:
++            if (save || !closed || cache.file || ready != slots) return ShadeCacheResult::Failed;
++            for (unsigned i = 0; i < slots; ++i) obj->pShades[i] = cache.shades[i];
++            cache.ownsShades = false;
++#ifdef JA2TESTVERSION
++            ++uiNumTablesLoaded;
++#endif
++            return ShadeCacheResult::Complete;
++
++        case Action::FailedCreate:
++            if (!save || cache.file || closed) return ShadeCacheResult::Failed;
++            FileClose(0);
++            return ShadeCacheResult::FailedCreate;
++
++        case Action::Saved:
++            return save && closed && !cache.file ? ShadeCacheResult::Complete : ShadeCacheResult::Failed;
++
++        case Action::Discard:
++        case Action::Reject:
++        default:
++            return ShadeCacheResult::Failed;
++        }
++    }
++    return ShadeCacheResult::Failed;
++}
++#endif
++
++BOOLEAN LoadShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
++{
++    CHAR8 ShadeFileName[100];
++    if (!pObj || !ShadeFileNameFor(uiTileTypeIndex, ShadeFileName, false)) return FALSE;
++#ifdef P710_RUST_PALETTE
++    return RunShadeCache(pObj, ShadeFileName, false) == ShadeCacheResult::Complete;
++#else
++    HWFILE hfile;
++    INT32 i;
++    UINT32 uiNumBytesRead;
++    UINT16 *loadedShades[16]{};
++    BOOLEAN loaded = TRUE;
+ 	if(!FileExists(ShadeFileName))
+ 	{
+ 		return FALSE;
+@@ -200,35 +366,28 @@ BOOLEAN LoadShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
+ 		uiNumTablesLoaded++;
+ 	#endif
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN SaveShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
+ {
+-	HWFILE hfile;
+-	INT32 i;
+-	UINT32 uiNumBytesWritten;
+-	CHAR8 ShadeFileName[ 100 ];
+-	CHAR8 *ptr;
+ #ifdef JA2TESTVERSION
+-	uiNumTablesSaved++;
++    uiNumTablesSaved++;
+ #endif
+-	//ASSUMPTIONS:
+-	//We are assuming that the uiTileTypeIndex is referring to the correct file
+-	//stored in the TileSurfaceFilenames[].	If it isn't, then that is a huge problem
+-	//and should be fixed.	Also assumes that the directory is set to Data\ShadeTables.
+-	
+-	// BF
+-	//strcpy( ShadeFileName, TileSurfaceFilenames[ uiTileTypeIndex ] );
+-	sprintf_s( ShadeFileName, "%s\\%s", SHADE_TABLE_DIR, TileSurfaceFilenames[ uiTileTypeIndex ] );
+-
+-	ptr = strstr( ShadeFileName, "." );
+-	if( !ptr )
+-	{
+-		return FALSE;
+-	}
+-	ptr++;
+-	sprintf( ptr, "sha" );
+-
++    CHAR8 ShadeFileName[100];
++    if (!pObj || !ShadeFileNameFor(uiTileTypeIndex, ShadeFileName, true)) return FALSE;
++#ifdef P710_RUST_PALETTE
++    const auto result = RunShadeCache(pObj, ShadeFileName, true);
++    if (result == ShadeCacheResult::FailedCreate)
++    {
++        AssertMsg(0, String("Can't create %s", ShadeFileName));
++        return FALSE;
++    }
++    return result == ShadeCacheResult::Complete;
++#else
++    HWFILE hfile;
++    INT32 i;
++    UINT32 uiNumBytesWritten;
+ 	hfile = FileOpen( ShadeFileName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE );
+ 	if( !hfile )
+ 	{
+@@ -243,10 +402,9 @@ BOOLEAN SaveShadeTable( HVOBJECT pObj, UINT32 uiTileTypeIndex )
+ 
+ 	FileClose( hfile );
+ 	return TRUE;
++#endif
+ }
+ 
+-
+-
+ BOOLEAN DeleteShadeTableDir( )
+ {
+ 	return( RemoveFileManDirectory( SHADE_TABLE_DIR, TRUE ) );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 0548f14..ef68527 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -282,6 +282,8 @@ if(P710_RUST_PALETTE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Rotting Corpses.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Rotting Corpses.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_palette_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_palette_header)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/Shade Table Util.cpp" APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
++  set_property(SOURCE "${P710_ENGINE_ROOT}/TileEngine/Shade Table Util.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_palette_include}")
+   add_dependencies(p710_engine_TileEngine p710_rust_palette_header)
+ endif()
+ if(P710_RUST_AUDIO)
+@@ -2771,6 +2773,32 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_shade_cache_tests "${P710_ENGINE_ROOT}/tests/native-core/native_shade_cache_tests.cpp")
++target_link_libraries(p710_native_shade_cache_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z8FileReadjPvjPj
++    _Z9FileClosej
++    _Z9FileWritejPKvjPj
++    _Z12_FailMessagePKcjS0_S0_
++    malloc
++    free)
++  target_link_options(p710_native_shade_cache_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME images.shade_cache COMMAND p710_native_shade_cache_tests --matrix)
++add_test(NAME images.shade_cache_guards COMMAND p710_native_shade_cache_tests --guards)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_shade_cache_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_shade_cache_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_shade_cache_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_shade_cache_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_shade_path" "LINKER:--wrap=ja2_palette_shade_cache")
++  add_test(NAME images.shade_cache_abi COMMAND p710_native_shade_cache_tests --abi)
++  add_test(NAME images.shade_cache_dispatch COMMAND p710_native_shade_cache_tests --dispatch)
++endif()
++
+ add_executable(p710_native_light_color_tests "${P710_ENGINE_ROOT}/tests/native-core/native_light_color_tests.cpp")
+ target_link_libraries(p710_native_light_color_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+@@ -3007,6 +3035,9 @@ add_library(p710_engine_renderer_completion_compile OBJECT EXCLUDE_FROM_ALL
+   "${P710_ENGINE_ROOT}/Strategic/Assignments.cpp"
+   "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp")
+ target_link_libraries(p710_engine_renderer_completion_compile PRIVATE p710_engine_contract)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_engine_renderer_completion_compile p710_rust_palette_header)
++endif()
+ if(P710_RUST_PLATFORM)
+   add_dependencies(p710_engine_renderer_completion_compile p710_rust_platform_header)
+ endif()
+diff --git a/tests/native-core/native_shade_cache_tests.cpp b/tests/native-core/native_shade_cache_tests.cpp
+new file mode 100644
+index 0000000..49699b6
+--- /dev/null
++++ b/tests/native-core/native_shade_cache_tests.cpp
+@@ -0,0 +1,759 @@
++#include "native_crt.h"
++#include <cstdint>
++#include <cstddef>
++#include <cstdlib>
++#include <cstdio>
++#include <cstring>
++#include <initializer_list>
++#include "worlddef.h"
++#include "lighting.h"
++#include "Shade Table Util.h"
++#include "FileMan.h"
++#include "native_debug.h"
++
++extern CHAR8 TileSurfaceFilenames[NUMBEROFTILETYPES][32];
++extern "C" void* __real_malloc(std::size_t);
++extern "C" void __real_free(void*);
++
++namespace {
++constexpr int N = 16, S = 48, B = 512;
++constexpr HWFILE Handle = 0x710;
++enum Op { Exists = 1, Open, Alloc, Read, Write, Close };
++enum Fault {
++    OK, Missing, ExistsThrow, OpenThrow, ZeroOpen, AllocNull,
++    ReadFalse, ReadShort, ReadLong, ReadThrow, WriteFalse, WriteShort,
++    WriteThrow, WriteNull, CloseThrow
++};
++enum Guard { Valid, EndIndex, MaxIndex, NullObj, NoNul };
++struct Boom { Op op; };
++struct AssertObserved {};
++struct Case {
++    bool save;
++    Fault fault = OK;
++    int at = -1;
++    const char* name = "rock.sti";
++    const char* path = "ShadeTables\\rock.sha";
++    Guard guard = Valid;
++    bool live = false;
++};
++struct Step { Op op; int slot; };
++struct Probe {
++    Case c{};
++    SGPVObject obj{};
++    Step steps[2 * N + 3]{};
++    int size{}, next{}, assertions{}, writesDone{};
++    bool active{}, success{}, sawClose{};
++    Op thrown{};
++    HWFILE handle{};
++    void* owned[N]{};
++    bool freed[N]{};
++    int released{};
++    UINT16 bank[S + N][B / sizeof(UINT16)]{};
++    unsigned char input[N][B]{};
++    char message[128]{};
++} p;
++static_assert(sizeof p.obj.pShades / sizeof p.obj.pShades[0] == S);
++static_assert(sizeof p.bank[0] == B);
++
++unsigned cases;
++std::uint64_t bytes, digest = UINT64_C(14695981039346656037);
++bool recording;
++unsigned char record[2 * N * B + 2048];
++std::size_t used;
++
++[[noreturn]] void fail(int line, const char* expr) {
++    std::fprintf(stderr, "CHECK Zeile %d, Fall %u: %s\n", line, cases, expr);
++    std::exit(1);
++}
++#define CHECK(x) do { if (!(x)) fail(__LINE__, #x); } while (false)
++
++void raw(const void* data, std::size_t n) {
++    CHECK(n <= sizeof record - used);
++    std::memcpy(record + used, data, n);
++    used += n;
++}
++void byte(unsigned v) { const auto b = static_cast<unsigned char>(v); raw(&b, 1); }
++void u32(std::uint32_t v) {
++    for (unsigned i = 0; i < 4; ++i) byte(v >> (8 * i));
++}
++void finishRecord() {
++    for (std::size_t i = 0; i < used; ++i) {
++        digest ^= record[i];
++        digest *= UINT64_C(1099511628211);
++    }
++    bytes += used;
++    if (recording) CHECK(std::fwrite(record, 1, used, stdout) == used);
++    used = 0;
++}
++void oldSlots() {
++    for (int i = 0; i < S; ++i) CHECK(p.obj.pShades[i] == p.bank[i]);
++    CHECK(p.obj.pShadeCurrent == p.bank[S - 1]);
++}
++bool hit(Fault f, int i) { return p.c.fault == f && p.c.at == i; }
++int step(Op op) {
++    CHECK(p.active && p.next < p.size && p.steps[p.next].op == op);
++    if (!p.c.save) oldSlots();
++    const int i = p.steps[p.next++].slot;
++    byte(op); byte(static_cast<unsigned>(i));
++    return i;
++}
++void pathIs(const char* path) {
++    CHECK(path && p.c.path && std::strcmp(path, p.c.path) == 0);
++    const auto n = std::strlen(path);
++    byte(static_cast<unsigned>(n)); raw(path, n);
++}
++int sourceId(int i, bool changed) {
++    if (hit(WriteNull, i)) return 255;
++    return changed ? S + i : i;
++}
++UINT16* source(int id) { return id == 255 ? nullptr : p.bank[id]; }
++unsigned char pattern(unsigned row, unsigned col, unsigned salt) {
++    return static_cast<unsigned char>(cases * 29u + row * 71u +
++                                      col * 13u + (col >> 3) * 17u + salt);
++}
++void model() {
++    const auto& c = p.c;
++    const auto add = [](Op op, int i = -1) {
++        CHECK(p.size < int(sizeof p.steps / sizeof p.steps[0]));
++        p.steps[p.size++] = {op, i};
++    };
++    if (c.guard != Valid || !c.path) return;
++    if (!c.save) {
++        add(Exists);
++        if (c.fault == ExistsThrow) { p.thrown = Exists; return; }
++        if (c.fault == Missing) return;
++    }
++    add(Open);
++    if (c.fault == OpenThrow) { p.thrown = Open; return; }
++    if (c.fault == ZeroOpen) { if (c.save) add(Close); return; }
++    if (c.save) {
++        for (int i = 0; i < N; ++i) {
++            add(Write, i);
++            if (hit(WriteThrow, i)) { p.thrown = Write; return; }
++        }
++        add(Close);
++        if (c.fault == CloseThrow) p.thrown = Close;
++        else p.success = true;
++    } else {
++        bool complete = true;
++        for (int i = 0; i < N; ++i) {
++            add(Alloc, i);
++            if (hit(AllocNull, i)) { complete = false; break; }
++            add(Read, i);
++            if (i == c.at && (c.fault == ReadFalse || c.fault == ReadShort ||
++                             c.fault == ReadLong || c.fault == ReadThrow)) {
++                complete = false; break;
++            }
++        }
++        add(Close);
++        p.success = complete && c.fault != CloseThrow;
++    }
++}
++} // namespace
++
++extern "C" void* __wrap_malloc(std::size_t n) {
++    if (!p.active || !p.handle || p.c.save || n != B) return __real_malloc(n);
++    const int i = step(Alloc);
++    CHECK(p.handle == Handle && !p.owned[i]);
++    if (hit(AllocNull, i)) { byte(0); return nullptr; }
++    void* const q = __real_malloc(n);
++    CHECK(q);
++    for (const auto old : p.owned) CHECK(q != old);
++    p.owned[i] = q;
++    std::memset(q, 0xcd, n);
++    byte(1);
++    return q;
++}
++extern "C" void __wrap_free(void* q) {
++    if (p.active && q) {
++        for (const auto& row : p.bank) CHECK(q != static_cast<const void*>(row));
++        for (int i = 0; i < N; ++i) if (p.owned[i] == q) {
++            CHECK(!p.freed[i] && !p.success && p.sawClose && !p.handle);
++            CHECK(p.next == p.size);
++            oldSlots();
++            CHECK(i == p.released++);
++            p.freed[i] = true;
++            p.owned[i] = nullptr;
++            break;
++        }
++    }
++    __real_free(q);
++}
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    step(Exists); pathIs(name);
++    if (p.c.fault == ExistsThrow) throw Boom{Exists};
++    return p.c.fault == Missing ? FALSE : TRUE;
++}
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(char* name, UINT32 flags,
++                                         BOOLEAN del, char* profile) {
++    step(Open); pathIs(name);
++    CHECK(del == FALSE && !profile && !p.handle);
++    CHECK(flags == (p.c.save ? FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS : FILE_ACCESS_READ));
++    if (p.c.fault == OpenThrow) throw Boom{Open};
++    return p.handle = (p.c.fault == ZeroOpen ? 0 : Handle);
++}
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h, void* dst, UINT32 n, UINT32* got) {
++    const int i = step(Read);
++    CHECK(h == Handle && h == p.handle && n == B && got && dst && dst == p.owned[i]);
++    if (hit(ReadThrow, i)) { *got = 123; p.handle = 0; throw Boom{Read}; }
++    *got = hit(ReadShort, i) ? B - 1 : hit(ReadLong, i) ? B + 1 : B;
++    const auto copy = *got < B ? *got : B;
++    std::memcpy(dst, p.input[i], copy);
++    u32(*got); raw(dst, copy);
++    return hit(ReadFalse, i) ? FALSE : TRUE;
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h, const void* src,
++                                             UINT32 n, UINT32* put) {
++    const int i = step(Write);
++    CHECK(h == Handle && h == p.handle && n == B && put && (!p.c.live || i == p.writesDone));
++    const int id = sourceId(i, p.c.live && i > 0);
++    CHECK(src == source(id));
++    byte(id);
++    if (src) {
++        const auto* b = static_cast<const unsigned char*>(src);
++        for (unsigned j = 0; j < B; ++j) CHECK(b[j] == pattern(id, j, 91));
++        raw(src, n);
++    }
++    if (hit(WriteThrow, i)) { p.handle = 0; throw Boom{Write}; }
++    *put = !src ? 0 : hit(WriteShort, i) ? B - 1 : B;
++    u32(*put);
++    ++p.writesDone;
++    if (p.c.live && i + 1 < N && !hit(WriteNull, i + 1))
++        p.obj.pShades[i + 1] = p.bank[S + i + 1];
++    return (!src || hit(WriteFalse, i)) ? FALSE : TRUE;
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE h) {
++    step(Close);
++    CHECK(!p.sawClose);
++    if (p.c.fault == ReadThrow) CHECK(!p.handle);
++    else CHECK(h == p.handle);
++    CHECK(h == (p.c.fault == ZeroOpen ? 0 : Handle));
++    p.sawClose = true; p.handle = 0;
++    if (p.c.fault == CloseThrow || hit(ReadShort, 15)) throw Boom{Close};
++}
++extern "C" [[noreturn]] void __wrap__Z12_FailMessagePKcjS0_S0_(const char* text, unsigned,
++                                                const char* func, const char*) {
++    CHECK(func && std::strcmp(func, "SaveShadeTable") == 0);
++    CHECK(p.active && p.c.save && p.c.fault == ZeroOpen);
++    CHECK(p.sawClose && p.next == p.size && !p.handle && ++p.assertions == 1);
++    CHECK(text && std::strcmp(text, p.message) == 0);
++    // Der Aufrufer erwartet einen nicht zurückkehrenden Fehlerpfad.
++    throw AssertObserved{};
++}
++
++namespace {
++#ifdef P710_TEST_RUST_PALETTE
++void shadeProbeBegin();
++void shadeProbeEnd();
++#endif
++
++void run(Case c) {
++    ++cases;
++    p = Probe{};
++    p.c = c;
++    model();
++    char saved[32], name[32];
++    auto& field = TileSurfaceFilenames[0];
++    std::memcpy(saved, field, sizeof saved);
++    std::memset(name, 0xe5, sizeof name);
++    if (c.guard == NoNul) {
++        name[0] = '.';
++    } else {
++        CHECK(std::strlen(c.name) < sizeof name);
++        std::memcpy(name, c.name, std::strlen(c.name) + 1);
++    }
++    std::memcpy(field, name, sizeof name);
++    if (c.path) {
++        const int n = std::snprintf(p.message, sizeof p.message, "Can't create %s", c.path);
++        CHECK(n >= 0 && std::size_t(n) < sizeof p.message);
++    }
++    for (unsigned i = 0; i < S + N; ++i)
++        for (unsigned j = 0; j < B; ++j)
++            reinterpret_cast<unsigned char*>(p.bank[i])[j] = pattern(i, j, 91);
++    for (unsigned i = 0; i < N; ++i)
++        for (unsigned j = 0; j < B; ++j) p.input[i][j] = pattern(i, j, 173);
++    for (int i = 0; i < S; ++i) p.obj.pShades[i] = p.bank[i];
++    p.obj.pShadeCurrent = p.bank[S - 1];
++    if (c.fault == WriteNull) p.obj.pShades[c.at] = nullptr;
++    const UINT32 index = c.guard == EndIndex ? NUMBEROFTILETYPES :
++                         c.guard == MaxIndex ? UINT32_MAX : 0;
++    HVOBJECT obj = c.guard == NullObj ? nullptr : &p.obj;
++
++    u32(cases); byte(c.save); byte(c.fault); byte(static_cast<unsigned>(c.at));
++    byte(c.guard); byte(c.live);
++    BOOLEAN result = FALSE;
++    Op escaped{};
++#ifdef P710_TEST_RUST_PALETTE
++    shadeProbeBegin();
++#endif
++    p.active = true;
++    try { result = c.save ? SaveShadeTable(obj, index) : LoadShadeTable(obj, index); }
++    catch (const AssertObserved&) { CHECK(c.save && c.fault == ZeroOpen && p.assertions == 1); }
++    catch (const Boom& e) { escaped = e.op; }
++    catch (...) { CHECK(false && "unerwartete Exception"); }
++    p.active = false;
++#ifdef P710_TEST_RUST_PALETTE
++    shadeProbeEnd();
++#endif
++    CHECK(p.next == p.size && !p.handle && escaped == p.thrown);
++    CHECK(result == (p.success ? TRUE : FALSE));
++#ifdef FORCE_ASSERTS_ON
++    CHECK(p.assertions == int(c.save && c.fault == ZeroOpen && p.sawClose));
++#else
++    CHECK(!p.assertions);
++#endif
++    CHECK(std::memcmp(field, name, sizeof name) == 0);
++    std::memcpy(field, saved, sizeof saved);
++    CHECK(p.obj.pShadeCurrent == p.bank[S - 1]);
++    byte(escaped); byte(result);
++    for (int i = 0; i < S; ++i) {
++        if (i < N && !c.save && p.success) {
++            CHECK(p.owned[i] && !p.freed[i] && p.obj.pShades[i] == p.owned[i]);
++            CHECK(std::memcmp(p.obj.pShades[i], p.input[i], B) == 0);
++            byte(S + N + i); raw(p.obj.pShades[i], B);
++        } else {
++            const int id = c.save && i < N ? sourceId(i, c.live && i > 0 && i <= p.writesDone) : i;
++            CHECK(p.obj.pShades[i] == source(id));
++            byte(id);
++        }
++        p.obj.pShades[i] = p.bank[i];
++    }
++    for (int i = 0; i < N; ++i) {
++        bool expected = false;
++        for (int j = 0; j < p.size; ++j)
++            if (p.steps[j].op == Alloc && p.steps[j].slot == i) expected = !hit(AllocNull, i);
++        CHECK((p.freed[i] || p.owned[i] != nullptr) == expected && p.freed[i] == (expected && !p.success));
++        byte(expected); byte(p.freed[i]);
++        if (expected && p.success) __real_free(p.owned[i]);
++        p.owned[i] = nullptr;
++    }
++    for (auto& shade : p.obj.pShades) shade = nullptr;
++    p.obj.pShadeCurrent = nullptr;
++    finishRecord();
++}
++void matrix() {
++    for (bool save : {false, true}) {
++        run({save});
++        for (Fault f : {OpenThrow, ZeroOpen, CloseThrow}) run({save, f});
++        run({save, OK, -1, "a.b.c", "ShadeTables\\a.sha"});
++        run({save, OK, -1, ".abc", "ShadeTables\\.sha"});
++        run({save, OK, -1, "123456789012345678901234567890.",
++                           "ShadeTables\\123456789012345678901234567890.sha"});
++        run({save, OK, -1, "\x80\xff" "x.a", "ShadeTables\\\x80\xff" "x.sha"});
++        run({save, OK, -1, "", nullptr});
++        run({save, OK, -1, "nodot", nullptr});
++    }
++    run({false, Missing}); run({false, ExistsThrow});
++    Case live{true}; live.live = true; run(live);
++    for (int i = 0; i < N; ++i) {
++        for (Fault f : {AllocNull, ReadFalse, ReadShort, ReadLong, ReadThrow}) run({false, f, i});
++        for (Fault f : {WriteFalse, WriteShort, WriteThrow, WriteNull}) {
++            live.fault = f; live.at = i; run(live);
++        }
++    }
++}
++} // namespace
++
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++
++static_assert(sizeof(Ja2ShadeName) == 32 && alignof(Ja2ShadeName) == 1);
++static_assert(sizeof(Ja2ShadePath) == 48 && alignof(Ja2ShadePath) == 1);
++static_assert(sizeof(Ja2ShadeCacheStep) == 4);
++static_assert(alignof(Ja2ShadeCacheStep) == alignof(std::uint16_t));
++static_assert(offsetof(Ja2ShadeCacheStep, action) == 0);
++static_assert(offsetof(Ja2ShadeCacheStep, slot) == 1);
++static_assert(offsetof(Ja2ShadeCacheStep, bytes) == 2);
++
++extern "C" Ja2ShadePath __real_ja2_palette_shade_path(Ja2ShadeName);
++extern "C" Ja2ShadeCacheStep __real_ja2_palette_shade_cache(
++    std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint32_t);
++
++namespace {
++
++enum : unsigned {
++    PrevStart, PrevExists, PrevOpen, PrevRead, PrevWrite, PrevClose, PrevCloseFail
++};
++enum : unsigned {
++    ActInvalid, ActExists, ActOpen, ActRead, ActWrite, ActClose, ActCloseFail,
++    ActPublish, ActDiscard, ActReject, ActFailedCreate, ActSaved
++};
++
++constexpr Ja2ShadeCacheStep shadeCommand(unsigned action, unsigned slot = 0) {
++    return {static_cast<std::uint8_t>(action), static_cast<std::uint8_t>(slot),
++            static_cast<std::uint16_t>(
++                action == ActRead || action == ActWrite ? 512 : 0)};
++}
++
++bool shadeEqual(Ja2ShadeCacheStep a, Ja2ShadeCacheStep b) {
++    return a.action == b.action && a.slot == b.slot && a.bytes == b.bytes;
++}
++
++Ja2ShadeCacheStep shadeStepOracle(unsigned kind, unsigned prev, unsigned slot,
++                             unsigned status, std::uint32_t count) {
++    if (kind >= 2 || status >= 2) return {};
++    const bool indexed = prev == PrevRead || prev == PrevWrite;
++    if ((indexed ? slot >= 16 : slot != 0) || (prev != PrevRead && count != 0))
++        return {};
++
++    switch (prev) {
++    case PrevStart:
++        return status ? Ja2ShadeCacheStep{} : shadeCommand(kind ? ActOpen : ActExists);
++    case PrevExists:
++        return kind ? Ja2ShadeCacheStep{} : shadeCommand(status ? ActOpen : ActReject);
++    case PrevOpen:
++        if (status) return shadeCommand(kind ? ActWrite : ActRead, 0);
++        return shadeCommand(kind ? ActFailedCreate : ActReject);
++    case PrevRead:
++        if (kind) return {};
++        if (!status || count != 512) return shadeCommand(ActCloseFail);
++        return slot == 15 ? shadeCommand(ActClose) : shadeCommand(ActRead, slot + 1);
++    case PrevWrite:
++        if (!kind || status) return {};
++        return slot == 15 ? shadeCommand(ActClose) : shadeCommand(ActWrite, slot + 1);
++    case PrevClose:
++        if (!kind) return shadeCommand(status ? ActPublish : ActDiscard);
++        return status ? shadeCommand(ActSaved) : Ja2ShadeCacheStep{};
++    case PrevCloseFail:
++        return kind ? Ja2ShadeCacheStep{} : shadeCommand(ActDiscard);
++    default:
++        return {};
++    }
++}
++
++Ja2ShadePath shadePathOracle(const Ja2ShadeName& name) {
++    Ja2ShadePath out{};
++    const auto* nul = static_cast<const std::uint8_t*>(
++        std::memchr(name.bytes, 0, sizeof name.bytes));
++    if (!nul) return out;
++    const auto* dot = static_cast<const std::uint8_t*>(
++        std::memchr(name.bytes, '.', static_cast<std::size_t>(nul - name.bytes)));
++    if (!dot) return out;
++
++    constexpr char prefix[] = "ShadeTables\\";
++    constexpr char suffix[] = ".sha";
++    const auto len = static_cast<std::size_t>(dot - name.bytes);
++    CHECK(sizeof prefix - 1 + len + sizeof suffix <= sizeof out.bytes);
++    std::memcpy(out.bytes, prefix, sizeof prefix - 1);
++    std::memcpy(out.bytes + sizeof prefix - 1, name.bytes, len);
++    std::memcpy(out.bytes + sizeof prefix - 1 + len, suffix, sizeof suffix);
++    return out;
++}
++
++enum class ShadeEdit { None, Path, Discard, RejectExists, RejectCreate, SkipWrite };
++
++int shadeSkipSlot;
++
++struct ShadeEvent {
++    unsigned prev, slot, status;
++    std::uint32_t count;
++    int io;
++};
++struct ShadeTrace {
++    ShadeEvent events[2 * N + 8]{};
++    int size{}, next{}, pathCalls{}, edits{};
++    bool armed{}, wantPath{};
++} shadeTrace;
++
++ShadeEdit shadeEdit = ShadeEdit::None;
++unsigned shadeStepCalls, shadePathCalls, shadeEdits;
++
++void shadeProbeBegin() {
++    CHECK(!shadeTrace.armed && !p.active);
++    shadeTrace = {};
++    shadeTrace.armed = true;
++    const Case& c = p.c;
++
++    shadeTrace.wantPath = c.guard == Valid;
++    if (!shadeTrace.wantPath || !c.path) {
++        CHECK(shadeEdit == ShadeEdit::None && p.size == 0);
++        return;
++    }
++
++    if (shadeEdit == ShadeEdit::Discard) {
++        CHECK(!c.save && c.fault == OK && p.size == 2 * N + 3);
++        CHECK(p.steps[3].op == Read && p.steps[3].slot == 0);
++        // Exists, Open, Alloc(0), Read(0), dann Close durch RAII.
++        p.steps[4] = {Close, -1};
++        p.size = 5;
++        p.success = false;
++    } else if (shadeEdit == ShadeEdit::RejectExists) {
++        CHECK(!c.save && c.fault == OK && p.steps[0].op == Exists);
++        p.size = 1;
++        p.success = false;
++    } else if (shadeEdit == ShadeEdit::RejectCreate) {
++        CHECK(c.save && c.fault == ZeroOpen && p.size == 2);
++        CHECK(p.steps[1].op == Close);
++        p.size = 1; // Kein FailedCreate-Zweig, also auch kein FileClose(0).
++    } else if (shadeEdit == ShadeEdit::SkipWrite) {
++        CHECK(c.save && c.fault == OK && !c.live);
++        const int row = 1 + shadeSkipSlot;
++        CHECK(p.steps[row].op == Write && p.steps[row].slot == shadeSkipSlot);
++        for (int j = row; j + 1 < p.size; ++j) p.steps[j] = p.steps[j + 1];
++        --p.size;
++    }
++
++    int io = 0;
++    const auto consume = [&](Op op, int slot = -1) {
++        CHECK(io < p.size && p.steps[io].op == op && p.steps[io].slot == slot);
++        ++io;
++    };
++    const auto expect = [&](unsigned prev, unsigned slot = 0,
++                            unsigned status = 0, std::uint32_t count = 0) {
++        CHECK(shadeTrace.size < int(sizeof shadeTrace.events / sizeof *shadeTrace.events));
++        shadeTrace.events[shadeTrace.size++] = {prev, slot, status, count, io};
++    };
++    const auto done = [&] { CHECK(io == p.size); };
++
++    expect(PrevStart);
++    if (!c.save) {
++        consume(Exists);
++        if (c.fault == ExistsThrow) return done();
++        expect(PrevExists, 0, c.fault != Missing);
++        if (c.fault == Missing || shadeEdit == ShadeEdit::RejectExists) return done();
++    }
++
++    consume(Open);
++    if (c.fault == OpenThrow) return done();
++    expect(PrevOpen, 0, c.fault != ZeroOpen);
++    if (c.fault == ZeroOpen) {
++        if (c.save && shadeEdit != ShadeEdit::RejectCreate) consume(Close);
++        return done();
++    }
++
++    if (c.save) {
++        for (int i = 0; i < N; ++i) {
++            if (shadeEdit == ShadeEdit::SkipWrite && i == shadeSkipSlot) continue;
++            consume(Write, i);
++            if (hit(WriteThrow, i)) return done();
++            expect(PrevWrite, i);
++        }
++        consume(Close);
++        if (c.fault != CloseThrow) expect(PrevClose, 0, 1);
++        return done();
++    }
++
++    bool complete = true;
++    for (int i = 0; i < N; ++i) {
++        consume(Alloc, i);
++        bool ok = false;
++        std::uint32_t count = 0;
++        if (!hit(AllocNull, i)) {
++            consume(Read, i);
++            if (!hit(ReadThrow, i)) {
++                ok = !hit(ReadFalse, i);
++                count = hit(ReadShort, i) ? B - 1 : hit(ReadLong, i) ? B + 1 : B;
++            }
++        }
++        expect(PrevRead, i, ok, count);
++        if (shadeEdit == ShadeEdit::Discard) {
++            CHECK(i == 0 && ok && count == B);
++            consume(Close);
++            return done(); // Der RAII-Close meldet keinen weiteren ABI-Schritt.
++        }
++        if (!ok || count != B) {
++            complete = false;
++            break;
++        }
++    }
++    consume(Close);
++    if (complete) expect(PrevClose, 0, c.fault != CloseThrow);
++    else expect(PrevCloseFail, 0, !hit(ReadShort, 15));
++    done();
++}
++
++void shadeProbeEnd() {
++    CHECK(shadeTrace.armed && !p.active);
++    CHECK(shadeTrace.pathCalls == int(shadeTrace.wantPath));
++    CHECK(shadeTrace.next == shadeTrace.size);
++    CHECK(shadeTrace.edits == int(shadeEdit != ShadeEdit::None));
++    shadeTrace.armed = false;
++}
++
++void shadeCountEdit() {
++    CHECK(++shadeTrace.edits == 1);
++    ++shadeEdits;
++}
++
++} // namespace
++
++extern "C" Ja2ShadePath __wrap_ja2_palette_shade_path(Ja2ShadeName name) {
++    CHECK(p.active && shadeTrace.armed && shadeTrace.wantPath && p.next == 0);
++    CHECK(shadeTrace.next == 0 && ++shadeTrace.pathCalls == 1);
++    ++shadePathCalls;
++
++    const auto n = std::strlen(p.c.name);
++    CHECK(n < sizeof name.bytes && std::memcmp(name.bytes, p.c.name, n + 1) == 0);
++    for (unsigned i = n + 1; i < sizeof name.bytes; ++i) CHECK(name.bytes[i] == 0);
++    auto got = __real_ja2_palette_shade_path(name);
++    const auto want = shadePathOracle(name);
++    CHECK(std::memcmp(got.bytes, want.bytes, sizeof got.bytes) == 0);
++
++    if (shadeEdit == ShadeEdit::Path) {
++        constexpr char from[] = "ShadeTables\\rock.sha";
++        constexpr char to[] = "ShadeTables\\sand.sha";
++        CHECK(std::memcmp(got.bytes, from, sizeof from) == 0);
++        got = {};
++        std::memcpy(got.bytes, to, sizeof to);
++        shadeCountEdit();
++    }
++
++    Ja2ShadePath consumed{};
++    if (p.c.path) {
++        const auto len = std::strlen(p.c.path);
++        CHECK(len < sizeof consumed.bytes);
++        std::memcpy(consumed.bytes, p.c.path, len + 1);
++    }
++    CHECK(std::memcmp(got.bytes, consumed.bytes, sizeof got.bytes) == 0);
++    return got;
++}
++
++extern "C" Ja2ShadeCacheStep __wrap_ja2_palette_shade_cache(
++    std::uint8_t kind, std::uint8_t prev, std::uint8_t slot, std::uint8_t status,
++    std::uint32_t count) {
++    CHECK(p.active && shadeTrace.armed && shadeTrace.pathCalls == 1);
++    CHECK(shadeTrace.next < shadeTrace.size);
++    const auto& e = shadeTrace.events[shadeTrace.next++];
++    CHECK(kind == unsigned(p.c.save) && prev == e.prev && slot == e.slot);
++    CHECK(status == e.status && count == e.count);
++    CHECK(p.next == e.io);
++    ++shadeStepCalls;
++
++    const auto got = __real_ja2_palette_shade_cache(kind, prev, slot, status, count);
++    CHECK(shadeEqual(got, shadeStepOracle(kind, prev, slot, status, count)));
++    CHECK(got.action != ActInvalid);
++
++    if (shadeEdit == ShadeEdit::Discard && prev == PrevRead && slot == 0) {
++        CHECK(shadeEqual(got, shadeCommand(ActRead, 1)));
++        shadeCountEdit();
++        return shadeCommand(ActDiscard);
++    }
++    if (shadeEdit == ShadeEdit::RejectExists && prev == PrevExists) {
++        CHECK(shadeEqual(got, shadeCommand(ActOpen)));
++        shadeCountEdit();
++        return shadeCommand(ActReject);
++    }
++    if (shadeEdit == ShadeEdit::RejectCreate && prev == PrevOpen) {
++        CHECK(shadeEqual(got, shadeCommand(ActFailedCreate)));
++        shadeCountEdit();
++        return shadeCommand(ActReject);
++    }
++    if (shadeEdit == ShadeEdit::SkipWrite &&
++        ((shadeSkipSlot == 0 && prev == PrevOpen) ||
++         (shadeSkipSlot == 1 && prev == PrevWrite && slot == 0))) {
++        CHECK(shadeEqual(got, shadeCommand(ActWrite, shadeSkipSlot)));
++        shadeCountEdit();
++        return shadeCommand(ActWrite, shadeSkipSlot + 1);
++    }
++    return got;
++}
++
++int abi() {
++    unsigned steps = 0, paths = 0;
++    const auto checkStep = [&](std::uint8_t kind, std::uint8_t prev, std::uint8_t slot,
++                               std::uint8_t status, std::uint32_t count) {
++        CHECK(shadeEqual(__real_ja2_palette_shade_cache(kind, prev, slot, status, count),
++                         shadeStepOracle(kind, prev, slot, status, count)));
++        ++steps;
++    };
++    const auto checkPath = [&](Ja2ShadeName name) {
++        const auto got = __real_ja2_palette_shade_path(name);
++        const auto want = shadePathOracle(name);
++        CHECK(std::memcmp(got.bytes, want.bytes, sizeof got.bytes) == 0);
++        ++paths;
++    };
++
++    constexpr std::uint32_t counts[] = {0, 1, 511, 512, 513, 65536u + 512u, UINT32_MAX};
++    for (unsigned kind : {0u, 1u, 2u, 255u})
++        for (unsigned prev = 0; prev < 256; ++prev)
++            for (unsigned slot = 0; slot < 256; ++slot)
++                for (unsigned status : {0u, 1u, 2u, 255u})
++                    for (auto count : counts)
++                        checkStep(kind, prev, slot, status, count);
++
++    for (unsigned v = 0; v < 256; ++v) {
++        checkStep(v, PrevStart, 0, 0, 0);
++        checkStep(v, PrevWrite, 15, 0, 0);
++        for (unsigned kind : {0u, 1u})
++            for (unsigned prev = PrevStart; prev <= PrevCloseFail; ++prev)
++                checkStep(kind, prev, 0, v, prev == PrevRead ? 512 : 0);
++    }
++
++    for (unsigned nul = 0; nul <= 32; ++nul) {
++        for (unsigned dot = 0; dot <= 32; ++dot) {
++            Ja2ShadeName name;
++            std::memset(name.bytes, 'x', sizeof name.bytes);
++            if (dot < 32) name.bytes[dot] = '.';
++            if (nul < 32) name.bytes[nul] = 0;
++            checkPath(name);
++        }
++    }
++    for (unsigned b = 0x80; b <= 0xff; ++b) {
++        Ja2ShadeName name{};
++        std::memset(name.bytes, 0xe5, sizeof name.bytes);
++        name.bytes[0] = b;
++        name.bytes[1] = '.';
++        name.bytes[2] = b;
++        name.bytes[3] = '.';
++        name.bytes[4] = 0;
++        checkPath(name);
++    }
++    for (const char* text : {"rock.sti", "a.b.c", ".abc", "", "nodot", "rock."}) {
++        Ja2ShadeName name{};
++        std::memcpy(name.bytes, text, std::strlen(text) + 1);
++        checkPath(name);
++    }
++
++    CHECK(steps == 7344128u && paths == 1223u);
++    std::printf("PASS: %u shade cache steps %u paths\n", steps, paths);
++    return 0;
++}
++
++int dispatch() {
++    shadeEdit = ShadeEdit::Path;
++    for (bool save : {false, true}) run({save, OK, -1, "rock.sti", "ShadeTables\\sand.sha"});
++    shadeEdit = ShadeEdit::Discard;
++    run({false});
++    shadeEdit = ShadeEdit::RejectExists;
++    run({false});
++    shadeEdit = ShadeEdit::RejectCreate;
++    run({true, ZeroOpen});
++    shadeEdit = ShadeEdit::SkipWrite;
++    for (int slot : {0, 1}) {
++        shadeSkipSlot = slot;
++        run({true});
++    }
++    CHECK(shadeEdits == 7 && shadePathCalls == 7 && shadeStepCalls == 83);
++    std::printf("PASS: %u shade cache edits %u steps\n", shadeEdits, shadeStepCalls);
++    return 0;
++}
++#endif
++
++int main(int argc, char** argv) {
++    CHECK(argc == 2);
++#ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--abi")) return abi();
++    if (!std::strcmp(argv[1], "--dispatch")) return dispatch();
++#endif
++    recording = std::strcmp(argv[1], "--record") == 0;
++    const bool guards = std::strcmp(argv[1], "--guards") == 0;
++    CHECK(recording || guards || std::strcmp(argv[1], "--matrix") == 0);
++    if (guards) {
++        for (bool save : {false, true})
++            for (Guard g : {EndIndex, MaxIndex, NullObj, NoNul}) {
++                Case c{save}; c.guard = g; run(c);
++            }
++        CHECK(cases == 8);
++    } else {
++        matrix();
++        CHECK(cases == 167);
++#ifdef P710_TEST_RUST_PALETTE
++        CHECK(shadePathCalls == 167 && shadeStepCalls == 2327);
++#endif
++    }
++    if (!recording)
++        CHECK(std::printf("PASS: %u shade cache cases bytes=%llu digest=0x%016llx\n", cases,
++                          static_cast<unsigned long long>(bytes),
++                          static_cast<unsigned long long>(digest)) > 0);
++    CHECK(std::fflush(stdout) == 0);
++}

@@ -1,0 +1,624 @@
+diff --git a/TileEngine/Shade Table Util.cpp b/TileEngine/Shade Table Util.cpp
+index 7943303..45f4a37 100644
+--- a/TileEngine/Shade Table Util.cpp	
++++ b/TileEngine/Shade Table Util.cpp	
+@@ -33,91 +33,82 @@ BOOLEAN gfForceBuildShadeTables = FALSE;
+ 
+ void DetermineRGBDistributionSettings()
+ {
+-	STRING512			ShadeTableDir;
+-	UINT32				uiRBitMask, uiGBitMask, uiBBitMask;
+-	UINT32				uiPrevRBitMask, uiPrevGBitMask, uiPrevBBitMask;
+-	UINT32				uiNumBytesRead;
+-	HWFILE				hfile;
+-	BOOLEAN				fSaveRGBDist = FALSE;
+-	BOOLEAN				fCleanShadeTable = FALSE;
+-	BOOLEAN				fLoadedPrevRGBDist = FALSE;
+-
+-	// changing the current directory can screw up the VFS; don't do it
+-	// the creation of the SHADE_TABLE_DIR directory is done by the VFS
+-	sprintf( ShadeTableDir, "%s", SHADE_TABLE_DIR );
+-
+-	CHAR8 sRGBDist[50];
+-	sprintf( sRGBDist, "%s\\%s", SHADE_TABLE_DIR, "RGBDist.dat");
+-	CHAR8 sResetShadeTables[50];
+-	sprintf( sResetShadeTables, "%s\\%s", SHADE_TABLE_DIR, "ResetShadeTables.txt");
+-
+-	if( !fSaveRGBDist )
+-	{ //Load the previous RGBDist and determine if it is the same one
+-		if( !FileExists( sRGBDist ) || FileExists( sResetShadeTables ) )
+-		{ //Can't find the RGBDist.dat file.	The directory exists, but the file doesn't, which
+-			//means the user deleted the file manually.	Now, set it up to create a new one.
+-			fSaveRGBDist = TRUE;
+-			fCleanShadeTable = TRUE;
+-		}
+-		else
+-		{
+-			hfile = FileOpen( sRGBDist, FILE_ACCESS_READ, FALSE );
+-			if( !hfile )
+-			{
+-				AssertMsg( 0, "Couldn't open RGBDist.dat, even though it exists!" );
+-			}
+-			FileRead( hfile, &uiPrevRBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-			FileRead( hfile, &uiPrevGBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-			FileRead( hfile, &uiPrevBBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-			fLoadedPrevRGBDist = TRUE;
+-			FileClose( hfile );
+-		}
+-	}
++    CHAR8 distribution[] = SHADE_TABLE_DIR "\\RGBDist.dat";
++    CHAR8 reset[] = SHADE_TABLE_DIR "\\ResetShadeTables.txt";
++    static_assert(sizeof(UINT32) == 4);
+ 
+-	if( !GetPrimaryRGBDistributionMasks( &uiRBitMask, &uiGBitMask, &uiBBitMask ) )
+-	{
+-		AssertMsg( 0, "Failed to extract the current RGB distribution masks." );
+-	}
+-	if( fLoadedPrevRGBDist )
+-	{
+-		if( uiRBitMask != uiPrevRBitMask || uiGBitMask != uiPrevGBitMask || uiBBitMask != uiPrevBBitMask )
+-		{ //The user has changed modes since the last time he has played JA2.	This essentially can only happen if:
+-			//1)	The video card has been changed since the last run of JA2.
+-			//2)	Certain video cards have different RGB distributions in different operating systems such as
+-			//		the Millenium card using Windows NT or Windows 95
+-			//3)	The user has physically modified the RGBDist.dat file.
+-			fSaveRGBDist = TRUE;
+-			fCleanShadeTable = TRUE;
+-		}
+-	}
+-	if( fCleanShadeTable )
+-	{ //This means that we are going to remove all of the current shade tables, if any exist, and
+-		//start fresh.
+-		EraseDirectory( ShadeTableDir );
+-	}
+-	if( fSaveRGBDist )
+-	{ //The RGB distribution is going to be saved in a tiny file for future reference.	As long as the
+-		//RGB distribution never changes, the shade table will grow until eventually, all tilesets are loaded,
+-		//shadetables generated and saved in this directory.
+-		hfile = FileOpen( sRGBDist, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE );
+-		if( !hfile )
+-		{
+-			AssertMsg( 0, "Couldn't create RGBDist.dat for writing!" );
+-		}
+-		FileWrite( hfile, &uiRBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-		FileWrite( hfile, &uiGBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-		FileWrite( hfile, &uiBBitMask, sizeof( UINT32 ), &uiNumBytesRead );
+-		FileClose( hfile );
+-	}
++#ifdef P710_RUST_PALETTE
++    static_assert(sizeof(Ja2RgbMasks) == 12 && alignof(Ja2RgbMasks) == 4);
++    static_assert(offsetof(Ja2RgbMasks, red) == 0 && offsetof(Ja2RgbMasks, green) == 4 &&
++                  offsetof(Ja2RgbMasks, blue) == 8);
++    enum : UINT8 { CheckMarker = 1, ReadMasks = 2, Rewrite = 3 };
++    auto action = ja2_palette_rgb_distribution(0, FileExists(distribution) ? 1 : 0, {}, {});
++    if (action == CheckMarker)
++        action = ja2_palette_rgb_distribution(1, FileExists(reset) ? 1 : 0, {}, {});
++    else if (action != Rewrite)
++        return;
++    if (action != ReadMasks && action != Rewrite) return;
++    const bool read = action == ReadMasks;
++#else
++    const bool read = FileExists(distribution) && !FileExists(reset);
++#endif
+ 
+-	// Snap: Restore the data directory once we are finished.
++    UINT32 previous[3]{}, current[3]{};
++    UINT8 valid = 0;
++    if (read)
++    {
++        const HWFILE file = FileOpen(distribution, FILE_ACCESS_READ, FALSE);
++        if (!file)
++        {
++            AssertMsg(0, "Couldn't open RGBDist.dat, even though it exists!");
++            return;
++        }
++        for (unsigned i = 0; i < 3; ++i)
++        {
++            UINT32 count = 0, word = 0;
++            if (FileRead(file, &word, sizeof word, &count) && count == sizeof word)
++            {
++                previous[i] = word;
++                valid |= 1u << i;
++            }
++        }
++        FileClose(file);
++    }
+ 
+-	// BF : current directory was reset above
+-	//SetFileManCurrentDirectory( DataDir );
+-	
+-	//We're done, so restore the executable directory to JA2\Data.
+-	//sprintf( DataDir, "%s\\Data", ExecDir );
+-	//SetFileManCurrentDirectory( DataDir );
++    if (!GetPrimaryRGBDistributionMasks(&current[0], &current[1], &current[2]))
++    {
++        AssertMsg(0, "Failed to extract the current RGB distribution masks.");
++        return;
++    }
++    if (read)
++    {
++#ifdef P710_RUST_PALETTE
++        if (ja2_palette_rgb_distribution(2, valid,
++                {previous[0], previous[1], previous[2]},
++                {current[0], current[1], current[2]}) != Rewrite)
++            return;
++#else
++        // Nur bis zum ersten Unterschied vergleichen.
++        for (unsigned i = 0; i < 3; ++i)
++        {
++            if (!(valid & (1u << i))) return;
++            if (current[i] != previous[i]) break;
++            if (i == 2) return;
++        }
++#endif
++    }
++
++    EraseDirectory(SHADE_TABLE_DIR);
++    const HWFILE file = FileOpen(distribution, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++    if (!file)
++    {
++        AssertMsg(0, "Couldn't create RGBDist.dat for writing!");
++        return;
++    }
++    UINT32 ignored = 0;
++    for (const auto& word : current)
++        FileWrite(file, &word, sizeof word, &ignored);
++    FileClose(file);
+ }
+ 
+ static bool ShadeFileNameFor(UINT32 index, CHAR8 (&path)[100], bool save)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index ef68527..17e31e0 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2773,6 +2773,32 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_rgb_distribution_tests "${P710_ENGINE_ROOT}/tests/native-core/native_rgb_distribution_tests.cpp")
++target_link_libraries(p710_native_rgb_distribution_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z8FileReadjPvjPj
++    _Z9FileClosej
++    _Z30GetPrimaryRGBDistributionMasksPjS_S_
++    _Z14EraseDirectoryPKc
++    _Z9FileWritejPKvjPj
++    _Z12_FailMessagePKcjS0_S0_)
++  target_link_options(p710_native_rgb_distribution_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME images.rgb_distribution COMMAND p710_native_rgb_distribution_tests --matrix)
++add_test(NAME images.rgb_distribution_guards COMMAND p710_native_rgb_distribution_tests --guards)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_rgb_distribution_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_rgb_distribution_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_rgb_distribution_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_rgb_distribution_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_rgb_distribution")
++  add_test(NAME images.rgb_distribution_abi COMMAND p710_native_rgb_distribution_tests --abi)
++  add_test(NAME images.rgb_distribution_dispatch COMMAND p710_native_rgb_distribution_tests --dispatch)
++endif()
++
+ add_executable(p710_native_shade_cache_tests "${P710_ENGINE_ROOT}/tests/native-core/native_shade_cache_tests.cpp")
+ target_link_libraries(p710_native_shade_cache_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+diff --git a/tests/native-core/native_rgb_distribution_tests.cpp b/tests/native-core/native_rgb_distribution_tests.cpp
+new file mode 100644
+index 0000000..3393ee5
+--- /dev/null
++++ b/tests/native-core/native_rgb_distribution_tests.cpp
+@@ -0,0 +1,412 @@
++#include "native_crt.h"
++#include <cstdint>
++#include <cstddef>
++#include <cstdlib>
++#include <cstdio>
++#include <cstring>
++#include <initializer_list>
++#include "worlddef.h"
++#include "lighting.h"
++#include "Shade Table Util.h"
++#include "FileMan.h"
++#include "native_debug.h"
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++#endif
++
++namespace {
++static_assert(sizeof(UINT32) == 4);
++constexpr HWFILE In = 0x710, Out = 0x711;
++constexpr UINT32 Current[] = {0x81234567u, 0x00bcde80u, 0xf0123400u};
++constexpr const char* Names[] = {
++    "ShadeTables\\RGBDist.dat", "ShadeTables\\ResetShadeTables.txt", "ShadeTables"
++};
++constexpr const char* Function = "DetermineRGBDistributionSettings";
++constexpr const char* Messages[] = {
++    "Couldn't open RGBDist.dat, even though it exists!",
++    "Failed to extract the current RGB distribution masks.",
++    "Couldn't create RGBDist.dat for writing!"
++};
++enum Op { Exists = 1, Open, Read, Close, Masks, Erase, Write, Failure };
++enum Fault { None, OpenIn, OpenOut, Primary, ReadIO, WriteIO, CloseIn, CloseOut, ShortWrite };
++struct IoThrow { Op op; unsigned slot; };
++struct AssertThrow { unsigned slot; };
++struct Case {
++    bool exists = true, marker = false, save = false, erased = true;
++    Fault fault = None;
++    unsigned at = 0, written = 4;
++    UINT32 old[3] = {Current[0], Current[1], Current[2]};
++    unsigned got[3] = {4, 4, 4};
++};
++struct Step { Op op; unsigned slot; UINT32 result; bool throws; };
++struct Probe {
++    Case spec{};
++    Step steps[16]{};
++    unsigned size{}, pos{};
++    HWFILE live{};
++    bool active{};
++} p;
++
++unsigned cases;
++bool recording;
++std::uint64_t total, digest = UINT64_C(14695981039346656037);
++unsigned char trace[1024];
++std::size_t used;
++
++[[noreturn]] void fail(int line) {
++    if (!recording) {
++        std::printf("FEHLER: Fall %u, Schritt %u, Zeile %d\n", cases + 1, p.pos, line);
++        std::fflush(stdout);
++    }
++    std::_Exit(1);
++}
++#define NEED(x) do { if (!(x)) fail(__LINE__); } while (false)
++
++void raw(const void* src, std::size_t n) {
++    NEED(n <= sizeof trace - used);
++    std::memcpy(trace + used, src, n); used += n;
++}
++void octet(unsigned n) { const auto v = static_cast<unsigned char>(n); raw(&v, 1); }
++void encode(UINT32 v, unsigned char (&dst)[4]) {
++    for (unsigned i = 0; i < 4; ++i) dst[i] = static_cast<unsigned char>(v >> (8 * i));
++}
++void u32(UINT32 v) { unsigned char data[4]; encode(v, data); raw(data, 4); }
++void text(const char* s, const char* expected) {
++    NEED(s && std::strcmp(s, expected) == 0);
++    const auto n = std::strlen(s); u32(static_cast<UINT32>(n)); raw(s, n);
++}
++void flushCase() {
++    for (std::size_t i = 0; i < used; ++i) {
++        digest ^= trace[i]; digest *= UINT64_C(1099511628211);
++    }
++    total += used;
++    if (recording) NEED(std::fwrite(trace, 1, used, stdout) == used);
++    used = 0;
++}
++void add(Op op, unsigned slot = 0, UINT32 result = 0, bool throws = false) {
++    NEED(p.size < sizeof p.steps / sizeof p.steps[0]);
++    p.steps[p.size++] = {op, slot, result, throws};
++}
++Step take(Op op) {
++    NEED(p.active && p.pos < p.size && p.steps[p.pos].op == op);
++    const Step s = p.steps[p.pos++];
++    octet(op); octet(s.slot); octet(s.throws);
++    return s;
++}
++
++// Der Testfall gibt den erwarteten Ablauf und das Ergebnis vor.
++void plan(const Case& c) {
++    add(Exists, 0, c.exists);
++    if (c.exists) add(Exists, 1, c.marker);
++    if (c.exists && !c.marker) {
++        add(Open, 0, c.fault == OpenIn ? 0 : In);
++        if (c.fault == OpenIn) { add(Failure, 0, 0, true); return; }
++        for (unsigned i = 0; i < 3; ++i) {
++            const bool boom = c.fault == ReadIO && i == c.at;
++            add(Read, i, boom ? 0 : c.got[i], boom);
++            if (boom) return;
++        }
++        add(Close, 0, 0, c.fault == CloseIn);
++        if (c.fault == CloseIn) return;
++    }
++    add(Masks, 0, c.fault != Primary);
++    if (c.fault == Primary) { add(Failure, 1, 0, true); return; }
++    if (!c.save) return;
++    add(Erase, 0, c.erased);
++    add(Open, 1, c.fault == OpenOut ? 0 : Out);
++    if (c.fault == OpenOut) { add(Failure, 2, 0, true); return; }
++    for (unsigned i = 0; i < 3; ++i) {
++        const bool boom = c.fault == WriteIO && i == c.at;
++        add(Write, i, boom ? 0 : c.fault == ShortWrite && i == c.at ? c.written : 4, boom);
++        if (boom) return;
++    }
++    add(Close, 1, 0, c.fault == CloseOut);
++}
++#ifdef P710_TEST_RUST_PALETTE
++} // namespace
++
++extern "C" decltype(ja2_palette_rgb_distribution) __real_ja2_palette_rgb_distribution;
++
++namespace {
++void run(const Case&);
++bool rgb_equal(Ja2RgbMasks a, Ja2RgbMasks b) {
++    return a.red == b.red && a.green == b.green && a.blue == b.blue;
++}
++unsigned rgb_final(unsigned valid, unsigned diff) {
++    for (unsigned bit = 1; bit < 8; bit <<= 1) {
++        if (!(valid & bit)) return 5;
++        if (diff & bit) return 3;
++    }
++    return 4;
++}
++void test_rgb_abi() {
++    unsigned calls = 0;
++    const auto check = [&](unsigned phase, unsigned status, Ja2RgbMasks old,
++                           Ja2RgbMasks now, unsigned want) {
++        NEED(__real_ja2_palette_rgb_distribution(phase, status, old, now) == want);
++        ++calls;
++    };
++    for (unsigned phase = 0; phase < 256; ++phase)
++        for (unsigned status = 0; status < 256; ++status) {
++            unsigned want = 0;
++            if (phase == 0 && status <= 1) want = status ? 1 : 3;
++            if (phase == 1 && status <= 1) want = status ? 3 : 2;
++            if (phase == 2 && status <= 7) want = rgb_final(status, 0);
++            check(phase, status, {}, {}, want);
++        }
++    for (unsigned phase = 0; phase < 2; ++phase)
++        for (unsigned status = 0; status < 2; ++status)
++            for (unsigned bits = 1; bits < 64; ++bits)
++                check(phase, status, {bits & 1, bits & 2, bits & 4},
++                      {bits & 8, bits & 16, bits & 32}, 0);
++    for (unsigned valid = 0; valid < 8; ++valid)
++        for (unsigned diff = 0; diff < 8; ++diff)
++            for (unsigned poison = 0; poison < 8; ++poison) {
++                if (poison & valid) continue;
++                std::uint32_t old[3]{}, now[3]{};
++                for (unsigned i = 0; i < 3; ++i) {
++                    const unsigned bit = 1u << i;
++                    const auto base = valid & bit ? Current[i] : 0u;
++                    old[i] = poison & bit ? Current[i] : base;
++                    now[i] = base ^ (diff & bit ? std::uint32_t{1} << 31 : 0u);
++                }
++                check(2, valid, {old[0], old[1], old[2]}, {now[0], now[1], now[2]},
++                      poison ? 0 : rgb_final(valid, diff));
++            }
++    NEED(calls == 66004);
++    NEED(std::printf("PASS: %u rgb distribution checks\n", calls) > 0);
++}
++
++struct RgbTrial { unsigned phase, result; bool rewrite; };
++struct {
++    const RgbTrial* trial{};
++    bool inject{};
++    unsigned seen{}, calls{}, edits{};
++} rgb_dispatch;
++constexpr unsigned rgb_pos[] = {1, 2, 8};
++
++void rust_init_before() {
++    rgb_dispatch.seen = 0;
++    if (!rgb_dispatch.trial) return;
++    if (!rgb_dispatch.inject) return;
++    const auto t = *rgb_dispatch.trial;
++    if (t.result != 3) {
++        p.size = rgb_pos[t.phase];
++        return;
++    }
++    Case expected = p.spec;
++    expected.save = true;
++    if (t.phase < 2) expected.marker = true;
++    p.size = 0;
++    plan(expected);
++    if (t.phase == 0) {
++        for (unsigned i = 1; i + 1 < p.size; ++i) p.steps[i] = p.steps[i + 1];
++        --p.size;
++    } else if (t.phase == 1) {
++        p.steps[1].result = p.spec.marker;
++    }
++}
++void rust_after() {
++    const auto& c = p.spec;
++    const bool read = c.exists && !c.marker;
++    const bool complete = read && c.fault != OpenIn && c.fault != ReadIO &&
++                          c.fault != CloseIn && c.fault != Primary;
++    const unsigned limit = rgb_dispatch.trial && rgb_dispatch.inject ?
++        rgb_dispatch.trial->phase + 1 : 1 + unsigned(c.exists) + unsigned(complete);
++    NEED(rgb_dispatch.seen == limit);
++}
++void test_rgb_dispatch() {
++    const RgbTrial trials[] = {{0, 3, false}, {1, 3, false}, {2, 3, false},
++                               {2, 4, true}, {0, 0, false}, {1, 0, false}, {2, 0, true},
++                               {0, 2, false}, {1, 1, false}, {2, 255, true}, {2, 5, true}};
++    unsigned runs = 0;
++    rgb_dispatch.calls = 0;
++    for (const auto& t : trials) {
++        Case c;
++        c.save = t.rewrite;
++        if (t.rewrite) { c.old[0] ^= 1; c.got[1] = 2; c.got[2] = 0; }
++        rgb_dispatch.trial = &t;
++        for (bool inject : {false, true}) {
++            rgb_dispatch.inject = inject;
++            run(c);
++            ++runs;
++        }
++        rgb_dispatch.trial = nullptr;
++    }
++    NEED(rgb_dispatch.edits == 11 && runs == 22 && rgb_dispatch.calls == 57);
++    NEED(std::printf("PASS: %u rgb edits %u runs %u steps\n",
++                     rgb_dispatch.edits, runs, rgb_dispatch.calls) > 0);
++}
++} // namespace
++
++extern "C" std::uint8_t __wrap_ja2_palette_rgb_distribution(
++    std::uint8_t phase, std::uint8_t status, Ja2RgbMasks old, Ja2RgbMasks now) {
++    const auto* trial = rgb_dispatch.trial;
++    const unsigned i = rgb_dispatch.seen++;
++    NEED(p.active && !p.live && i < 3);
++    NEED(phase == i && p.pos == rgb_pos[i]);
++    unsigned valid = 0;
++    std::uint32_t prev[3]{};
++    if (i == 2)
++        for (unsigned j = 0; j < 3; ++j)
++            if (p.spec.got[j] == 4) { valid |= 1u << j; prev[j] = p.spec.old[j]; }
++    NEED(status == (i == 0 ? unsigned(p.spec.exists) : i == 1 ? unsigned(p.spec.marker) : valid));
++    NEED(rgb_equal(old, {prev[0], prev[1], prev[2]}));
++    const Ja2RgbMasks want_now = i == 2 ? Ja2RgbMasks{Current[0], Current[1], Current[2]} : Ja2RgbMasks{};
++    NEED(rgb_equal(now, want_now));
++    const auto real = __real_ja2_palette_rgb_distribution(phase, status, old, now);
++    unsigned diff = 0;
++    for (unsigned j = 0; j < 3; ++j)
++        if (prev[j] != Current[j]) diff |= 1u << j;
++    NEED(real == (i == 0 ? (p.spec.exists ? 1u : 3u) :
++                  i == 1 ? (p.spec.marker ? 3u : 2u) : rgb_final(valid, diff)));
++    ++rgb_dispatch.calls;
++    if (trial && rgb_dispatch.inject && i == trial->phase) {
++        NEED(real != trial->result);
++        ++rgb_dispatch.edits;
++        return trial->result;
++    }
++    return real;
++}
++
++namespace {
++#endif
++void run(const Case& c) {
++    p = Probe{}; p.spec = c; plan(c);
++    const Step last = p.steps[p.size - 1];
++    octet(0xf0); u32(cases);
++    p.active = true;
++#ifdef P710_TEST_RUST_PALETTE
++    rust_init_before();
++#endif
++    try {
++        DetermineRGBDistributionSettings();
++        NEED(!last.throws); octet(0);
++    } catch (const AssertThrow& e) {
++        NEED(last.throws && last.op == Failure && last.slot == e.slot); octet(1);
++    } catch (const IoThrow& e) {
++        NEED(last.throws && last.op == e.op && last.slot == e.slot); octet(2);
++    } catch (...) { fail(__LINE__); }
++    NEED(p.pos == p.size && !p.live);
++    p.active = false;
++#ifdef P710_TEST_RUST_PALETTE
++    rust_after();
++#endif
++    flushCase(); ++cases;
++}
++} // namespace
++
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    const auto s = take(Exists); text(name, Names[s.slot]);
++    octet(s.result); return s.result ? TRUE : FALSE;
++}
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(char* name, UINT32 flags, BOOLEAN del, char* profile) {
++    const auto s = take(Open); text(name, Names[0]);
++    NEED(!p.live && del == FALSE && !profile);
++    NEED(flags == (s.slot ? (FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS) : FILE_ACCESS_READ));
++    u32(flags); octet(del); octet(profile != nullptr); u32(s.result);
++    return p.live = s.result;
++}
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h, void* dst, UINT32 n, UINT32* got) {
++    const auto s = take(Read);
++    NEED(h == In && h == p.live && dst && got && n == 4);
++    u32(h); u32(n); *got = s.result; u32(*got);
++    if (s.throws) { p.live = 0; throw IoThrow{Read, s.slot}; }
++    // Den Rest des Zielworts unverändert lassen.
++    unsigned char data[4]; encode(p.spec.old[s.slot], data);
++    std::memcpy(dst, data, *got); raw(dst, *got);
++    octet(*got == n); return *got == n ? TRUE : FALSE;
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE h) {
++    const auto s = take(Close);
++    NEED(h == p.live && h == (s.slot ? Out : In));
++    u32(h); p.live = 0;
++    if (s.throws) throw IoThrow{Close, s.slot};
++}
++extern "C" BOOLEAN __wrap__Z30GetPrimaryRGBDistributionMasksPjS_S_(UINT32* r, UINT32* g, UINT32* b) {
++    const auto s = take(Masks);
++    NEED(r && g && b && r != g && r != b && g != b && !p.live);
++    octet(s.result);
++    if (!s.result) return FALSE;
++    *r = Current[0]; *g = Current[1]; *b = Current[2];
++    u32(*r); u32(*g); u32(*b); return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z14EraseDirectoryPKc(const char* name) {
++    const auto s = take(Erase); text(name, Names[2]); NEED(!p.live);
++    octet(s.result); return s.result ? TRUE : FALSE;  // Niemals an das Original weiterleiten.
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h, const void* src, UINT32 n, UINT32* put) {
++    const auto s = take(Write);
++    NEED(h == Out && h == p.live && src && put && n == 4);
++    unsigned char data[4]; encode(Current[s.slot], data);
++    NEED(std::memcmp(src, data, n) == 0);
++    u32(h); u32(n); raw(src, n); *put = s.result; u32(*put);
++    if (s.throws) { p.live = 0; throw IoThrow{Write, s.slot}; }
++    octet(*put == n); return *put == n ? TRUE : FALSE;
++}
++extern "C" [[noreturn]] void __wrap__Z12_FailMessagePKcjS0_S0_(
++    const char* message, unsigned, const char* function, const char*) {
++    const auto s = take(Failure); NEED(!p.live && s.throws);
++    // Datei und Zeile können sich zwischen den Übersetzungseinheiten unterscheiden.
++    text(message, Messages[s.slot]); text(function, Function);
++    throw AssertThrow{s.slot};
++}
++
++int main(int argc, char** argv) {
++#ifdef P710_TEST_RUST_PALETTE
++    if (argc == 2 && !std::strcmp(argv[1], "--abi")) { test_rgb_abi(); return 0; }
++    if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) { test_rgb_dispatch(); return 0; }
++#endif
++    recording = argc == 2 && std::strcmp(argv[1], "--record") == 0;
++    const bool guards = argc == 2 && std::strcmp(argv[1], "--guards") == 0;
++    NEED(argc == 1 || recording || guards || (argc == 2 && std::strcmp(argv[1], "--matrix") == 0));
++    if (guards) {
++        // Ein unbekannter früherer Slot stoppt auch bei späterer Abweichung.
++        for (unsigned slot = 0; slot < 3; ++slot)
++            for (unsigned n = 0; n < 4; ++n) {
++                Case c; c.got[slot] = n; run(c);
++                for (unsigned later = slot + 1; later < 3; ++later) {
++                    Case d = c; d.old[later] ^= UINT32{1} << 31; run(d);
++                }
++            }
++    } else {
++        run(Case{});
++        { Case c; c.exists = false; c.save = true; run(c); }
++        { Case c; c.marker = c.save = true; run(c); c.erased = false; run(c); }
++        for (unsigned slot = 0; slot < 3; ++slot) {
++            for (unsigned bit = 0; bit < 32; ++bit) {
++                Case c; c.save = true; c.old[slot] ^= UINT32{1} << bit; run(c);
++            }
++            { Case c; c.fault = ReadIO; c.at = slot; run(c); }
++            Case c; c.exists = false; c.save = true; c.at = slot;
++            c.fault = WriteIO; run(c);
++            c.fault = ShortWrite;
++            for (c.written = 0; c.written < 4; ++c.written) run(c);
++        }
++        for (unsigned set : {3u, 5u, 6u, 7u}) {
++            Case c; c.save = true;
++            for (unsigned i = 0; i < 3; ++i)
++                if (set & (1u << i)) c.old[i] ^= UINT32{1} << 31;
++            run(c);
++        }
++        // Im Original werden die unvollständigen Wörter nicht ausgewertet.
++        for (unsigned n = 0; n < 4; ++n) {
++            Case c; c.save = true; c.old[1] ^= 1; c.got[2] = n; run(c);
++            c.old[1] = Current[1]; c.old[0] ^= UINT32{1} << 31;
++            for (c.got[1] = 0; c.got[1] < 4; ++c.got[1]) run(c);
++        }
++        for (Fault f : {OpenIn, CloseIn, Primary}) { Case c; c.fault = f; run(c); }
++        for (Fault f : {OpenOut, CloseOut, Primary}) {
++            Case c; c.exists = false; c.save = true; c.fault = f; run(c);
++        }
++    }
++    NEED(cases == (guards ? 24u : 148u));
++#ifdef P710_TEST_RUST_PALETTE
++    NEED(rgb_dispatch.calls == (guards ? 72u : 398u));
++#endif
++    if (!recording)
++        NEED(std::printf("PASS: %u rgb distribution cases bytes=%llu digest=0x%016llx\n",
++                         cases, static_cast<unsigned long long>(total),
++                         static_cast<unsigned long long>(digest)) >= 0);
++    NEED(std::fflush(stdout) == 0);
++}

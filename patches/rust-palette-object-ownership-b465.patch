@@ -1,0 +1,738 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 93cc4c0..081bbd1 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2777,6 +2777,23 @@ if(P710_RUST_PALETTE)
+   add_test(NAME images.light_path_dispatch COMMAND p710_native_light_path_tests --dispatch)
+ endif()
+ 
++add_executable(p710_native_object_palette_tests "${P710_ENGINE_ROOT}/tests/native-core/native_object_palette_tests.cpp")
++target_link_libraries(p710_native_object_palette_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_object_palette_tests PRIVATE
++  "LINKER:--wrap=free" "LINKER:--wrap=Create16BPPPalette")
++add_test(NAME images.object_palette COMMAND p710_native_object_palette_tests --matrix)
++if(P710_RUST_PALETTE)
++  add_dependencies(p710_native_object_palette_tests p710_rust_palette_header)
++  target_compile_definitions(p710_native_object_palette_tests PRIVATE P710_TEST_RUST_PALETTE)
++  target_link_libraries(p710_native_object_palette_tests PRIVATE ja2_palette_ffi)
++  target_link_options(p710_native_object_palette_tests PRIVATE
++    "LINKER:--wrap=ja2_palette_object_palette"
++    "LINKER:--wrap=_ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt")
++  add_test(NAME images.object_palette_abi COMMAND p710_native_object_palette_tests --abi)
++  add_test(NAME images.object_palette_dispatch COMMAND p710_native_object_palette_tests --dispatch)
++endif()
++
+ add_executable(p710_native_shade_surfaces_tests "${P710_ENGINE_ROOT}/tests/native-core/native_shade_surfaces_tests.cpp")
+ target_link_libraries(p710_native_shade_surfaces_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+diff --git a/sgp/ShadingTables.cpp b/sgp/ShadingTables.cpp
+index af4e71b..3af6825 100644
+--- a/sgp/ShadingTables.cpp
++++ b/sgp/ShadingTables.cpp
+@@ -6,6 +6,8 @@
+ #include <cstring>
+ #ifdef P710_RUST_PALETTE
+ #include "NativePaletteFormat.h"
++#include "video_object_core.h"
++#include <iterator>
+ #include <cfenv>
+ #include <cstdint>
+ #include <type_traits>
+@@ -13,6 +15,129 @@
+ #include <xmmintrin.h>
+ #endif
+ 
++namespace
++{
++constexpr std::size_t kPaletteSlots = 48;
++constexpr std::uint8_t kSeparateBase = 49;
++constexpr unsigned kClearAlias = 0x80u;
++
++static_assert(HVOBJECT_SHADE_TABLES == kPaletteSlots &&
++              sizeof(SGPVObject::pShades) / sizeof(UINT16*) == kPaletteSlots);
++static_assert(sizeof(Ja2ObjectPaletteInput) == 50 && alignof(Ja2ObjectPaletteInput) == 1 &&
++              offsetof(Ja2ObjectPaletteInput, slots) == 0 &&
++              offsetof(Ja2ObjectPaletteInput, base) == 48 &&
++              offsetof(Ja2ObjectPaletteInput, shared) == 49);
++static_assert(sizeof(Ja2ObjectPalettePlan) == 50 && alignof(Ja2ObjectPalettePlan) == 1 &&
++              offsetof(Ja2ObjectPalettePlan, order) == 0 &&
++              offsetof(Ja2ObjectPalettePlan, count) == 48 &&
++              offsetof(Ja2ObjectPalettePlan, finish) == 49);
++
++Ja2ObjectPaletteInput EncodeObjectPalette(HVOBJECT object, const UINT16* base,
++                                         bool replace)
++{
++    Ja2ObjectPaletteInput in{};
++    in.shared = (object->fFlags & VOBJECT_FLAG_SHADETABLE_SHARED) != 0 ? 1 : 0;
++    in.base = base ? kSeparateBase : 0;
++
++    if (in.shared || replace)
++    {
++        if (!base) return in;
++        for (std::size_t i = 0; i < kPaletteSlots; ++i)
++        {
++            if (object->pShades[i] != base) continue;
++            if (in.base == kSeparateBase)
++                in.base = static_cast<std::uint8_t>(i + 1);
++            in.slots[i] = in.base;
++            if (in.shared) break;
++        }
++        return in;
++    }
++
++    for (std::size_t i = 0; i < kPaletteSlots; ++i)
++    {
++        const auto* shade = object->pShades[i];
++        if (!shade) continue;
++        std::size_t first = 0;
++        while (first < i && object->pShades[first] != shade) ++first;
++        const auto id = static_cast<std::uint8_t>(first + 1);
++        in.slots[i] = id;
++        if (first == i && shade == base) in.base = id;
++    }
++    return in;
++}
++
++bool CheckObjectPalettePlan(const Ja2ObjectPaletteInput& in,
++                            const Ja2ObjectPalettePlan& plan, bool replace)
++{
++    const bool freeBase = in.base == kSeparateBase || (replace && !in.shared);
++    const unsigned finish = !in.base ? 1u : (freeBase ? 2u : 3u);
++    if (plan.finish != finish || plan.count > kPaletteSlots) return false;
++
++    unsigned occupied = 0;
++    if (!in.shared)
++        for (const auto id : in.slots)
++            if (id) ++occupied;
++    if (plan.count != occupied) return false;
++
++    // Die strenge Reihenfolge und die Anzahl belegen jede lokale Referenz genau einmal.
++    // Pro Klasse kommen die sp�teren Verweise vor ihrer Freigabe.
++    unsigned previous = 0;
++    for (std::size_t pos = 0; pos < plan.count; ++pos)
++    {
++        const unsigned step = plan.order[pos];
++        const unsigned slot = step & 0x7fu;
++        if (!slot || slot > kPaletteSlots) return false;
++        const unsigned owner = in.slots[slot - 1];
++        const bool duplicate = !replace && owner != slot;
++        if (!owner || ((step & kClearAlias) != 0) != duplicate) return false;
++        const unsigned key = replace ? slot : owner * (kSeparateBase + 1u) + (duplicate ? slot : kSeparateBase);
++        if (key <= previous) return false;
++        previous = key;
++    }
++    for (std::size_t pos = plan.count; pos < kPaletteSlots; ++pos)
++        if (plan.order[pos]) return false;
++    return true;
++}
++}
++
++bool sgp::ApplyObjectPalette(HVOBJECT object, UINT16* palette)
++{
++    if (!object) return false;
++    const bool replace = palette != nullptr;
++    auto* const old = object->p16BPPPalette;
++    const auto in = EncodeObjectPalette(object, old, replace);
++    const auto plan = ja2_palette_object_palette(static_cast<std::uint8_t>(replace), in);
++    if (!CheckObjectPalettePlan(in, plan, replace)) return false;
++
++    if (replace)
++    {
++        for (std::size_t i = 0; i < plan.count; ++i)
++            object->pShades[plan.order[i] - 1u] = palette;
++        if (plan.finish == 2)
++        {
++            if (object->pGlow == old) object->pGlow = palette;
++            MemFree(old);
++        }
++        object->p16BPPPalette = palette;
++        object->pShadeCurrent = palette;
++    }
++    else
++    {
++        auto* const separate = plan.finish == 2 ? old : nullptr;
++        for (std::size_t i = 0; i < plan.count; ++i)
++        {
++            const unsigned step = plan.order[i];
++            auto*& shade = object->pShades[(step & 0x7fu) - 1u];
++            if (!(step & kClearAlias)) MemFree(shade);
++            shade = nullptr;
++        }
++        std::fill(std::begin(object->pShades), std::end(object->pShades), nullptr);
++        if (separate) MemFree(separate);
++        object->p16BPPPalette = object->pShadeCurrent = object->pGlow = nullptr;
++    }
++    return true;
++}
++
+ static bool BuildRustLightingTable(UINT16 (&table)[65536], FLOAT factor)
+ {
+ 	static_assert(std::is_same_v<UINT16, std::uint16_t> && std::is_same_v<FLOAT, float>);
+diff --git a/sgp/VideoObjectCore.cpp b/sgp/VideoObjectCore.cpp
+index 7bbbdd4..70ce71d 100644
+--- a/sgp/VideoObjectCore.cpp
++++ b/sgp/VideoObjectCore.cpp
+@@ -23,6 +23,9 @@ bool borrowedShade(HVOBJECT object, const UINT16* palette)
+ 
+ void replaceBasePalette(HVOBJECT object, UINT16* palette)
+ {
++#ifdef P710_RUST_PALETTE
++    if (palette && sgp::ApplyObjectPalette(object, palette)) return;
++#endif
+     auto* old = object->p16BPPPalette;
+     const bool borrowed = old && borrowedShade(object, old);
+     if (!(object->fFlags & VOBJECT_FLAG_SHADETABLE_SHARED))
+@@ -192,6 +195,9 @@ BOOLEAN SetVideoObjectTransparencyColor(HVOBJECT object, COLORVAL color)
+ BOOLEAN DestroyObjectPaletteTables(HVOBJECT object)
+ {
+     if (!object) return FALSE;
++#ifdef P710_RUST_PALETTE
++    if (sgp::ApplyObjectPalette(object, nullptr)) return TRUE;
++#endif
+ 
+ 
+     auto* base = object->p16BPPPalette;
+diff --git a/sgp/video_object_core.h b/sgp/video_object_core.h
+index 9e0c7da..6c0e1db 100644
+--- a/sgp/video_object_core.h
++++ b/sgp/video_object_core.h
+@@ -3,6 +3,11 @@
+ 
+ 
+ #include "vobject.h"
++#ifdef P710_RUST_PALETTE
++namespace sgp {
++bool ApplyObjectPalette(HVOBJECT object, UINT16* replacement);
++}
++#endif
+ 
+ 
+ 
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+index e77ae57..4181487 100644
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -450,6 +450,7 @@ if(P710_IMAGES)
+     if(P710_RUST_PALETTE)
+       add_dependencies(p710_resources p710_rust_palette_header)
+       set_property(SOURCE "${P710_SOURCE_ROOT}/sgp/ShadingTables.cpp"
++        "${P710_SOURCE_ROOT}/sgp/VideoObjectCore.cpp"
+         APPEND PROPERTY COMPILE_DEFINITIONS P710_RUST_PALETTE)
+       target_link_libraries(p710_resources PRIVATE ja2_palette_ffi)
+       target_compile_definitions(p710_native_lighting_tests PRIVATE P710_TEST_RUST_PALETTE)
+diff --git a/tests/native-core/native_object_palette_tests.cpp b/tests/native-core/native_object_palette_tests.cpp
+new file mode 100644
+index 0000000..a49f4df
+--- /dev/null
++++ b/tests/native-core/native_object_palette_tests.cpp
+@@ -0,0 +1,509 @@
++#include "video_object_core.h"
++#include "shading.h"
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <vector>
++
++#ifdef P710_TEST_RUST_PALETTE
++#include "ja2_palette.h"
++#include <cstddef>
++#include <type_traits>
++
++extern "C" decltype(ja2_palette_object_palette) __real_ja2_palette_object_palette;
++extern "C" bool __real__ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt(HVOBJECT, UINT16*);
++#endif
++
++extern "C" void __real_free(void*) noexcept;
++
++namespace {
++constexpr unsigned N = 48;
++static_assert(HVOBJECT_SHADE_TABLES == N, "P710 shade layout");
++using Byte = std::uint8_t;
++using Mask = std::uint64_t;
++std::vector<Byte> record;
++unsigned caseNo, stepNo;
++void check(bool ok, const char* what)
++{
++    if (!ok) {
++        std::fprintf(stderr, "FAIL case=%u step=%u: %s\n", caseNo, stepNo, what);
++        std::abort();
++    }
++}
++void emit(unsigned x) { record.push_back(static_cast<Byte>(x)); }
++Mask bits(std::initializer_list<unsigned> slots)
++{
++    Mask m = 0;
++    for (auto i : slots) m |= Mask{1} << i;
++    return m;
++}
++struct State {
++    std::array<Byte, N> slots{};
++    Byte base{}, current{}, glow{};
++};
++struct Event { unsigned id; State at; };
++struct Owner { unsigned id, first; Mask aliases; }; // null Aliase vor, first nach Release
++#ifdef P710_TEST_RUST_PALETTE
++enum class Fault { none, count, range, zero, omit, duplicate, early, aliasFree, finish, tail, shared };
++#endif
++struct Fixture;
++Fixture* active = nullptr;
++
++struct Fixture {
++    bool real, shared;
++    bool deleting = false;
++    unsigned outer = 0;
++    SGPVObject obj{};
++    std::array<SGPPaletteEntry, 256> entries{}, source{};
++    std::array<std::array<UINT16, 256>, 64> backing{};
++    std::array<UINT16*, 64> ptr{};
++    std::array<bool, 64> released{};
++    std::array<unsigned, 64> quarantine{};
++    std::array<Event, N + 1> events{};
++    unsigned queued = 0, seen = 0, retired = 0, creates = 0, newId = 0;
++    unsigned kind = 0;
++    SGPPaletteEntry* input = nullptr;
++    unsigned char before[256 * sizeof(SGPPaletteEntry)]{}, copied[sizeof before]{};
++    State state;
++#ifdef P710_TEST_RUST_PALETTE
++    Fault fault = Fault::none;
++    unsigned wantPlans = 0, adapters = 0, ffi = 0, rejected = 0;
++    bool inAdapter = false;
++#endif
++
++    Fixture(bool heap, bool share, State initial) : real(heap), shared(share), state(initial)
++    {
++        ++caseNo; stepNo = 0;
++        emit(0xf0); emit(real); emit(shared);
++        obj.fFlags = shared ? VOBJECT_FLAG_SHADETABLE_SHARED : 0;
++        obj.pPaletteEntry = entries.data();
++        std::memset(entries.data(), 0x13, sizeof before);
++        std::memset(source.data(), 0xa6, sizeof before);
++        for (unsigned i = 0; i < N; ++i) obj.pShades[i] = materialize(state.slots[i]);
++        obj.p16BPPPalette = materialize(state.base);
++        obj.pShadeCurrent = materialize(state.current);
++        obj.pGlow = materialize(state.glow);
++    }
++    ~Fixture()
++    {
++        check(!active, "teardown outside wrapper phase");
++        obj = {};
++        // Quarantäne: auch zwischen zwei Releases bleiben alle beobachteten
++        // Adressen gültig. Echte Freigaben in exakt beobachteter Reihenfolge.
++        if (real) {
++            for (unsigned i = 0; i < retired; ++i) {
++                auto*& p = ptr[quarantine[i]];
++                auto* live = p; p = nullptr;
++                __real_free(live);
++            }
++            for (auto*& p : ptr) if (p) {
++                auto* live = p; p = nullptr;
++                __real_free(live); // nie an die Produktion übereignete Reste
++            }
++        }
++    }
++    UINT16* materialize(unsigned id)
++    {
++        if (id && !ptr[id]) {
++            ptr[id] = real ? static_cast<UINT16*>(std::malloc(sizeof backing[id]))
++                           : backing[id].data();
++            check(ptr[id] != nullptr, "test palette allocation");
++        }
++        return ptr[id];
++    }
++    void snapshot(const State& s, const unsigned char* image)
++    {
++        check(obj.fFlags == (shared ? VOBJECT_FLAG_SHADETABLE_SHARED : 0), "flags");
++        check(obj.pPaletteEntry == entries.data(), "entry storage");
++        check(std::memcmp(entries.data(), image, sizeof before) == 0, "entry bytes/timing");
++        check(obj.p16BPPPalette == ptr[s.base], "base/timing");
++        check(obj.pShadeCurrent == ptr[s.current], "current/timing");
++        check(obj.pGlow == ptr[s.glow], "glow/timing");
++        for (unsigned i = 0; i < N; ++i) {
++            if (obj.pShades[i] != ptr[s.slots[i]]) {
++                std::fprintf(stderr, "pShades[%u]\n", i);
++                check(false, "slot/alias timing");
++            }
++            emit(s.slots[i]);
++        }
++        emit(s.base); emit(s.current); emit(s.glow);
++    }
++    void expectRelease(unsigned id, const State& at)
++    {
++        check(id && queued < events.size(), "fixture release script");
++        events[queued++] = {id, at};
++    }
++    bool intercept(void* p)
++    {
++        if (!p) return false;
++        if (deleting && (p == entries.data() || p == &obj)) {
++            check(seen == queued && outer < 2 &&
++                  (outer == 0 ? p == entries.data() : p == &obj), "DeleteVideoObject release order");
++            snapshot({}, before);
++            ++outer;
++            return true;
++        }
++        for (unsigned id = 1; id < ptr.size(); ++id) if (p == ptr[id]) {
++            check(!released[id], "double release");
++            check(seen < queued && events[seen].id == id, "unexpected release/order");
++            emit(0xf2); emit(id);
++            snapshot(events[seen++].at, kind ? copied : before);
++            released[id] = true;
++            quarantine[retired++] = id;
++            return true;
++        }
++        return false;
++    }
++    UINT16* create(SGPPaletteEntry* p)
++    {
++        check(kind == 1 && p == input && ++creates == 1, "Create call/source");
++        emit(0xf1); emit(newId);
++        snapshot(state, before);
++        return ptr[newId];
++    }
++    template<class Call>
++    void run(unsigned k, bool ok, unsigned createCount, const State& end, Call call)
++    {
++        ++stepNo; kind = k; creates = seen = 0;
++        const unsigned plans = ok ? 1 : 0;
++        std::memcpy(before, entries.data(), sizeof before);
++        if (k && input) std::memcpy(copied, input, sizeof copied);
++        emit(0xf3); emit(k);
++#ifdef P710_TEST_RUST_PALETTE
++        wantPlans = plans;
++        adapters = ffi = rejected = 0;
++        check(!inAdapter && !active, "nested palette call");
++#else
++        (void)plans;
++#endif
++        active = this;
++        const bool result = call() != FALSE;
++        active = nullptr;
++#ifdef P710_TEST_RUST_PALETTE
++        check(!inAdapter && adapters == plans && ffi == plans, "adapter/FFI entry count");
++        check(rejected == unsigned(fault != Fault::none), "unexpected or missing fallback");
++#endif
++        check(result == ok, "return value");
++        check(outer == (deleting ? 2u : 0u), "missing entry or object release");
++        check(creates == createCount && seen == queued, "missing Create/release");
++        emit(0xf4); emit(result); emit(creates); emit(seen);
++        snapshot(end, k && ok ? copied : before);
++        state = end; queued = 0;
++    }
++    void replace(unsigned id, bool self, Mask hits, unsigned drop, bool moveGlow)
++    {
++        newId = id; input = self ? entries.data() : source.data();
++        check(!id || !ptr[id], "fresh replacement ID");
++        materialize(id);
++        State end = state;
++        if (id) {
++            for (unsigned i = 0; i < N; ++i) if ((hits >> i) & 1) end.slots[i] = id;
++            if (moveGlow) end.glow = id;
++            if (drop) expectRelease(drop, end);
++            end.base = end.current = id;
++        }
++        run(1, id != 0, 1, end, [&] { return SetVideoObjectPalette(&obj, input); });
++    }
++    void destroy(std::initializer_list<Owner> owners = {}, unsigned separate = 0)
++    {
++        State at = state;
++        for (auto e : owners) {
++            for (unsigned i = 0; i < N; ++i) if ((e.aliases >> i) & 1) at.slots[i] = 0;
++            expectRelease(e.id, at);
++            at.slots[e.first] = 0;
++        }
++        at.slots.fill(0);
++        if (separate) expectRelease(separate, at);
++        run(0, true, 0, {}, [&] {
++            return deleting ? DeleteVideoObject(&obj) : DestroyObjectPaletteTables(&obj);
++        });
++    }
++};
++
++void layoutDestroy(Fixture& f, bool late, unsigned a, unsigned separate)
++{
++    if (f.shared) f.destroy({}, separate);
++    else if (late) f.destroy({{2,1,bits({14,17})}, {3,46,0}, {a,47,0}}, separate);
++    else f.destroy({{a,0,bits({15,16,47})}, {2,1,bits({14,17})}, {3,46,0}}, separate);
++}
++void matrix()
++{
++    for (bool heap : {false, true}) for (bool share : {false, true}) {
++        for (unsigned shape = 0; shape < 4; ++shape) for (bool glowAlias : {false, true}) {
++            // Keine, separate, nur letzter Treffer, Mehrfachalias.
++            const bool late = shape == 2, alias = shape >= 2;
++            State s{};
++            s.slots[47] = 1;
++            if (!late) s.slots[0] = s.slots[15] = s.slots[16] = 1;
++            s.slots[1] = s.slots[14] = s.slots[17] = 2;
++            s.slots[46] = 3;
++            s.base = alias ? 1 : shape == 1 ? 4 : 0;
++            s.current = 2; s.glow = glowAlias ? s.base : 5;
++            { Fixture f(heap, share, s);
++              layoutDestroy(f, late, 1, shape == 1 ? 4 : 0); f.destroy(); }
++            Fixture f(heap, share, s);
++            const Mask hits = !share && alias ? (late ? bits({47}) : bits({0,15,16,47})) : 0;
++            const unsigned drop = share && alias ? 0 : s.base;
++            f.replace(0, false, 0, 0, false);
++            f.replace(6, glowAlias, hits, drop, drop && glowAlias);
++            f.replace(0, true, 0, 0, false);
++            f.replace(7, !glowAlias, hits, 6, drop && glowAlias);
++            layoutDestroy(f, late, hits ? 7 : 1, hits ? 0 : 7);
++            f.replace(8, true, 0, 0, false);
++            f.destroy({}, 8); f.destroy();
++        }
++    }
++    State dense{};
++    for (unsigned i = 0; i < N; ++i) dense.slots[i] = i + 1;
++    dense.base = dense.glow = 48; dense.current = 16;
++    Fixture f(true, false, dense);
++    auto at = dense;
++    for (unsigned i = 0; i < N; ++i) {
++        f.expectRelease(i + 1, at); at.slots[i] = 0;
++    }
++    f.run(0, true, 0, {}, [&] { return DestroyObjectPaletteTables(&f.obj); });
++    f.run(0, false, 0, {}, [] { return DestroyObjectPaletteTables(nullptr); });
++    f.run(1, false, 0, {}, [&] { return SetVideoObjectPalette(nullptr, f.source.data()); });
++    f.run(1, false, 0, {}, [&] { return SetVideoObjectPalette(&f.obj, nullptr); });
++}
++} // namespace
++
++#ifdef P710_TEST_RUST_PALETTE
++namespace {
++using In = Ja2ObjectPaletteInput;
++using Plan = Ja2ObjectPalettePlan;
++static_assert(std::is_trivial_v<In> && std::is_standard_layout_v<In> &&
++              sizeof(In) == 50 && alignof(In) == 1 && offsetof(In, slots) == 0 &&
++              offsetof(In, base) == 48 && offsetof(In, shared) == 49);
++static_assert(std::is_trivial_v<Plan> && std::is_standard_layout_v<Plan> &&
++              sizeof(Plan) == 50 && alignof(Plan) == 1 && offsetof(Plan, order) == 0 &&
++              offsetof(Plan, count) == 48 && offsetof(Plan, finish) == 49);
++
++In expectedInput(const Fixture& f)
++{
++    In in{};
++    const auto& s = f.state;
++    in.shared = f.shared;
++    in.base = s.base ? 49 : 0;
++    std::array<Byte, 64> first{};
++    for (unsigned i = 0; i < N; ++i) {
++        const auto id = s.slots[i];
++        if (!id || ((f.kind || f.shared) && id != s.base)) continue;
++        if (!first[id]) first[id] = i + 1;
++        in.slots[i] = first[id];
++        if (id == s.base) {
++            in.base = first[id];
++            if (f.shared) break;
++        }
++    }
++    return in;
++}
++
++Plan checkObjectPlan(Byte kind, const In& in)
++{
++    if (kind > 1 || in.shared > 1 || in.base > 49) return {};
++    const bool alias = in.base && in.base <= N;
++    if (alias && in.slots[in.base - 1] != in.base) return {};
++    for (unsigned i = 0; i < N; ++i) {
++        const auto id = in.slots[i];
++        if (!id) continue;
++        if (id > i + 1 || in.slots[id - 1] != id) return {};
++        if ((kind || in.shared) && (!alias || id != in.base)) return {};
++        if (in.shared && i + 1 != in.base) return {};
++    }
++
++    Plan out{};
++    out.finish = !in.base ? 1 : (!alias || (kind && !in.shared)) ? 2 : 3;
++    if (in.shared) return out;
++    for (unsigned i = 0; i < N; ++i) {
++        if (kind) {
++            if (in.slots[i]) out.order[out.count++] = i + 1;
++        } else if (in.slots[i] == i + 1) {
++            for (unsigned j = i + 1; j < N; ++j)
++                if (in.slots[j] == i + 1) out.order[out.count++] = 0x80u | (j + 1);
++            out.order[out.count++] = i + 1;
++        }
++    }
++    return out;
++}
++
++unsigned abiCalls;
++void abiCase(Byte kind, const In& in)
++{
++    ++stepNo; ++abiCalls;
++    const auto p = __real_ja2_palette_object_palette(kind, in);
++    const auto expected = checkObjectPlan(kind, in);
++    check(std::memcmp(&p, &expected, sizeof p) == 0, "ABI plan (all 50 bytes)");
++}
++
++void abi()
++{
++    for (Byte k : {0, 1}) for (Byte shared : {0, 1}) {
++        ++caseNo; stepNo = 0;
++        const auto sweep = [k](In in) {
++            abiCase(k, in);
++            for (unsigned b = 0; b < 256; ++b) {
++                abiCase(b, in);
++                auto x = in; x.shared = b; abiCase(k, x);
++                x = in; x.base = b; abiCase(k, x);
++                for (unsigned pos = 0; pos < N; ++pos) {
++                    x = in; x.slots[pos] = b; abiCase(k, x);
++                }
++            }
++        };
++        // Jeder mögliche Basiserstslot gegen jedes Byte an jeder Position.
++        for (unsigned base = 0; base <= 49; ++base) {
++            In in{}; in.shared = shared; in.base = base;
++            if (base && base <= N) in.slots[base - 1] = base;
++            sweep(in);
++        }
++        if (!k && !shared) {
++            In in{};
++            for (unsigned i = 0; i < N; ++i) in.slots[i] = i + 1;
++            sweep(in);                              // 48 Eigentümer
++            for (unsigned i = 0; i < N; ++i) in.slots[i] = 1 + i % 3;
++            in.base = 2; sweep(in);                 // verschränkte Aliasklassen
++            in.base = 49; sweep(in);
++            for (auto& slot : in.slots) slot = 1;
++            in.base = 1; sweep(in);                 // 47 Aliasaktionen, dann Release
++        }
++    }
++}
++
++void dispatch()
++{
++    const auto test = [](Fault fault, bool replace, bool shared, bool separate) {
++        State s{};
++        s.slots[0] = s.slots[1] = 1; s.slots[2] = s.current = 2;
++        s.base = s.glow = separate ? 4 : 1;
++        Fixture f(true, shared, s); f.fault = fault;
++        if (replace)
++            f.replace(3, false, !shared && !separate ? bits({0,1}) : 0,
++                      shared && !separate ? 0 : s.base, !shared || separate);
++        else if (shared)
++            f.destroy({}, separate ? 4 : 0);
++        else
++            f.destroy({{1,0,bits({1})}, {2,2,0}}, separate ? 4 : 0);
++    };
++    for (auto fault : {Fault::count, Fault::range, Fault::zero, Fault::omit, Fault::duplicate,
++                       Fault::early, Fault::aliasFree, Fault::finish, Fault::tail})
++        test(fault, false, false, false);
++    for (auto fault : {Fault::count, Fault::range, Fault::zero, Fault::omit, Fault::finish, Fault::tail})
++        test(fault, true, false, false);
++    for (bool replace : {false, true}) {
++        test(Fault::shared, replace, true, false);
++        test(Fault::finish, replace, true, true);
++    }
++    State s{};
++    s.slots[0] = s.slots[47] = s.base = s.current = s.glow = 1;
++    Fixture f(true, false, s);
++    f.fault = Fault::tail;
++    f.deleting = true;
++    f.destroy({{1, 0, bits({47})}});
++}
++} // namespace
++
++extern "C" Plan __wrap_ja2_palette_object_palette(Byte k, In in)
++{
++    check(active && active->inAdapter, "FFI outside adapter");
++    auto& f = *active;
++    check(++f.ffi == f.adapters && k == f.kind, "FFI count/kind");
++    const auto expected = expectedInput(f);
++    check(std::memcmp(&in, &expected, sizeof in) == 0, "FFI input (all 50 bytes)");
++    auto p = __real_ja2_palette_object_palette(k, in);
++    const auto good = checkObjectPlan(k, expected);
++    check(good.finish && std::memcmp(&p, &good, sizeof p) == 0, "real FFI plan");
++    switch (f.fault) {
++    case Fault::none: break;
++    case Fault::count: p.count = 255; break;
++    case Fault::range: p.order[0] = 49; break;
++    case Fault::zero: p.order[0] = 0; break;
++    case Fault::omit: check(p.count != 0, "omit fixture"); p.order[--p.count] = 0; break;
++    case Fault::duplicate: p.order[2] = p.order[1]; break;
++    case Fault::early: p.order[0] = good.order[1]; p.order[1] = good.order[0]; break;
++    case Fault::aliasFree: p.order[0] &= 0x7f; break;
++    case Fault::finish: p.finish = good.finish == 2 ? 3 : 2; break;
++    case Fault::tail: check(p.count < N, "tail fixture"); p.order[p.count] = 1; break;
++    case Fault::shared: p.count = 1; p.order[0] = in.base; break;
++    }
++    return p;
++}
++
++extern "C" bool __wrap__ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt(HVOBJECT obj, UINT16* pal)
++{
++    check(active && !active->inAdapter, "adapter outside caller or recursive");
++    auto& f = *active;
++    check(++f.adapters <= f.wantPlans && obj == &f.obj &&
++          pal == (f.kind ? f.ptr[f.newId] : nullptr) && f.creates == f.kind &&
++          f.seen == 0, "adapter count/arguments/timing");
++    check(obj->p16BPPPalette == f.ptr[f.state.base] &&
++          obj->pShadeCurrent == f.ptr[f.state.current] && obj->pGlow == f.ptr[f.state.glow] &&
++          obj->pPaletteEntry == f.entries.data() &&
++          obj->fFlags == (f.shared ? VOBJECT_FLAG_SHADETABLE_SHARED : 0), "adapter entry fields");
++    for (unsigned i = 0; i < N; ++i)
++        check(obj->pShades[i] == f.ptr[f.state.slots[i]], "adapter entry slot");
++
++    const auto retired = f.retired;
++    f.inAdapter = true;
++    const bool accepted = __real__ZN3sgp18ApplyObjectPaletteEP12TAG_HVOBJECTPt(obj, pal);
++    f.inAdapter = false;
++    check(f.ffi == f.adapters && accepted == (f.fault == Fault::none), "adapter result");
++    if (!accepted) {
++        check(f.seen == 0 && f.retired == retired && f.creates == f.kind,
++              "side effect before fallback");
++        f.snapshot(f.state, f.kind ? f.copied : f.before);
++        ++f.rejected;
++    } else {
++        check(f.seen == f.queued, "release missing at adapter return");
++    }
++    return accepted;
++}
++#endif
++
++extern "C" void __wrap_free(void* p) noexcept
++{
++#ifdef P710_TEST_RUST_PALETTE
++    check(!active || !active->inAdapter || active->fault == Fault::none,
++          "free attempted before fallback");
++#endif
++    if (!active || !active->intercept(p)) __real_free(p);
++}
++extern "C" UINT16* __wrap_Create16BPPPalette(SGPPaletteEntry* p)
++{
++    check(active != nullptr, "Create outside test phase");
++    return active->create(p);
++}
++int main(int argc, char** argv)
++{
++#ifdef P710_TEST_RUST_PALETTE
++    if (argc == 2 && std::strcmp(argv[1], "--dispatch") == 0) {
++        dispatch();
++        check(caseNo == 20, "dispatch count");
++        std::printf("PASS: %u rejected object palette plans\n", caseNo);
++        return 0;
++    }
++    if (argc == 2 && std::strcmp(argv[1], "--abi") == 0) {
++        abi();
++        check(abiCalls == 204u * (51u * 256u + 1u), "ABI count");
++        std::printf("PASS: %u object palette ABI cases\n", abiCalls);
++        return 0;
++    }
++#endif
++    if (argc != 2 || (std::strcmp(argv[1], "--matrix") && std::strcmp(argv[1], "--record"))) {
++        std::fprintf(stderr, "usage: %s --matrix | --record\n", argv[0]); return 2;
++    }
++    const bool binary = std::strcmp(argv[1], "--record") == 0;
++    record.reserve(200000);
++    matrix();
++    std::uint64_t hash = UINT64_C(14695981039346656037);
++    for (Byte b : record) hash = (hash ^ b) * UINT64_C(1099511628211);
++    if (binary) {
++        check(std::fwrite(record.data(), 1, record.size(), stdout) == record.size(), "record write");
++        check(std::fflush(stdout) == 0, "record flush");
++    }
++    if (!binary) std::printf("PASS: %u object palette cases bytes=%zu digest=0x%016llx\n", caseNo,
++                 record.size(), static_cast<unsigned long long>(hash));
++}

@@ -9,6 +9,7 @@ pub mod movement;
 pub mod pages;
 pub mod patrol;
 pub mod posting;
+pub mod preflight;
 pub mod roster;
 pub mod schedule;
 pub mod sector;

@@ -16,9 +16,9 @@ EXPECTED_BASE_FILE_COUNT = 1891
 EXPECTED_BASE_TREE_SHA256 = (
     "4988c3649d4fe9df692d875ed39ce16ae0386d527e18d792ae4239401b56e705"
 )
-EXPECTED_FILE_COUNT = 1998
+EXPECTED_FILE_COUNT = 2008
 EXPECTED_TREE_SHA256 = (
-    "f9dd7393fa30f66ec391aca0e97e4cd53cf6090b6080173cdf6c2618e70e5bd8"
+    "13d591f04c88cbd507eae045af12294399c42c2e9c7322de34f52008b9353605"
 )
 SOURCE_PATHS = (
     "Editor",
@@ -951,6 +951,94 @@ PATCHES = (
     (
         ROOT / "patches/rust-palette-light-path-b465.patch",
         "3881a01df7fa8b3d581411f1fedf1a20bf43adf871503a319003dd0dc63842a2",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-face-b465.patch",
+        "ff0a1e99658f256bc699a710d6f660869de5ce0404954885be39db72583aadeb",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-structure-b465.patch",
+        "91520d94ca14e16d638e221f3d69770425cb49115c4303c72149863bdc403024",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-tile-b465.patch",
+        "18a9a528dca369c032614f58e4dd7dc0be780d9aa834852478a6587cbb792eaa",
+    ),
+    (
+        ROOT / "patches/rust-palette-world-ray-b465.patch",
+        "80cb01ea461d31739cc085b7c75c7137ea91703de395e8b082977c0e8c45816e",
+    ),
+    (
+        ROOT / "patches/rust-palette-natural-tile-b465.patch",
+        "ede7dd4a74d8f841457d3b36f4798138b8b47d34381b3990779c4f8734ed1a70",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-transfer-b465.patch",
+        "8a05d586065482a0906137ae52046abc875c04590c6062e507980639a7353105",
+    ),
+    (
+        ROOT / "patches/rust-palette-wall-pass-b465.patch",
+        "79a2bbef18ad36c4a496c68251ee4f53b2c0a78ccde1ee0d8c1dd8bb013431c7",
+    ),
+    (
+        ROOT / "patches/rust-palette-light-color-b465.patch",
+        "eb8ff7e635d645df51dde473cbfd098cc6fb44e7a3bd77bca8f788c936dc2af3",
+    ),
+    (
+        ROOT / "patches/rust-palette-shade-bank-b465.patch",
+        "3e744740823cea0c585dde42be7ebf39f5387d7418f3cf4dc214aa6a812b2d12",
+    ),
+    (
+        ROOT / "patches/rust-palette-shade-cache-b465.patch",
+        "7993fbb288303a556713c5c8e774aa454fb8a6b6c6ba1b30e2f72f27937f9446",
+    ),
+    (
+        ROOT / "patches/rust-palette-rgb-distribution-b465.patch",
+        "ed7f121a98ea8381c43e00616f7b0e4ac2a83c90ddaa664ff35dd53cc86bf76c",
+    ),
+    (
+        ROOT / "patches/rust-palette-shade-surfaces-b465.patch",
+        "b633cfae9626e61e529734b8edd1151cb6fe0f0a3b40484d1f37ec382b82fabb",
+    ),
+    (
+        ROOT / "patches/rust-palette-object-ownership-b465.patch",
+        "2076aacf0e2f1c5f4c75d08d55d9f0f6a1553b0943a00f23dce9e27fe19be695",
+    ),
+    (
+        ROOT / "patches/rust-palette-object-create-b465.patch",
+        "a9e5f5209677f9635363831e8d0105003c337e8d586985bfbc43aa4f454dfd63",
+    ),
+    (
+        ROOT / "patches/rust-save-input-b465.patch",
+        "6657c999330c4a76de7769a3daaa98fa6f16b4f53a8c9a7e15b6122ed2b2df6f",
+    ),
+    (
+        ROOT / "patches/rust-save-preflight-b465.patch",
+        "667c2a87dd5dcefe75e28adf450d441dcb6065ab58832dd742a29f97714eb889",
+    ),
+    (
+        ROOT / "patches/rust-save-options-preflight-b465.patch",
+        "2e29ff7c67b425fc221d55fa748da065807c6b651015af64c8d397c8f95677ca",
+    ),
+    (
+        ROOT / "patches/rust-save-semantic-preflight-b465.patch",
+        "589229c5c97cbd58f2836486a9f415c9b233885c2bc41880425cb8c1f39a4529",
+    ),
+    (
+        ROOT / "patches/rust-save-tactical-preflight-b465.patch",
+        "c63448716e8fcb8740e03e185abc29356e116b2ba36bcc9ae22be776e9f4817a",
+    ),
+    (
+        ROOT / "patches/rust-save-clock-preflight-b465.patch",
+        "2cc1e15f4f616676bb19f06906352fc02f5cc3855a4e2ffdc1d1f4ea8f6065cc",
+    ),
+    (
+        ROOT / "patches/rust-save-tactical-team-preflight-b465.patch",
+        "3a7183be6eb98045f764ee66be02aedfa7179e57e5e08385d299d641db772803",
+    ),
+    (
+        ROOT / "patches/rust-save-event-preflight-b465.patch",
+        "a128cac8299e314c1d3dede65aaee91c4a5b182d99e664295570080f08748990",
     ),
 )
 

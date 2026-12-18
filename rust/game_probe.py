@@ -249,7 +249,7 @@ def timer_wait_probe(run, variant):
 
 
 def palette_probe(run):
-    expected = b"PASS: 2 allocation failures, 7 isolated format fallbacks and 2 standard palettes\n"
+    expected = b"PASS: 2 allocation failures, 7 isolated format fallbacks, 2 standard palettes and shared light\n"
     with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
         for side in ("cpp", "rust"):
             flags, adapter = compile_inputs(CACHE / side, "sgp/ImagePalette.cpp")
@@ -271,7 +271,7 @@ OBSERVERS = ("main", "_Z8GameLoopv", PRESENT, "DequeueEvent", "DequeueSpecificEv
 
 def observer_link(run, build, temporary, *, adapters=None, counted=False, mail=False, sound=False, clock=False,
                   ledger=False, laptop_clip=False, imp_page=False, flower_gallery=False, sector_cross=False,
-                  sector_scroll=False, xml_post=False, fade=False, audio_sources=False):
+                  sector_scroll=False, xml_post=False, fade=False, audio_sources=False, late_load=False):
     link = GameLink(run, build, temporary)
     timer = link.one("/Utils/Timer_Control.cpp.o")
     flags = ["-DJA2_TEST_RUST_CALLS"] if counted else []
@@ -349,12 +349,24 @@ def observer_link(run, build, temporary, *, adapters=None, counted=False, mail=F
         wrappers += ("RestrictMouseCursor",)
     if mail or ledger:
         wrappers += ("_Z23IanDisplayWrappedStringttthihPwhhj",)
+    if late_load:
+        flags.append("-DJA2_TEST_LATE_LOAD_FAILURE")
+        wrappers += ("_Z10TrashWorldv", "_Z16InitTacticalSaveh", "_Z16TrashAllSoldiersv",
+                     "_Z17ShutdownNPCQuotesv", "_Z18EmptyDialogueQueuev",
+                     "_Z18LoadDataFromBufferPvRPciS0_iPKc", "_Z18LoadDataFromBufferPvRPciPKc",
+                     "_Z18SetFastForwardModeh",
+                     "_Z19ToggleShowTownsModev", "_Z20SetClockSpeedPercentf",
+                     "_Z21FreeGlobalMessageListv", "_Z21ZeroAnimSurfaceCountsv",
+                     "_Z22ShutdownStrategicLayerv", "_Z29StopAnyCurrentlyTalkingSpeechv",
+                     "_Z20ValidateDataInBufferPcS_ii")
     observer = link.compile(timer, "Utils/Timer Control.cpp", "observer", flags)
     if fade:
         # Der Beobachter referenziert die echten Bink-Dienste aus dem statischen Archiv.
         link.inputs.insert(link.inputs.index(link.one("/libp710_movies.a")), observer)
     else:
         link.inputs.append(observer)
+    if late_load:
+        link.inputs.append(link.compile(timer, "Utils/Timer Control.cpp", "late_load"))
     executable = link.link(wrappers, adapters=adapters, counted=counted, imp_page=imp_page)
     shutil.copytree(build / "Fonts", link.work / "Fonts")
     if counted:

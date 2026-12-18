@@ -1,4 +1,12 @@
-use ja2_core::tile_light::{self, LightChange, LightNode};
+// Einzelknoten-Referenz für den nativen Vergleich und die Rust-Tests.
+#![deny(improper_ctypes_definitions, unsafe_code)]
+
+#[cfg(not(test))]
+#[path = "../../ja2-core/src/tile_light.rs"]
+mod core_light;
+use core_light::{LightChange, LightNode};
+#[cfg(test)]
+use ja2_core::tile_light as core_light;
 use std::mem::{align_of, size_of};
 
 /// `op` wählt Add (0), Subtract (1), SetNatural (2) oder Reset (3).
@@ -66,7 +74,7 @@ pub extern "C" fn ja2_palette_tile_light(input: Ja2TileLightInput) -> Ja2TileLig
         natural: input.natural,
         shade: input.shade,
     };
-    let result = tile_light::change(node, change, editor);
+    let result = core_light::change(node, change, editor);
     Ja2TileLightResult {
         sum: result.node.sum,
         maximum: result.node.maximum,

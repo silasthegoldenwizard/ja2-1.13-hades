@@ -1,13 +1,25 @@
 #![deny(improper_ctypes_definitions, unsafe_code)]
 
 pub mod base_light;
+pub mod light_color;
 pub mod light_creation;
+pub mod light_face;
+pub mod light_layers;
 pub mod light_pass;
 pub mod light_path;
 pub mod light_ray;
 pub mod light_sprite;
 pub mod light_template;
-pub mod tile_light;
+pub mod light_transfer;
+pub mod light_world;
+pub mod object_palette;
+pub mod rgb_distribution;
+pub mod shade_bank;
+pub mod shade_cache;
+pub mod shade_surfaces;
+#[cfg(test)]
+mod tile_light;
+pub mod wall_pass;
 
 use ja2_core::{rgb565_lighting_block, rgb565_palette_color, shaded_rgb565_palette_color};
 use std::mem::{align_of, size_of};

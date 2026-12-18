@@ -419,8 +419,8 @@ class Campaign:
             result = sp.run([self.window, str(self.proc.pid), key], env=self.env, timeout=4)
             if result.returncode == 0:
                 return
-            check(key == "focus" and result.returncode == 2 and time.monotonic() < deadline,
-                  f"Fensteraktion {key} fehlgeschlagen")
+            check(key == "focus" and result.returncode in (1, 2) and time.monotonic() < deadline,
+                  f"Fensteraktion {key} fehlgeschlagen, Status {result.returncode}")
             time.sleep(.025)
 
     def next(self, timeout=30):
@@ -664,6 +664,59 @@ class Campaign:
         check(after["loop"] > fade["loop"], "Kein vollständiger Kartenframe nach dem Lade-Fade")
         check(quicksave(profile) == saved, "Spielstand beim Laden verändert")
         return saved
+
+    def late_load_failure(self, profile):
+        self.shortcut("s", "save_before", slot=0, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        self.expect("save_return", slot=0, rc=1, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        saved = quicksave(profile)
+        size = saved[0].stat().st_size
+        self.toggle("w", FIRST)
+        self.shortcut("l", "quick_load", rc=1)
+        self.expect("load_before", slot=0, town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.expect("load_return", slot=0, rc=0, town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        dialog = self.expect("late_load_dialog", town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.key("w")
+        self.expect("late_dialog_input", screen=dialog["screen"], town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.key("Return")
+        resumed = self.expect("late_load_resumed", town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.key("w")
+        self.expect("late_game_input", screen=resumed["screen"], town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.expect("flags", town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        self.shortcut("l", "quick_load", rc=1)
+        self.expect("load_before", slot=0, screen=resumed["screen"])
+        self.expect("load_return", slot=0, rc=1, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        fade = self.expect("load_fade", rc=1, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        result = self.expect("post_load", town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        check(result["loop"] > fade["loop"], "Kein vollständiger Kartenframe nach dem zweiten Laden")
+        current = quicksave(profile)
+        check(current == saved, "Spielstand beim späten Ladefehler verändert")
+        self.late_load = dict(bytes=size, sha256=saved[1], unveraendert=current == saved,
+                              dialog=dialog["screen"], resumed=resumed["screen"])
+
+    def late_reader_failure(self, profile):
+        self.late_load_failure(profile)
+
+    def late_team_failure(self, profile):
+        self.late_load_failure(profile)
+
+    def late_clock_failure(self, profile):
+        self.shortcut("s", "save_before", slot=0, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        self.expect("save_return", slot=0, rc=1, town=DEFAULT[0], mine=DEFAULT[1], team=DEFAULT[2])
+        saved = quicksave(profile)
+        size = saved[0].stat().st_size
+        self.toggle("w", FIRST)
+        self.shortcut("l", "quick_load", rc=1)
+        self.expect("load_before", slot=0, town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.expect("load_return", slot=0, rc=0, town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        dialog = self.expect("late_load_dialog", town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.key("w")
+        self.expect("late_dialog_input", screen=dialog["screen"], town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        self.key("Return")
+        menu = self.expect("late_main_menu", town=FIRST[0], mine=FIRST[1], team=FIRST[2])
+        current = quicksave(profile)
+        check(current == saved, "Spielstand beim Uhrlesefehler verändert")
+        self.late_load = dict(bytes=size, sha256=saved[1], unveraendert=current == saved,
+                              dialog=dialog["screen"], menu=menu["screen"])
 
     def cold(self, profile, sector=False):
         saved = quicksave(profile)
@@ -1118,7 +1171,15 @@ class Campaign:
             self.team_panel(self.team_sort())
         if args.messages:
             self.messages()
-        if args.save:
+        if args.late_clock_failure:
+            self.late_clock_failure(profile)
+        elif args.late_team_failure:
+            self.late_team_failure(profile)
+        elif args.late_reader_failure:
+            self.late_reader_failure(profile)
+        elif args.late_load_failure:
+            self.late_load_failure(profile)
+        elif args.save:
             a = self.cycle(profile, "w", FIRST, [("w", DEFAULT)])
             if self.mail:
                 self.open_mail()
@@ -1202,6 +1263,11 @@ def run(args, profile):
         env["JA2_TEST_DOCUMENT_MOD"] = "1"
     if args.messages:
         env["JA2_TEST_MESSAGES"] = "1"
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+        env["JA2_TEST_LATE_LOAD_FAILURE"] = ("clock" if args.late_clock_failure else
+                                               "team" if args.late_team_failure else
+                                               "reader" if args.late_reader_failure else "semantic")
+        env["JA2_TEST_LATE_LOAD_FD"] = str(args.late_load_fd)
     if args.first_sector:
         env["JA2_TEST_FIRST_SECTOR"] = "1"
         if args.sector_save:
@@ -1248,7 +1314,8 @@ def run(args, profile):
         try:
             sound = [] if args.sound else ["/NOSOUND"]
             process = sp.Popen([args.game, *options, *sound, "/WINDOW"], env=env, cwd=profile,
-                               pass_fds=tuple(fd for fd in (write, args.sector_scroll, args.xml_post, args.loading)
+                               pass_fds=tuple(fd for fd in (write, args.sector_scroll, args.xml_post, args.loading,
+                                                            args.late_load_fd)
                                               if fd is not None),
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         finally:
@@ -1260,6 +1327,16 @@ def run(args, profile):
             else:
                 campaign.play(profile, args)
         except Exception:
+            if (args.original_menu or args.late_load_failure or args.late_reader_failure or
+                    args.late_team_failure or args.late_clock_failure):
+                probe = "Menüprobe" if args.original_menu else "Späte Ladeprobe"
+                print(f"{probe}: Spielstatus {process.poll()}", flush=True)
+                try:
+                    with (profile / "game.log").open("r", encoding="utf-8", errors="replace") as logfile:
+                        for line in logfile:
+                            print("Spielprotokoll:", line.rstrip(), flush=True)
+                except OSError as error:
+                    print(f"Spielprotokoll nicht lesbar: {error}", flush=True)
             if args.ledger:
                 print(aim_diagnosis(profile / "aim-input.dat"), flush=True)
             if args.intro:
@@ -1339,6 +1416,8 @@ def run(args, profile):
         result["audio"] = dict(bloecke=blocks, signal=signal, fehler=failed)
     if args.messages:
         result["message_rows"] = campaign.message_rows
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+        result["late_load"] = campaign.late_load
     if args.rust_calls:
         result["rust_calls"] = counts.read_text()
         result["rust_fields"] = (profile / "rust-fields.dat").read_text()
@@ -1356,6 +1435,11 @@ if __name__ == "__main__":
     parser.add_argument("--original-menu", metavar="SHA256")
     parser.add_argument("--sound", action="store_true")
     parser.add_argument("--save", action="store_true")
+    parser.add_argument("--late-load-failure", action="store_true")
+    parser.add_argument("--late-reader-failure", action="store_true")
+    parser.add_argument("--late-team-failure", action="store_true")
+    parser.add_argument("--late-clock-failure", action="store_true")
+    parser.add_argument("--late-load-fd", type=int, metavar="MEMFD")
     parser.add_argument("--laptop-clip", action="store_true")
     parser.add_argument("--mail", action="store_true")
     parser.add_argument("--mail-help", action="store_true")
@@ -1396,6 +1480,17 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.player_pause and not options.world_clock:
         parser.error("--player-pause benötigt --world-clock")
+    if (options.late_load_failure or options.late_reader_failure or
+            options.late_team_failure or options.late_clock_failure):
+        if options.late_load_fd is None or options.late_load_fd < 3 or options.save or options.seed or options.measure:
+            parser.error("Die späte Ladeprobe benötigt ihren Speicherpuffer und einen eigenen Lauf ohne Messung")
+        if sum((options.late_load_failure, options.late_reader_failure,
+                options.late_team_failure, options.late_clock_failure)) != 1:
+            parser.error("Nur eine Ladefehlerprobe gleichzeitig auswählen")
+        if os.readlink(f"/proc/self/fd/{options.late_load_fd}") != "/memfd:ja2-late-load (deleted)":
+            parser.error("Kein anonymer Speicherpuffer für die späte Ladeprobe")
+    elif options.late_load_fd is not None:
+        parser.error("--late-load-fd benötigt genau eine Ladefehlerprobe")
     if options.midnight and (not options.world_clock or options.ledger):
         parser.error("--midnight benötigt --world-clock ohne --ledger")
     if options.arrival_delay and not (options.hire and (options.save or options.seed)):

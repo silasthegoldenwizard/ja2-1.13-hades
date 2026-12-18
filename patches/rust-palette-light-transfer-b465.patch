@@ -1,0 +1,976 @@
+diff --git a/TileEngine/lighting.cpp b/TileEngine/lighting.cpp
+index 3b557dc..0bee8a0 100644
+--- a/TileEngine/lighting.cpp
++++ b/TileEngine/lighting.cpp
+@@ -1549,35 +1549,6 @@ static void LightMarkGradDirty(INT16 iX, INT16 iY)
+ static_assert(LIGHT_DUSK_CUTOFF == 8);
+ static_assert(sizeof(Ja2BaseLight) == 3 && sizeof(Ja2LightBounds) == 4);
+ static_assert(SHADE_MAX == 1 && SHADE_MIN == 15);
+-static_assert(sizeof(Ja2TileLightInput) == 8 && sizeof(Ja2TileLightResult) == 8);
+-
+-enum class TileLightOp : UINT8 { Add, Subtract, Natural, Reset };
+-
+-static void ApplyTileLight(LEVELNODE* node, TileLightOp op, UINT8 amount, BOOLEAN fake)
+-{
+-    Ja2TileLightInput input{};
+-    if (op == TileLightOp::Add || op == TileLightOp::Subtract)
+-    {
+-        input.sum = node->ubSumLights;
+-        input.maximum = node->ubMaxLights;
+-        if (fake) input.fake = node->ubFakeShadeLevel;
+-    }
+-    if (op != TileLightOp::Natural) input.natural = node->ubNaturalShadeLevel;
+-    input.shade = node->ubShadeLevel;
+-    input.amount = amount;
+-    input.op = static_cast<UINT8>(op);
+-    input.flags = (fake ? 1 : 0) | (gfEditMode ? 2 : 0);
+-    const auto result = ja2_palette_tile_light(input);
+-    if (!result.ok) std::abort();
+-
+-    node->ubSumLights = result.sum;
+-    if (fake) node->ubFakeShadeLevel = result.fake;
+-    node->ubMaxLights = result.maximum;
+-    if (op == TileLightOp::Natural) node->ubNaturalShadeLevel = result.natural;
+-    if (result.shade != input.shade) node->ubShadeLevel = result.shade;
+-    if (result.redraw) SetRenderFlags(RENDER_FLAG_MARKED);
+-    if (result.clear_fake_after) node->ubFakeShadeLevel = 0;
+-}
+ #endif
+ 
+ /****************************************************************************************
+@@ -1586,11 +1557,9 @@ static void ApplyTileLight(LEVELNODE* node, TileLightOp op, UINT8 amount, BOOLEA
+ 		Does the addition of light values to individual LEVELNODEs in the world tile list.
+ 
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ static void LightAddTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeAdd, BOOLEAN fFake)
+ {
+-#ifdef P710_RUST_PALETTE
+-    ApplyTileLight(pNode, TileLightOp::Add, ubShadeAdd, fFake);
+-#else
+ INT16 sSum;
+ 
+ 	pNode->ubSumLights = pNode->ubSumLights + ubShadeAdd;
+@@ -1616,8 +1585,8 @@ INT16 sSum;
+ 		if (!gfEditMode)
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
+-#endif
+ }
++#endif
+ 
+ 
+ /****************************************************************************************
+@@ -1626,11 +1595,9 @@ INT16 sSum;
+ 		Does the subtraction of light values to individual LEVELNODEs in the world tile list.
+ 
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ static void LightSubtractTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeSubtract, BOOLEAN fFake)
+ {
+-#ifdef P710_RUST_PALETTE
+-    ApplyTileLight(pNode, TileLightOp::Subtract, ubShadeSubtract, fFake);
+-#else
+ INT16 sSum;
+ 
+ 	if (ubShadeSubtract > pNode->ubSumLights )
+@@ -1669,9 +1636,122 @@ INT16 sSum;
+ 		if (!gfEditMode)
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
++}
+ #endif
++
++
++#ifdef P710_RUST_PALETTE
++static LEVELNODE* LightLayerHead(UINT32 index, UINT8 layer) noexcept
++{
++    const auto& tile = gpWorldLevelData[index];
++    switch (layer)
++    {
++        case 0: return tile.pLandHead;
++        case 1: return tile.pStructHead;
++        case 2: return tile.pObjectHead;
++        case 3: return tile.pRoofHead;
++        case 4: return tile.pOnRoofHead;
++        case 5: return tile.pTopmostHead;
++        case 6: return tile.pMercHead;
++        default: std::abort();
++    }
++}
++
++static_assert(LIGHT_ROOF_ONLY == 0x1000 && LIGHT_IGNORE_WALLS == 0x2000);
++static_assert(LIGHT_BACKLIGHT == 0x4000 && LIGHT_EVERYTHING == 0x10000 && LIGHT_FAKE == 0x10000000);
++static_assert(sizeof(Ja2TransferCommand) == 8 && alignof(Ja2TransferCommand) == 1);
++static_assert(sizeof(Ja2TransferReply) == 8 && alignof(Ja2TransferReply) == 1);
++static_assert(offsetof(Ja2TransferCommand, flags) == 6 && offsetof(Ja2TransferReply, natural) == 5);
++
++struct LightTransferCursor
++{
++    UINT32 tile;
++    Ja2LightRayLine line;
++    LEVELNODE* current;
++    UINT8 layer;
++};
++
++extern "C" {
++static Ja2TransferReply StepLightTransfer(void* context, Ja2TransferCommand cmd) noexcept
++{
++    auto& cursor = *static_cast<LightTransferCursor*>(context);
++    LEVELNODE* node = cursor.current;
++    Ja2TransferReply reply{};
++    if (cmd.reserved || (cmd.op != 8 && (cmd.sum || cmd.fake || cmd.maximum || cmd.shade || cmd.flags)))
++        std::abort();
++    if (cmd.op == 0)
++    {
++        if (node || cmd.arg == 5) std::abort();
++        cursor.layer = cmd.arg;
++        cursor.current = LightLayerHead(cursor.tile, cursor.layer);
++        reply.value = cursor.current != nullptr;
++        return reply;
++    }
++    if (!node || (cmd.op != 6 && cmd.arg)) std::abort();
++    switch (cmd.op)
++    {
++        case 1:
++            if (cursor.layer == 0 || cursor.layer == 6) std::abort();
++            reply.value = node->usIndex < giNumberOfTiles;
++            break;
++        case 2:
++        case 4:
++            if (cursor.layer != 1 || node->usIndex >= giNumberOfTiles) std::abort();
++            reply.value = cmd.op == 2 ? gTileDatabase[node->usIndex].fType == FIRSTCLIFFHANG
++                                      : gTileDatabase[node->usIndex].usWallOrientation != NO_ORIENTATION;
++            break;
++        case 3:
++            reply.value = gfCaves != 0;
++            break;
++        case 5:
++        {
++            if (cursor.layer != 1) std::abort();
++            const auto& line = cursor.line;
++            reply.value = DetermineIfStructureShouldBeLit(line.previous.x, line.previous.y,
++                line.target.x, line.target.y, line.origin.x, line.origin.y, node);
++            break;
++        }
++        case 6:
++            if (cmd.arg > 1 || (cmd.arg && cursor.layer != 0 && cursor.layer != 3)) std::abort();
++            reply.value = 1;
++            reply.sum = node->ubSumLights;
++            if (cmd.arg) reply.fake = node->ubFakeShadeLevel;
++            reply.maximum = node->ubMaxLights;
++            reply.shade = node->ubShadeLevel;
++            reply.natural = node->ubNaturalShadeLevel;
++            break;
++        case 8:
++            if (cmd.flags > 3 || (!(cmd.flags & 1) && cmd.fake) || (!(cmd.flags & 2) && cmd.shade) ||
++                ((cmd.flags & 1) && cursor.layer != 0 && cursor.layer != 3)) std::abort();
++            node->ubSumLights = cmd.sum;
++            if (cmd.flags & 1) node->ubFakeShadeLevel = cmd.fake;
++            node->ubMaxLights = cmd.maximum;
++            if (cmd.flags & 2)
++            {
++                node->ubShadeLevel = cmd.shade;
++                if (!gfEditMode) SetRenderFlags(RENDER_FLAG_MARKED);
++            }
++            [[fallthrough]];
++        case 7:
++            cursor.current = node->pNext;
++            reply.value = cursor.current != nullptr;
++            break;
++        default: std::abort();
++    }
++    return reply;
++}
+ }
+ 
++static void TransferTileLight(UINT32 tile, Ja2LightRayLine line, UINT32 flags, UINT8 amount,
++                              BOOLEAN onlyWalls, bool subtract)
++{
++    const bool wall = LightTileHasWall(line.previous.x, line.previous.y, line.target.x, line.target.y);
++    const UINT8 mode = (subtract ? 1 : 0) | (wall ? 2 : 0) | (onlyWalls ? 4 : 0);
++    LightTransferCursor cursor{tile, line, nullptr, 0};
++    if (ja2_palette_light_transfer(&cursor, StepLightTransfer, flags, amount, mode) || cursor.current)
++        std::abort();
++}
++#endif
+ 
+ /****************************************************************************************
+ 	LightAddTile
+@@ -1681,8 +1761,10 @@ INT16 sSum;
+ ***************************************************************************************/
+ static BOOLEAN	LightAddTile(UINT32 uiLightType, INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY, UINT8 ubShade, UINT32 uiFlags, BOOLEAN fOnlyWalls, INT16 iStartX, INT16 iStartY )
+ {
++#ifndef P710_RUST_PALETTE
+ LEVELNODE *pLand, *pStruct, *pObject, *pMerc, *pRoof, *pOnRoof;
+ UINT8 ubShadeAdd;
++#endif
+ INT32 uiTile;
+ 
+ 	Assert(gpWorldLevelData!=NULL);
+@@ -1697,6 +1779,10 @@ INT32 uiTile;
+ 	// land gradient: flag this grid + the 3 that corner-sample it
+ 	LightMarkGradDirty(iX, iY);
+ 
++#ifdef P710_RUST_PALETTE
++    TransferTileLight(uiTile, {{iSrcX, iSrcY}, {iX, iY}, {iStartX, iStartY}},
++                      uiFlags, ubShade, fOnlyWalls, false);
++#else
+ 	//if((uiFlags&LIGHT_BACKLIGHT) && !(uiFlags&LIGHT_ROOF_ONLY))
+ 	//	ubShadeAdd=ubShade*7/10;
+ 	//else
+@@ -1820,6 +1906,7 @@ INT32 uiTile;
+ 			pOnRoof=pOnRoof->pNext;
+ 		}
+ 	}
++#endif
+ 	return(TRUE);
+ }
+ 
+@@ -1831,8 +1918,10 @@ INT32 uiTile;
+ ***************************************************************************************/
+ static BOOLEAN	LightSubtractTile(UINT32 uiLightType, INT16 iSrcX, INT16 iSrcY, INT16 iX, INT16 iY, UINT8 ubShade, UINT32 uiFlags, BOOLEAN fOnlyWalls, INT16 iStartX, INT16 iStartY )
+ {
++#ifndef P710_RUST_PALETTE
+ LEVELNODE *pLand, *pStruct, *pObject, *pMerc, *pRoof, *pOnRoof;
+ UINT8 ubShadeSubtract;
++#endif
+ INT32 uiTile;
+ 
+ 	Assert(gpWorldLevelData!=NULL);
+@@ -1848,6 +1937,10 @@ INT32 uiTile;
+ 	// land gradient: flag this grid + the 3 that corner-sample it
+ 	LightMarkGradDirty(iX, iY);
+ 
++#ifdef P710_RUST_PALETTE
++    TransferTileLight(uiTile, {{iSrcX, iSrcY}, {iX, iY}, {iStartX, iStartY}},
++                      uiFlags, ubShade, fOnlyWalls, true);
++#else
+ //	if((uiFlags&LIGHT_BACKLIGHT) && !(uiFlags&LIGHT_ROOF_ONLY))
+ //		ubShadeSubtract=ubShade*7/10;
+ //	else
+@@ -1970,6 +2063,7 @@ INT32 uiTile;
+ 		}
+ 	}
+ 
++#endif
+ 	return(TRUE);
+ }
+ 
+@@ -1985,22 +2079,6 @@ struct NaturalCursor
+     LEVELNODE* current;
+ };
+ 
+-static LEVELNODE* LightLayerHead(UINT32 index, UINT8 layer) noexcept
+-{
+-    const auto& tile = gpWorldLevelData[index];
+-    switch (layer)
+-    {
+-        case 0: return tile.pLandHead;
+-        case 1: return tile.pStructHead;
+-        case 2: return tile.pObjectHead;
+-        case 3: return tile.pRoofHead;
+-        case 4: return tile.pOnRoofHead;
+-        case 5: return tile.pTopmostHead;
+-        case 6: return tile.pMercHead;
+-        default: std::abort();
+-    }
+-}
+-
+ extern "C" {
+ static Ja2NaturalNode StepNaturalTile(void* context, Ja2NaturalCommand cmd) noexcept
+ {
+@@ -2056,12 +2134,10 @@ static void ApplyNaturalTile(UINT32 tile, bool reset, UINT8 shade)
+ 		Sets the natural light level (as well as the current) on individual LEVELNODEs.
+ 
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ [[maybe_unused]] static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
+ {
+ 		Assert(pNode!=NULL);
+-#ifdef P710_RUST_PALETTE
+-    ApplyTileLight(pNode, TileLightOp::Natural, ubShade, FALSE);
+-#else
+ 
+ 		pNode->ubSumLights=0;
+ 		pNode->ubMaxLights=0;
+@@ -2074,8 +2150,8 @@ static void ApplyNaturalTile(UINT32 tile, bool reset, UINT8 shade)
+ 				{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 		}
+ 		//LightAddTileNode(pNode, 0, (INT16)(SHADE_MIN-ubShade));
+-#endif
+ }
++#endif
+ 
+ /****************************************************************************************
+ 	LightSetNaturalTile
+@@ -2169,11 +2245,9 @@ UINT32 uiIndex;
+ 	natural light level.
+ 
+ ***************************************************************************************/
++#ifndef P710_RUST_PALETTE
+ [[maybe_unused]] static void LightResetTileNode(LEVELNODE *pNode)
+ {
+-#ifdef P710_RUST_PALETTE
+-    ApplyTileLight(pNode, TileLightOp::Reset, 0, FALSE);
+-#else
+ 	pNode->ubSumLights=0;
+ 	pNode->ubMaxLights=0;
+ 	// force background redraw on change so corner-sampled land gradients stay continuous
+@@ -2184,8 +2258,8 @@ UINT32 uiIndex;
+ 			{ SetRenderFlags(RENDER_FLAG_MARKED); }
+ 	}
+ 	pNode->ubFakeShadeLevel = 0;
+-#endif
+ }
++#endif
+ 
+ /****************************************************************************************
+ 	LightResetTile
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index dc56bc9..3a450e6 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2623,7 +2623,21 @@ add_test(NAME images.tile_light COMMAND p710_native_tile_light_tests --matrix)
+ if(P710_RUST_PALETTE)
+   add_dependencies(p710_native_tile_light_tests p710_rust_palette_header)
+   target_compile_definitions(p710_native_tile_light_tests PRIVATE P710_TEST_RUST_PALETTE)
+-  target_link_libraries(p710_native_tile_light_tests PRIVATE ja2_palette_ffi)
++  set(_tile_probe "${CMAKE_CURRENT_BINARY_DIR}/tile-light-test")
++  set(_tile_rs "${P710_RUST_WORKSPACE}/ja2-palette-ffi/src/tile_light.rs")
++  set(_tile_header "${_tile_probe}/p710_tile_light_test.h")
++  set(_tile_lib "${_tile_probe}/libp710_tile_light_test.a")
++  add_custom_command(OUTPUT "${_tile_header}" "${_tile_lib}"
++    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_tile_probe}"
++    COMMAND "${P710_CBINDGEN}" --lang C --cpp-compat -o "${_tile_header}" "${_tile_rs}"
++    COMMAND Rust::Rustc --edition 2021 --crate-name p710_tile_light_test --crate-type=staticlib
++      -C opt-level=2 -C overflow-checks=yes -C panic=abort "${_tile_rs}" -o "${_tile_lib}"
++    DEPENDS "${_tile_rs}" "${P710_RUST_WORKSPACE}/ja2-core/src/tile_light.rs"
++    VERBATIM)
++  target_sources(p710_native_tile_light_tests PRIVATE "${_tile_header}")
++  target_include_directories(p710_native_tile_light_tests PRIVATE "${_tile_probe}"
++    "${_p710_palette_include}" "${P710_RUST_WORKSPACE}/ja2-palette-ffi/tests")
++  target_link_libraries(p710_native_tile_light_tests PRIVATE "${_tile_lib}")
+   target_link_options(p710_native_tile_light_tests PRIVATE "LINKER:--wrap=ja2_palette_tile_light")
+   add_test(NAME images.tile_light_abi COMMAND p710_native_tile_light_tests --abi)
+   add_test(NAME images.tile_light_dispatch COMMAND p710_native_tile_light_tests --dispatch)
+@@ -2765,6 +2779,7 @@ if(P710_SANITIZERS)
+   target_link_options(p710_native_light_face_tests PRIVATE
+     -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
++add_test(NAME images.light_transfer COMMAND p710_native_light_face_tests --transfer)
+ add_test(NAME images.light_tiles COMMAND p710_native_light_face_tests --tiles)
+ add_test(NAME images.light_face COMMAND p710_native_light_face_tests --matrix)
+ if(P710_RUST_PALETTE)
+@@ -2772,7 +2787,10 @@ if(P710_RUST_PALETTE)
+   target_compile_definitions(p710_native_light_face_tests PRIVATE P710_TEST_RUST_PALETTE)
+   target_link_libraries(p710_native_light_face_tests PRIVATE ja2_palette_ffi)
+   target_link_options(p710_native_light_face_tests PRIVATE
+-    "LINKER:--wrap=ja2_palette_world_face" "LINKER:--wrap=ja2_palette_world_line")
++    "LINKER:--wrap=ja2_palette_world_face" "LINKER:--wrap=ja2_palette_world_line"
++    "LINKER:--wrap=ja2_palette_light_transfer")
++  add_test(NAME images.light_transfer_abi COMMAND p710_native_light_face_tests --transfer-abi)
++  add_test(NAME images.light_transfer_dispatch COMMAND p710_native_light_face_tests --transfer-dispatch)
+   add_test(NAME images.light_tile_abi COMMAND p710_native_light_face_tests --tile-abi)
+   add_test(NAME images.light_tile_dispatch COMMAND p710_native_light_face_tests --tile-dispatch)
+   add_test(NAME images.light_face_abi COMMAND p710_native_light_face_tests --abi)
+diff --git a/tests/native-core/native_light_face_tests.cpp b/tests/native-core/native_light_face_tests.cpp
+index 4f5fa6f..8172cc9 100644
+--- a/tests/native-core/native_light_face_tests.cpp
++++ b/tests/native-core/native_light_face_tests.cpp
+@@ -888,21 +888,503 @@ void tileDispatch()
+ #endif
+ 
+ 
++BOOLEAN gfEditMode{};
++BOOLEAN gfCaves{};
++GAME_SETTINGS gGameSettings{};
++UINT32 gRenderFlags{};
++
++namespace face_test {
++enum TransferNode : unsigned {
++    BadStruct, Plain, Left, Right, Cliff, LandA, LandB, Object, BadObject,
++    Merc, Roof, BadRoof, OnRoof, BadOnRoof, Shadow, Topmost, TransferNodes
++};
++enum TransferChange : unsigned { CutNext = 1, ClearObject = 2, Caves = 4, Editor = 8 };
++
++struct TransferWatch {
++    LEVELNODE* nodes;
++    MAP_ELEMENT* tile;
++    unsigned change;
++    UINT8 shades[TransferNodes]{};
++    unsigned events{}, last{};
++    bool fired{};
++};
++static TransferWatch* transferWatch;
++}
++
++void SetRenderFlags(UINT32 flags)
++{
++    gRenderFlags |= flags;
++    auto* w = face_test::transferWatch;
++    if (!w) return;
++    using namespace face_test;
++    unsigned changed = 0;
++    for (unsigned i = 0; i < TransferNodes; ++i) {
++        const UINT8 shade = w->nodes[i].ubShadeLevel;
++        if (shade != w->shades[i]) changed |= 1u << i;
++        w->shades[i] = shade;
++    }
++    ++w->events;
++    w->last = changed;
++    emit(0x52454E44u); emit(flags); emit(changed);
++    // Die erste Meldung markiert nur die Karte, noch keinen Knoten.
++    if (!w->fired && w->change && (changed & (1u << BadStruct))) {
++        w->fired = true;
++        emit(0x57454348u); emit(w->change);
++        if (w->change & CutNext) w->nodes[BadStruct].pNext = &w->nodes[Cliff];
++        if (w->change & ClearObject) w->tile->pObjectHead = nullptr;
++        if (w->change & Caves) gfCaves = !gfCaves;
++        if (w->change & Editor) gfEditMode = !gfEditMode;
++    }
++}
++
++namespace face_test {
++void transfer()
++{
++    constexpr int n = 9, c = 4;
++    constexpr UINT16 bad = 65535;
++    struct P { INT16 x, y; };
++    constexpr P mid{c,c}, west{c-1,c}, north{c,c-1}, south{c,c+1},
++                far{c-3,c-2}, outside{c,n}, corner{0,0};
++    constexpr UINT32 flagBits[]{
++        LIGHT_ROOF_ONLY, LIGHT_IGNORE_WALLS, LIGHT_BACKLIGHT, LIGHT_EVERYTHING, LIGHT_FAKE
++    };
++    static_assert(TransferNodes <= 16);
++    REQUIRE(!transferWatch);
++    struct Restore {
++        MAP_ELEMENT* world = gpWorldLevelData;
++        INT32 rows = guiWorldRows, cols = guiWorldCols, tiles = giNumberOfTiles;
++        BOOLEAN editor = gfEditMode, caves = gfCaves;
++        decltype(gGameSettings.fOptions[0] + 0) improved =
++            gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING];
++        UINT32 render = gRenderFlags;
++        bool tracing = trace;
++        TILE_ELEMENT db[4]{gTileDatabase[0], gTileDatabase[1], gTileDatabase[2], gTileDatabase[3]};
++        ~Restore()
++        {
++            transferWatch = nullptr;
++            gpWorldLevelData = world;
++            guiWorldRows = rows; guiWorldCols = cols; giNumberOfTiles = tiles;
++            gfEditMode = editor; gfCaves = caves;
++            gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = improved;
++            gRenderFlags = render; trace = tracing;
++            for (unsigned i = 0; i < 4; ++i) gTileDatabase[i] = db[i];
++        }
++    } restore;
++
++    MAP_ELEMENT world[n*n]{};
++    LEVELNODE nodes[TransferNodes]{};
++    // Reine Zeigermarke für die Union. Die Lichtlisten dürfen sie nur erhalten.
++    alignas(SOLDIERTYPE) unsigned char storage[sizeof(SOLDIERTYPE)]{};
++    auto* const marker = static_cast<SOLDIERTYPE*>(static_cast<void*>(storage));
++    STRUCTURE structures[2]{};
++    gpWorldLevelData = world;
++    guiWorldRows = guiWorldCols = n;
++    giNumberOfTiles = 4;
++    trace = false;
++    for (unsigned i = 0; i < 4; ++i) {
++        gTileDatabase[i].fType = 0;
++        gTileDatabase[i].usWallOrientation = NO_ORIENTATION;
++    }
++    gTileDatabase[1].usWallOrientation = INSIDE_TOP_LEFT;
++    gTileDatabase[2].usWallOrientation = OUTSIDE_TOP_RIGHT;
++    gTileDatabase[3].fType = FIRSTCLIFFHANG;
++
++    auto cell = [&](P p) -> MAP_ELEMENT& { return world[p.y*n + p.x]; };
++    auto id = [&](const LEVELNODE* p) -> unsigned {
++        if (!p) return 0;
++        for (unsigned i = 0; i < TransferNodes; ++i)
++            if (p == &nodes[i]) return i + 1;
++        REQUIRE(false);
++        return 0;
++    };
++    auto light = [](const LEVELNODE& a) -> UINT32 {
++        return UINT32(a.ubSumLights) | (UINT32(a.ubMaxLights) << 8) |
++               (UINT32(a.ubFakeShadeLevel) << 16) | (UINT32(a.ubShadeLevel) << 24);
++    };
++    auto point = [](P p) { emit(UINT16(p.x) | (UINT32(UINT16(p.y)) << 16)); };
++
++    auto run = [&](bool sub, UINT32 flags, unsigned mode, unsigned geometry,
++                   unsigned seed, UINT8 amount, unsigned change = 0, unsigned check = 0) {
++        const bool onlyWalls = mode & 1, emptyMerc = mode & 8;
++        gfCaves = !!(mode & 2); gfEditMode = !!(mode & 4);
++        gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = !!(mode & 16);
++        gRenderFlags = 0;
++        for (auto& tile : world) tile = MAP_ELEMENT{};
++        const P sources[]{west, seed & 1 ? north : west, mid, far, west, west, corner};
++        const P src = sources[geometry], dst = geometry == 4 ? outside :
++                                             geometry == 6 ? corner : mid;
++        const P origin = geometry == 0 ? south : geometry == 2 ? mid :
++                         geometry == 4 ? outside : geometry == 6 ? corner :
++                         seed & 2 ? far : south;
++        auto& tile = cell(geometry == 4 ? mid : dst);
++        if (geometry == 1 || geometry == 3 || geometry == 5) {
++            for (unsigned i = 0; i < 2; ++i) {
++                auto& s = structures[i];
++                s = STRUCTURE{};
++                s.usStructureID = UINT16(201 + i);
++                s.fFlags = STRUCTURE_BASE_TILE | (i ? STRUCTURE_WALL :
++                    (seed & 4 ? STRUCTURE_GENERIC | STRUCTURE_PERSON : STRUCTURE_GENERIC));
++                s.ubWallOrientation = i ? (seed & 1 ? INSIDE_TOP_LEFT : OUTSIDE_TOP_RIGHT)
++                                        : NO_ORIENTATION;
++                shape(s, i ? 4 : 1 + seed % 4, i);
++                s.pNext = tile.pStructureHead;
++                tile.pStructureHead = &s;
++                if (!i) tile.pStructureTail = &s;
++            }
++        }
++        if (geometry == 5) {
++            cell(src).sHeight = 7;
++            tile.sHeight = seed & 1 ? 8 : 6;
++        }
++
++        constexpr UINT16 indices[]{bad,0,1,2,3,0,0,0,bad,0,0,bad,0,bad,0,0};
++        constexpr UINT8 sums[]{24,0,1,7,8,9,127,128,254,255};
++        constexpr UINT8 naturals[]{15,0,1,2,7,14,16,17,127,255};
++        UINT32 before[TransferNodes]{};
++        TransferWatch watch{nodes, &tile, change};
++        for (unsigned i = 0; i < TransferNodes; ++i) {
++            auto& a = nodes[i];
++            a = LEVELNODE{};
++            if (i == Merc) a.pSoldier = marker;
++            else a.usIndex = indices[i];
++            const unsigned k = seed ? (seed + 3*i) % 10 : 0;
++            a.ubSumLights = sums[k];
++            a.ubMaxLights = k ? UINT8((17*k + 3*i) & 255) : 6;
++            a.ubFakeShadeLevel = k ? UINT8((29*k + i) & 255) : 8;
++            a.ubNaturalShadeLevel = naturals[k];
++            a.ubShadeLevel = k ? UINT8((seed + i) % 16) : 14;
++            before[i] = light(a);
++            watch.shades[i] = a.ubShadeLevel;
++        }
++        auto link = [&](std::initializer_list<unsigned> list) {
++            LEVELNODE* head = nullptr;
++            LEVELNODE** next = &head;
++            for (unsigned i : list) { *next = &nodes[i]; next = &nodes[i].pNext; }
++            return head;
++        };
++        tile.pStructHead = link({BadStruct, Plain, Left, Right, Cliff});
++        tile.pLandHead = link({LandA, LandB});
++        tile.pLandStart = &nodes[LandB];
++        nodes[LandB].pPrevNode = &nodes[LandA];
++        tile.pObjectHead = link({Object, BadObject});
++        tile.pMercHead = emptyMerc ? nullptr : &nodes[Merc];
++        tile.pRoofHead = link({Roof, BadRoof});
++        tile.pOnRoofHead = link({OnRoof, BadOnRoof});
++        tile.pShadowHead = &nodes[Shadow]; tile.pTopmostHead = &nodes[Topmost];
++
++        emit(++cases); emit(flags);
++        emit(amount | (mode << 8) | (geometry << 13) | (unsigned(sub) << 16) | (change << 17));
++        emit(seed); point(src); point(dst); point(origin);
++        emit(0x414E4647u);
++        transferWatch = &watch;
++        trace = true;
++        const auto operation = sub ? LightSubtractTile : LightAddTile;
++        const BOOLEAN got = operation(0, src.x, src.y, dst.x, dst.y, amount,
++                                      flags, onlyWalls, origin.x, origin.y);
++        trace = false;
++        transferWatch = nullptr;
++
++        emit(0x454E4421u); emit(got); emit(gRenderFlags);
++        emit(unsigned(gfCaves) | (unsigned(gfEditMode) << 1));
++        for (auto* head : tile.pLevelNodes) emit(id(head));
++        for (unsigned i = 0; i < TransferNodes; ++i) {
++            const auto& a = nodes[i];
++            if (i == Merc) REQUIRE(a.pSoldier == marker);
++            emit(light(a));
++            emit(UINT32(a.ubNaturalShadeLevel) | (id(a.pNext) << 8) |
++                 (i == Merc ? 0u : UINT32(a.usIndex) << 16));
++            emit(a.uiFlags);
++            if (i != LandA && i != LandB && i != Roof)
++                REQUIRE((light(a) & 0xff0000u) == (before[i] & 0xff0000u));
++            if (!got || i == Shadow || i == Topmost || i == BadObject || i == BadRoof)
++                REQUIRE(light(a) == before[i]);
++        }
++        emit(id(nodes[LandB].pPrevNode));
++        for (auto* s = tile.pStructureHead; s; s = s->pNext) emit(s->ubStructureHeight);
++        emit(0xffffffffu);
++        unsigned dirty = 0;
++        for (unsigned base = 0; base < n*n; base += 32) {
++            UINT32 bits = 0;
++            for (unsigned j = 0; j < 32 && base+j < n*n; ++j) {
++                const auto f = world[base+j].uiFlags;
++                REQUIRE(!(f & ~UINT32(MAPELEMENT_REDRAW)));
++                if (f & MAPELEMENT_REDRAW) { bits |= UINT32(1) << j; ++dirty; }
++            }
++            emit(bits);
++        }
++        REQUIRE(bool(got) == (geometry != 4));
++        const unsigned extent = geometry == 6 ? 2 : 4;
++        REQUIRE(dirty == (!got ? 0u : mode & 16 ? extent*extent : 1u));
++        if (!got || (mode & 4)) REQUIRE(watch.events == 0 && gRenderFlags == 0);
++        REQUIRE(watch.fired == bool(change));
++
++        if (check) {
++            auto sum = [&](unsigned i) { return unsigned(nodes[i].ubSumLights); };
++            auto applied = [&](unsigned value) { return sub ? 24u-value : 24u+value; };
++            if (check == 1 || check == 2) {
++                const unsigned roof = check == 1 ? 7 : 10;
++                REQUIRE(sum(Roof) == applied(roof) && sum(OnRoof) == applied(roof));
++                REQUIRE(sum(BadOnRoof) == (sub ? 24u : applied(roof)));
++                REQUIRE(nodes[Roof].ubFakeShadeLevel == (sub ? (roof <= 8 ? 8u - roof : 0u) : 8u+roof));
++                REQUIRE(sum(LandA) == (check == 1 ? applied(10) : 24u));
++                REQUIRE(nodes[LandA].ubFakeShadeLevel == (check == 2 ? 8 : sub ? 0 : 18));
++                REQUIRE(sum(Merc) == (check == 1 && !emptyMerc ? applied(7) : 24u));
++            } else if (check == 3) {
++                REQUIRE(sum(BadStruct) == applied(10) && sum(Cliff) == 24);
++                REQUIRE(sum(Plain) == 24 && sum(Object) == 24 && sum(LandA) == applied(10));
++                REQUIRE(watch.events == 2 && watch.last == (1u << BadStruct) && gfEditMode);
++            } else {
++                REQUIRE(sum(BadStruct) == applied(10) && sum(Cliff) == 24);
++                REQUIRE(sum(Plain) == (change & Caves ? applied(10) : 24u));
++                REQUIRE(sum(LandA) == 24 && sum(Object) == 24);
++            }
++        }
++    };
++
++    constexpr UINT8 edges[]{0,1,2,5,6,7,8,9,10,14,15,16,17,24,25,127,128,254,255};
++    for (unsigned bits = 0; bits < 32; ++bits) {
++        UINT32 flags = 0;
++        for (unsigned j = 0; j < 5; ++j) if (bits & (1u << j)) flags |= flagBits[j];
++        for (unsigned i = 0; i < 48; ++i) {
++            const unsigned mode = (i & 7) | (((i >> 1) ^ bits) & 24);
++            const unsigned seed = (13*i + 7*bits) % 31;
++            const UINT8 amount = edges[(i + 5*bits) % (sizeof edges / sizeof *edges)];
++            for (bool sub : {false, true}) run(sub, flags, mode, i >> 3, seed, amount);
++        }
++    }
++    for (bool sub : {false, true}) {
++        for (unsigned a = 0; a < 256; ++a)
++            run(sub, LIGHT_EVERYTHING | LIGHT_IGNORE_WALLS | LIGHT_FAKE,
++                4 | ((a & 1) ? 16 : 0), a & 1 ? 6 : 0, a % 11, UINT8(a));
++        run(sub, LIGHT_EVERYTHING | LIGHT_BACKLIGHT | LIGHT_FAKE, 0, 0, 0, 10, 0, 1);
++        run(sub, LIGHT_EVERYTHING | LIGHT_BACKLIGHT | LIGHT_FAKE, 8, 0, 0, 10, 0, 1);
++        run(sub, LIGHT_ROOF_ONLY | LIGHT_BACKLIGHT | LIGHT_FAKE, 0, 0, 0, 10, 0, 2);
++        run(sub, 0, 0, 0, 0, 10, CutNext | ClearObject | Editor, 3);
++        run(sub, 0, 1, 0, 0, 10, 0, 4);
++        run(sub, 0, 1, 0, 0, 10, Caves, 4);
++    }
++}
++}
++
++
++#ifdef P710_TEST_RUST_PALETTE
++namespace face_test {
++using LtCommand = Ja2TransferCommand;
++using LtReply = Ja2TransferReply;
++
++template<class T> static bool ltEqual(const T& a, const T& b)
++{
++    return std::memcmp(&a, &b, sizeof a) == 0;
++}
++
++struct LtRow { LtCommand cmd; LtReply reply; };
++struct LtScript {
++    const LtRow* rows;
++    unsigned limit, calls = 0;
++    unsigned badByte = 0;
++    UINT8 badValue = 0;
++    bool corrupt = false;
++};
++struct LtProbe {
++    bool subtract;
++    unsigned calls = 0, steps = 0;
++    LtCommand writes[2]{};
++};
++static LtProbe* ltProbe;
++}
++
++extern "C" decltype(ja2_palette_light_transfer) __real_ja2_palette_light_transfer;
++
++extern "C" face_test::LtReply p710_transfer_script(void* context, face_test::LtCommand cmd)
++{
++    using namespace face_test;
++    auto& s = *static_cast<LtScript*>(context);
++    REQUIRE(s.calls < s.limit);
++    const unsigned i = s.calls++;
++    REQUIRE(ltEqual(cmd, s.rows[i].cmd));
++    auto reply = s.rows[i].reply;
++    if (s.corrupt && s.calls == s.limit) reinterpret_cast<unsigned char*>(&reply)[s.badByte] = s.badValue;
++    return reply;
++}
++
++namespace face_test {
++void transferAbi()
++{
++    unsigned checks = 0;
++    LtScript empty{nullptr, 0};
++    const auto run = [&](LtScript& s, UINT32 flags, UINT8 mode, UINT8 status) {
++        REQUIRE(__real_ja2_palette_light_transfer(&s, p710_transfer_script, flags, 10, mode) == status);
++        REQUIRE(s.calls == s.limit);
++        ++checks;
++    };
++    REQUIRE(__real_ja2_palette_light_transfer(nullptr, p710_transfer_script, 0, 10, 0) == 1);
++    REQUIRE(__real_ja2_palette_light_transfer(&empty, nullptr, 0, 10, 0) == 1);
++    checks += 2;
++    for (unsigned m = 8; m < 256; ++m) run(empty, LIGHT_EVERYTHING, UINT8(m), 1);
++
++    constexpr UINT8 l[]{1, 0, 2, 6, 3, 4};
++    const LtRow full[]{{{0,l[0]},{}}, {{0,l[1]},{}}, {{0,l[2]},{}},
++                       {{0,l[3]},{}}, {{0,l[4]},{}}, {{0,l[5]},{}}};
++    const LtRow walls[]{full[0], full[4], full[5]};
++    for (UINT8 m = 0; m < 8; ++m) {
++        LtScript s{m & 4 ? walls : full, m & 4 ? 3u : 6u};
++        run(s, LIGHT_EVERYTHING, m, 0);
++    }
++    for (UINT8 fake : {UINT8(0), UINT8(1)}) {
++        const LtRow roof[]{
++            {{0,l[4]}, {1}}, {{1}, {1}}, {{6,fake}, {1,24,UINT8(8*fake),6,14,15}},
++            {{8,0,34,UINT8(18*fake),10,5,UINT8(2 | fake)}, {1}},
++            {{1}, {1}}, {{6,fake}, {1,35,UINT8(18*fake),11,13,12}},
++            {{8,0,45,UINT8(28*fake),11,1,UINT8(2 | fake)}, {1}},
++            {{1}, {}}, {{7}, {}}, {{0,l[5]}, {}}
++        };
++        constexpr unsigned n = sizeof roof / sizeof *roof;
++        const UINT32 flags = LIGHT_ROOF_ONLY | (fake ? LIGHT_FAKE : 0u);
++        LtScript success{roof, n};
++        run(success, flags, 0, 0);
++        for (unsigned i = 0; i < n; ++i) {
++            const bool light = roof[i].cmd.op == 6;
++            const auto reject = [&](unsigned byte, UINT8 value) {
++                LtScript s{roof, i+1, 0, byte, value, true};
++                run(s, flags, 0, 2);
++            };
++            reject(0, 2);
++            if (light) reject(0, 0);
++            for (unsigned b = 1; b < 8; ++b)
++                if (!light || b >= 6 || (b == 2 && !fake)) reject(b, 1);
++        }
++    }
++    std::printf("PASS: %u light transfer ABI checks\n", checks);
++}
++
++struct LtRelay { void* context; Ja2TransferStep step; LtProbe& probe; };
++}
++
++extern "C" face_test::LtReply p710_transfer_relay(void* context, face_test::LtCommand cmd)
++{
++    using namespace face_test;
++    auto& r = *static_cast<LtRelay*>(context);
++    auto& p = r.probe;
++    constexpr UINT8 ops[]{0,1,6,8,1,6,8,0};
++    REQUIRE(p.steps < sizeof ops);
++    const unsigned i = p.steps++;
++    REQUIRE(cmd.op == ops[i] && !cmd.reserved);
++    if (cmd.op == 8) {
++        const bool first = i == 3;
++        REQUIRE(!cmd.arg && cmd.flags == 3);
++        REQUIRE(cmd.sum == (first ? (p.subtract ? 41 : 60) : (p.subtract ? 25 : 45)));
++        REQUIRE(cmd.fake == (first ? (p.subtract ? 21 : 40) : (p.subtract ? 8 : 28)));
++        REQUIRE(cmd.maximum == (first ? (p.subtract ? 6 : 10) : 11));
++        REQUIRE(cmd.shade == (first ? (p.subtract ? 9 : 5) : 1));
++        p.writes[!first] = cmd;
++    } else {
++        const UINT8 arg = cmd.op == 0 ? (i == 0 ? 3 : 4) : (cmd.op == 6);
++        REQUIRE(ltEqual(cmd, LtCommand{ops[i], arg}));
++    }
++    auto reply = r.step(r.context, cmd);
++    if (i == 2) {
++        REQUIRE(ltEqual(reply, LtReply{1,24,8,6,14,15}));
++        reply.sum = p.subtract ? 51 : 50;
++        reply.fake = p.subtract ? 31 : 30;
++    } else if (i == 5) {
++        REQUIRE(ltEqual(reply, LtReply{1,35,18,11,13,12}));
++    } else {
++        REQUIRE(ltEqual(reply, LtReply{UINT8(i < 6)}));
++    }
++    return reply;
++}
++
++extern "C" UINT8 __wrap_ja2_palette_light_transfer(
++    void* context, Ja2TransferStep step, UINT32 flags, UINT8 amount, UINT8 mode)
++{
++    using namespace face_test;
++    if (!ltProbe) return __real_ja2_palette_light_transfer(context, step, flags, amount, mode);
++    REQUIRE(context && step && ltProbe->calls++ == 0);
++    REQUIRE(flags == (LIGHT_ROOF_ONLY | LIGHT_FAKE) && amount == 10 && mode == ltProbe->subtract);
++    LtRelay relay{context, step, *ltProbe};
++    const auto status = __real_ja2_palette_light_transfer(&relay, p710_transfer_relay, flags, amount, mode);
++    REQUIRE(status == 0 && ltProbe->steps == 8);
++    return status;
++}
++
++namespace face_test {
++void transferDispatch()
++{
++    unsigned checks = 0;
++    REQUIRE(!ltProbe && !transferWatch);
++    struct Restore {
++        MAP_ELEMENT* world = gpWorldLevelData;
++        INT32 rows = guiWorldRows, cols = guiWorldCols, tiles = giNumberOfTiles;
++        BOOLEAN editor = gfEditMode, caves = gfCaves;
++        decltype(gGameSettings.fOptions[0] + 0) improved = gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING];
++        bool tracing = trace;
++        UINT32 render = gRenderFlags;
++        ~Restore() {
++            gpWorldLevelData = world; guiWorldRows = rows; guiWorldCols = cols;
++            giNumberOfTiles = tiles; gfEditMode = editor; gfCaves = caves;
++            gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = improved;
++            trace = tracing; gRenderFlags = render;
++        }
++    } restore;
++    guiWorldRows = guiWorldCols = 4; giNumberOfTiles = 1;
++    gfEditMode = true; gfCaves = false; trace = false;
++    gGameSettings.fOptions[TOPTION_IMPROVED_LIGHTING] = false;
++    gRenderFlags = 0;
++    for (bool sub : {false, true}) {
++        MAP_ELEMENT world[16]{};
++        LEVELNODE a{}, b{}, land{};
++        a.pNext = &b;
++        a.ubSumLights = 24; a.ubFakeShadeLevel = 8; a.ubMaxLights = 6;
++        a.ubShadeLevel = 14; a.ubNaturalShadeLevel = 15;
++        b.ubSumLights = 35; b.ubFakeShadeLevel = 18; b.ubMaxLights = 11;
++        b.ubShadeLevel = 13; b.ubNaturalShadeLevel = 12;
++        gpWorldLevelData = world;
++        world[10].pRoofHead = &a; world[10].pLandHead = world[10].pLandStart = &land;
++        LtProbe probe{sub};
++        ltProbe = &probe;
++        const auto op = sub ? LightSubtractTile : LightAddTile;
++        REQUIRE(op(0,1,2,2,2,10,LIGHT_ROOF_ONLY | LIGHT_FAKE,false,2,3));
++        ltProbe = nullptr;
++        REQUIRE(probe.calls == 1 && probe.steps == 8 && gRenderFlags == 0);
++        for (unsigned i = 0; i < 2; ++i) {
++            const auto& node = i ? b : a;
++            const auto& w = probe.writes[i];
++            REQUIRE(node.ubSumLights == w.sum && node.ubFakeShadeLevel == w.fake && node.ubMaxLights == w.maximum);
++            REQUIRE(node.ubShadeLevel == w.shade);
++            REQUIRE(node.ubNaturalShadeLevel == (i ? 12 : 15) && !node.usIndex && !node.uiFlags);
++        }
++        REQUIRE(world[10].pRoofHead == &a && a.pNext == &b && !b.pNext);
++        REQUIRE(world[10].pLandHead == &land && world[10].pLandStart == &land && !land.pNext);
++        REQUIRE(!land.ubSumLights && !land.ubFakeShadeLevel && !land.ubMaxLights && !land.ubShadeLevel);
++        for (unsigned i = 0; i < 16; ++i) REQUIRE(world[i].uiFlags == (i == 10 ? MAPELEMENT_REDRAW : 0u));
++        ++checks;
++    }
++    std::printf("PASS: %u light transfer dispatch checks\n", checks);
++}
++}
++#endif
++
++
+ int main(int argc, char** argv)
+ {
+     using namespace face_test;
+     REQUIRE(argc == 2);
+ #ifdef P710_TEST_RUST_PALETTE
++    if (!std::strcmp(argv[1], "--transfer-abi")) { transferAbi(); return 0; }
++    if (!std::strcmp(argv[1], "--transfer-dispatch")) { transferDispatch(); return 0; }
+     if (!std::strcmp(argv[1], "--tile-abi")) { tileAbi(); return 0; }
+     if (!std::strcmp(argv[1], "--tile-dispatch")) { tileDispatch(); return 0; }
+     if (!std::strcmp(argv[1], "--abi")) { abi(); return 0; }
+     if (!std::strcmp(argv[1], "--dispatch")) { dispatch(); return 0; }
+ #endif
++    const bool transferRecord = !std::strcmp(argv[1], "--transfer-record");
++    const bool transferTest = transferRecord || !std::strcmp(argv[1], "--transfer");
+     const bool tileRecord = !std::strcmp(argv[1], "--tiles-record");
+     const bool tile = tileRecord || !std::strcmp(argv[1], "--tiles");
+-    const bool record = tileRecord || !std::strcmp(argv[1], "--record");
+-    REQUIRE(record || tile || !std::strcmp(argv[1], "--matrix"));
+-    if (tile) tiles();
++    const bool record = transferRecord || tileRecord || !std::strcmp(argv[1], "--record");
++    REQUIRE(record || transferTest || tile || !std::strcmp(argv[1], "--matrix"));
++    if (transferTest) transfer();
++    else if (tile) tiles();
+     else matrix();
+     const auto bytes = words.size() * sizeof(words[0]);
+     if (record) {
+@@ -913,7 +1395,7 @@ int main(int argc, char** argv)
+             for (int k = 0; k < 32; k += 8)
+                 digest = (digest ^ UINT8(v >> k)) * 1099511628211ull;
+         std::printf("PASS: %u light %s digest=0x%016llx bytes=%zu\n",
+-                    cases, tile ? "tiles" : "faces", static_cast<unsigned long long>(digest), bytes);
++                    cases, transferTest ? "transfer" : tile ? "tiles" : "faces", static_cast<unsigned long long>(digest), bytes);
+     }
+     return 0;
+ }
+diff --git a/tests/native-core/native_tile_light_tests.cpp b/tests/native-core/native_tile_light_tests.cpp
+index 6f6b42f..03b769a 100644
+--- a/tests/native-core/native_tile_light_tests.cpp
++++ b/tests/native-core/native_tile_light_tests.cpp
+@@ -10,6 +10,62 @@
+ #endif
+ #include "lighting.cpp"
+ 
++#ifdef P710_TEST_RUST_PALETTE
++#include "p710_tile_light_test.h"
++#include "tile_light_verify.h"
++
++static_assert(sizeof(Ja2TileLightInput) == 8 && sizeof(Ja2TileLightResult) == 8);
++
++enum class TileLightOp : UINT8 { Add, Subtract, Natural, Reset };
++
++static void ApplyTileLight(LEVELNODE* node, TileLightOp op, UINT8 amount, BOOLEAN fake)
++{
++    Ja2TileLightInput input{};
++    if (op == TileLightOp::Add || op == TileLightOp::Subtract)
++    {
++        input.sum = node->ubSumLights;
++        input.maximum = node->ubMaxLights;
++        if (fake) input.fake = node->ubFakeShadeLevel;
++    }
++    if (op != TileLightOp::Natural) input.natural = node->ubNaturalShadeLevel;
++    input.shade = node->ubShadeLevel;
++    input.amount = amount;
++    input.op = static_cast<UINT8>(op);
++    input.flags = (fake ? 1 : 0) | (gfEditMode ? 2 : 0);
++    const auto result = ja2_palette_tile_light(input);
++    if (!result.ok) std::abort();
++
++    node->ubSumLights = result.sum;
++    if (fake) node->ubFakeShadeLevel = result.fake;
++    node->ubMaxLights = result.maximum;
++    if (op == TileLightOp::Natural) node->ubNaturalShadeLevel = result.natural;
++    if (result.shade != input.shade) node->ubShadeLevel = result.shade;
++    if (result.redraw) SetRenderFlags(RENDER_FLAG_MARKED);
++    if (result.clear_fake_after) node->ubFakeShadeLevel = 0;
++}
++
++static void LightAddTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeAdd, BOOLEAN fFake)
++{
++    ApplyTileLight(pNode, TileLightOp::Add, ubShadeAdd, fFake);
++}
++
++static void LightSubtractTileNode(LEVELNODE *pNode, UINT32 uiLightType, UINT8 ubShadeSubtract, BOOLEAN fFake)
++{
++    ApplyTileLight(pNode, TileLightOp::Subtract, ubShadeSubtract, fFake);
++}
++
++static void LightSetNaturalTileNode(LEVELNODE *pNode, UINT8 ubShade)
++{
++    Assert(pNode!=NULL);
++    ApplyTileLight(pNode, TileLightOp::Natural, ubShade, FALSE);
++}
++
++static void LightResetTileNode(LEVELNODE *pNode)
++{
++    ApplyTileLight(pNode, TileLightOp::Reset, 0, FALSE);
++}
++#endif
++
+ BOOLEAN gfEditMode = 0;
+ 
+ [[noreturn]] void _FailMessage(const char*, unsigned line, const char*, const char*)
+@@ -272,7 +328,11 @@ extern "C" decltype(::ja2_palette_tile_light) __real_ja2_palette_tile_light;
+ extern "C" tile_probe::TileOut __wrap_ja2_palette_tile_light(tile_probe::TileIn x)
+ {
+     using namespace tile_probe;
+-    if (!tile_case) return __real_ja2_palette_tile_light(x);
++    if (!tile_case) {
++        const auto result = __real_ja2_palette_tile_light(x);
++        need(tile_light_check::valid(x, result), "ungültige Einzelknoten-Antwort");
++        return result;
++    }
+     need(++tile_calls == 1, "mehrfacher ABI-Dispatch");
+     const auto& t = *tile_case;
+     const auto& i = t.input;

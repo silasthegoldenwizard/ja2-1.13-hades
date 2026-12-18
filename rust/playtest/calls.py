@@ -206,8 +206,10 @@ LIGHTING = "ja2_palette_rgb565_lighting_block"
 
 
 def status_test(name):
-    if name == "ja2_palette_light_path":
-        return "!query || mode > 2 || observed > 1"
+    if name == "ja2_palette_world_face":
+        return "!context || !read || observed > 1"
+    if name == "ja2_palette_world_line":
+        return "!context || !read || mode > 4 || observed > (mode == 4 ? 2 : 1)"
     if name == "ja2_palette_light_create":
         return ("!host.context || !host.flags || !host.initialize || !host.probe || !host.load "
                 "|| has_name != 1 || observed.status || observed.answer < 0 || observed.answer >= 4096 "
@@ -219,8 +221,8 @@ def status_test(name):
                 "|| !host.nodes || !host.project || !host.finish || name_valid != 1 || observed < 0 "
                 "|| observed >= 32 || (occupied & (1u << observed)) "
                 "|| (occupied & ((1u << observed) - 1)) != (1u << observed) - 1")
-    if name == "ja2_palette_light_ray":
-        return ("observed != 0 || !host.word || !host.node || !host.block || !host.paint || host.trace "
+    if name == "ja2_palette_world_ray":
+        return ("observed != 0 || !host.word || !host.node || !host.context || !host.read || !host.paint || host.trace "
                 "|| input.template_index < 0 || input.template_index >= 32 || input.sprite >= 4096 "
                 "|| input.erase > 1 || input.reserved[0] || input.reserved[1] || input.reserved[2]")
     if name == "ja2_palette_light_pass":
@@ -235,8 +237,70 @@ def status_test(name):
         return "!base_light_check::level(natural, sum, fake, bonus, observed)"
     if name == "ja2_palette_light_bounds":
         return "!base_light_check::bounds(x, y, cols, rows, improved, observed)"
-    if name == "ja2_palette_tile_light":
-        return "!tile_light_check::valid(input, observed)"
+    if name == "ja2_palette_natural_tile":
+        return ("observed != 0 || !context || !step || reset > 1 || "
+                "(reset ? amount != 0 : (amount < 1 || amount > 15))")
+    if name == "ja2_palette_light_colors":
+        return ("count < 1 || count > 2 || (old | first | second) >> 24 || observed.count != count || "
+                "observed.reload != (old != first) || observed.active[0] != first || "
+                "observed.reserved[0] || observed.reserved[1] || "
+                "((observed.active[1] | observed.active[2]) >> 24) || "
+                "(count == 1 && (second || observed.active[1] || observed.active[2]))")
+    if name == "ja2_palette_lit_palette":
+        return ("[&] { if (light >> 24) return true; for (unsigned i = 0; i < 256; ++i) { "
+                "if ((colors.values[i] | observed.values[i]) >> 24) return true; "
+                "for (unsigned shift = 0; shift < 24; shift += 8) { "
+                "const auto sum = ((colors.values[i] >> shift) & 255) + ((light >> shift) & 255); "
+                "if (((observed.values[i] >> shift) & 255) != (sum > 255 ? 255 : sum)) return true; "
+                "} } return false; }()")
+    if name == "ja2_palette_object_palette":
+        return ("kind > 1 || input.shared > 1 || input.base > 49 || !observed.finish || "
+                "observed.finish > 3 || observed.count > 48")
+    if name == "ja2_palette_shade_surfaces":
+        return "!context || !step || kind > 1 || !capacity || observed != 1"
+    if name == "ja2_palette_rgb_distribution":
+        return ("[&] { const unsigned old[] = {previous.red, previous.green, previous.blue}; "
+                "const unsigned now[] = {current.red, current.green, current.blue}; "
+                "if (phase <= 1) { if (status > 1 || old[0] || old[1] || old[2] || now[0] || "
+                "now[1] || now[2]) return true; "
+                "return observed != (phase ? (status ? 3 : 2) : (status ? 1 : 3)); } "
+                "if (phase != 2 || status > 7) return true; "
+                "for (unsigned i = 0; i < 3; ++i) if (!(status & (1u << i)) && old[i]) return true; "
+                "for (unsigned i = 0; i < 3; ++i) { if (!(status & (1u << i))) return observed != 5; "
+                "if (old[i] != now[i]) return observed != 3; } return observed != 4; }()")
+    if name == "ja2_palette_shade_path":
+        return ("[&] { unsigned n = 0, dot = 32; "
+                "while (n < 32 && name.bytes[n]) { if (dot == 32 && name.bytes[n] == 46) dot = n; ++n; } "
+                "if (n == 32) return true; "
+                "for (unsigned i = n + 1; i < 32; ++i) if (name.bytes[i]) return true; "
+                "for (unsigned i = 0; i < 48; ++i) { unsigned expected = 0; "
+                "if (dot != 32) { if (i < 11) expected = \"ShadeTables\"[i]; "
+                "else if (i == 11) expected = 92; else if (i <= dot + 12) expected = name.bytes[i - 12]; "
+                "else if (i < dot + 16) expected = \"sha\"[i - dot - 13]; } "
+                "if (observed.bytes[i] != expected) return true; } return false; }()")
+    if name == "ja2_palette_shade_cache":
+        return ("kind > 1 || previous > 6 || slot >= 16 || status > 1 || "
+                "(!previous && status) || (previous != 3 && count) || "
+                "(previous != 3 && previous != 4 && slot) || (previous == 4 && status) || "
+                "!observed.action || observed.action > 11 || "
+                "((observed.action == 3 || observed.action == 4) "
+                "? observed.slot >= 16 || observed.bytes != 512 : observed.slot || observed.bytes)")
+    if name == "ja2_palette_shade_step":
+        return ("[&] { const unsigned a = observed.action; "
+                "if (kind > 3 || previous > 9 || !a || a > 10) return true; "
+                "const bool bank = a == 2 || a == 6 || a == 7 || a == 8; "
+                "if (observed.current != (a == 9 ? 4 : 255) || "
+                "observed.glow != (a == 9 && kind == 0 ? 0 : 255) || "
+                "observed.bank != (a == 6 ? 1 : a == 7 ? 2 : 0)) return true; "
+                "for (unsigned i = 0; i < 16; ++i) { const auto& e = observed.entries[i]; "
+                "if (e.slot != (bank ? 16 * observed.bank + i : 0) || "
+                "e.level != (bank ? i : 0) || e.mono != (bank && !i)) return true; "
+                "} return false; }()")
+    if name == "ja2_palette_wall_pass":
+        return ("observed != 0 || !context || !read || input.mode > 2 || "
+                "input.reserved[0] || input.reserved[1] || input.reserved[2]")
+    if name == "ja2_palette_light_transfer":
+        return "observed != 0 || !context || !step || mode > 7"
     if name == XML_LANGUAGE:
         return "!language_calls::valid(input, observed)"
     if name == XML_LOCALE:
@@ -1528,6 +1592,37 @@ def status_test(name):
                   "position": 44, "destination": 48}
         return " || ".join(f"std::memcmp(&observed.{field}, wire.bytes+{offset}, sizeof(observed.{field}))"
                            for field, offset in fields.items())
+    if name == "ja2_save_input_capacity":
+        return "observed != (bytes <= INT32_MAX ? bytes + 1u : 0u)"
+    if name == "ja2_save_input_length":
+        return ("observed != (read_ok == 1 && actual == bytes && bytes <= INT32_MAX "
+                "? int32_t(bytes) : -1)")
+    if name == "ja2_save_load_preflight":
+        return ("[&] { uint32_t expected = 0; if (inventory == 1) { "
+                "if (profile_available != 1 || (resolution >= 0 && resolution < 2)) expected = 1; "
+                "} else if (attachment == 1) expected = 2; "
+                "if (!expected && ((squad == 8 && resolution < 2) || (squad == 10 && resolution < 4))) expected = 3; "
+                "if (!expected && version < 65 && cheat_enabled != 1) expected = 4; "
+                "return observed != expected; }()")
+    if name == "ja2_save_load_failure_message":
+        return ("[&] { uint32_t expected = 0; "
+                "if (inventory == 1 && resolution >= 0 && resolution < 2) expected = 1; "
+                "else if (inventory == 1 && profile_available != 1) expected = 2; "
+                "else if ((squad == 8 && resolution < 2) || (squad == 10 && resolution < 4)) expected = 3; "
+                "return observed != expected; }()")
+    if name == "ja2_save_tactical_teams":
+        return ("[&] { uint32_t status = 0; bool grow = false; uint16_t last[5]; "
+                "std::memcpy(last, input.last, sizeof(last)); if (input.networked != 1) { "
+                "for (unsigned team = 0; team < 5; ++team) { "
+                "const uint16_t difference = std::min<uint16_t>(uint16_t(input.last[team] - input.first[team]), input.total_soldiers); "
+                "const int32_t count = std::min<uint16_t>(uint16_t(difference + 1), input.total_soldiers); "
+                "const int32_t maximum = int32_t(input.maximum[team]); "
+                "if (team && count < maximum) grow = true; else if (count > maximum) { status = team + 1; break; } } "
+                "if (!status && grow) for (unsigned team = 0; team < 5; ++team) { "
+                "const uint16_t sum = std::min<uint16_t>(uint16_t(input.first[team] + uint16_t(input.maximum[team])), input.total_soldiers); "
+                "last[team] = std::min<uint16_t>(uint16_t(sum - 1), input.total_soldiers); } } "
+                "return observed.status != status || observed.reserved[0] || observed.reserved[1] || "
+                "std::memcmp(observed.last, last, sizeof(last)); }()")
     if name == "ja2_save_read":
         return ("observed != uint32_t(start && current >= start && total >= 0 && size >= 0 && (!size || has_dst) && "
                 "size <= total && size_t(total) <= SIZE_MAX-start && current-start <= size_t(total-size))")
@@ -1766,8 +1861,6 @@ def source(headers, names, *, subset=False, imp_page=False):
         lines.append('#include "../ja2-palette-ffi/tests/light_pass_verify.h"')
     if "ja2_palette_light_sprite" in names:
         lines.append('#include "../ja2-palette-ffi/tests/light_sprite_verify.h"')
-    if "ja2_palette_tile_light" in names:
-        lines.append('#include "../ja2-palette-ffi/tests/tile_light_verify.h"')
     if "ja2_event_local_weather" in names:
         lines.append('#include "../ja2-event-ffi/tests/weather_verify.h"')
     if any(name in names for name in ("ja2_audio_control", "ja2_audio_select", "ja2_audio_history")):
